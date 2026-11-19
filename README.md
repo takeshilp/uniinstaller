@@ -4,8 +4,10 @@ A safe Windows uninstaller. It runs a program's own uninstaller, waits for its w
 (files, shortcuts, autorun and registry entries, settings) with the evidence for each item. You review and tick what to remove.
 Everything removed goes to a quarantine with a structured registry backup, so it can be restored from the history.
 
-Stage-1 safe MVP: native uninstall plus conservative leftover review. Not included: services and scheduled tasks, MSIX packages, a
-privileged helper, batch uninstall, Restart Manager.
+Included: native uninstall, conservative leftover review (files, shortcuts, registry, settings, Windows services and scheduled tasks),
+install tracing, forced removal by path, hidden programs on request, program icons, and locked files (it shows which programs hold them
+and, after your confirmation, closes those window programs through Restart Manager and retries; it can also remind you after a restart).
+Not included: MSIX packages, a privileged helper, batch uninstall, other users' profiles.
 
 ## Safety model
 - Nothing is removed without your confirmation; the uninstaller itself is started only after a confirmation dialog.
