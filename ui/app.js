@@ -127,6 +127,8 @@ const lockOf = (id) => (state.locks?.opId === state.op?.id ? (state.locks.items 
 const lockFound = (i) => { const l = lockOf(i.candidateId); return !!l && (l.files > 0 || l.folders > 0); };
 const uniqueHolders = (items) => { const seen = new Set(); return items.flatMap((l) => l.holders).filter((h) => !seen.has(h.pid) && seen.add(h.pid)); };
 const holderName = (h) => h.name || h.image;
+// core stores these English texts in manifests, so the UI translates them by exact text (unknown texts show as they are)
+const detailText = (d) => (d && (S.statusDetail[d] || (d.startsWith('launch: ') ? S.statusDetailLaunch + d.slice(8) : d))) || '';
 const lockLines = (i) => {
   if (i.target.type === 'service') return i.status === 'locked' ? [S.serviceLocked] : [];
   const l = lockOf(i.candidateId);
@@ -573,7 +575,7 @@ views.result = () => {
     const p = i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
     const name = candName({ target: i.target, ident: i.regBackup });
     const where = candWhere({ target: i.target, ident: i.regBackup });
-    const note = i.restoreDetail || i.detail;
+    const note = detailText(i.restoreDetail || i.detail);
     return `<div class="child"><span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span>${pill(p || ['muted', i.status])}</div>`;
   }).join('');
   const groups = GROUPS.map((g) => {
@@ -588,7 +590,7 @@ views.result = () => {
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.toPrograms}</button>`}</div>`;
   const html = `<div class="col"><div class="head"><div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
     <h1 class="display" style="font-size:44px">${esc(S.opStatus[op.status] || op.status)}</h1>
-    <p class="subtitle">${esc(S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(op.statusDetail)}` : ''}</p></div>
+    <p class="subtitle">${esc(S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     <button class="link" data-act="export-report">${S.exportReport}</button></div>
     ${locksStrip(op)}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
   return { html, bar };
@@ -743,7 +745,7 @@ async function afterNative(op) {
   // A forced removal's uninstaller was found by path: go on to the leftovers by itself only after a clean exit (spec 3.2).
   const forcedDoubt = !!op.forced && !!op.native && (n.exitCode !== 0 || n.timedOut || n.stoppedByUser);
   if (op.status === 'awaitingReview' && !forcedDoubt) return scanOp(op.id);
-  const o = { canScan: false, detail: [n.exitCode != null ? S.exitCode(n.exitCode) : '', n.launchError || '', op.statusDetail || ''].filter(Boolean).join('\n') };
+  const o = { canScan: false, detail: [n.exitCode != null ? S.exitCode(n.exitCode) : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n') };
   if (n.launchError) o.title = S.outNotStarted;
   else if (op.status === 'pendingReboot') { o.title = S.outReboot; o.sub = S.outRebootSub; }
   else if (forcedDoubt) { o.title = n.timedOut ? S.outTimeout : n.stoppedByUser ? S.outRunning : S.forceUnFailed(n.exitCode); o.sub = S.forceUnFailedSub; o.canScan = true; }
