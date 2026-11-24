@@ -93,6 +93,9 @@ impl Folders {
             // the GUI's WebView2 profile (Tauri identifier)
             sub("LocalAppData", APP_IDENTIFIER),
             sub("RoamingAppData", APP_IDENTIFIER),
+            // the protected store (docs/elevation.md) and the user store: an operation never touches either
+            sub("ProgramData", crate::store::ROOT),
+            sub("LocalAppData", "uniinstaller-data"),
         ]
         .into_iter()
         .flatten());
@@ -155,18 +158,22 @@ impl Folders {
         let mut named = HashMap::new();
         for (name, id) in ids {
             // A folder that fails (for example UserProgramFiles is absent) is skipped.
-            // SAFETY: the returned PWSTR is freed with CoTaskMemFree right after copying.
-            unsafe {
-                if let Ok(p) = SHGetKnownFolderPath(*id, KF_FLAG_DEFAULT, None) {
-                    let s = p.to_string();
-                    CoTaskMemFree(Some(p.0 as *const _));
-                    if let Ok(s) = s {
-                        named.insert(*name, PathBuf::from(s));
-                    }
-                }
+            if let Some(p) = known_folder(id) {
+                named.insert(*name, p);
             }
         }
         Folders::build(&named, data_dir)
+    }
+}
+
+/// One known folder by id, or None when Windows has none.
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: the returned PWSTR is freed with CoTaskMemFree right after copying.
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.ok().map(PathBuf::from)
     }
 }
 
@@ -187,10 +194,13 @@ pub struct Env {
     pub tasks: Option<RegPath>,
     pub data_dir: PathBuf,
     pub sandbox: bool,
+    /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
+    pub protected: bool,
 }
 
 impl Env {
-    // shortcut: elevating with a different admin account changes %LOCALAPPDATA%, so history looks empty there; fixed by the stage-2 helper.
+    // shortcut: elevating with a different admin account changes %LOCALAPPDATA% and the SID, so that account has its own stores and its history looks
+    // empty; the slice-1b helper works for the original account.
     pub fn system() -> Result<Env> {
         // shortcut: only the current user's HKCU and profile are scanned, add other users' hives in stage 2.
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or_else(|| Error("LOCALAPPDATA is not set".into()))?;
@@ -209,6 +219,7 @@ impl Env {
             tasks: None,
             data_dir,
             sandbox: false,
+            protected: false,
         })
     }
 
@@ -257,7 +268,9 @@ impl Env {
             ("PublicVideos", r(r"users\Public\Videos")),
         ]);
         let data_dir = r("data");
-        let folders = Folders::build(&named, &data_dir).expect("sandbox folders are always complete");
+        let mut folders = Folders::build(&named, &data_dir).expect("sandbox folders are always complete");
+        // the stand-in for the protected store (`store::dir`)
+        folders.protected_trees.push(r(crate::store::SANDBOX_DIR));
         let base = format!(r"{TEST_KEY_PREFIX}\{tag}");
         let k = |name: &str, v: View| RegPath::new(Hive::Hkcu, v, format!(r"{base}\{name}"));
         Env {
@@ -271,6 +284,7 @@ impl Env {
             tasks: Some(k("Tasks", View::V64)),
             data_dir,
             sandbox: true,
+            protected: false,
         }
     }
 

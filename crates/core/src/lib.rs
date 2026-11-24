@@ -15,6 +15,7 @@ pub mod rm;
 pub mod sandbox;
 pub mod safety;
 pub mod shortcuts;
+pub mod store;
 pub mod sysobj;
 pub mod trace;
 

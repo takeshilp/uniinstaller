@@ -272,3 +272,22 @@ fn real_system_lock_holders() {
         }
     }
 }
+
+/// Read-only: the environment check and the ProgramData permissions that `store::open` verifies before it writes anything. Creates
+/// nothing: `store::dir` only resolves the path.
+#[test]
+#[ignore = "reads the real registry and the ProgramData permissions"]
+fn real_system_store_env() {
+    use uni_core::store;
+    store::system_env_check().unwrap();
+    let env = Env::system().unwrap();
+    let user_dir = store::dir(&env).unwrap();
+    let pd = user_dir.parent().and_then(|p| p.parent()).unwrap();
+    let r = store::sd_report(pd).unwrap();
+    println!("ProgramData {}: owner {}, protected {}", pd.display(), r.owner, r.protected);
+    for a in &r.aces {
+        println!("  kind {} flags {:#x} mask {:#x} {}", a.kind, a.flags, a.mask, a.sid);
+    }
+    store::check_parent(&r).unwrap();
+    println!("the store would be {} (exists: {})", user_dir.display(), user_dir.exists());
+}
