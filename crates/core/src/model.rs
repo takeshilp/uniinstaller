@@ -414,6 +414,14 @@ pub struct Operation {
     /// one. Absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_after_reboot: Option<u64>,
+    /// Set only by the GUI after loading: the operation lives in the protected store (docs/elevation.md). Never read from a manifest,
+    /// absent when false, so manifests stay byte-identical and there is no schema bump.
+    #[serde(default, skip_deserializing, skip_serializing_if = "is_false")]
+    pub protected: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A process that has a file of a locked item open, as the Restart Manager reports it. Transient: never stored in a manifest.

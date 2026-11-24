@@ -31,13 +31,24 @@ pub fn is_busy() -> bool {
     matches!(OP_LOCK.try_lock(), Err(TryLockError::WouldBlock))
 }
 
+pub const ELEVATED_USER_STORE: &str = "with administrator rights, Uniinstaller changes the system only through its protected store";
+/// May a process with this environment and token change the system? An elevated process works only on the protected store.
+pub(crate) fn elevated_store_ok(sandbox: bool, protected: bool, elevated: bool) -> bool {
+    sandbox || protected || !elevated
+}
+
+/// An elevated process works only on the protected store; user-store operations are read-only there (docs/elevation.md).
+pub(crate) fn store_guard(env: &Env) -> Result<()> {
+    if elevated_store_ok(env.sandbox, env.protected, crate::elevation::is_elevated()) { Ok(()) } else { Err(Error(ELEVATED_USER_STORE.into())) }
+}
+
 // shortcut: destructive operations refuse any non-sandbox Env in debug builds, so `tauri dev` and `cargo run` never
 // uninstall real programs; this is intended, keep it.
 pub(crate) fn guard(env: &Env) -> Result<()> {
     if cfg!(debug_assertions) && !env.sandbox {
         return Err(Error("debug build: destructive operations run only in sandbox mode".into()));
     }
-    Ok(())
+    store_guard(env)
 }
 
 /// `^op-[0-9]{1,20}$` without a regex crate.
@@ -58,13 +69,23 @@ fn manifest_path(env: &Env, id: &str) -> PathBuf {
     op_dir(env, id).join("manifest.json")
 }
 
+/// Whether `env`'s store holds a manifest for this id (the GUI routes an operation to the store it lives in).
+pub fn exists(env: &Env, op_id: &str) -> bool {
+    valid_op_id(op_id).is_ok() && manifest_path(env, op_id).is_file()
+}
+
 // shortcut: manifests store registry backups in clear text; encrypt with DPAPI if settings keys with tokens become common.
 // shortcut: quarantine, manifests, plans and reports are never purged; add a "delete backup" action and a retention
 // policy before 1.0.
-// shortcut: quarantine and HKLM backups made while elevated live in the user-writable profile, and the app is a
-// per-user install, so same-user malware could tamper with them before an elevated restore (a service or task backup could make it create
-// a LocalSystem service or a SYSTEM task; `restore_system` re-checks the blocks); upgrade to a per-machine install, a helper and a
-// protected ProgramData store in stage 2.
+// shortcut: operations made without administrator rights live in the user-writable store, and an elevated process treats them as read-only, so
+// the admin-only items of an operation made by 0.3.x's elevated GUI (its backups sit in that store) can be restored only by copying from its
+// `q` folder by hand; remove this note after 1.0.
+// shortcut: operations made without rights cannot be continued with rights (no adoption); use forced removal. Upgrade: an adopt step that rescans.
+// shortcut: install traces: an elevated process uses only journals in the protected store, journals made without rights are not used;
+// upgrade by tracing through the helper (docs/elevation.md).
+// shortcut: a quarantined payload keeps its original ACL, so a payload that was user-writable can be edited inside the store; if its
+// destination has since become admin-only, an elevated restore or merge places the edited content there; upgrade: reset the payload ACL on
+// quarantine, or restore by copy plus inherit.
 pub fn save(env: &Env, op: &Operation) -> Result<()> {
     valid_op_id(&op.id)?;
     let dir = op_dir(env, &op.id);
@@ -177,7 +198,13 @@ pub fn export_plan(env: &Env, plan: &Plan) -> Result<PathBuf> {
 
 /// `data_dir\reports\<op>.json`, registry backups and payloads stripped.
 pub fn export_report(env: &Env, op_id: &str) -> Result<PathBuf> {
-    let mut op = load(env, op_id)?;
+    export_op(env, load(env, op_id)?)
+}
+
+/// `export_report` for an operation loaded from another store (the protected one): the report goes into `env`'s own `reports\`.
+pub fn export_op(env: &Env, mut op: Operation) -> Result<PathBuf> {
+    let op_id = op.id.clone();
+    valid_op_id(&op_id)?;
     for i in &mut op.items {
         i.reg_backup = None;
         strip_target(&mut i.target);
@@ -188,7 +215,7 @@ pub fn export_report(env: &Env, op_id: &str) -> Result<PathBuf> {
             strip_target(&mut c.target);
         }
     }
-    let path = env.data_dir.join("reports").join(format!("{}.json", safe_file_name(op_id)));
+    let path = env.data_dir.join("reports").join(format!("{}.json", safe_file_name(&op_id)));
     write_json(&path, &op).map_err(|e| Error(format!("cannot write the report: {e}")))?;
     Ok(path)
 }
@@ -236,6 +263,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>) 
         status_detail: None,
         forced,
         continue_after_reboot: None,
+        protected: false,
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -340,6 +368,7 @@ pub fn reboot_continuations(env: &Env) -> Result<Vec<Operation>> {
 
 /// Finds leftovers with live preconditions; stores the plan.
 pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
+    store_guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock();
     let mut op = load(env, op_id)?;
@@ -368,6 +397,10 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let mut plan = crate::scan::scan(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref())?;
     plan.trace = tr.map(|(_, u)| u);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
+    // An apply is bound to the plan it was shown (`apply_seen`): a rescan always makes a newer plan, even inside the same millisecond.
+    if let Some(old) = &op.plan {
+        plan.created_ms = plan.created_ms.max(old.created_ms + 1);
+    }
     op.plan = Some(plan);
     // The search is the continuation of a native run that asked for a restart; a locked-retry operation that is rescanned keeps its marker.
     if op.items.is_empty() {
@@ -437,14 +470,27 @@ pub fn apply(env: &Env, op_id: &str, candidate_ids: &[String]) -> Result<Operati
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock();
-    apply_locked(env, op_id, candidate_ids)
+    apply_locked(env, op_id, candidate_ids, None)
+}
+
+pub const PLAN_CHANGED: &str = "the plan changed since it was shown; look at it again";
+
+/// `apply` bound to the plan the user saw: refused unless the stored plan is the one created at `plan_ms` (a rescan always makes a newer one).
+pub fn apply_seen(env: &Env, op_id: &str, plan_ms: u64, candidate_ids: &[String]) -> Result<Operation> {
+    guard(env)?;
+    valid_op_id(op_id)?;
+    let _g = lock();
+    apply_locked(env, op_id, candidate_ids, Some(plan_ms))
 }
 
 /// `apply` for a caller that already holds `OP_LOCK`.
-fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String]) -> Result<Operation> {
+fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u64>) -> Result<Operation> {
     let mut op = load(env, op_id)?;
     forced_in_scope(env, &op)?;
     let plan = op.plan.clone().ok_or_else(|| Error("no plan: search for leftovers first".into()))?;
+    if seen.is_some_and(|ms| plan.created_ms != ms) {
+        return Err(Error(PLAN_CHANGED.into()));
+    }
     let others = others(env, &op.app)?;
     let anchors = anchors_of(env, &others);
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
@@ -635,6 +681,7 @@ fn holders_of(op: &Operation) -> Vec<ItemHolders> {
 
 /// Read-only: which programs hold the files of the locked items. Not guarded, like `preview`.
 pub fn lock_holders(env: &Env, op_id: &str) -> Result<Vec<ItemHolders>> {
+    store_guard(env)?;
     valid_op_id(op_id)?;
     let op = load(env, op_id)?;
     forced_in_scope(env, &op)?;
@@ -671,7 +718,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
     // Who is still running is read before the retry and the restart: a restarted program is a new process anyway.
     let (still_running, closed): (Vec<Holder>, Vec<Holder>) =
         close.into_iter().partition(|h| alive(&ProcInfo { pid: h.pid, image: String::new(), created: h.started, exit_code: None }));
-    let applied = apply_locked(env, op_id, &ids);
+    let applied = apply_locked(env, op_id, &ids, None);
     let restart_error = closing.as_ref().and_then(|c| c.restart().err()).map(|e| e.to_string());
     drop(closing);
     Ok(Closed { op: applied?, closed, still_running, shutdown_error, restart_error })
@@ -681,6 +728,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
 // shortcut: no boot-time moves (`MoveFileEx` DELAY_UNTIL_REBOOT, which needs admin and skips every check) and no RunOnce key (an autostart
 // entry): the user starts Uniinstaller after the restart and the banner offers to continue.
 pub fn remind_after_reboot(env: &Env, op_id: &str, on: bool) -> Result<Operation> {
+    store_guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock();
     let mut op = load(env, op_id)?;
@@ -941,6 +989,7 @@ mod tests {
             launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None },
             native, entry_after: entry, plan: None, items, empty_dirs_removed: vec![], verify: None, status: OpStatus::Running, status_detail: None, forced: None,
             continue_after_reboot: None,
+            protected: false,
         }
     }
 
@@ -1047,6 +1096,24 @@ mod tests {
         a.restore = Some(RestoreStatus::Restored);
         let o = marked(vec![a]);
         assert_eq!(st(&o), OpStatus::Restored);
+    }
+
+    /// The rule that keeps an elevated process on the protected store: only a non-elevated process may use the user store.
+    #[test]
+    fn store_rule_table() {
+        // (sandbox, protected, elevated) -> allowed
+        for (s, p, e, ok) in [
+            (false, false, false, true),
+            (false, false, true, false),
+            (false, true, false, true),
+            (false, true, true, true),
+            (true, false, false, true),
+            (true, false, true, true),
+            (true, true, false, true),
+            (true, true, true, true),
+        ] {
+            assert_eq!(elevated_store_ok(s, p, e), ok, "sandbox {s}, protected {p}, elevated {e}");
+        }
     }
 
     #[test]

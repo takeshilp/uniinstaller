@@ -381,6 +381,52 @@ fn export_report_writes_sanitized_file() {
     assert!(ops::export_report(&f.env, r"..\x").is_err());
 }
 
+/// An apply is bound to the plan the user saw: a rescan makes a newer plan, the old `plan_ms` is refused and changes nothing.
+#[test]
+fn apply_seen_binds_the_plan() {
+    let f = Fixture::new();
+    let op = uninstalled(&f, NOTES);
+    let first = plan(&op).created_ms;
+    let rescanned = ops::scan_leftovers(&f.env, &op.id).unwrap();
+    let second = plan(&rescanned).created_ms;
+    assert!(second > first, "a rescan always makes a strictly newer plan: {first} then {second}");
+    let ids = selectable(&rescanned);
+    let before = tree(&f);
+
+    let e = ops::apply_seen(&f.env, &op.id, first, &ids).unwrap_err();
+    assert_eq!(e.0, ops::PLAN_CHANGED);
+    assert!(ops::load(&f.env, &op.id).unwrap().items.is_empty(), "a refused apply records nothing");
+    assert_eq!(tree(&f), before, "and touches nothing");
+    assert_eq!(ops::apply_seen(&f.env, &op.id, second + 1, &ids).unwrap_err().0, ops::PLAN_CHANGED, "a plan that was never shown");
+
+    let applied = ops::apply_seen(&f.env, &op.id, second, &ids).unwrap();
+    assert!(!applied.items.is_empty() && applied.items.iter().all(|i| i.status == ItemStatus::Removed), "{:#?}", applied.items);
+    // Replaying the same apply touches no final item.
+    let stamps: Vec<(String, u64)> = applied.items.iter().map(|i| (i.candidate_id.clone(), i.at_ms)).collect();
+    std::thread::sleep(Duration::from_millis(5));
+    let again = ops::apply_seen(&f.env, &op.id, second, &ids).unwrap();
+    assert_eq!(again.items.iter().map(|i| (i.candidate_id.clone(), i.at_ms)).collect::<Vec<_>>(), stamps);
+    assert!(again.items.iter().all(|i| i.status == ItemStatus::Removed));
+}
+
+/// A report of an operation loaded from another store (the protected one) is written into the reader's own `reports\`.
+#[test]
+fn export_op_from_another_store() {
+    let own = Fixture::new();
+    let other = Fixture::new();
+    let op = uninstalled(&other, NOTES);
+    ops::apply(&other.env, &op.id, &selectable(&op)).unwrap();
+    let loaded = ops::load(&other.env, &op.id).unwrap();
+    assert!(!ops::exists(&own.env, &op.id) && ops::exists(&other.env, &op.id));
+    let path = ops::export_op(&own.env, loaded).unwrap();
+    assert!(paths::is_inside(&path, &own.env.data_dir.join("reports")), "{}", path.display());
+    assert_eq!(path.file_name().unwrap().to_string_lossy(), format!("{}.json", op.id));
+    assert!(!other.env.data_dir.join("reports").exists(), "nothing is written into the store it was read from");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"node\""), "registry payloads are stripped");
+    assert!(!ops::exists(&own.env, r"..\x") && !ops::exists(&own.env, "op-1"));
+}
+
 #[test]
 fn history_lists_newest_first() {
     let f = Fixture::new();
