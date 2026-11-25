@@ -90,6 +90,11 @@ pub fn integrity_rid(token: HANDLE) -> Result<u32> {
     s.rsplit('-').next().and_then(|n| n.parse().ok()).ok_or_else(|| Error(format!("unexpected integrity label {s}")))
 }
 
+/// The integrity level of this process (see `integrity_rid`).
+pub fn integrity() -> Result<u32> {
+    with_own_token(integrity_rid).ok_or_else(|| Error("cannot open the process token".into()))?
+}
+
 /// Whether the Administrators group is enabled in this token (a filtered or restricted token has it "deny only"): a lab probe.
 pub fn admin_enabled() -> bool {
     let mut sid = [0u32; 17]; // SECURITY_MAX_SID_SIZE is 68 bytes
@@ -179,7 +184,7 @@ mod tests {
     fn own_token() {
         let sid = user_sid().unwrap();
         assert!(sid.starts_with("S-1-5-"), "{sid}");
-        let rid = with_own_token(integrity_rid).unwrap().unwrap();
+        let rid = integrity().unwrap();
         assert!(rid >= 8192, "{rid}");
         if is_elevated() {
             assert!(rid >= 12288, "an elevated token has high integrity: {rid}");

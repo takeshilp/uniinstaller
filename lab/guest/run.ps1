@@ -109,7 +109,8 @@ try {
     } else {
         if ($code -ne 0) { throw 'begin failed' }
         $op = (Read-Json 'op-begin.json').id
-        $q = "$env:LOCALAPPDATA\uniinstaller-data\operations\$op\q"
+        # An elevated process works only on the protected store (docs/elevation.md): <ProgramData>\uniinstaller\<user SID>.
+        $q = "$env:ProgramData\uniinstaller\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\operations\$op\q"
         # A forced operation without --run has no native step (nothing was chosen to run).
         if ((-not $sc.force) -or $sc.force.run) {
             $clicker = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$lab\guest\clicker.ps1", '-Log', "$out\clicks.log"
@@ -148,6 +149,18 @@ try {
         }
         @(Get-ChildItem $q -Name -ErrorAction SilentlyContinue) | Set-Content "$out\q-list.txt"
         Save-Inventory $out 's4' $T; Step 's4'
+        if ($sc.storeProbe) {
+            # A restricted token (SAFER "Basic User", runas /trustlevel:0x20000) of the same user must not be able to write to the protected
+            # store the elevated flow just used. The probe writes into $env:TEMP, which that token can write; the file is polled, not a pipe.
+            $tmp = $env:TEMP
+            Remove-Item "$tmp\store-probe.*" -Force -ErrorAction SilentlyContinue
+            $probeCmd = "`"cmd.exe /c set UNIINSTALLER_LAB=$lab&& $bin\uni-lab.exe store-probe $op $tmp`""
+            $null = Start-Process runas.exe -WindowStyle Hidden -ArgumentList '/trustlevel:0x20000', $probeCmd
+            $waited = 0
+            while (-not (Test-Path "$tmp\store-probe.done") -and $waited -lt 60) { Start-Sleep 1; $waited++ }
+            if (Test-Path "$tmp\store-probe.json") { Copy-Item "$tmp\store-probe.json" $out } else { Step 'store-probe: no result within 60 s' }
+            Step 'store-probe'
+        }
         if ((Lab 'op-rescan.json' @('scan', $op)) -ne 0) { throw 'rescan failed' }
         Save-Inventory $out 's4r' $T; Step 's4r'
         if ((Lab 'op-restore.json' @('restore', $op)) -ne 0) { throw 'restore failed' }

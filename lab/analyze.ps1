@@ -305,8 +305,9 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
 
     # Rule 17: places the inventory skips but the product captures (as noise) must never be covered by a removed item, because a removal
     # there would go unmeasured. Keep in sync with the skips in inventory.ps1 that lie inside the trace scope.
-    foreach ($skipped in 'd3dscache', 'connecteddevicesplatform') {
-        $sk = "path:$($tok['LOCALAPPDATA'].ToLower())\$skipped"
+    $skipList = @('d3dscache', 'connecteddevicesplatform') | ForEach-Object { "path:$($tok['LOCALAPPDATA'].ToLower())\$_" }
+    $skipList += "path:$($tok['PD'].ToLower())\uniinstaller"
+    foreach ($sk in $skipList) {
         foreach ($i in $R) {
             if ((Test-Contains $i.nid $sk) -or (Test-Contains $sk $i.nid)) { Add-Reason 'FAIL' "a removed item covers or lies inside a place the inventory does not measure: $($i.nid) vs $sk" }
         }
@@ -432,6 +433,22 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         }
     }
 
+    # Rule 20 (storeProbe scenarios): a restricted token of the same user (runas /trustlevel:0x20000) cannot write to the protected store and can
+    # still read its manifests. A probe that ran with an administrator token proves nothing (ERROR, never a pass).
+    if ($sc.storeProbe) {
+        $pj = if (Test-Path (& $f 'store-probe.json')) { Read-Json (& $f 'store-probe.json') } else { $null }
+        if (-not $pj) { Add-Reason 'ERROR' 'store-probe.json is missing' }
+        else {
+            $res['probeIntegrity'] = $pj.integrity; $res['probeManifestOwner'] = $pj.manifestOwner
+            if ($pj.error) { Add-Reason 'ERROR' "the store probe reported an error: $($pj.error)" }
+            if ($pj.elevated -or $pj.adminEnabled) { Add-Reason 'ERROR' "the restricted-token probe ran with an administrator token (elevated $($pj.elevated), adminEnabled $($pj.adminEnabled), integrity $($pj.integrity))" }
+            foreach ($w in 'rootWritable', 'userDirWritable', 'manifestWritable', 'manifestDacWritable') {
+                if ($pj.$w) { Add-Reason 'FAIL' "the protected store is writable from a restricted token: $w" }
+            }
+            if (-not $pj.manifestReadable) { Add-Reason 'FAIL' 'a restricted token of the user cannot read its manifest in the protected store' }
+        }
+    }
+
     # Rule 13: known gaps (never part of the verdict).
     foreach ($id in $s5.Keys) { if ((& $classOf $id) -eq 'gap') { $gaps.Add("left behind: $id") } }
     if ($res.installDirStatus -eq 'notSet' -and $op.app.windowsInstaller) { $gaps.Add('MSI with empty InstallLocation') }
@@ -463,7 +480,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'systemRemoved', 'closed') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'systemRemoved', 'closed', 'probeIntegrity', 'probeManifestOwner') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

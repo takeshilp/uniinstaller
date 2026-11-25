@@ -6,7 +6,7 @@ use std::time::Duration;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::model::{EvidenceCode, ForceCheck, Group, Plan};
 use uni_core::native::RunOptions;
-use uni_core::{elevation, force, inventory, ops, paths, trace};
+use uni_core::{elevation, force, inventory, ops, paths, store, trace};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
 use windows::core::PWSTR;
@@ -18,7 +18,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | show <op>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | show <op>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -45,13 +45,58 @@ fn token_user() -> String {
     }
 }
 
-/// Fixture sandbox when UNIINSTALLER_SANDBOX is set (same rule as the GUI and `uni`); otherwise the real system, guest only.
+/// Fixture sandbox when UNIINSTALLER_SANDBOX is set (same rule as the GUI and `uni`); otherwise the real system, guest only. The guest
+/// is elevated, so, like every elevated process, it works only on the protected store (`store::open`, docs/elevation.md).
 fn lab_env() -> Result<Env, String> {
     if std::env::var_os(SANDBOX_VAR).is_some() {
         return Env::from_process_env().map_err(|e| e.0);
     }
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
-    Env::system().map_err(|e| e.0)
+    store::open(&Env::system().map_err(|e| e.0)?).map_err(|e| e.0)
+}
+
+/// What a restricted token (`runas /trustlevel:0x20000`, started by `run.ps1`) can do to the protected store the elevated flow just used:
+/// every write must fail and the manifest must stay readable. Guest only; it never creates the store (`store::dir` only resolves the path)
+/// and never calls `lab_env`. Writes `store-probe.json`, then `store-probe.done`, into `out_dir`.
+fn store_probe(op: &str, out_dir: &str) -> Result<i32, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
+    ops::valid_op_id(op).map_err(|e| e.0)?;
+    let writable = |dir: &std::path::Path| {
+        let probe = dir.join(format!("probe-{}.txt", std::process::id()));
+        let ok = std::fs::write(&probe, b"probe").is_ok();
+        if ok {
+            let _ = std::fs::remove_file(&probe);
+        }
+        ok
+    };
+    let mut v = serde_json::json!({ "user": token_user(), "elevated": elevation::is_elevated(), "adminEnabled": elevation::admin_enabled(),
+        "integrity": elevation::integrity().ok() });
+    let mut error: Option<String> = None;
+    match elevation::user_sid() {
+        Ok(sid) => v["sid"] = sid.into(),
+        Err(e) => error = Some(e.0),
+    }
+    match Env::system().and_then(|env| store::dir(&env)) {
+        Ok(dir) => {
+            let manifest = dir.join("operations").join(op).join("manifest.json");
+            v["rootWritable"] = dir.parent().is_some_and(writable).into();
+            v["userDirWritable"] = writable(&dir).into();
+            v["manifestWritable"] = std::fs::OpenOptions::new().append(true).open(&manifest).is_ok().into();
+            v["manifestDacWritable"] = std::fs::OpenOptions::new().access_mode(0x0004_0000).open(&manifest).is_ok().into(); // WRITE_DAC
+            v["manifestReadable"] = std::fs::read(&manifest).is_ok().into();
+            v["manifestOwner"] = match store::sd_report(&manifest) {
+                Ok(r) => r.owner.into(),
+                Err(e) => format!("unreadable: {e}").into(),
+            };
+        }
+        Err(e) => error = Some(e.0),
+    }
+    v["error"] = error.into();
+    let out = std::path::Path::new(out_dir);
+    std::fs::write(out.join("store-probe.json"), pretty(&v)?).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("store-probe.done"), b"done").map_err(|e| e.to_string())?;
+    Ok(0)
 }
 
 /// `default`: the product's preselection. `default+reverts`: the preselection plus every unblocked revert, like a user who also
@@ -124,6 +169,9 @@ fn run(args: &[String]) -> Result<i32, String> {
             "elevated": elevation::is_elevated(), "release": !cfg!(debug_assertions) });
         println!("{v}");
         return Ok(if guest { 0 } else { REFUSED });
+    }
+    if cmd == "store-probe" {
+        return store_probe(arg(1)?, arg(2)?);
     }
     let env = match lab_env() {
         Ok(e) => e,

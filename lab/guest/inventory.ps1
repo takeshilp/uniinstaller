@@ -106,7 +106,7 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     $lp = $T.LOCALAPPDATA.ToLower(); $ap = $T.APPDATA.ToLower(); $pd = $T.PD.ToLower()
     Add-Files $T.PF @("$($T.PF.ToLower())\windowsapps") $L
     Add-Files $T.PF86 @() $L
-    Add-Files $T.PD @("$pd\microsoft", "$pd\package cache") $L
+    Add-Files $T.PD @("$pd\microsoft", "$pd\package cache", "$pd\uniinstaller") $L
     Add-Files $T.APPDATA @("$ap\microsoft") $L
     Add-Files $T.LOCALAPPDATA @("$lp\microsoft", "$lp\packages", "$lp\temp", "$lp\uniinstaller-data", "$lp\d3dscache", "$lp\connecteddevicesplatform") $L
     Add-Files "$env:USERPROFILE\AppData\LocalLow" @() $L
