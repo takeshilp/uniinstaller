@@ -63,6 +63,7 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   medium-integrity, non-administrator client of the same user (the `lowtoken` impersonation of the store probe), which sends `Restore{op}` through the pipe and writes `op-restore.json` and `helper-client.json`. Rule 21: ERROR when the client
   json is missing or the client was elevated, had `adminEnabled` or had integrity 12288 or more; FAIL on a client or helper error (`helper-serve` exit code) or a missing `op-restore.json`; the restore itself is judged by rules 6 to 11.
   Runs 20261125-065814 and 20261125-155250 (2026-11-25): PASS; the client (integrity 8192, elevated false, adminEnabled false) connected and the restore through the helper was exact. Not proven: UAC, real standard-user accounts, the real `runas` start.
+  The `crash-resume` resume cell ("after the move, before the journal update" or "between items") depends on when the kill lands, not on the product: the full run 20261125-155250 showed "between items", two reruns of the scenario (20261125-160757, 20261125-160840) the first text; every one is PASS with the resume ok.
 - Hidden entries: the NSIS test app has a `HIDDEN` flag (`SystemComponent=1`); `labhidden.exe` is the scenario `hidden-user`, `labpluginhidden.exe` the nested
   plugin of `shared-suite-hidden`. `uni-lab list` includes hidden entries and `uni-lab begin` passes `hidden_ok = true` (the lab acts as a user who ticked
   the confirmation; the refusal is tested in `tests/ops.rs`).
