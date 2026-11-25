@@ -52,6 +52,12 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   holder's or the bystander's pid, when the holder is still running, when the bystander exited, or when an item that holds the locked file is not `removed`; rules 6 to 11 read the operation `close-retry` returned. Metric `closed`.
   PASS in the run 20261119-233620 (`nsis-user` alone) and in the full run 20261119-233732 (15 scenarios PASS, every other row equal to run 20261119-180600): `holders` named `lockholder.exe` (type `mainWindow`, reasons 0), `closed: 1`, the holder exited, the bystander alive, 8 of 8 removed, restore ok, `shutdownError` and
   `restartError` null; the gap `locked file left in place` no longer shows. Not exercised: Explorer, services, elevated holders, an app that refuses to close and a real restart (the console refusal is in `tests/locked.rs`).
+- Store probe (`nsis-machine-svc`, scenario key `storeProbe`, rule 20, docs/elevation.md): the guest's elevated flow runs on the real protected store (`lab_env()` opens it; `$q` in `run.ps1` is under
+  `%ProgramData%\uniinstaller\<SID>`; `inventory.ps1` skips `{PD}\uniinstaller` and rule 17 forbids an item covering it). After `s4`, `runas /trustlevel:0x20000` (SAFER "Basic User") starts
+  `uni-lab store-probe <op> <dir>`, which writes `store-probe.json` and `store-probe.done` into `$env:TEMP` (a file is polled, not a pipe; at most 60 s) and the guest copies the json. Rule 20: ERROR when the json
+  is missing, has `error`, or `elevated` or `adminEnabled` is true (an admin token proves nothing); FAIL when `rootWritable`, `userDirWritable`, `manifestWritable` or `manifestDacWritable` is true or `manifestReadable`
+  is false; `integrity` and `manifestOwner` are written into the result markdown. First run 2026-11-25 (20261125-053514): `nsis-machine-svc` ERROR by rule 20 (the probe token was elevated, High integrity, Administrators
+  deny-only; all writes refused, manifest readable), the other 14 scenarios PASS with the same table as 20261119-233732; details in docs/elevation.md.
 - Hidden entries: the NSIS test app has a `HIDDEN` flag (`SystemComponent=1`); `labhidden.exe` is the scenario `hidden-user`, `labpluginhidden.exe` the nested
   plugin of `shared-suite-hidden`. `uni-lab list` includes hidden entries and `uni-lab begin` passes `hidden_ok = true` (the lab acts as a user who ticked
   the confirmation; the refusal is tested in `tests/ops.rs`).

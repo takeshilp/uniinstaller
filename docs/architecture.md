@@ -4,7 +4,7 @@
 `crates/core` (`uni_core`): `model` (serde types), `env` (Env, Folders, sandbox), `paths` (normalisation, canonical form, file id,
 walk, move/restore), `safety` (protected paths, registry shapes, tiers), `registry` (view-aware access, capture, restore),
 `inventory` (list apps, hidden entries, entry state), `command` (UninstallString to Launch), `native` (run uninstaller, process tree), `shortcuts` (.lnk),
-`scan` (evidence, candidates, plan), `ops` (journalled flow), `elevation`, `sandbox`, `trace` (install tracing: snapshots, diff, journals), `force` (forced removal by path), `icon` (program icons for the GUI: DisplayIcon or uninstaller exe read as data, 64 px PNG), `sysobj` (Windows services and scheduled tasks: readers, Service Control Manager and Task Scheduler calls, sandbox stand-ins). `crates/cli`: read-only `uni`. `crates/lab`: `uni-lab`, the lab-only driver (never shipped, see docs/lab.md). `src-tauri`: Tauri commands.
+`scan` (evidence, candidates, plan), `ops` (journalled flow), `elevation` (token facts, the `runas` launch), `store` (the protected store, docs/elevation.md), `sandbox`, `trace` (install tracing: snapshots, diff, journals), `force` (forced removal by path), `icon` (program icons for the GUI: DisplayIcon or uninstaller exe read as data, 64 px PNG), `sysobj` (Windows services and scheduled tasks: readers, Service Control Manager and Task Scheduler calls, sandbox stand-ins). `crates/cli`: read-only `uni`. `crates/lab`: `uni-lab`, the lab-only driver (never shipped, see docs/lab.md). `src-tauri`: Tauri commands.
 
 ## Pipeline
 `describe` parses the uninstall command; `begin` records the pre-uninstall snapshot; `run_native` runs the vendor uninstaller and waits for
@@ -17,6 +17,7 @@ The GUI never sends a plan back to Rust (ids and file indices would lose precisi
 `%LOCALAPPDATA%\uniinstaller-data` (sandbox: `<root>\data`): `operations\op-<ms>\manifest.json` (+ `.tmp`, synced then renamed) and `q\<n>_<name>`
 quarantine payloads; `plans\` and `reports\` exports (registry payloads and a revert's previous data stripped). Op ids match `^op-[0-9]{1,20}$`.
 History is a directory listing; an unreadable manifest is shown as `Broken`.
+An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
 `uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.
 `trace::load` rejects a bad header, a newer header or schema, a checksum mismatch, invalid JSON and an id that differs from the file name.
@@ -69,8 +70,8 @@ See docs/force.md.
 See docs/lab.md.
 
 ## Known shortcuts (each is also a `// shortcut:` comment)
-- Elevation (`elevation.rs`, `main.rs`): the whole UI becomes elevated after "restart as administrator", no privilege separation; narrow helper in stage 2.
-- Elevated backups are user-writable (`ops.rs`, README): same-user malware could tamper with them before an elevated restore (a service or task backup could make it create a LocalSystem service or a SYSTEM task; `restore_system` re-checks the blocks); per-machine install and protected store in stage 2.
+- Elevation (`elevation.rs`, `main.rs`): the whole UI is elevated after "restart as administrator", works only on the protected store and treats user-store operations as read-only; slice 1b's helper replaces the restart. The trust root is the per-user install folder (same-user malware can elevate itself), upgrade to a per-machine install with Authenticode.
+- Protected store (docs/elevation.md, one comment per item in the code): environment check of six variables only (`store.rs`); 0.3.x elevated backups can be restored only by hand from `q` (`ops.rs`); operations made without rights cannot be continued with rights, use forced removal (`ops.rs`); an elevated process ignores journals made without rights (`ops.rs`); quarantined payloads keep their ACL (`ops.rs`, `paths.rs`); manifests are readable by their user (`store.rs`); the sandbox store has no DACL (`store.rs`); quarantine volume is the ProgramData volume for protected operations (`scan.rs`); path-based moves have a TOCTOU window in user-writable folders (`paths.rs`); the owner of files is not checked.
 - Debug builds (`ops.rs`): destructive operations refuse non-sandbox Env; intended, keep.
 - Process tree (`native.rs`): 150 ms polling can miss a short-lived orphaned grandchild; job object in the helper.
 - Waiting (`native.rs`, `ops.rs`): on timeout or "stop waiting" nothing is killed and scanning is allowed once the entry is gone.
@@ -95,8 +96,8 @@ See docs/lab.md.
 - Updater (`main.rs`, `release.yml`): no rollback; verified end to end 0.1.0 -> 0.1.1 only by hand (see `docs/development.md`).
 - Secrets at rest (`ops.rs`): manifests hold registry backups in clear text.
 - Signing key (docs): password next to the key; build scripts see both.
-- Over-the-shoulder elevation (`env.rs`): a different admin account changes `%LOCALAPPDATA%`, history looks empty.
-- Lab, UAC (`lab/`): the guest is a single elevated administrator with UAC off, so UAC prompts, standard-user AccessDenied paths and other profiles are not tested; add a `runas /trustlevel:0x20000` scenario with the stage-2 elevated helper.
+- Over-the-shoulder elevation (`env.rs`): a different admin account uses that account's own stores (its `%LOCALAPPDATA%` and its SID folder), history looks empty.
+- Lab, UAC (`lab/`): the guest is a single elevated administrator with UAC off. `nsis-machine-svc` runs a restricted-token store probe (`runas /trustlevel:0x20000`, rule 20); UAC prompts, consent, split tokens, other accounts and other profiles are still not tested.
 - Lab, installers: no Inno Setup app (ISCC is not installed); add `lab/apps/app.iss` when it is available without elevation. NSIS uninstallers are silent by design, add a wizard-clicking scenario if real wizard uninstallers misbehave.
 - Lab, clicker (`lab/guest/clicker.ps1`): only IDYES (6) and the MSI confirmation Yes (3001) in msiexec `#32770` dialogs; add other ids or processes when a scenario needs them.
 - Lab, inventory (`lab/guest/inventory.ps1`): scoped roots (plus `LocalLow`), depth-1 names for Classes and Services plus full keys of third-party services (image under {PF}/{PF86}/{PD}, no `Windows*`/`Microsoft*` folder), tasks outside `\Microsoft` through the Task Scheduler API (XML hashed; the task files are not listed), size+mtime fingerprints; widen the roots or hash contents when a product change touches new places. `analyze.ps1` folds the 32-bit view of `...\CurrentVersion\App Paths` onto the 64-bit one because Windows mirrors it.
@@ -165,9 +166,9 @@ See docs/lab.md.
   8. Emptied task folders, the `TaskCache` tree entry and the svchost group list entries stay.
   9. Non-exec task actions are not matched, and a task that has one is Unsupported. The working directory is not matched.
   10. Indirect display names show the key name.
-  11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable (9 of 38 third-party services on the owner's machine) and tasks the user cannot read are not seen. The fix is to restart as administrator before removing anything; after a first apply the operation offers no rescan.
+  11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable (9 of 38 third-party services on the owner's machine) and tasks the user cannot read are not seen. The fix is to restart as administrator before removing anything; an operation made without rights cannot be continued with rights, and after a first apply the operation offers no rescan.
   12. Drivers and per-user services are report-only.
-  13. Backups are user-writable (the shortcut above): an elevated restore could create a LocalSystem service or a SYSTEM task from a tampered manifest; the stage-2 helper and a protected store fix this.
+  13. Backups made with rights live in the protected store (docs/elevation.md): an elevated process restores only from there, so a tampered user-store manifest cannot make it create a LocalSystem service or a SYSTEM task; a 0.3.x operation in the user store is read-only when elevated.
   14. `%VAR%` expands in our environment; another user's per-user paths are matched against ours.
   15. A recreated service or task that differs from its backup ends Conflict although it exists again.
   16. Each scan enumerates all services and tasks once; cache per session if previews get slow (111 s for 282 programs in a debug build).

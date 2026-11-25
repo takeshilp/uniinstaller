@@ -49,7 +49,8 @@ Notes' `InstallDir`), and stands in for a background writer (`pfx86\Other Update
 dialog starts in `installers\` and offers only `.cmd` and `.bat`; `trace::installer_launch` refuses anything else, so a real installer can never run from a sandbox GUI.
 `sandbox-clean` refuses unless the folder carries the `.uniinstaller-sandbox` marker.
 Debug builds refuse `begin`, `begin_forced`, `run_native`, `apply`, `restore` and `trace::install` for any non-sandbox environment, so `tauri dev` can never uninstall or install a real program.
-Viewing the real program list with `npm run tauri dev` (no `UNIINSTALLER_SANDBOX`) is therefore safe, for example to check icons; the update button and "Перезапустить от имени администратора" are not guarded, do not press them.
+Viewing the real program list with `npm run tauri dev` (no `UNIINSTALLER_SANDBOX`) is therefore safe, for example to check icons; the update button is not guarded, do not press it. "Перезапустить от имени администратора" is refused in a debug build (`DEBUG_NO_ELEVATION`), but never press it in a release build on this machine: it elevates without a prompt.
+An elevated process (only a release build can be one here) works only on the protected store, see `docs/elevation.md`; debug builds never create it.
 
 ## The lab (Windows Sandbox, real installers)
 Purpose: run real installers and the product's real uninstall, scan, apply and restore flow inside Windows Sandbox and measure the
@@ -126,7 +127,7 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   the old key cannot auto-update and must be reinstalled manually.
 
 ## Manual checks (not automated)
-- Elevation: "Перезапустить от имени администратора" (UAC prompt on the secure desktop; unavailable in sandbox mode). Verified on
+- Elevation (owner only, release build; this machine elevates WITHOUT a UAC prompt, so an agent never does this): the checklist is in `docs/elevation.md` (restart, `icacls C:\ProgramData\uniinstaller` and `<SID>`, the popover's protected folder, the OneDrive operation's strip, close the app). "Перезапустить от имени администратора" is unavailable in sandbox mode. Before slice 1a, verified on
   2026-11-18 with release 0.1.1 on the owner's machine: from the 7-Zip card the app restarted elevated (title pill, warning strip gone,
   token elevated). The owner has to click and confirm UAC; Windows Sandbox runs with UAC off and cannot test it.
 - Launch the installed app from the Start menu, never from an agent shell (see `docs/bugs.md`, black window).

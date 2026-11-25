@@ -31,9 +31,11 @@ npm run tauri build     # release build; needs the signing key in the environmen
 Details: `docs/development.md`, `docs/architecture.md`.
 
 ## Security notes
-When you restart Uniinstaller as administrator, the backups it creates are still stored in your user profile
-(`%LOCALAPPDATA%\uniinstaller-data`), and Uniinstaller itself is installed per user. Another program running under your account could
-tamper with them before an elevated restore. A separate privileged component with a protected store is planned.
+When you restart Uniinstaller as administrator, it works only on its protected store
+(`%ProgramData%\uniinstaller\<your SID>`, writable by administrators only), and operations made without administrator rights are read-only
+there. Uniinstaller itself is installed per user, so a program running under your account can still replace it or elevate itself: the store
+protects against other users and against code that only writes data, not against that. A separate privileged component and a per-machine
+signed install are planned.
 
 ## License
 

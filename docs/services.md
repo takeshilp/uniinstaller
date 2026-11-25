@@ -73,9 +73,9 @@ Each is also a `// shortcut:` comment in the code; the list is in `docs/architec
 8. Emptied task folders, the `TaskCache` entry and the svchost group list entries stay.
 9. Non-exec task actions are not matched (such a task is Unsupported); the working directory is not matched.
 10. Indirect display names show the key name.
-11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable and tasks the user cannot read are not seen; restart as administrator before removing anything.
+11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable and tasks the user cannot read are not seen; restart as administrator before removing anything (an operation made without rights cannot be continued with rights).
 12. Drivers and per-user services are report-only.
-13. Backups are user-writable (extends the existing shortcut): restore re-checks the blocks, but a tampered backup could still recreate a LocalSystem service of a program outside Windows; the stage-2 helper and a protected store fix this.
+13. Backups made with rights live in the protected store (docs/elevation.md); an elevated process never restores from the user store, so a tampered user-store backup cannot recreate a LocalSystem service. `restore_system` still re-checks the blocks.
 14. `%VAR%` expands in our environment; another user's per-user paths are matched against ours.
 15. A recreated service or task that differs from its backup ends Conflict although it exists again.
 16. Each scan enumerates all services and tasks once; cache per session if previews get slow.

@@ -200,3 +200,9 @@ Verified pitfalls and fixed bugs. Entry template: symptom, cause, fix, how it wa
 - Cause: `RM_PROCESS_INFO.strAppName` is a single space for such an exe (the compiled lock holder is one).
 - Fix: `rm::holders` trims the name and falls back to the image name.
 - Verified: `tests/locked.rs` asserts a non-blank name for the holder; the GUI shows `lockholder.exe`.
+
+## `runas /trustlevel:0x20000` in the Windows Sandbox guest is not a standard-user token
+- Symptom: the lab's restricted-token store probe (rule 20) reports `elevated: true`, `integrity: 12288`, `adminEnabled: false`.
+- Cause: SAFER "Basic User" only makes the Administrators group deny-only and removes privileges; the guest's UAC is off, so the token stays "elevated" at High integrity. It is not the medium-integrity token of a standard user.
+- Effect: the probe still proves what the DACL refuses (all writes denied, manifest readable, owner Administrators), but rule 20 reports ERROR by design and `nsis-machine-svc` is ERROR in run 20261125-053514 (the other 14 scenarios PASS). Neither the rule nor the scenario was changed.
+- Verified: `target\lab\out\20261125-053514\nsis-machine-svc\store-probe.json`. A real standard-user probe needs another way to start it (a second standard-user account); see docs/elevation.md.
