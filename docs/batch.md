@@ -82,6 +82,23 @@ A kill leaves a record with `endedMs` None whose items before the kill point hav
 `Interrupted`. Closing the app while an uninstaller runs leaves that operation without a recorded run, exactly as in the single flow (the
 elevation shortcut 15 class); the summary shows such an item as "прервана во время работы деинсталлятора".
 
+## GUI (`src-tauri/src/main.rs`, `ui/app.js`, `ui/strings.js`, all text in Russian)
+- Commands: `batch_prepare` (read-only; keeps what it returned in `BatchSlot.shown`), `batch_run` (confirmed ids only, one blocking call; routes
+  `begin` and the native step through the helper when `helper.connected()` at the start, else locally), `batch_stop_after`, `batch_interrupted`
+  (own store only; empty while a queue runs), `batch_close`. Events: `batch-progress` (the record and the current index), `native-progress` as before.
+  `update_install` is refused while `BatchSlot.running` (between two programs `OP_LOCK` is free, so `is_busy()` alone is not enough).
+- Selection mode: "Выбрать несколько" turns rows into `<label>` + checkbox (no `data-act` on the label, or one click fires twice); a program without
+  an uninstall command is disabled. The order is the tick order (a JS `Set`). Bar: count, "Отмена", "Удалить выбранные: n".
+- Confirmation screen (`views.batch`, phase `confirm`): every program numbered, with its exact command; excluded ones (no command, Uniinstaller
+  itself, an unparsable command, gone) unnumbered with the reason; strips (how it runs, shared files, per-machine programs without rights); a
+  confirmation checkbox when a hidden component is in the list, and "Запустить деинсталляторы" stays disabled until it is ticked.
+- Running screen: the existing running view with "Не ждать и остановить очередь" and "Остановить после этой программы", plus the queue card.
+- Summary (phase `done`): one row per program (skipped with the reason, the live status pill of its operation, "прервана во время работы
+  деинсталлятора" when a run was never recorded, or "не запускалась"); "Проверить остатки" (status awaiting review) or "Открыть" per program;
+  "Продолжить с оставшимися" re-prepares the never-started ones and shows a new confirmation. The outcome, review and result screens of a batch
+  operation show "К списку пакета" and return here. The summary uses the live operation status only for items whose run was recorded.
+- Banner on start for a record without `endedMs`: "Показать" opens the summary, "Закрыть" closes the record (`batch_close`).
+
 ## Tests and what each proves (`crates/core/tests/batch.rs`, plus unit tests in `batch.rs`)
 - `prepare_lists_commands_and_exclusions`: order kept, duplicate dropped, commands equal `describe`, the four exclusion reasons, `begin` on
   Uniinstaller's own folder still refuses (pins the `is_self` extraction), only excluded entries give `NOTHING` and write no record.
@@ -98,6 +115,29 @@ elevation shortcut 15 class); the summary shows such an item as "прерван�
 - `shared_files_follow_the_live_list`: D2.
 - `confirmed_table`, `stop_after_run_table`, `batch_id_validation` (unit); `debug_guard_refuses_system_env` also covers `batch::create`.
 - Not covered: the lab has no batch scenario (shortcut 3). The per-operation flow is lab-proven; the queue logic is proven with real processes.
+
+## Manual walk (sandbox only, ПЕСОЧНИЦА pill; drive with UI Automation, PrintWindow screenshots)
+`sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set, plus a slow stand-in for the stop walks:
+`reg add "HKCU\Software\uniinstaller-tests\sandbox\Uninstall\SandboxSlow" /v DisplayName /d "Sandbox Slow" /f` and `... /v UninstallString /d "C:\Windows\System32\cmd.exe /c ping -n 30 127.0.0.1" /f`.
+Verified on 2026-11-25:
+- Selection: four programs ticked in order, the hidden "Sandbox System Component" checkbox disabled, the bar "Удалить выбранные: 4".
+- A. Shared Tool, Orphan, Notes (Broken ticked too): the confirmation lists Broken as "Не будет запущена: исполняемый файл не найден" (the seed's
+  command does not resolve, so it never reaches the queue; the core test uses a real exe with junk content for the launch-error case). Run: Shared
+  Tool ОШИБКА (stays installed), Orphan and Notes ЖДЁТ ПРОВЕРКИ. "Проверить остатки" on Notes, "Удалить выбранное", the result with "К списку
+  пакета", the summary with Notes ГОТОВО. "Открыть" on Shared Tool: the outcome screen "Программа всё ещё установлена" with the back link.
+- B. Slow then Suite: "Удаление 1 из 2: Sandbox Slow" with the queue card and both buttons; after "Остановить после этой программы" the button is
+  disabled and the note shows; when Slow ends the queue stops, Suite "не запускалась"; "Продолжить с оставшимися" shows a confirmation with Suite only.
+- C. "Не ждать и остановить очередь" during Slow: the summary says the uninstaller may still run, Slow ИДЁТ, Suite "не запускалась".
+- D. The window closed (and, a second time, the process killed) during Slow, then a restart with the same variable: the banner "Пакетное удаление
+  прервано: не запускались 1 программа."; "Показать": the summary with the interrupted text and Slow "прервана во время работы деинсталлятора"
+  (a first version showed the live ИДЁТ pill there and was fixed); "Продолжить с оставшимися": a confirmation with Suite; after that the record is
+  closed and the next start shows no banner; "Закрыть" on the banner closes a record too.
+- E. Helper (a non-elevated sandbox child): a batch of Notes and Suite; both operations are in `<root>\pstore\operations`, the record in
+  `<root>\data\batches`, History shows both with "С ПРАВАМИ"; Notes reviewed from the summary and applied through the helper (Готово, 4 of 4).
+- F. Notes hidden (`SystemComponent=1`, both views): the confirmation shows the hidden pill and the checkbox; "Запустить деинсталляторы" is disabled
+  until it is ticked; then both ran (ЖДЁТ ПРОВЕРКИ).
+- Not done: the optional read-only look at the real system's selection and confirmation screens. A `tauri dev` start now and then gives a blank
+  window (the WebView2 crash of `docs/bugs.md`, "Black window"); closing it and starting again worked.
 
 ## Preview dump
 `real_system_preview_dump` (100 programs, 2315 lines) before and after the core change: byte-identical (`cmp`). The scan code is untouched.

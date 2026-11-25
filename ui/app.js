@@ -72,6 +72,7 @@ const state = {
   force: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
+  pick: null, batch: null, batchInterrupted: [],
 };
 
 function set(patch) { Object.assign(state, patch); render(); }
@@ -221,7 +222,7 @@ function viewPrograms() {
   const traceBtn = `<button class="btn secondary" data-act="trace-open" ${dis()}>${ic('\uE896')} ${S.traceStart}</button>`;
   const forceBtn = `<button class="btn secondary" data-act="force-open" ${dis()}>${ic('\uE74D')} ${S.forceStart}</button>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
-  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle">${S.homeSub}</p></div><div style="display:flex;gap:12px;align-items:center">${hiddenToggle}${forceBtn}${traceBtn}${tabs}</div></div>`;
+  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle">${S.homeSub}</p></div><div style="display:flex;gap:12px;align-items:center">${hiddenToggle}${pickBtn()}${forceBtn}${traceBtn}${tabs}</div></div>`;
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
@@ -231,7 +232,7 @@ function viewPrograms() {
     body = `<div class="search">${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" value="${esc(state.query)}"></div>
       <p class="count" id="count"></p><div id="list"></div>`;
   }
-  return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${body}</div>`, bar: '' };
+  return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${pickHint()}${body}</div>`, bar: pickBar() };
 }
 
 function tabsHtml() {
@@ -276,7 +277,7 @@ function renderList() {
   if (!list) return;
   const apps = filtered();
   $('#count').textContent = S.found(apps.length) + (state.showHidden ? S.hiddenCount(apps.filter((a) => a.hidden).length) : '');
-  list.innerHTML = apps.length ? apps.map((a) => `
+  list.innerHTML = state.pick && apps.length ? apps.map(pickRow).join('') : apps.length ? apps.map((a) => `
     <button class="card row" data-act="open" data-id="${esc(a.id)}">
       ${appTile(a, 'sm')}
       <span class="grow"><div class="name">${esc(a.displayName)}</div>
@@ -331,7 +332,7 @@ views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><
 
 views.running = () => runningView(S.waitingTitle, S.waitingSub);
 
-function runningView(title, subtitle) {
+function runningView(title, subtitle, stopLabel = S.stopWaiting, stopNote = S.stopNote, extra = '') {
   const list = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
   return {
     html: `<div class="center"><div class="spinner"></div>
@@ -339,8 +340,8 @@ function runningView(title, subtitle) {
       <p class="subtitle" style="max-width:560px">${subtitle}</p>
       <div class="mono muted" id="elapsed">${fmtElapsed(state.elapsed)}</div>
       <div class="card proc"><div class="muted" style="margin-bottom:6px">${S.waitingProcs}</div><div class="mono muted" id="procs">${list}</div></div>
-      <button class="btn secondary" data-act="stop-wait">${S.stopWaiting}</button>
-      <div class="faint" style="font-size:13px">${S.stopNote}</div></div>`,
+      <button class="btn secondary" data-act="stop-wait">${stopLabel}</button>
+      <div class="faint" style="font-size:13px">${stopNote}</div>${extra}</div>`,
     bar: '',
   };
 }
@@ -716,8 +717,144 @@ function renderBanner() {
     const c = state.continuations;
     b.innerHTML = `<div class="strip info"><span>${esc(S.rebootBanner(c[0].app.displayName, c.length - 1))}</span><span><button class="btn secondary" data-act="continue-op" ${dis()}>${S.continueOp}</button>
       <button class="link" data-act="continue-later" style="margin-left:10px">${S.later}</button><button class="link" data-act="continue-off" style="margin-left:10px">${S.retryAfterRebootOff}</button></span></div>`;
+  } else if (state.batchInterrupted.length && state.batch?.phase !== 'running' && !(state.view === 'batch' && state.batch?.record?.id === state.batchInterrupted[0].id)) {
+    const n = state.batchInterrupted[0].items.filter((i) => !i.opId && !i.skipped).length;
+    b.innerHTML = `<div class="strip info"><span>${esc(S.batchBanner(n))}</span><span><button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button>
+      <button class="link" data-act="batch-int-close" style="margin-left:10px">${S.batchClose}</button></span></div>`;
   } else b.innerHTML = '';
 }
+
+// ---------- batch uninstall (docs/batch.md) ----------
+// shortcut: the order is the tick order; there is no reordering and no dependency or bundle analysis, upgrade: reordering, if users remove a
+// host before its plugin by mistake.
+const pickBtn = () => (state.pick
+  ? `<button class="btn secondary" data-act="pick-cancel" ${dis()}>${S.cancel}</button>`
+  : `<button class="btn secondary" data-act="pick-start" ${dis()}>${S.pickStart}</button>`);
+const pickHint = () => (state.pick ? strip('info', S.pickHint) : '');
+const pickBar = () => {
+  if (!state.pick) return '';
+  const n = state.pick.size;
+  return `<div><div class="lbl">${S.pickCount(n)}</div></div><div class="acts"><button class="btn secondary" data-act="pick-cancel" ${dis()}>${S.cancel}</button>
+    <button class="btn primary" data-act="batch-prepare" ${n && !state.busy ? '' : 'disabled'}>${S.batchNext(n)}</button></div>`;
+};
+// A selection row is a label around its checkbox (no data-act on the label itself, or one click would fire twice).
+const pickRow = (a) => `
+  <label class="card row" ${a.uninstallString ? '' : `title="${esc(S.pickNoCommand)}"`}>
+    <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${a.uninstallString ? '' : 'disabled'}>
+    ${appTile(a, 'sm')}
+    <span class="grow"><div class="name">${esc(a.displayName)}</div>
+      <div class="muted">${esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—')}</div></span>
+    <span class="muted">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
+    ${a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : ''}
+    ${pill(['muted', a.perUser ? S.onlyMe : S.forAll])}</label>`;
+
+const reasonText = (r) => S.errors[r] || detailText(r);
+const cmdText = (l) => [l.exe, l.args].filter(Boolean).join(' ');
+const subLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
+
+async function batchPrepare(ids) {
+  set({ view: 'loading', loading: S.batchPreparing, busy: true });
+  try {
+    const entries = await invoke('batch_prepare', { ids });
+    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false }, busy: false, loading: null });
+  } catch (e) { set({ view: 'list', tab: 'programs', batch: null, busy: false, loading: null, error: errText(e) }); }
+}
+
+// Confirmation: every program in order with the exact command that will be started; the core runs only what is shown here.
+function batchConfirm(b) {
+  const ready = b.entries.filter((e) => e.launch);
+  const hidden = ready.filter((e) => e.app.hidden);
+  const perMachine = ready.some((e) => !e.app.perUser) && !state.info.elevated && !state.info.sandbox && !helperOn();
+  let n = 0;
+  const cards = b.entries.map((e) => {
+    if (!e.launch) {
+      return `<div class="card row">${e.app ? appTile(e.app, 'sm') : '<span class="tile letter sm">?</span>'}
+        <span class="grow"><div class="name">${esc(e.app ? e.app.displayName : e.appId)}</div><div class="bl">${esc(S.batchExcluded(reasonText(e.excluded)))}</div></span></div>`;
+    }
+    return `<div class="card row"><span class="sizeval muted" style="min-width:28px;text-align:center">${++n}</span>${appTile(e.app, 'sm')}
+      <span class="grow"><div class="name">${esc(e.app.displayName)}</div><div class="muted">${subLine(e.app)}</div>
+        <div class="mono muted" style="word-break:break-all">${esc(cmdText(e.launch))}</div></span>
+      ${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}</div>`;
+  }).join('');
+  const hiddenBox = hidden.length
+    ? `<label class="check" style="white-space:normal;color:var(--warn);margin-bottom:12px"><input type="checkbox" data-act="batch-hidden-ok" ${b.hiddenOk ? 'checked' : ''}> ${esc(S.batchHiddenConfirm(hidden.map((e) => e.app.displayName).join(', ')))}</label>` : '';
+  const ok = ready.length > 0 && (!hidden.length || b.hiddenOk) && !state.busy;
+  const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="batch-back">${S.cancel}</button>
+    <button class="btn primary" data-act="batch-run" ${ok ? '' : 'disabled'}>${S.batchRun(ready.length)}</button></div>`;
+  const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
+    <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
+    ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
+    ${cards}<div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${hiddenBox}</div>`;
+  return { html, bar };
+}
+
+async function batchRun() {
+  const b = state.batch;
+  const ready = b.entries.filter((e) => e.launch);
+  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false }, busy: true, elapsed: 0, procs: [] });
+  timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
+  let record;
+  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk }); }
+  catch (e) {
+    clearInterval(timer);
+    set({ view: 'list', tab: 'programs', batch: null, pick: null, busy: false, error: errText(e) });
+    loadHistory(); loadApps();
+    return;
+  }
+  clearInterval(timer);
+  set({ batch: { phase: 'done', record }, busy: false, pick: null });
+  loadHistory(); loadApps();
+}
+
+function batchRunning(b) {
+  const items = b.record.items, n = items.length, i = Math.min(b.current ?? 0, n - 1);
+  const stopAfter = `<button class="btn secondary" data-act="batch-stop-after" ${b.stopAfter ? 'disabled' : ''}>${S.batchStopAfter}</button>${b.stopAfter ? `<div class="muted">${S.batchStopAfterSet}</div>` : ''}`;
+  const rows = items.map((it, k) => {
+    const note = it.skipped ? S.batchSkipped(reasonText(it.skipped)) : it.status ? '' : k === i ? S.batchNow : S.batchQueued;
+    return `<div class="child"><span class="grow"><div class="t">${esc(it.name)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}</span>${it.status ? pill(S.opStatusPill[it.status] || ['muted', it.status]) : ''}</div>`;
+  }).join('');
+  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
+    `${stopAfter}<div class="card" style="min-width:420px;text-align:left">${rows}</div>`);
+}
+
+// Summary: the hub. Leftovers are reviewed per program, opened from here after every uninstaller has finished.
+// shortcut: one review per program; leftovers that two batch programs shared are offered by both reviews once both are gone, and the second apply
+// reports them already gone. Upgrade: a combined review, if that confuses users.
+function batchSummary(b) {
+  const r = b.record;
+  const stopped = !!r.stopped || !r.endedMs;
+  const reason = r.stopped ? (r.stopped.type === 'failed' ? S.batchStopFailed(errText(r.stopped.error)) : S.batchStop[r.stopped.type] || '') : (!r.endedMs ? S.batchStop.interrupted : '');
+  const live = (it) => (it.opId ? state.history?.find((h) => h.type === 'ok' && h.op.id === it.opId)?.op : null);
+  const rows = r.items.map((it) => {
+    const op = live(it);
+    const status = it.status ? (op?.status || it.status) : null; // a run that was never recorded shows as interrupted, not as the live "running" status
+    let note = '', pl = '';
+    if (it.skipped) note = S.batchSkipped(reasonText(it.skipped));
+    else if (status) pl = pill(S.opStatusPill[status] || ['muted', status]);
+    else if (it.opId) note = S.batchBroke;
+    else note = S.batchNotStarted;
+    const btn = it.opId ? `<button class="btn secondary" data-act="batch-open" data-id="${esc(it.opId)}" ${state.history && !state.busy ? '' : 'disabled'}>${op?.status === 'awaitingReview' ? S.batchReview : S.batchOpen}</button>` : '';
+    return `<div class="card row"><span class="tile letter sm">${letter(it.name)}</span><span class="grow"><div class="name">${esc(it.name)}</div>${note ? `<div class="muted">${esc(note)}</div>` : ''}</span>${pl}${btn}</div>`;
+  }).join('');
+  const cont = r.items.some((i) => !i.opId && !i.skipped);
+  const bar = `<div></div><div class="acts">${cont ? `<button class="btn secondary" data-act="batch-continue" ${dis()}>${S.batchContinue}</button>` : ''}
+    <button class="btn primary" data-act="batch-home">${S.toPrograms}</button></div>`;
+  const html = `<div class="col"><div class="head"><div><h1 class="display">${stopped ? S.batchStoppedTitle : S.batchDoneTitle}</h1><p class="subtitle">${S.batchDoneSub}</p></div></div>
+    ${reason ? strip('warn', reason) : ''}${rows}</div>`;
+  return { html, bar };
+}
+
+views.batch = () => (state.batch.phase === 'confirm' ? batchConfirm(state.batch) : state.batch.phase === 'running' ? batchRunning(state.batch) : batchSummary(state.batch));
+
+// The outcome, review and result of an operation that belongs to the batch on screen go back to its summary instead of the program list.
+const inBatch = () => state.batch?.phase === 'done' && !!state.op && state.batch.record.items.some((i) => i.opId === state.op.id);
+const withBatchBack = (v) => {
+  if (!inBatch()) return v;
+  const link = `<button class="link back" data-act="batch-show">${ic('\uE76B')} ${S.batchBack}</button>`;
+  const home = /<button class="link back" data-act="home">.*?<\/button>/s;
+  return { ...v, html: home.test(v.html) ? v.html.replace(home, () => link) : v.html.replace(/^<div class="col">/, () => `<div class="col">${link}`) };
+};
+for (const k of ['outcome', 'review', 'result']) { const f = views[k]; views[k] = () => withBatchBack(f()); }
 
 // ---------- rendering ----------
 function render() {
@@ -976,6 +1113,36 @@ const actions = {
   'check-update': () => checkUpdate(true),
   'update-later': () => set({ update: null }),
   'update-install': () => installUpdate(),
+  'pick-start': () => set({ pick: new Set() }),
+  'pick-cancel': () => set({ pick: null }),
+  pick: (el) => { if (el.checked) state.pick.add(el.dataset.id); else state.pick.delete(el.dataset.id); render(); },
+  'batch-prepare': () => batchPrepare([...state.pick]),
+  'batch-back': () => set({ view: 'list', tab: 'programs', batch: null }),
+  'batch-hidden-ok': (el) => { state.batch.hiddenOk = el.checked; render(); },
+  'batch-run': () => batchRun(),
+  'batch-stop-after': () => { invoke('batch_stop_after').catch(() => {}); state.batch.stopAfter = true; render(); },
+  'batch-show': () => { set({ view: 'batch' }); loadHistory(); },
+  'batch-home': () => set({ view: 'list', tab: 'programs', batch: null, pick: null }),
+  'batch-open': (el) => {
+    const h = (state.history || []).find((x) => x.type === 'ok' && x.op.id === el.dataset.id);
+    if (!h) { set({ error: S.batchOpMissing }); return; }
+    if (h.op.items.length) { set({ op: h.op, plan: h.op.plan, view: 'result', closeInfo: null }); loadLocks(h.op); } else afterNative(h.op);
+  },
+  'batch-continue': async () => {
+    const r = state.batch.record;
+    const ids = r.items.filter((i) => !i.opId && !i.skipped).map((i) => i.appId);
+    if (!r.endedMs) {
+      try { await invoke('batch_close', { id: r.id }); } catch (e) { fail(e); return; }
+      state.batchInterrupted = state.batchInterrupted.filter((x) => x.id !== r.id);
+    }
+    state.pick = new Set(ids);
+    batchPrepare(ids);
+  },
+  'batch-int-show': () => { set({ view: 'batch', batch: { phase: 'done', record: state.batchInterrupted[0] }, popover: false }); loadHistory(); },
+  'batch-int-close': () => {
+    const first = state.batchInterrupted[0];
+    invoke('batch_close', { id: first.id }).then(() => set({ batchInterrupted: state.batchInterrupted.slice(1) })).catch(fail);
+  },
 };
 
 async function checkUpdate(manual) {
@@ -1023,6 +1190,14 @@ T.event.listen('native-progress', (ev) => {
 
 T.event.listen('helper-state', (ev) => set({ helper: ev.payload }));
 
+T.event.listen('batch-progress', (ev) => {
+  const b = state.batch;
+  if (!b || b.phase !== 'running') return;
+  const { batch: record, current } = ev.payload;
+  if (current != null && current !== b.current) { state.elapsed = 0; state.procs = []; }
+  set({ batch: { ...b, record, current: current ?? b.current } });
+});
+
 appWindow.onResized?.(async () => {
   const g = $('#maxglyph');
   if (g) g.textContent = (await appWindow.isMaximized()) ? '' : '';
@@ -1035,4 +1210,5 @@ appWindow.onResized?.(async () => {
   loadApps();
   checkUpdate(false);
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});
+  invoke('batch_interrupted').then((b) => set({ batchInterrupted: b })).catch(() => {});
 })();

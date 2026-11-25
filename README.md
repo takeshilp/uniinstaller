@@ -6,8 +6,9 @@ Everything removed goes to a quarantine with a structured registry backup, so it
 
 Included: native uninstall, conservative leftover review (files, shortcuts, registry, settings, Windows services and scheduled tasks),
 install tracing, forced removal by path, hidden programs on request, program icons, and locked files (it shows which programs hold them
-and, after your confirmation, closes those window programs through Restart Manager and retries; it can also remind you after a restart).
-Not included: MSIX packages, batch uninstall, other users' profiles.
+and, after your confirmation, closes those window programs through Restart Manager and retries; it can also remind you after a restart),
+and batch uninstall (one confirmation for several programs, their uninstallers one at a time, leftovers reviewed per program).
+Not included: MSIX packages, other users' profiles.
 
 ## Safety model
 - Nothing is removed without your confirmation; the uninstaller itself is started only after a confirmation dialog.

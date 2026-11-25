@@ -58,6 +58,9 @@ h1.display { font: 700 52px/1.1 var(--font-display); margin: 0; letter-spacing: 
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card); padding: 22px 24px; margin-bottom: 12px; }
 .card.row { padding: 16px 20px; display: flex; align-items: center; gap: 16px; width: 100%; text-align: left; }
 button.card.row:hover { background: var(--surface2); }
+label.card.row { cursor: pointer; }
+label.card.row:hover { background: var(--surface2); }
+.card .bl { color: var(--danger); font-size: 13px; }
 .card h3 { font-size: 17px; font-weight: 600; margin: 0; }
 .tile { width: 56px; height: 56px; border-radius: var(--r-tile); background: var(--surface2); display: grid; place-items: center; flex: none; font-size: 22px; color: var(--accent); }
 .tile.warn { color: var(--warn); }
