@@ -42,7 +42,7 @@ trimmed and falls back to the image. `rm::block`, in order:
 | `NeedsForce` | any other type | close it yourself |
 | none | type 1 or 2 (window programs) | closable |
 Our own process: RM reports it as type 1000 with reason `DetectedSelf` (0x10), measured in `own_process_is_never_closed`. Reasons `PermissionDenied` (1), `SessionMismatch` (2), critical process (4) and
-critical service (8) mean only a restart frees the item (`to_close` refuses; the text for 1 says to restart as administrator).
+critical service (8) mean only a restart frees the item (`to_close` refuses; the text for 1 says to grant Uniinstaller administrator rights: the helper sees elevated holders). `rm::also_ours` marks the helper's client (the GUI) as `Ours`, like the helper itself.
 Why console programs are refused: to close one, RM attaches to its console from inside the calling process and sends a control signal that every program in that console receives. The measured PowerShell holder
 is type 5, so it is refused.
 

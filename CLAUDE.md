@@ -20,7 +20,7 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
    (seed it with `uni sandbox-seed`), inside tests, or inside Windows Sandbox through the lab (`lab/lab.ps1`). Enforced in code by the debug
    guard in `ops.rs`, `Env::from_sandbox_var` and `uni-lab`'s guest check (token user `WDAGUtilityAccount` plus `UNIINSTALLER_LAB`):
    do not weaken any of them. Never run anything from `target/lab/build` or `lab/guest` on the host. Debug builds never elevate (`run_elevated` refuses);
-   never press "Перезапустить от имени администратора" (or any grant button) in a release build on this machine: it elevates without a prompt.
+   the helper (`--helper`) runs in a debug build only with `--sandbox`; never grant administrator rights from an agent outside the sandbox (this machine elevates without a prompt).
 2. Never print, `cat` or commit the signing key or its password (`~/.tauri/`, outside the repo).
 3. Do not weaken a safety rule, threshold or test to make something pass.
 4. Every known limit gets a comment `// shortcut: <the limit>, <when to upgrade>`; the list is in `docs/architecture.md`.
@@ -33,7 +33,7 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `docs/safety.md`: hard blocks, shared-with-other-app rules, scoring weights, hidden programs.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
-- `docs/elevation.md`: the protected store, the elevated-store rule, plan binding, measurements, owner checks, shortcuts.
+- `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, measurements, owner checks, shortcuts.
 - `docs/lab.md`: Windows Sandbox lab: commands, guard, snapshots, trace and hidden-entry scenarios.
 - `docs/locked.md`: locked files: who holds them (Restart Manager), close and retry, continuing after a restart, measurements.
 - `docs/services.md`: Windows services and scheduled tasks as leftovers: detection, blocks, apply, restore, measurements.

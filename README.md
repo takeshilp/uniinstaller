@@ -7,7 +7,7 @@ Everything removed goes to a quarantine with a structured registry backup, so it
 Included: native uninstall, conservative leftover review (files, shortcuts, registry, settings, Windows services and scheduled tasks),
 install tracing, forced removal by path, hidden programs on request, program icons, and locked files (it shows which programs hold them
 and, after your confirmation, closes those window programs through Restart Manager and retries; it can also remind you after a restart).
-Not included: MSIX packages, a privileged helper, batch uninstall, other users' profiles.
+Not included: MSIX packages, batch uninstall, other users' profiles.
 
 ## Safety model
 - Nothing is removed without your confirmation; the uninstaller itself is started only after a confirmation dialog.
@@ -31,11 +31,12 @@ npm run tauri build     # release build; needs the signing key in the environmen
 Details: `docs/development.md`, `docs/architecture.md`.
 
 ## Security notes
-When you restart Uniinstaller as administrator, it works only on its protected store
-(`%ProgramData%\uniinstaller\<your SID>`, writable by administrators only), and operations made without administrator rights are read-only
-there. Uniinstaller itself is installed per user, so a program running under your account can still replace it or elevate itself: the store
-protects against other users and against code that only writes data, not against that. A separate privileged component and a per-machine
-signed install are planned.
+"Выдать права администратора" starts one elevated helper process (the same exe, `--helper`) that serves the window over a named pipe;
+the window itself is never elevated. The helper changes the system only through its protected store (`%ProgramData%\uniinstaller\<your SID>`,
+writable by administrators only) and takes only ids, never commands or paths. Operations made without administrator rights stay in your
+profile and cannot be continued with rights. Uniinstaller itself is installed per user, so a program running under your account can still
+replace it or elevate itself: the store and the helper protect against other users and against code that only writes data, not against that.
+A per-machine signed install is planned.
 
 ## License
 

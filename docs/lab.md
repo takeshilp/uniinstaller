@@ -59,6 +59,10 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   was not a medium, non-administrator client proves nothing); FAIL when `rootWritable`, `userDirWritable`, `manifestWritable` or `manifestDacWritable` is true or `manifestReadable`
   is false; `integrity` and `manifestOwner` are written into the result markdown. Runs 2026-11-25: with `runas` (20261125-053514) `nsis-machine-svc` was ERROR (elevated, High integrity); with the in-process token PASS in 20261125-061335 (`elevated` false,
   `integrity` 8192, `adminEnabled` false, every write refused, manifest readable) and in the full run 20261125-061421 (15 PASS, the table of 20261119-233732). Not proven: UAC and real standard-user accounts; details in docs/elevation.md.
+- Helper restore (`nsis-machine-svc`, scenario key `helper`, rule 21, docs/elevation.md): after `s4r` the guest runs `uni-lab helper-serve` as its elevated administrator (`helper::run_main`, real mode) and `uni-lab helper-client` as a
+  medium-integrity, non-administrator client of the same user (the `lowtoken` impersonation of the store probe), which sends `Restore{op}` through the pipe and writes `op-restore.json` and `helper-client.json`. Rule 21: ERROR when the client
+  json is missing or the client was elevated, had `adminEnabled` or had integrity 12288 or more; FAIL on a client or helper error (`helper-serve` exit code) or a missing `op-restore.json`; the restore itself is judged by rules 6 to 11.
+  Runs 20261125-065814 and 20261125-155250 (2026-11-25): PASS; the client (integrity 8192, elevated false, adminEnabled false) connected and the restore through the helper was exact. Not proven: UAC, real standard-user accounts, the real `runas` start.
 - Hidden entries: the NSIS test app has a `HIDDEN` flag (`SystemComponent=1`); `labhidden.exe` is the scenario `hidden-user`, `labpluginhidden.exe` the nested
   plugin of `shared-suite-hidden`. `uni-lab list` includes hidden entries and `uni-lab begin` passes `hidden_ok = true` (the lab acts as a user who ticked
   the confirmation; the refusal is tested in `tests/ops.rs`).

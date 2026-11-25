@@ -49,7 +49,7 @@ Notes' `InstallDir`), and stands in for a background writer (`pfx86\Other Update
 dialog starts in `installers\` and offers only `.cmd` and `.bat`; `trace::installer_launch` refuses anything else, so a real installer can never run from a sandbox GUI.
 `sandbox-clean` refuses unless the folder carries the `.uniinstaller-sandbox` marker.
 Debug builds refuse `begin`, `begin_forced`, `run_native`, `apply`, `restore` and `trace::install` for any non-sandbox environment, so `tauri dev` can never uninstall or install a real program.
-Viewing the real program list with `npm run tauri dev` (no `UNIINSTALLER_SANDBOX`) is therefore safe, for example to check icons; the update button is not guarded, do not press it. "Перезапустить от имени администратора" is refused in a debug build (`DEBUG_NO_ELEVATION`), but never press it in a release build on this machine: it elevates without a prompt.
+Viewing the real program list with `npm run tauri dev` (no `UNIINSTALLER_SANDBOX`) is therefore safe, for example to check icons; the update button is not guarded, do not press it. The helper ("Выдать права администратора") is refused in a debug build outside the sandbox (`unavailable`, `debug`) and never elevates there; in sandbox mode it is a non-elevated child (walk below). Never grant rights from an agent on the real system: this machine elevates without a prompt.
 An elevated process (only a release build can be one here) works only on the protected store, see `docs/elevation.md`; debug builds never create it.
 
 ## The lab (Windows Sandbox, real installers)
@@ -127,7 +127,7 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   the old key cannot auto-update and must be reinstalled manually.
 
 ## Manual checks (not automated)
-- Elevation (owner only, release build; this machine elevates WITHOUT a UAC prompt, so an agent never does this): the checklist is in `docs/elevation.md` (restart, `icacls C:\ProgramData\uniinstaller` and `<SID>`, the popover's protected folder, the OneDrive operation's strip, close the app). "Перезапустить от имени администратора" is unavailable in sandbox mode. Before slice 1a, verified on
+- Elevation (owner only, release build; this machine elevates WITHOUT a UAC prompt, so an agent never does this): the checklist is in `docs/elevation.md` (grant rights and watch the helper process, `icacls C:\ProgramData\uniinstaller` and `<SID>`, the popover's protected folder, the OneDrive operation's strip, another account, close the app). Before the helper, "Перезапустить от имени администратора" was verified on
   2026-11-18 with release 0.1.1 on the owner's machine: from the 7-Zip card the app restarted elevated (title pill, warning strip gone,
   token elevated). The owner has to click and confirm UAC; Windows Sandbox runs with UAC off and cannot test it.
 - Launch the installed app from the Start menu, never from an agent shell (see `docs/bugs.md`, black window).
@@ -165,6 +165,7 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   stop your holder, set `"continueAfterReboot"` in that op's `manifest.json` to `1` (edit it as UTF-8: `Get-Content` without `-Encoding UTF8` re-encodes the Russian OS error text), restart the GUI: the banner "Компьютер перезагружен: можно
   продолжить удаление «Sandbox Notes»." with Продолжить, Позже, Не напоминать; Продолжить opens the result ("Сейчас этот объект никто не держит"), Повторить removes the file and clears the marker. Verified on 2026-11-19 with UI
   Automation and window screenshots (PrintWindow of the app window only). Stop the holders you started, close the app, `sandbox-clean`.
+- The helper in the GUI (sandbox only, ПЕСОЧНИЦА pill): `sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set in the same shell call, popover -> "Выдать права администратора" (a non-elevated child `uniinstaller.exe --helper ... --sandbox <root>` appears; the row says "выданы"), Sandbox Notes -> uninstall -> review -> "Сканировать снова" -> "Удалить выбранное" -> "Восстановить всё": the manifest is in `<root>\pstore\operations`, not in `<root>\data`, and History shows "С ПРАВАМИ". Kill the helper process and start another operation: the error says the connection was lost and the row "связь потеряна"; "Выдать права" connects again. "Вернуть обычные права" ends the helper process. Without `UNIINSTALLER_SANDBOX` (real list, read-only) the row says that rights are granted only in sandbox mode and there is no button. Verified 2026-11-25 with UI Automation and window screenshots (PrintWindow).
 - Running screen with a slow uninstaller and "Не ждать дальше".
 - Mark-of-the-Web on an installer (NOT run by the agent: it can pop a security dialog on the desktop). In the sandbox GUI: write
   `Set-Content -LiteralPath "<sandbox>\installers\sandbox-traced-setup.cmd" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"`, trace the
