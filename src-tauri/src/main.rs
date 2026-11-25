@@ -13,9 +13,83 @@ use tauri_plugin_dialog::DialogExt;
 use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
-use uni_core::{elevation, force, icon, inventory, ops, paths, trace};
+use uni_core::{elevation, force, icon, inventory, ops, paths, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
+
+/// The store that is not this process's own, read for the history and for operations that live there. In a user session it is the
+/// protected store (read only: its operations need administrator rights), in an elevated one it is the user store (read only: the core refuses
+/// to change it). `env` is None when it cannot be located. docs/elevation.md.
+#[derive(Clone)]
+struct Other {
+    env: Option<Env>,
+    protected: bool,
+}
+
+/// Why the protected store could not be opened in an elevated process (nothing is then changed).
+struct StoreError(Option<String>);
+
+/// The own store and the other one. An elevated process on the real system works only on the protected store; if that cannot be opened it
+/// keeps the user store, where the core refuses every change, and reports why.
+fn stores(base: Env) -> (Env, Other, Option<String>) {
+    if !base.sandbox && elevation::is_elevated() {
+        return match store::open(&base) {
+            Ok(own) => (own, Other { env: Some(base), protected: false }, None),
+            Err(e) => (base, Other { env: None, protected: false }, Some(e.0)),
+        };
+    }
+    let other = store::reader(&base).ok();
+    (base, Other { env: other, protected: true }, None)
+}
+
+#[derive(Debug, PartialEq)]
+enum Route {
+    Own,
+    Other,
+    /// The operation lives in the protected store and this process has no administrator rights.
+    NeedsAdmin,
+}
+
+const NEEDS_ADMIN: &str = "this operation was made with administrator rights; restart Uniinstaller as administrator to change it";
+
+/// Which store holds the operation. An id in both stores is refused (it needs two creates in the same millisecond from two processes).
+fn route(own: &Env, other: &Other, op_id: &str) -> Res<Route> {
+    s(ops::valid_op_id(op_id))?;
+    let in_other = other.env.as_ref().is_some_and(|e| ops::exists(e, op_id));
+    match (ops::exists(own, op_id), in_other) {
+        (true, true) => Err("this operation id exists in both stores".into()),
+        (false, true) if other.protected => Ok(Route::NeedsAdmin),
+        (false, true) => Ok(Route::Other),
+        _ => Ok(Route::Own),
+    }
+}
+
+/// The environment a change to `op_id` runs on and whether that store is the protected one. A protected operation without rights is refused here.
+fn target(own: &Env, other: &Other, op_id: &str) -> Res<(Env, bool)> {
+    match route(own, other, op_id)? {
+        Route::Own => Ok((own.clone(), own.protected)),
+        Route::Other => Ok((other.env.clone().ok_or("the other store is not available")?, other.protected)),
+        Route::NeedsAdmin => Err(NEEDS_ADMIN.into()),
+    }
+}
+
+/// `protected` is never stored: the GUI sets it from the store the operation was read from.
+fn mark(mut op: Operation, protected: bool) -> Operation {
+    op.protected = protected;
+    op
+}
+
+/// Newest first: an operation by its creation time, a broken manifest by the number in its id.
+fn history_key(h: &HistoryEntry) -> u64 {
+    match h {
+        HistoryEntry::Ok { op } => op.created_ms,
+        HistoryEntry::Broken { id, .. } => id.get(3..).and_then(|n| n.parse().ok()).unwrap_or(0),
+    }
+}
+
+fn marked_history(env: &Env, protected: bool) -> uni_core::Result<Vec<HistoryEntry>> {
+    Ok(ops::history(env)?.into_iter().map(|h| if let HistoryEntry::Ok { op } = h { HistoryEntry::Ok { op: Box::new(mark(*op, protected)) } } else { h }).collect())
+}
 
 /// The install trace in progress: the installer the user picked and, once begun, the session (the "before" snapshot).
 #[derive(Default)]
@@ -100,6 +174,12 @@ struct AppInfo {
     data_dir: PathBuf,
     /// When this boot started (Unix ms), to compare with `continueAfterReboot`.
     boot_ms: u64,
+    /// This process works on the protected store (an elevated process on the real system).
+    protected: bool,
+    /// Where the protected store is (the sandbox's stand-in in sandbox mode).
+    protected_dir: Option<PathBuf>,
+    /// Why an elevated process could not open the protected store.
+    store_error: Option<String>,
 }
 
 type Res<T> = Result<T, String>;
@@ -113,8 +193,18 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 }
 
 #[tauri::command]
-fn app_info(env: State<Env>) -> AppInfo {
-    AppInfo { version: env!("CARGO_PKG_VERSION").into(), elevated: elevation::is_elevated(), sandbox: env.sandbox, data_dir: env.data_dir.clone(), boot_ms: ops::boot_ms() }
+fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>) -> AppInfo {
+    let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").into(),
+        elevated: elevation::is_elevated(),
+        sandbox: env.sandbox,
+        data_dir: env.data_dir.clone(),
+        boot_ms: ops::boot_ms(),
+        protected: env.protected,
+        protected_dir,
+        store_error: err.0.clone(),
+    }
 }
 
 #[tauri::command]
@@ -167,16 +257,25 @@ async fn export_plan(env: State<'_, Env>, id: String) -> Res<PathBuf> {
     .await
 }
 
+/// The report is written into this process's own store; an operation of the other store is read first (reading needs no rights).
 #[tauri::command]
-async fn export_report(env: State<'_, Env>, op_id: String) -> Res<PathBuf> {
-    let env = env.inner().clone();
-    blocking(move || s(ops::export_report(&env, &op_id))).await
+async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<PathBuf> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || match route(&env, &other, &op_id)? {
+        Route::Own => s(ops::export_report(&env, &op_id)),
+        Route::Other | Route::NeedsAdmin => {
+            let from = other.env.as_ref().ok_or("the other store is not available")?;
+            s(ops::export_op(&env, s(ops::load(from, &op_id))?))
+        }
+    })
+    .await
 }
 
 /// begin + run_native in one blocking call; progress goes out as `native-progress` events.
 #[tauri::command]
 async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, id: String, hidden_ok: bool) -> Res<Operation> {
     let env = env.inner().clone();
+    let protected = env.protected;
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
     blocking(move || {
@@ -188,7 +287,7 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             })),
             ..Default::default()
         };
-        s(ops::run_native(&env, &op.id, &opts))
+        s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
     })
     .await
 }
@@ -199,21 +298,22 @@ fn stop_waiting(stop: State<StopFlag>) {
 }
 
 #[tauri::command]
-async fn scan_leftovers(env: State<'_, Env>, op_id: String) -> Res<Operation> {
-    let env = env.inner().clone();
-    blocking(move || s(ops::scan_leftovers(&env, &op_id))).await
+async fn scan_leftovers(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Operation> {
+    let (env, protected) = target(&env, &other, &op_id)?;
+    blocking(move || s(ops::scan_leftovers(&env, &op_id)).map(|o| mark(o, protected))).await
 }
 
+/// `plan_ms` is the creation time of the plan the user saw: a plan that was replaced in the meantime is refused.
 #[tauri::command]
-async fn apply(env: State<'_, Env>, op_id: String, ids: Vec<String>) -> Res<Operation> {
-    let env = env.inner().clone();
-    blocking(move || s(ops::apply(&env, &op_id, &ids))).await
+async fn apply(env: State<'_, Env>, other: State<'_, Other>, op_id: String, ids: Vec<String>, plan_ms: u64) -> Res<Operation> {
+    let (env, protected) = target(&env, &other, &op_id)?;
+    blocking(move || s(ops::apply_seen(&env, &op_id, plan_ms, &ids)).map(|o| mark(o, protected))).await
 }
 
 /// Who holds the files of the locked items (read-only). The answer is kept: a close acts only on what was shown.
 #[tauri::command]
-async fn lock_holders(env: State<'_, Env>, slot: State<'_, HolderSlot>, op_id: String) -> Res<Vec<ItemHolders>> {
-    let env = env.inner().clone();
+async fn lock_holders(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, HolderSlot>, op_id: String) -> Res<Vec<ItemHolders>> {
+    let (env, _) = target(&env, &other, &op_id)?;
     let id = op_id.clone();
     let list = blocking(move || s(ops::lock_holders(&env, &id))).await?;
     *slot.get() = Some((op_id, list.clone()));
@@ -222,34 +322,56 @@ async fn lock_holders(env: State<'_, Env>, slot: State<'_, HolderSlot>, op_id: S
 
 /// Closes the programs the modal listed and retries. The stored list is consumed: after a close the holders are looked up again.
 #[tauri::command]
-async fn close_and_retry(env: State<'_, Env>, slot: State<'_, HolderSlot>, op_id: String, pids: Vec<u32>) -> Res<Closed> {
-    let env = env.inner().clone();
+async fn close_and_retry(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, HolderSlot>, op_id: String, pids: Vec<u32>) -> Res<Closed> {
+    let (env, protected) = target(&env, &other, &op_id)?;
     let confirmed = confirmed_holders(slot.get().take(), &op_id, pids)?;
-    blocking(move || s(ops::close_and_retry(&env, &op_id, &confirmed))).await
+    blocking(move || {
+        let mut c = s(ops::close_and_retry(&env, &op_id, &confirmed))?;
+        c.op = mark(c.op, protected);
+        Ok(c)
+    })
+    .await
 }
 
 #[tauri::command]
-async fn remind_after_reboot(env: State<'_, Env>, op_id: String, on: bool) -> Res<Operation> {
-    let env = env.inner().clone();
-    blocking(move || s(ops::remind_after_reboot(&env, &op_id, on))).await
+async fn remind_after_reboot(env: State<'_, Env>, other: State<'_, Other>, op_id: String, on: bool) -> Res<Operation> {
+    let (env, protected) = target(&env, &other, &op_id)?;
+    blocking(move || s(ops::remind_after_reboot(&env, &op_id, on)).map(|o| mark(o, protected))).await
+}
+
+/// Operations of both stores that were waiting for a restart which has happened since.
+#[tauri::command]
+async fn reboot_continuations(env: State<'_, Env>, other: State<'_, Other>) -> Res<Vec<Operation>> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || {
+        let mut all: Vec<Operation> = s(ops::reboot_continuations(&env))?.into_iter().map(|o| mark(o, env.protected)).collect();
+        if let Some(e) = &other.env {
+            all.extend(s(ops::reboot_continuations(e))?.into_iter().map(|o| mark(o, other.protected)));
+        }
+        Ok(all)
+    })
+    .await
 }
 
 #[tauri::command]
-async fn reboot_continuations(env: State<'_, Env>) -> Res<Vec<Operation>> {
-    let env = env.inner().clone();
-    blocking(move || s(ops::reboot_continuations(&env))).await
+async fn restore(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Operation> {
+    let (env, protected) = target(&env, &other, &op_id)?;
+    blocking(move || s(ops::restore(&env, &op_id)).map(|o| mark(o, protected))).await
 }
 
+/// Both stores, newest first; an operation of the protected store carries `protected`.
 #[tauri::command]
-async fn restore(env: State<'_, Env>, op_id: String) -> Res<Operation> {
-    let env = env.inner().clone();
-    blocking(move || s(ops::restore(&env, &op_id))).await
-}
-
-#[tauri::command]
-async fn history(env: State<'_, Env>) -> Res<Vec<HistoryEntry>> {
-    let env = env.inner().clone();
-    blocking(move || s(ops::history(&env))).await
+async fn history(env: State<'_, Env>, other: State<'_, Other>) -> Res<Vec<HistoryEntry>> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || {
+        let mut all = s(marked_history(&env, env.protected))?;
+        if let Some(e) = &other.env {
+            all.extend(s(marked_history(e, other.protected))?);
+        }
+        all.sort_by_key(|h| std::cmp::Reverse(history_key(h)));
+        Ok(all)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -340,13 +462,14 @@ async fn force_check(env: State<'_, Env>, slot: State<'_, ForceSlot>) -> Res<For
 #[tauri::command]
 async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, slot: State<'_, ForceSlot>, name: String, publisher: Option<String>, uninstaller: Option<PathBuf>) -> Res<Operation> {
     let env = env.inner().clone();
+    let protected = env.protected;
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
     let path = slot.get().clone().ok_or("choose a program or a folder first")?;
     blocking(move || {
         let op = s(ops::begin_forced(&env, &path, &name, publisher.as_deref(), uninstaller.as_deref()))?;
         if op.launch.exe.as_os_str().is_empty() {
-            return Ok(op);
+            return Ok(mark(op, protected));
         }
         let opts = RunOptions {
             stop: flag,
@@ -355,7 +478,7 @@ async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             })),
             ..Default::default()
         };
-        s(ops::run_native(&env, &op.id, &opts))
+        s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
     })
     .await
 }
@@ -448,7 +571,7 @@ async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>) -> Res<()> {
 }
 
 fn main() {
-    let env = match Env::from_process_env() {
+    let base = match Env::from_process_env() {
         Ok(e) => e,
         Err(e) => {
             // Fail closed: an invalid sandbox variable never falls back to the real system.
@@ -456,10 +579,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let (env, other, store_error) = stores(base);
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .manage(env)
+        .manage(other)
+        .manage(StoreError(store_error))
         .manage(StopFlag(Arc::new(AtomicBool::new(false))))
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(None)))
@@ -503,6 +629,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU32;
 
     fn holder(pid: u32) -> Holder {
         Holder { pid, started: 1, name: "x".into(), image: "x.exe".into(), service: None, kind: HolderKind::MainWindow, block: None }
@@ -524,6 +651,55 @@ mod tests {
         assert!(confirmed_holders(shown(), "op-1", vec![10, 12]).is_err(), "other pid");
         let ok = confirmed_holders(shown(), "op-1", vec![11, 10, 10]).unwrap();
         assert_eq!(ok.iter().map(|h| h.pid).collect::<Vec<_>>(), vec![10, 11, 11]);
+    }
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    /// A sandbox environment on a fresh temp folder (no registry or sandbox seed is needed to route by manifest files).
+    fn store_env(tag: &str) -> (Env, PathBuf) {
+        let root = std::env::temp_dir().join(format!("uni-route-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&root).unwrap();
+        (Env::sandbox(&root, tag), root)
+    }
+
+    fn put(e: &Env, id: &str) {
+        let d = e.data_dir.join("operations").join(id);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("manifest.json"), "{}").unwrap();
+    }
+
+    /// An operation is changed in the store that holds it; an id in both stores or an invalid id is refused.
+    #[test]
+    fn route_table() {
+        let ((own, r1), (o, r2)) = (store_env("route_own"), store_env("route_other"));
+        put(&own, "op-1");
+        put(&o, "op-2");
+        put(&own, "op-3");
+        put(&o, "op-3");
+        let other = |protected| Other { env: Some(o.clone()), protected };
+        for protected in [true, false] {
+            let other = other(protected);
+            assert_eq!(route(&own, &other, "op-1"), Ok(Route::Own));
+            assert_eq!(route(&own, &other, "op-2"), Ok(if protected { Route::NeedsAdmin } else { Route::Other }));
+            assert!(route(&own, &other, "op-3").unwrap_err().contains("both stores"));
+            assert_eq!(route(&own, &other, "op-9"), Ok(Route::Own), "an unknown id is the own store's to refuse");
+            assert!(route(&own, &other, "x").is_err());
+            assert!(route(&own, &other, r"..\op-2").is_err());
+        }
+        let none = Other { env: None, protected: true };
+        assert_eq!(route(&own, &none, "op-2"), Ok(Route::Own), "no other store: nothing to route to");
+        assert_eq!(target(&own, &other(true), "op-2").unwrap_err(), NEEDS_ADMIN);
+        assert!(target(&own, &other(false), "op-2").is_ok_and(|(e, p)| e.data_dir == o.data_dir && !p));
+        assert!(target(&own, &other(true), "op-1").is_ok_and(|(e, p)| e.data_dir == own.data_dir && !p));
+        let _ = (std::fs::remove_dir_all(r1), std::fs::remove_dir_all(r2));
+    }
+
+    /// A broken manifest sorts by the number in its id, a readable one by its creation time.
+    #[test]
+    fn history_sort_key() {
+        let broken = |id: &str| HistoryEntry::Broken { id: id.into(), path: PathBuf::new(), error: String::new() };
+        assert_eq!(history_key(&broken("op-1700")), 1700);
+        assert_eq!(history_key(&broken("x")), 0);
     }
 
     /// The core protects the WebView2 profile folder named after the Tauri identifier; keep both equal.

@@ -74,7 +74,9 @@ const state = {
 };
 
 function set(patch) { Object.assign(state, patch); render(); }
-const fail = (e) => set({ error: String(e), busy: false, loading: null });
+// core errors are English texts; the ones that have a Russian text in S.errors show it, unknown ones show as they are
+const errText = (e) => { const s = String(e); return S.errors[s] || s; };
+const fail = (e) => set({ error: errText(e), busy: false, loading: null });
 
 // ---------- helpers on plans and operations ----------
 const isSystem = (t) => t.type === 'service' || t.type === 'task';
@@ -143,6 +145,19 @@ const lockLines = (i) => {
   return out;
 };
 const strip = (kind, text, btn = '') => `<div class="strip ${kind}"><span>${esc(text)}</span>${btn}</div>`;
+// A store that could not be opened: with administrator rights nothing is removed or restored (docs/elevation.md).
+const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(state.info.storeError)) : '');
+// Rights strips of the review and the result. `op` is null in a preview. The sandbox never elevates, so it shows none.
+// An operation lives in the store it was made in: one made with rights only changes with rights, one made without only without.
+const rightsStrips = (op, hasSystem) => {
+  const { elevated, sandbox } = state.info;
+  if (sandbox) return [];
+  const restart = `<button class="btn secondary" data-act="admin">${S.restartAdmin}</button>`;
+  if (op?.protected && !elevated) return [strip('warn', S.protectedOpNeedsAdmin, restart)];
+  if (op && !op.protected && elevated) return [strip('info', S.userOpElevated)];
+  if (hasSystem && !elevated) return [op ? strip('warn', S.servicesUserOp) : strip('warn', S.servicesNeedAdmin, restart)];
+  return [];
+};
 const locksStrip = (op) => {
   const out = [];
   const L = state.locks?.opId === op.id ? state.locks : null;
@@ -195,7 +210,7 @@ function viewPrograms() {
     body = `<div class="search">${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" value="${esc(state.query)}"></div>
       <p class="count" id="count"></p><div id="list"></div>`;
   }
-  return { html: `<div class="col">${head}${body}</div>`, bar: '' };
+  return { html: `<div class="col">${storeStrip()}${head}${body}</div>`, bar: '' };
 }
 
 function tabsHtml() {
@@ -223,10 +238,11 @@ function viewHistory() {
         <span class="tile letter sm">${letter(op.app.displayName)}</span>
         <span class="grow"><div class="name">${esc(op.app.displayName)}</div>
           <div class="muted">${esc(fmtDate(op.createdMs))} · ${S.objects(op.items.length)}</div></span>
+        ${op.protected ? pill(['muted', S.protectedPill]) : ''}
         ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
     }).join('');
   }
-  return { html: `<div class="col">${head}${body}</div>`, bar: '' };
+  return { html: `<div class="col">${storeStrip()}${head}${body}</div>`, bar: '' };
 }
 
 function filtered() {
@@ -434,11 +450,11 @@ async function forcePick(folder) {
   set({ busy: true });
   let picked;
   try { picked = await invoke('force_pick', { folder, title: folder ? S.forcePickTitleFolder : S.forcePickTitleFile, filter: S.forceFilter }); }
-  catch (e) { set({ busy: false, error: String(e) }); return; }
+  catch (e) { set({ busy: false, error: errText(e) }); return; }
   if (!picked) { set({ busy: false }); return; }
   set({ force: { phase: 'checking' } });
   let check;
-  try { check = await invoke('force_check'); } catch (e) { set({ force: { phase: 'pick' }, busy: false, error: String(e) }); return; }
+  try { check = await invoke('force_check'); } catch (e) { set({ force: { phase: 'pick' }, busy: false, error: errText(e) }); return; }
   const f = { phase: check.type === 'ok' ? 'confirm' : check.type, check, un: null, name: '', publisher: '' };
   if (check.type === 'ok') { f.name = check.found.name || ''; f.publisher = check.found.publisher || ''; }
   set({ force: f, busy: false });
@@ -453,7 +469,7 @@ async function forceRun() {
   } else set({ view: 'loading', loading: S.forceStarting, busy: true });
   let op;
   try { op = await invoke('force_run', { name: f.name.trim(), publisher: f.publisher.trim() || null, uninstaller }); }
-  catch (e) { clearInterval(timer); set({ view: 'force', busy: false, loading: null, error: String(e) }); return; }
+  catch (e) { clearInterval(timer); set({ view: 'force', busy: false, loading: null, error: errText(e) }); return; }
   clearInterval(timer);
   state.busy = false;
   await afterNative(op);
@@ -528,9 +544,7 @@ views.review = () => {
     strips.push(`<div class="strip info"><span>${S.forceReviewNote}</span></div>`);
     if (!op.forced.searchNames.length) strips.push(`<div class="strip warn"><span>${esc(S.forceNoNameSearch(op.app.displayName))}</span></div>`);
   }
-  if (!state.info.elevated && !state.info.sandbox && groupOf('services').length) {
-    strips.push(`<div class="strip warn"><span>${S.servicesNeedAdmin}</span><button class="btn secondary" data-act="admin">${S.restartAdmin}</button></div>`);
-  }
+  strips.push(...rightsStrips(op, groupOf('services').length > 0));
   const tu = plan.trace;
   if (tu) {
     const when = fmtDate(tu.createdMs);
@@ -568,7 +582,7 @@ views.result = () => {
     ? [verify.appStillListed ? S.verifyListed : S.verifyGone, verify.reappeared.length ? S.verifyReappeared(verify.reappeared.length) : S.verifyClean].slice(op.forced ? 1 : 0) : [];
   const forcedStrip = op.forced ? `<div class="strip info"><span>${esc(op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped)}</span></div>` : '';
   const verCard = vLines.length ? `<div class="card"><h3 style="margin-bottom:8px">${S.verification}</h3>${vLines.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}</div>` : '';
-  const denied = op.items.some((i) => i.status === 'accessDenied' && !lockFound(i)) && !state.info.elevated
+  const denied = op.items.some((i) => i.status === 'accessDenied' && !lockFound(i)) && !state.info.elevated && !op.protected
     ? `<div class="strip warn"><span>${S.deniedStrip}</span>${state.info.sandbox ? '' : `<button class="btn secondary" data-act="admin">${S.restartAdmin}</button>`}</div>` : '';
   const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? `<div class="strip info"><span>${S.systemRestoredNote}</span></div>` : '';
   const rowsFor = (g) => op.items.filter((i) => itemGroup(op, i) === g).map((i) => {
@@ -592,7 +606,7 @@ views.result = () => {
     <h1 class="display" style="font-size:44px">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     <button class="link" data-act="export-report">${S.exportReport}</button></div>
-    ${locksStrip(op)}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
+    ${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
   return { html, bar };
 };
 
@@ -606,6 +620,7 @@ function renderPopover() {
     <dt>${S.version}</dt><dd><span>${esc(i.version)}</span></dd>
     <dt>${S.rights}</dt><dd><span>${i.elevated ? S.rightsAdmin : S.rightsUser}</span></dd>
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${esc(i.dataDir)}</span></dd>` : ''}
+    ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${esc(i.protectedDir)}</span></dd>` : ''}
     <dt>${S.dataFolder}</dt><dd><span class="mono">${esc(i.dataDir)}</span><button class="iconbtn" data-act="folder" data-path="${esc(i.dataDir)}">${ic('')}</button></dd></dl>
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
@@ -725,7 +740,7 @@ async function doPreview() {
   try {
     const plan = await invoke('preview_plan', { id: state.appId });
     set({ view: 'review', plan, preview: true, op: null, busy: false, loading: null, selected: initialSelection(plan), expanded: new Set() });
-  } catch (e) { set({ view: 'card', busy: false, loading: null, error: String(e) }); }
+  } catch (e) { set({ view: 'card', busy: false, loading: null, error: errText(e) }); }
 }
 
 let timer;
@@ -733,7 +748,7 @@ async function startUninstall() {
   set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [] });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let op;
-  try { op = await invoke('uninstall', { id: state.appId, hiddenOk: state.hiddenOk }); } catch (e) { clearInterval(timer); set({ view: 'card', busy: false, error: String(e) }); return; }
+  try { op = await invoke('uninstall', { id: state.appId, hiddenOk: state.hiddenOk }); } catch (e) { clearInterval(timer); set({ view: 'card', busy: false, error: errText(e) }); return; }
   clearInterval(timer);
   state.busy = false;
   await afterNative(op);
@@ -761,7 +776,7 @@ async function scanOp(opId) {
     const op = await invoke('scan_leftovers', { opId });
     set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan), expanded: new Set() });
   } catch (e) {
-    set({ view: state.op ? 'result' : 'list', busy: false, loading: null, error: String(e) });
+    set({ view: state.op ? 'result' : 'list', busy: false, loading: null, error: errText(e) });
   }
 }
 
@@ -776,14 +791,16 @@ async function runOp(cmd, args) {
 
 // Who holds the files of the locked items. An answer (or an error) that is not the latest request, or is for another operation, is dropped.
 let locksSeq = 0;
+// An operation of the other store is not looked at: the core refuses while the rights do not match its store (see rightsStrips).
+const otherStore = (op) => !state.info.sandbox && (op.protected ? !state.info.elevated : state.info.elevated);
 function loadLocks(op) {
   const seq = ++locksSeq;
-  if (!op || ['restored', 'partiallyRestored'].includes(op.status) || !op.items.some(lockedPath)) { set({ locks: null }); return; }
+  if (!op || ['restored', 'partiallyRestored'].includes(op.status) || !op.items.some(lockedPath) || otherStore(op)) { set({ locks: null }); return; }
   set({ locks: { opId: op.id, loading: true } });
   const keep = () => seq === locksSeq && state.op?.id === op.id;
   invoke('lock_holders', { opId: op.id }).then(
     (items) => { if (keep()) set({ locks: { opId: op.id, items } }); },
-    (e) => { if (keep()) set({ locks: { opId: op.id, error: String(e) } }); },
+    (e) => { if (keep()) set({ locks: { opId: op.id, error: errText(e) } }); },
   );
 }
 
@@ -796,7 +813,7 @@ async function closeRetry() {
     set({ op: r.op, plan: r.op.plan, view: 'result', busy: false, loading: null, closeInfo: r });
     loadLocks(r.op);
   } catch (e) {
-    set({ view: 'result', busy: false, loading: null, error: String(e) });
+    set({ view: 'result', busy: false, loading: null, error: errText(e) });
     loadLocks(state.op);
   }
 }
@@ -805,7 +822,7 @@ async function remind(on) {
   try { set({ op: await invoke('remind_after_reboot', { opId: state.op.id, on }) }); } catch (e) { fail(e); }
 }
 
-function applySelected() { return runOp('apply', { opId: state.op.id, ids: selectedCands().map((c) => c.id) }); }
+function applySelected() { return runOp('apply', { opId: state.op.id, ids: selectedCands().map((c) => c.id), planMs: state.op.plan.createdMs }); }
 
 async function traceOpen() {
   invoke('trace_cancel').catch(() => {});
@@ -823,7 +840,7 @@ async function tracePick() {
 function traceFail(e) {
   clearInterval(timer);
   invoke('trace_cancel').catch(() => {});
-  set({ view: 'trace', trace: { phase: 'pick', picked: null }, busy: false, error: String(e) });
+  set({ view: 'trace', trace: { phase: 'pick', picked: null }, busy: false, error: errText(e) });
 }
 
 async function traceBegin() {
@@ -926,7 +943,7 @@ const actions = {
     else { set({ continuations: rest, op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
   },
   restore: () => runOp('restore', { opId: state.op.id }),
-  retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId) }),
+  retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }),
   'dismiss-error': () => set({ error: null }),
   'check-update': () => checkUpdate(true),
   'update-later': () => set({ update: null }),
@@ -943,7 +960,7 @@ async function checkUpdate(manual) {
 
 async function installUpdate() {
   set({ updating: true });
-  try { await invoke('update_install'); } catch (e) { set({ updating: false, error: String(e) }); }
+  try { await invoke('update_install'); } catch (e) { set({ updating: false, error: errText(e) }); }
 }
 
 document.addEventListener('click', (e) => {
