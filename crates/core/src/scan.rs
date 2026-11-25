@@ -95,7 +95,7 @@ fn eq_any(s: &str, variants: &[String]) -> bool {
 
 /// (publisher, name) pairs for settings locations `<root>\<name>` and `<root>\<publisher>\<name>`, every name variant.
 /// The same pairs name the target's candidates and other apps' anchors.
-fn name_pairs(app: &InstalledApp) -> Vec<(Option<String>, String)> {
+pub(crate) fn name_pairs(app: &InstalledApp) -> Vec<(Option<String>, String)> {
     pairs_of(&name_variants(&app.display_name), app.publisher.as_deref())
 }
 
@@ -107,17 +107,17 @@ fn pairs_of(names: &[String], publisher: Option<&str>) -> Vec<(Option<String>, S
     v
 }
 
-fn data_dir(root: &Path, p: Option<&str>, n: &str) -> PathBuf {
+pub(crate) fn data_dir(root: &Path, p: Option<&str>, n: &str) -> PathBuf {
     p.map_or_else(|| root.join(n), |p| root.join(p).join(n))
 }
 
 /// None when the first component is a reserved vendor key (Microsoft, Classes, ...).
-fn data_key(root: &RegPath, p: Option<&str>, n: &str) -> Option<RegPath> {
+pub(crate) fn data_key(root: &RegPath, p: Option<&str>, n: &str) -> Option<RegPath> {
     let first = p.unwrap_or(n);
     (!RESERVED_SOFTWARE.contains(&first.to_lowercase().as_str())).then(|| p.map_or_else(|| root.child(n), |p| root.child(p).child(n)))
 }
 
-fn ev(code: EvidenceCode, points: i32, detail: impl Into<String>) -> Evidence {
+pub(crate) fn ev(code: EvidenceCode, points: i32, detail: impl Into<String>) -> Evidence {
     Evidence { code, points, detail: detail.into() }
 }
 
@@ -448,7 +448,7 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
     }
 }
 
-fn path_kind(p: &Path) -> Option<PathKind> {
+pub(crate) fn path_kind(p: &Path) -> Option<PathKind> {
     use std::os::windows::fs::MetadataExt;
     let md = fs::symlink_metadata(p).ok()?;
     Some(if md.file_attributes() & paths::REPARSE_ATTR != 0 {
@@ -488,7 +488,7 @@ fn tree_refers(ctx: &Ctx, n: &RegNode) -> Option<String> {
     n.values.iter().find_map(|v| value_refers(ctx, v)).or_else(|| n.keys.iter().find_map(|k| tree_refers(ctx, k)))
 }
 
-fn value_points_inside(k: &winreg::RegKey, dir: &Path) -> bool {
+pub(crate) fn value_points_inside(k: &winreg::RegKey, dir: &Path) -> bool {
     let needle = format!("{}\\", norm(dir));
     k.enum_values().flatten().any(|(name, _)| {
         read_string(k, &name, true).is_some_and(|v| {
@@ -901,6 +901,9 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         })
         .collect();
 
+    // I. Other users' profiles (docs/profiles.md): reported, never candidates.
+    let other_users = if forced.is_none() && crate::profiles::machine_wide(env.sandbox, app) { crate::profiles::look(env, app, confirmed.as_deref(), others) } else { vec![] };
+
     Ok(Plan {
         schema: SCHEMA,
         created_ms: now_ms(),
@@ -912,6 +915,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         still_running: vec![],
         candidates,
         trace: None,
+        other_users,
     })
 }
 

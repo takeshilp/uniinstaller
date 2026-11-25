@@ -11,6 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use winreg::enums::*;
 
+/// Two other users of the sandbox (docs/profiles.md): bob is signed in (his hive stand-in exists), carol is not.
+pub const BOB_SID: &str = "S-1-5-21-1000-1000-1000-1101";
+pub const CAROL_SID: &str = "S-1-5-21-1000-1000-1000-1102";
+
 pub fn pf(env: &Env) -> PathBuf {
     env.folders.program_files[0].clone()
 }
@@ -194,7 +198,25 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     set_string(&run, "SandboxTraced", r#""C:\old\traced-helper.exe""#, false)?;
     set_string(&registry::create(&env.app_paths_roots[0].child("shared-tool.exe"), KEY_ALL_ACCESS)?, "", r"C:\old\shared-tool.exe", false)?;
     write_traced_scripts(&env)?;
-    Ok(env)
+
+    // 8. Other users' profiles (report only, docs/profiles.md): bob (signed in) and carol (signed out) both have Sandbox Notes settings; only bob has
+    // saves, a cache folder, a Software key and a Run value (carol's hive is not loaded, so none of that is visible for her).
+    let users = env.folders.user_profiles.clone().expect("sandbox profiles folder");
+    for (sid, name) in [(BOB_SID, "bob"), (CAROL_SID, "carol")] {
+        write(&users.join(name).join(r"AppData\Roaming\Sandbox Soft\Sandbox Notes\settings.json"), b"{}")?;
+        let k = registry::create(&env.profile_list.child(sid), KEY_ALL_ACCESS)?;
+        set_string(&k, "ProfileImagePath", &users.join(name).to_string_lossy(), true)?;
+    }
+    let bob = users.join("bob");
+    write(&bob.join(r"AppData\Roaming\Sandbox Soft\Sandbox Notes\Saves\slot1.sav"), b"save")?;
+    write(&bob.join(r"AppData\Local\Sandbox Soft\Sandbox Notes\cache.bin"), b"cache")?;
+    let hive = env.users.child(BOB_SID);
+    let sw = registry::create(&hive.child(r"Software\Sandbox Soft\Sandbox Notes"), KEY_ALL_ACCESS)?;
+    set_string(&sw, "InstallDir", &nd.to_string_lossy(), false)?;
+    let run = registry::create(&hive.child(r"Software\Microsoft\Windows\CurrentVersion\Run"), KEY_ALL_ACCESS)?;
+    set_string(&run, "SandboxNotes", &format!("\"{}\" --tray", exe.display()), false)?;
+    // The folders now exist, so the returned env protects them (`Folders::build` reads UserProfiles).
+    Ok(Env::sandbox(&root, tag))
 }
 
 fn installers(env: &Env) -> PathBuf {

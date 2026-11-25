@@ -21,6 +21,7 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
    guard in `ops.rs`, `Env::from_sandbox_var` and `uni-lab`'s guest check (token user `WDAGUtilityAccount` plus `UNIINSTALLER_LAB`):
    do not weaken any of them. Never run anything from `target/lab/build` or `lab/guest` on the host. Debug builds never elevate (`run_elevated` refuses);
    the helper (`--helper`) runs in a debug build only with `--sandbox`; never grant administrator rights from an agent outside the sandbox (this machine elevates without a prompt).
+   Other users' profiles and hives are read only: never load, write or unload another user's hive.
 2. Never print, `cat` or commit the signing key or its password (`~/.tauri/`, outside the repo).
 3. Do not weaken a safety rule, threshold or test to make something pass.
 4. Every known limit gets a comment `// shortcut: <the limit>, <when to upgrade>`; the list is in `docs/architecture.md`.
@@ -37,5 +38,6 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `docs/lab.md`: Windows Sandbox lab: commands, guard, snapshots, trace and hidden-entry scenarios.
 - `docs/locked.md`: locked files: who holds them (Restart Manager), close and retry, continuing after a restart, measurements.
 - `docs/services.md`: Windows services and scheduled tasks as leftovers: detection, blocks, apply, restore, measurements.
+- `docs/profiles.md`: other users' leftovers (report only): what is read, access states, never loading a hive, invariants, next steps, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
 - `docs/bugs.md`: verified pitfalls and fixed bugs.

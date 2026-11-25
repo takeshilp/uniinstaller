@@ -331,6 +331,50 @@ pub struct Plan {
     /// The trace journal the plan used or skipped, if the program has one.
     #[serde(default)]
     pub trace: Option<TraceUse>,
+    /// Other users' profiles and what was found there (docs/profiles.md): report only, never candidates. Empty, and absent from the JSON,
+    /// for a per-user program, a forced removal or a machine with no other profile, so those plans stay byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_users: Vec<OtherProfile>,
+}
+
+/// One other user's profile as the report sees it (docs/profiles.md). Nothing in it is ever removed, moved or restored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherProfile {
+    /// From HKLM `ProfileList` only.
+    pub sid: String,
+    /// Empty when `ProfileImagePath` was unusable.
+    pub path: PathBuf,
+    pub folders: ProfileAccess,
+    pub registry: ProfileAccess,
+    /// English: why the profile was skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The name of the user's own per-user entry of this program; nothing is listed then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_copy: Option<String>,
+    pub found: Vec<OtherItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProfileAccess {
+    Read,
+    /// Registry only: the user is not signed in and their hive is never loaded.
+    NotLoaded,
+    NoAccess,
+    Skipped,
+}
+
+/// A finding in another user's profile: evidence for a tooltip, no score, no tier, no selection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherItem {
+    /// `ops::target_key`.
+    pub id: String,
+    pub target: Target,
+    pub size: u64,
+    pub evidence: Vec<Evidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -50,11 +50,70 @@ fn real_system_preview_dump() {
                     b.sort();
                     lines.push(format!("{}\t{}\t{:?}\t{}\t{}\t{}", a.id, c.id, c.tier, c.score, c.selected, b.join(" | ")));
                 }
+                // counts only, and only when other users' profiles were reported (docs/profiles.md): a single-user machine adds no line
+                if !p.other_users.is_empty() {
+                    lines.push(format!("{}\tOTHER\t{}\t{}", a.id, p.other_users.len(), p.other_users.iter().map(|u| u.found.len()).sum::<usize>()));
+                }
             }
         }
     }
     std::fs::write(&out, lines.join("\n") + "\n").unwrap();
     println!("{} programs, {} lines, {} ms", apps.len(), lines.len(), t.elapsed().as_millis());
+}
+
+/// Read-only: other users' profiles as the report sees them (docs/profiles.md). Prints counts only (no names, paths or SIDs): the elevation, the
+/// `ProfileList` keys, user SIDs and `.bak` twins, the listed other profiles by folder and registry state, the findings, the own copies and the
+/// milliseconds. Asserts that our own SID is not listed, every listed SID is a user SID, no candidate lies in a listed profile, and the
+/// HKEY_USERS guard refuses a write-capable open of our own hive before Windows sees it.
+/// `cargo test -p uni-core --test real_system real_system_profiles -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_profiles() {
+    use std::collections::BTreeMap;
+    use uni_core::model::Target;
+    use uni_core::{elevation, paths, profiles, registry};
+    use winreg::enums::{KEY_ALL_ACCESS, KEY_READ};
+    let env = Env::system().unwrap();
+    let list = registry::open(&env.profile_list, KEY_READ).unwrap();
+    let keys: Vec<String> = list.enum_keys().flatten().collect();
+    let users = keys.iter().filter(|k| profiles::is_user_sid(k) && !k.to_lowercase().ends_with(".bak")).count();
+    let baks = keys.iter().filter(|k| k.to_lowercase().ends_with(".bak")).count();
+    let own = elevation::user_sid().unwrap();
+    let t = Instant::now();
+    let apps = list_apps(&env, true).unwrap();
+    let (mut listed, mut found, mut own_copies, mut sections) = (0, 0, 0, 0);
+    let mut state: BTreeMap<String, usize> = BTreeMap::new();
+    for a in &apps {
+        let Ok(plan) = ops::preview(&env, &a.id) else { continue };
+        if plan.other_users.is_empty() {
+            continue;
+        }
+        sections += 1;
+        for u in &plan.other_users {
+            assert!(!u.sid.eq_ignore_ascii_case(&own), "our own profile is listed");
+            assert!(profiles::is_user_sid(&u.sid), "a listed SID is not a user SID");
+            if sections == 1 {
+                *state.entry(format!("folders {:?} / registry {:?}", u.folders, u.registry)).or_default() += 1;
+            }
+            found += u.found.len();
+            own_copies += usize::from(u.own_copy.is_some());
+            listed += 1;
+            for c in &plan.candidates {
+                if let Target::Path { path, .. } = &c.target {
+                    assert!(u.path.as_os_str().is_empty() || !paths::is_inside(path, &u.path), "a candidate lies in another profile");
+                }
+            }
+        }
+    }
+    println!("elevated: {}", elevation::is_elevated());
+    println!("ProfileList: {} keys, {users} user SIDs, {baks} .bak", keys.len());
+    println!("{} programs scanned, {sections} with a section, {listed} profile entries, {found} findings, {own_copies} own copies, {} ms", apps.len(), t.elapsed().as_millis());
+    println!("states in the first section: {state:?}");
+    let own_hive = env.users.child(&own);
+    assert!(registry::open(&own_hive, KEY_READ).is_ok(), "our own hive is loaded under HKEY_USERS");
+    let denied = registry::open(&own_hive, KEY_ALL_ACCESS).unwrap_err();
+    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(denied.to_string(), registry::USERS_READ_ONLY);
 }
 
 /// Read-only: two captures of the real machine (the second streamed through a `Differ`, as `trace::finish` does). Prints the

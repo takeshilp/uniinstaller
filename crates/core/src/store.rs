@@ -6,7 +6,7 @@
 // shortcut: the sandbox store `<root>\pstore` has no DACL; the DACL is proven on temp dirs (unit tests) and in the lab.
 // shortcut: the environment check covers only SystemRoot, windir, SystemDrive, ProgramData, ALLUSERSPROFILE and PUBLIC. ProgramFiles was
 // measured not to follow the environment; widen the list if a measurement shows another variable moving a known folder.
-use crate::env::{Env, known_folder};
+use crate::env::{Env, PROFILE_LIST, known_folder};
 use crate::model::{Hive, RegPath, View};
 use crate::paths::{REPARSE_ATTR, norm};
 use crate::{Error, Result, elevation, registry};
@@ -37,7 +37,6 @@ const FA: u32 = 0x001F_01FF;
 const RX: u32 = 0x0012_00A9;
 /// DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, GENERIC_ALL: what lets a SID remove or re-permission a folder it is not supposed to own.
 const PARENT_DANGER: u32 = 0x100D_0040;
-const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 
 /// Owner BA; SYSTEM and Administrators full control, OWNER RIGHTS read and execute (so the owner gets no implicit WRITE_DAC), inherited
 /// by everything below, no inheritance from the parent.
@@ -169,7 +168,7 @@ pub fn check_dir(path: &Path, sid: Option<&str>) -> Result<()> {
 }
 
 /// `%SystemDrive%` (any case) in a registry path value.
-fn expand(raw: &str, drive: &str) -> std::result::Result<String, String> {
+pub(crate) fn expand(raw: &str, drive: &str) -> std::result::Result<String, String> {
     let (mut out, mut rest) = (String::new(), raw);
     while let Some(i) = rest.to_ascii_lowercase().find("%systemdrive%") {
         out.push_str(&rest[..i]);

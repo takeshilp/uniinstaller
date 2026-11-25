@@ -41,6 +41,7 @@ and preselects shortcuts and Run values; do not rescan forced operations in an o
 `Operation.continue_after_reboot` (`Option<u64>`, `serde(default, skip_serializing_if = "Option::is_none")`, JSON `continueAfterReboot`): when the operation started waiting for a restart. `run_native`
 sets it when the uninstaller asked for one (`PendingReboot` with no items); "Повторить после перезагрузки" sets it on an operation with a `Locked` or `AccessDenied` item. Normal manifests stay byte-identical, there is
 no schema bump, older builds ignore it. The transient `Holder`, `HolderKind`, `HolderBlock`, `ItemHolders` and `Closed` are answers of `ops::lock_holders` and `ops::close_and_retry`; they are never stored (docs/locked.md).
+`Plan.other_users` (`OtherProfile`, `OtherItem`, `ProfileAccess`; `serde(default, skip_serializing_if = "Vec::is_empty")`) holds other users' report-only findings and `Hive::Hku` (`HKEY_USERS`, read only) exists for them; no schema bump, older builds ignore the field (docs/profiles.md).
 Statuses: ItemStatus InProgress, Removed, NotFound, Changed, Blocked, AccessDenied, Locked, Failed, Reverted; RestoreStatus Restored, Conflict,
 Missing, Failed; OpStatus Running, AwaitingReview, Completed, CompletedWithWarnings, PendingReboot, PartiallyCompleted, Failed, Restored,
 PartiallyRestored (`ops::overall_status`, a pure ordered rule list; InProgress counts as a problem). PendingReboot also covers an operation with the restart marker and a
@@ -78,7 +79,7 @@ See docs/lab.md.
 - Process tree (`native.rs`): 150 ms polling can miss a short-lived orphaned grandchild; job object in the helper.
 - Waiting (`native.rs`, `ops.rs`): on timeout or "stop waiting" nothing is killed and scanning is allowed once the entry is gone; a batch queue stops there instead of starting the next uninstaller (`batch.rs`). Upgrade: a job object in the helper.
 - Batch uninstall (`batch.rs`, `app.js`, one comment per item in the code): the numbered list is in docs/batch.md.
-- Users (`env.rs`): only the current user's HKCU and profile; other users in stage 2.
+- Other users (`profiles.rs`, `env.rs`, one comment per item): report only; the list is in docs/profiles.md.
 - Registry backup (`registry.rs`): values, types, subkeys and view only; no ACLs.
 - Other volumes (`scan.rs`, `paths.rs`): leftovers on another drive than the data dir are shown as Blocked.
 - Aliased install dirs (`scan.rs`): 8.3, trailing-dot, junction or SUBST install paths are rejected.

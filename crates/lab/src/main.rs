@@ -498,6 +498,7 @@ mod tests {
             corroborated: false,
             still_running: vec![],
             trace: None,
+            other_users: vec![],
             candidates: vec![
                 cand("safe", true, vec![], vec![]),
                 cand("review", false, vec![], vec![]),
@@ -530,6 +531,7 @@ mod tests {
             corroborated: false,
             still_running: vec![],
             trace: None,
+            other_users: vec![],
             candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc],
         };
         assert_eq!(select(&plan, "default").unwrap(), ["safe"], "a service is never preselected");
