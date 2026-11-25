@@ -64,21 +64,23 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   from its `q` folder by hand as administrator. The other operation is empty (`awaitingReview`).
 - Signing: releases carry only the minisign updater signature, no Authenticode, so no signature check of the client or an exe is possible.
 
-## Lab (restricted-token store probe)
-`nsis-machine-svc` has `"storeProbe": true`. After `s4` the guest starts `uni-lab store-probe <op> <dir>` through `runas /trustlevel:0x20000` (SAFER "Basic User": the same user with a restricted token). The
-probe never creates the store and never calls `lab_env`; it writes `store-probe.json` (`user`, `sid`, `elevated`, `adminEnabled`, `integrity`, `rootWritable`, `userDirWritable`, `manifestWritable`,
-`manifestDacWritable` (WRITE_DAC), `manifestReadable`, `manifestOwner`, `error`) and `store-probe.done`. Rule 20 (docs/lab.md): ERROR when the json is missing, has an error, or the token is elevated or has
-the Administrators group enabled; FAIL when any write succeeded or the manifest cannot be read. Every other scenario passing proves `store::open` accepted the exact DACL in a real ProgramData.
+## Lab (store probe from a standard user's token)
+`nsis-machine-svc` has `"storeProbe": true`. After `s4` the guest runs `uni-lab store-probe <op> <dir>` (a plain `Lab` call, no `runas`). The probe never creates the store and never calls `lab_env`. It builds a
+standard user's token from its own: `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN` and Administrators deny-only, `DuplicateTokenEx` as an impersonation token, integrity set to Medium (8192); it
+never returns a token above the process's own level. It then probes on its own thread under `SetThreadToken`, so every file call runs as that token, reverts, and writes `store-probe.json` (`user`, `sid`,
+`elevated`, `adminEnabled`, `integrity` of THAT token, `rootWritable`, `userDirWritable`, `manifestWritable`, `manifestDacWritable` (WRITE_DAC), `manifestReadable`, `manifestOwner`, `error`). Rule 20 (docs/lab.md):
+ERROR when the json is missing, has an error, or the token is elevated, has the Administrators group enabled, has no integrity or has integrity 12288 or more; FAIL when any write succeeded or the manifest cannot be read.
+Every other scenario passing proves `store::open` accepted the exact DACL in a real ProgramData.
 
-### Lab results (2026-11-25, runs 20261125-053403 `nsis-machine-svc` alone and 20261125-053514 the full run, 15 scenarios)
-- Every scenario ran its whole flow (begin, native, scan, apply, rescan, restore) on the real protected store in the guest's ProgramData, so `store::open` accepted the exact DACL there. The summary
-  table equals the previous full run 20261119-233732 in every cell; the only difference is the verdict of `nsis-machine-svc`: **ERROR** (14 PASS, 1 ERROR), from rule 20 only (12 of 12 leftovers found, 0 false
-  deletions, 5 removed, restore exact).
-- **The restricted-token probe ran with an elevated token.** `runas /trustlevel:0x20000` in the guest gave: `elevated` true, `adminEnabled` false (the Administrators SID is deny-only), `integrity` 12288 (High),
-  `rootWritable`, `userDirWritable`, `manifestWritable` and `manifestDacWritable` all false, `manifestReadable` true, `manifestOwner` `S-1-5-32-544`, `error` null. So the writes were refused (the owner is
-  Administrators, the OWNER RIGHTS ACE leaves no implicit WRITE_DAC, the deny-only group grants nothing), but the token is not the medium-integrity standard-user token the rule asks for, and rule 20 reports
-  ERROR by design. Neither the rule nor the scenario was edited. In the guest SAFER "Basic User" keeps `TokenIsElevated` and High integrity; a real non-elevated test needs another way to start the probe
-  (for example a second, standard-user account) and is left for slice 1b's lab.
+### Lab results (2026-11-25)
+- Every scenario ran its whole flow (begin, native, scan, apply, rescan, restore) on the real protected store in the guest's ProgramData, so `store::open` accepted the exact DACL there.
+- First attempt, `runas /trustlevel:0x20000` (runs 20261125-053403 and 20261125-053514): the token was `elevated` true, High integrity 12288, Administrators deny-only, so rule 20 was ERROR by design (writes were refused,
+  manifest readable). SAFER "Basic User" keeps the guest's elevated flag; see docs/bugs.md. Second attempt, an in-process token without `LUA_TOKEN` (run 20261125-061235): `integrity` 8192, `adminEnabled` false, but
+  `elevated` still true, ERROR again.
+- **Final probe** (`LUA_TOKEN`; run 20261125-061335 `nsis-machine-svc` alone: PASS; full run 20261125-061421, 15 scenarios, every row equal to 20261119-233732 and 20261125-053514, `nsis-machine-svc` PASS):
+  `elevated` false, `adminEnabled` false, `integrity` 8192, `rootWritable`, `userDirWritable`, `manifestWritable`, `manifestDacWritable` all false, `manifestReadable` true, `manifestOwner` `S-1-5-32-544`, `error` null.
+- What it still does not prove: UAC (the guest has it off: no prompt, no consent, no split token from a real logon), a real standard-user account (a restricted copy of an administrator's token is not the same as a
+  token from a logon of a user who was never an administrator: group memberships and the profile differ), and another session or account.
 - `uni-lab check` on the host (`target\lab\build\uni-lab.exe check`): exit 2, "not a Windows Sandbox guest".
 
 ## Manual checks by the owner (1a, release build, nothing destructive)

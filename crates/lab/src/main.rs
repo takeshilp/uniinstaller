@@ -55,9 +55,99 @@ fn lab_env() -> Result<Env, String> {
     store::open(&Env::system().map_err(|e| e.0)?).map_err(|e| e.0)
 }
 
-/// What a restricted token (`runas /trustlevel:0x20000`, started by `run.ps1`) can do to the protected store the elevated flow just used:
-/// every write must fail and the manifest must stay readable. Guest only; it never creates the store (`store::dir` only resolves the path)
-/// and never calls `lab_env`. Writes `store-probe.json`, then `store-probe.done`, into `out_dir`.
+/// A standard user's view of this process's token, built in-process (no `runas`: SAFER "Basic User" keeps the guest's elevated flag and High
+/// integrity, docs/bugs.md): a copy with the Administrators group deny-only, every privilege removed and the integrity level set to `rid`
+/// (Medium is 8192). It only ever lowers: a result above the source's level is refused. Guest-only tool; the host never runs it outside
+/// the unit test, which lowers privileges and writes nothing.
+mod lowtoken {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows::Win32::Security::{
+        CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetLengthSid, LUA_TOKEN, PSID, RevertToSelf, SID_AND_ATTRIBUTES,
+        SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenImpersonation, TokenIntegrityLevel, WinBuiltinAdministratorsSid,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, SetThreadToken};
+    use windows::core::PCWSTR;
+
+    /// A token handle, closed on drop.
+    pub struct Token(pub HANDLE);
+
+    impl Drop for Token {
+        fn drop(&mut self) {
+            // SAFETY: the handle is ours and closed once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// The token of this process, opened for what `restricted` needs.
+    pub fn own() -> Result<Token, String> {
+        let mut h = HANDLE::default();
+        // SAFETY: the handle is returned to the caller, who owns it.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &mut h) }.map_err(|e| format!("OpenProcessToken: {e}"))?;
+        Ok(Token(h))
+    }
+
+    /// The thread's token is `t` until the guard is dropped (every file call of this thread then runs as that token).
+    pub struct Impersonating;
+
+    impl Impersonating {
+        pub fn start(t: &Token) -> Result<Impersonating, String> {
+            // SAFETY: a null thread means the calling thread; the token is an impersonation token.
+            unsafe { SetThreadToken(None, Some(t.0)) }.map_err(|e| format!("SetThreadToken: {e}"))?;
+            Ok(Impersonating)
+        }
+    }
+
+    impl Drop for Impersonating {
+        fn drop(&mut self) {
+            // SAFETY: no arguments.
+            let _ = unsafe { RevertToSelf() };
+        }
+    }
+
+    /// An impersonation token derived from `source`: Administrators deny-only, privileges removed, integrity `rid`.
+    pub fn restricted(source: HANDLE, rid: u32) -> Result<Token, String> {
+        let step = |what: &str, e: windows::core::Error| format!("{what}: {e}");
+        let mut admin = [0u32; 17]; // SECURITY_MAX_SID_SIZE is 68 bytes
+        let mut size = 68u32;
+        let admin_sid = PSID(admin.as_mut_ptr() as *mut c_void);
+        let (mut restricted, mut imp) = (HANDLE::default(), HANDLE::default());
+        // SAFETY: every buffer outlives the calls; the handles are wrapped in `Token` right away; the label SID is freed with LocalFree.
+        unsafe {
+            CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(admin_sid), &mut size).map_err(|e| step("CreateWellKnownSid", e))?;
+            let disable = [SID_AND_ATTRIBUTES { Sid: admin_sid, Attributes: 0 }];
+            // LUA_TOKEN makes a filtered (limited) token like UAC's: DISABLE_MAX_PRIVILEGE alone keeps the source's elevated flag (measured in the guest)
+            CreateRestrictedToken(source, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, Some(&disable), None, None, &mut restricted).map_err(|e| step("CreateRestrictedToken", e))?;
+            let restricted = Token(restricted);
+            DuplicateTokenEx(restricted.0, TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_ADJUST_DEFAULT | TOKEN_DUPLICATE, None, SecurityImpersonation, TokenImpersonation, &mut imp)
+                .map_err(|e| step("DuplicateTokenEx", e))?;
+            let imp = Token(imp);
+            // The integrity level: lowering needs no privilege, raising is refused by Windows (and below).
+            let text: Vec<u16> = format!("S-1-16-{rid}").encode_utf16().chain(Some(0)).collect();
+            let mut label_sid = PSID::default();
+            ConvertStringSidToSidW(PCWSTR(text.as_ptr()), &mut label_sid).map_err(|e| step("ConvertStringSidToSidW", e))?;
+            let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: label_sid, Attributes: 0x20 } }; // SE_GROUP_INTEGRITY
+            let len = std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(label_sid);
+            let r = SetTokenInformation(imp.0, TokenIntegrityLevel, &label as *const _ as *const c_void, len);
+            let _ = LocalFree(Some(HLOCAL(label_sid.0)));
+            r.map_err(|e| step("SetTokenInformation(integrity)", e))?;
+            let rid_of = |t: HANDLE| uni_core::elevation::integrity_rid(t).map_err(|e| e.0);
+            let (got, was) = (rid_of(imp.0)?, rid_of(source)?);
+            if got != rid || got > was {
+                return Err(format!("the token has integrity {got}, wanted {rid}, the source has {was}"));
+            }
+            Ok(imp)
+        }
+    }
+}
+
+/// What a standard user's token (Medium integrity, Administrators deny-only, no privileges, built in-process by `lowtoken`) can do to the
+/// protected store the elevated flow just used: every write must fail and the manifest must stay readable. The probe runs on the thread
+/// under that token and records the token's own `elevated`, `adminEnabled` and `integrity`, so rule 20 can refuse a probe that was not
+/// a medium client. Guest only (the guest check is the first line); it never creates the store (`store::dir` only resolves the path) and
+/// never calls `lab_env`. Writes `store-probe.json` into `out_dir` after it has reverted to the process token.
 fn store_probe(op: &str, out_dir: &str) -> Result<i32, String> {
     use std::os::windows::fs::OpenOptionsExt;
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
@@ -70,32 +160,40 @@ fn store_probe(op: &str, out_dir: &str) -> Result<i32, String> {
         }
         ok
     };
-    let mut v = serde_json::json!({ "user": token_user(), "elevated": elevation::is_elevated(), "adminEnabled": elevation::admin_enabled(),
-        "integrity": elevation::integrity().ok() });
+    let mut v = serde_json::json!({ "user": token_user() });
     let mut error: Option<String> = None;
-    match elevation::user_sid() {
-        Ok(sid) => v["sid"] = sid.into(),
-        Err(e) => error = Some(e.0),
-    }
-    match Env::system().and_then(|env| store::dir(&env)) {
-        Ok(dir) => {
-            let manifest = dir.join("operations").join(op).join("manifest.json");
-            v["rootWritable"] = dir.parent().is_some_and(writable).into();
-            v["userDirWritable"] = writable(&dir).into();
-            v["manifestWritable"] = std::fs::OpenOptions::new().append(true).open(&manifest).is_ok().into();
-            v["manifestDacWritable"] = std::fs::OpenOptions::new().access_mode(0x0004_0000).open(&manifest).is_ok().into(); // WRITE_DAC
-            v["manifestReadable"] = std::fs::read(&manifest).is_ok().into();
-            v["manifestOwner"] = match store::sd_report(&manifest) {
-                Ok(r) => r.owner.into(),
-                Err(e) => format!("unreadable: {e}").into(),
-            };
+    // Everything that needs the process token happens before the impersonation.
+    let dir = Env::system().and_then(|env| store::dir(&env)).map_err(|e| error = Some(e.0)).ok();
+    let own = lowtoken::own()?;
+    match lowtoken::restricted(own.0, 8192) {
+        Err(e) => error = Some(e),
+        Ok(tok) => {
+            v["sid"] = elevation::token_sid(tok.0).ok().into();
+            v["elevated"] = elevation::token_elevated(tok.0).into();
+            v["integrity"] = elevation::integrity_rid(tok.0).ok().into();
+            match lowtoken::Impersonating::start(&tok) {
+                Err(e) => error = Some(e),
+                Ok(guard) => {
+                    v["adminEnabled"] = elevation::admin_enabled().into(); // the calling thread's token
+                    if let Some(dir) = &dir {
+                        let manifest = dir.join("operations").join(op).join("manifest.json");
+                        v["rootWritable"] = dir.parent().is_some_and(writable).into();
+                        v["userDirWritable"] = writable(dir).into();
+                        v["manifestWritable"] = std::fs::OpenOptions::new().append(true).open(&manifest).is_ok().into();
+                        v["manifestDacWritable"] = std::fs::OpenOptions::new().access_mode(0x0004_0000).open(&manifest).is_ok().into(); // WRITE_DAC
+                        v["manifestReadable"] = std::fs::read(&manifest).is_ok().into();
+                        v["manifestOwner"] = match store::sd_report(&manifest) {
+                            Ok(r) => r.owner.into(),
+                            Err(e) => format!("unreadable: {e}").into(),
+                        };
+                    }
+                    drop(guard);
+                }
+            }
         }
-        Err(e) => error = Some(e.0),
     }
     v["error"] = error.into();
-    let out = std::path::Path::new(out_dir);
-    std::fs::write(out.join("store-probe.json"), pretty(&v)?).map_err(|e| e.to_string())?;
-    std::fs::write(out.join("store-probe.done"), b"done").map_err(|e| e.to_string())?;
+    std::fs::write(std::path::Path::new(out_dir).join("store-probe.json"), pretty(&v)?).map_err(|e| e.to_string())?;
     Ok(0)
 }
 
@@ -267,6 +365,28 @@ mod tests {
         for lab in [None, Some(OsString::new()), Some(OsString::from(r"relative\lab")), Some(bare.path().as_os_str().to_owned()), Some(missing.into_os_string())] {
             assert!(check_guest("WDAGUtilityAccount", lab.clone()).is_err(), "{lab:?}");
         }
+    }
+
+    /// The token builder only lowers: Medium, Administrators deny-only, never above the process, and a level it was asked for is the level it
+    /// gets (a Low token comes out Low, so skipping the integrity step fails here even on this non-elevated host). It impersonates on this test's
+    /// own thread only and writes nothing.
+    #[test]
+    fn medium_token_builder_only_lowers() {
+        let own = lowtoken::own().unwrap();
+        let mine = elevation::integrity_rid(own.0).unwrap();
+        let t = lowtoken::restricted(own.0, 8192).unwrap();
+        let rid = elevation::integrity_rid(t.0).unwrap();
+        assert_eq!(rid, 8192, "a standard user's token is Medium");
+        assert!(rid <= mine, "never above the process ({mine})");
+        assert!(!elevation::token_elevated(t.0), "a medium token is not elevated");
+        {
+            let _g = lowtoken::Impersonating::start(&t).unwrap();
+            assert!(!elevation::admin_enabled(), "Administrators is deny-only on this thread");
+        }
+        let low = lowtoken::restricted(own.0, 4096).unwrap();
+        assert_eq!(elevation::integrity_rid(low.0).unwrap(), 4096, "the requested level is applied");
+        assert!(lowtoken::restricted(low.0, 8192).is_err(), "raising is refused");
+        assert!(lowtoken::restricted(own.0, mine + 4096).is_err(), "a level above the process is refused");
     }
 
     #[test]

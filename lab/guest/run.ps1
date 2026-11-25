@@ -150,16 +150,10 @@ try {
         @(Get-ChildItem $q -Name -ErrorAction SilentlyContinue) | Set-Content "$out\q-list.txt"
         Save-Inventory $out 's4' $T; Step 's4'
         if ($sc.storeProbe) {
-            # A restricted token (SAFER "Basic User", runas /trustlevel:0x20000) of the same user must not be able to write to the protected
-            # store the elevated flow just used. The probe writes into $env:TEMP, which that token can write; the file is polled, not a pipe.
-            $tmp = $env:TEMP
-            Remove-Item "$tmp\store-probe.*" -Force -ErrorAction SilentlyContinue
-            $probeCmd = "`"cmd.exe /c set UNIINSTALLER_LAB=$lab&& $bin\uni-lab.exe store-probe $op $tmp`""
-            $null = Start-Process runas.exe -WindowStyle Hidden -ArgumentList '/trustlevel:0x20000', $probeCmd
-            $waited = 0
-            while (-not (Test-Path "$tmp\store-probe.done") -and $waited -lt 60) { Start-Sleep 1; $waited++ }
-            if (Test-Path "$tmp\store-probe.json") { Copy-Item "$tmp\store-probe.json" $out } else { Step 'store-probe: no result within 60 s' }
-            Step 'store-probe'
+            # A standard user's token (Medium integrity, Administrators deny-only, no privileges) must not be able to write to the protected store
+            # the elevated flow just used. uni-lab builds that token in-process and probes on a thread under it (runas /trustlevel keeps the
+            # guest's elevated flag and High integrity, docs/bugs.md); the result is store-probe.json in $out. A failure is the analyzer's ERROR.
+            $null = Lab 'store-probe.out' @('store-probe', $op, $out)
         }
         if ((Lab 'op-rescan.json' @('scan', $op)) -ne 0) { throw 'rescan failed' }
         Save-Inventory $out 's4r' $T; Step 's4r'

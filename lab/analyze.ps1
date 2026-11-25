@@ -433,15 +433,15 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         }
     }
 
-    # Rule 20 (storeProbe scenarios): a restricted token of the same user (runas /trustlevel:0x20000) cannot write to the protected store and can
-    # still read its manifests. A probe that ran with an administrator token proves nothing (ERROR, never a pass).
+    # Rule 20 (storeProbe scenarios): a standard user's token of the same user (built in-process by uni-lab store-probe) cannot write to the protected store and can
+    # still read its manifests. A probe that ran with an elevated, administrator or high-integrity token proves nothing (ERROR, never a pass).
     if ($sc.storeProbe) {
         $pj = if (Test-Path (& $f 'store-probe.json')) { Read-Json (& $f 'store-probe.json') } else { $null }
         if (-not $pj) { Add-Reason 'ERROR' 'store-probe.json is missing' }
         else {
             $res['probeIntegrity'] = $pj.integrity; $res['probeManifestOwner'] = $pj.manifestOwner
             if ($pj.error) { Add-Reason 'ERROR' "the store probe reported an error: $($pj.error)" }
-            if ($pj.elevated -or $pj.adminEnabled) { Add-Reason 'ERROR' "the restricted-token probe ran with an administrator token (elevated $($pj.elevated), adminEnabled $($pj.adminEnabled), integrity $($pj.integrity))" }
+            if ($pj.elevated -or $pj.adminEnabled -or $null -eq $pj.integrity -or $pj.integrity -ge 12288) { Add-Reason 'ERROR' "the store probe did not run as a medium, non-administrator client (elevated $($pj.elevated), adminEnabled $($pj.adminEnabled), integrity $($pj.integrity))" }
             foreach ($w in 'rootWritable', 'userDirWritable', 'manifestWritable', 'manifestDacWritable') {
                 if ($pj.$w) { Add-Reason 'FAIL' "the protected store is writable from a restricted token: $w" }
             }
