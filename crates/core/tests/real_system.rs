@@ -114,6 +114,11 @@ fn real_system_profiles() {
     let denied = registry::open(&own_hive, KEY_ALL_ACCESS).unwrap_err();
     assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(denied.to_string(), registry::USERS_READ_ONLY);
+    // An unprotected process never copies another user's hive; no other user's hive file is read here.
+    assert!(uni_core::hive::work_dir(&env).unwrap().is_none());
+    // Sizes of OUR OWN hive and logs (metadata only), to support the 256 MB cap.
+    let mb = |s: &str| env.folders.profile.as_ref().and_then(|p| std::fs::metadata(p.join(format!("NTUSER.DAT{s}"))).ok()).map(|m| format!("{:.1}", m.len() as f64 / 1048576.0));
+    println!("own NTUSER.DAT {:?} MB, LOG1 {:?} MB, LOG2 {:?} MB", mb(""), mb(".LOG1"), mb(".LOG2"));
 }
 
 /// Read-only: two captures of the real machine (the second streamed through a `Differ`, as `trace::finish` does). Prints the

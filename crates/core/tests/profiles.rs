@@ -1,4 +1,5 @@
-//! Other users' profiles (docs/profiles.md): report only. Bob is signed in (his hive stand-in exists), carol is not; neither is ever touched.
+//! Other users' profiles (docs/profiles.md): report only. Bob is signed in (his hive stand-in exists), carol is not (her registry is read through a
+//! private copy of `users\carol\NTUSER.DAT`); neither is ever touched.
 mod common;
 use common::Fixture;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +9,7 @@ use std::time::Duration;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::sandbox::*;
-use uni_core::{ops, paths, registry};
+use uni_core::{hive, ops, paths, registry};
 use winreg::enums::KEY_ALL_ACCESS;
 
 const NOTES: &str = "HKCU64:SandboxNotes";
@@ -65,8 +66,26 @@ fn snapshot(root: &Path) -> Snapshot {
     out
 }
 
-fn untouched(f: &Fixture) -> (Snapshot, Snapshot, RegNode, RegNode) {
-    (snapshot(&users(f).join("bob")), snapshot(&users(f).join("carol")), registry::capture(&f.env.users).unwrap(), registry::capture(&f.env.profile_list).unwrap())
+fn untouched(f: &Fixture) -> (Snapshot, Snapshot, Vec<u8>, RegNode, RegNode) {
+    let hive = fs::read(users(f).join(r"carol\NTUSER.DAT")).unwrap();
+    (snapshot(&users(f).join("bob")), snapshot(&users(f).join("carol")), hive, registry::capture(&f.env.users).unwrap(), registry::capture(&f.env.profile_list).unwrap())
+}
+
+/// Nothing of a hive copy stays behind.
+fn no_copies(f: &Fixture) {
+    let d = f.env.data_dir.join(hive::WORK_DIR);
+    assert!(!d.exists() || fs::read_dir(&d).unwrap().next().is_none(), "a copy was left in {d:?}");
+}
+
+/// Carol's hive file and its logs are replaced by `bytes` (or removed).
+fn set_carol_hive(f: &Fixture, bytes: Option<&[u8]>) {
+    let file = users(f).join(r"carol\NTUSER.DAT");
+    for log in ["", ".LOG1", ".LOG2"] {
+        let _ = fs::remove_file(format!("{}{log}", file.display()));
+    }
+    if let Some(b) = bytes {
+        fs::write(&file, b).unwrap();
+    }
 }
 
 #[test]
@@ -92,9 +111,18 @@ fn reports_other_users_and_offers_nothing_there() {
     assert!(codes(item(&ops::target_key(&key))).contains(&EvidenceCode::RefersToInstallDir));
     assert!(codes(item(&ops::target_key(&run))).contains(&EvidenceCode::RefersToInstallDir));
 
+    // Carol is signed out: her registry is read from a private copy of her hive file.
     let carol = profile(&plan, CAROL_SID);
-    assert_eq!((carol.path.as_path(), carol.folders, carol.registry), (carol_dir.as_path(), ProfileAccess::Read, ProfileAccess::NotLoaded), "{carol:#?}");
-    assert_eq!(found_ids(carol), [dir_id(&rel(&carol_dir, r"AppData\Roaming\Sandbox Soft\Sandbox Notes"))].into());
+    assert_eq!((carol.path.as_path(), carol.folders, carol.registry), (carol_dir.as_path(), ProfileAccess::Read, ProfileAccess::Read), "{carol:#?}");
+    assert!(carol.detail.is_none() && carol.own_copy.is_none());
+    let ckey = Target::RegKey { key: f.env.users.child(CAROL_SID).child(r"Software\Sandbox Soft\Sandbox Notes") };
+    let crun = Target::RegValue { key: f.env.users.child(CAROL_SID).child(r"Software\Microsoft\Windows\CurrentVersion\Run"), name: "SandboxNotes".into() };
+    let croaming = dir_id(&rel(&carol_dir, r"AppData\Roaming\Sandbox Soft\Sandbox Notes"));
+    assert_eq!(found_ids(carol), [croaming, ops::target_key(&ckey), ops::target_key(&crun)].into(), "{carol:#?}");
+    let citem = |t: &Target| carol.found.iter().find(|i| i.id == ops::target_key(t)).unwrap();
+    assert!(codes(citem(&ckey)).contains(&EvidenceCode::RefersToInstallDir));
+    assert!(codes(citem(&crun)).contains(&EvidenceCode::RefersToInstallDir));
+    no_copies(&f);
 
     // Nothing there is a candidate: not a path in either profile, not a key in the Users stand-in.
     for c in &plan.candidates {
@@ -160,7 +188,38 @@ fn own_copy_hides_findings() {
     assert!(bob.found.is_empty());
     assert_eq!((bob.folders, bob.registry), (ProfileAccess::Read, ProfileAccess::Read));
     let carol = profile(&plan, CAROL_SID);
-    assert!(carol.own_copy.is_none() && carol.found.len() == 1, "{carol:#?}");
+    assert!(carol.own_copy.is_none() && carol.found.len() == 3, "{carol:#?}");
+}
+
+#[test]
+fn signed_out_hive_problems() {
+    let f = Fixture::new();
+    let roaming = dir_id(&users(&f).join(r"carol\AppData\Roaming\Sandbox Soft\Sandbox Notes"));
+    // a hive file that is not a hive: the registry is Skipped with a reason, the folder findings stay
+    set_carol_hive(&f, Some(&[0xAB; 64 * 1024]));
+    let plan = ops::preview(&f.env, NOTES).unwrap();
+    let carol = profile(&plan, CAROL_SID);
+    assert_eq!((carol.folders, carol.registry), (ProfileAccess::Read, ProfileAccess::Skipped), "{carol:#?}");
+    assert!(carol.detail.is_some());
+    assert_eq!(found_ids(carol), [roaming.clone()].into(), "{carol:#?}");
+    no_copies(&f);
+    // no hive file at all
+    set_carol_hive(&f, None);
+    let plan = ops::preview(&f.env, NOTES).unwrap();
+    let carol = profile(&plan, CAROL_SID);
+    assert_eq!(carol.registry, ProfileAccess::Skipped, "{carol:#?}");
+    assert!(carol.detail.as_deref().unwrap().contains("NTUSER.DAT"), "{carol:#?}");
+    assert_eq!(found_ids(carol), [roaming].into());
+    // her own per-user copy of the program is found inside the copy of her hive
+    hive::create_new(&users(&f).join(r"carol\NTUSER.DAT"), |root| {
+        registry::set_string(&root.create_subkey(format!(r"{UNINSTALL}\CarolNotes"))?.0, "DisplayName", "Sandbox Notes", false)
+    })
+    .unwrap();
+    let plan = ops::preview(&f.env, NOTES).unwrap();
+    let carol = profile(&plan, CAROL_SID);
+    assert_eq!(carol.own_copy.as_deref(), Some("Sandbox Notes"), "{carol:#?}");
+    assert!(carol.found.is_empty() && carol.registry == ProfileAccess::Read);
+    no_copies(&f);
 }
 
 #[test]
@@ -203,6 +262,7 @@ fn apply_and_restore_never_touch_other_profiles() {
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
     assert_eq!(op.plan.as_ref().unwrap().other_users.len(), 2);
     assert_eq!(untouched(&f), before, "after the scan");
+    no_copies(&f);
     let ids: Vec<String> = op.plan.as_ref().unwrap().candidates.iter().filter(|c| c.blocks.is_empty()).map(|c| c.id.clone()).collect();
     assert!(ids.len() >= 10);
     let applied = ops::apply(&f.env, &op.id, &ids).unwrap();

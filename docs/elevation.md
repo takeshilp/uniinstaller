@@ -36,6 +36,7 @@ protect against active same-user malware. It keeps the invariant ready for a per
      comparison, inherit-only and deny ACEs included, so an extra inherit-only ACE is refused). Nobody but administrators can write there, so there is no race after the check.
 - `check_parent(ProgramData)`: owner SYSTEM, Administrators or TrustedInstaller; no allow ACE that applies to the folder itself and gives another SID DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER or
   GENERIC_ALL (`PARENT_DANGER = 0x100D0040`). Inherit-only and deny ACEs are not a way in; an ACE type other than allowed or denied is refused.
+- `<store>\hive-tmp` (A2, docs/profiles.md): the scratch folder for private copies of signed-out users' hives, created with `root_sddl()` (no user ACE, so the user's unelevated processes cannot read a copy) and checked by `check_dir(.., None)` before every use.
 - Later folders (`operations\<op>\q`) inherit the DACL. Quarantine volume: for protected operations it is the ProgramData volume, so with a profile on another drive every profile leftover is
   `OtherVolume` ("not this machine", the existing shortcut).
 
@@ -78,6 +79,7 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   same-user malware on an Admin Approval Mode account (UAC is not a boundary, on this machine elevation is silent, such code can elevate itself, replace the per-user exe or read the nonce from the GUI's
   memory). A hijacked connection can: start operations for listed programs, report a fake native result, scan, move into quarantine (restorably) or back up and delete any candidate the helper's own scan
   offered without a hard block, stop and delete non-Windows services and tasks that reference a gone program's folder (backed up), close window programs that hold an operation's locked files, restore.
+  A `Scan` reply now also carries what a signed-out user's hive holds for the scanned program (exact-name settings keys, matching Run values, the name of their own copy), as it already did for signed-in users; the helper copies the hive file by a fixed name from `ProfileList`, so no request chooses a path, and the copy stays in the admin-only `hive-tmp` only while it is read.
   It cannot run any program elevated, write chosen data, create services or tasks, read other users' stores or touch the user store.
 - HKCU and the user profile shape what the elevated scan sees (Uninstall entries, Shell Folders, `%VAR%`), as they do today; hard blocks still apply. A known folder that a same-user `User Shell Folders` write redirects into another user's profile is now `ProtectedPath` (that profile is a protected tree), so the elevated apply cannot remove it. `HKCU\Environment` overrides of system variables make the
   helper refuse (`ENVIRONMENT`, text `helperEnv`).

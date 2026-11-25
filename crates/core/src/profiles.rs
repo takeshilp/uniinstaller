@@ -1,8 +1,8 @@
-//! Other users' leftovers of a program (docs/profiles.md): report only. Reads other users' profile folders and the hives of users who
-//! are signed in (already loaded under HKEY_USERS). Never writes, loads or unloads anything; the findings are never candidates.
-// shortcut: report only: removal needs handle-based moves, per-user known-folder blocks and hive access that loads no real hive first.
-// shortcut: signed-out hives are never read, so their registry and a per-user copy of the program are unknown; upgrade: copy the hive and open the
-// copy as an app-private hive in the helper.
+//! Other users' leftovers of a program (docs/profiles.md): report only. Reads other users' profile folders, the hives of signed-in users
+//! (HKEY_USERS) and, with rights, a private copy of a signed-out user's hive (`hive.rs`). Never writes; never loads another user's hive file; the
+//! findings are never candidates.
+// shortcut: report only: removal needs handle-based moves and per-user known-folder blocks first; writing another user's hive would need their real file loaded, which stays forbidden.
+// shortcut: a signed-out user's hive is read only by an elevated process with the protected store open (helper, elevated GUI, lab) or in the sandbox; the unelevated preview says notLoaded; upgrade: a preview request in the helper.
 // shortcut: only AppData\{Roaming,Local,LocalLow} are looked at and User Shell Folders redirects are not followed; upgrade: read the redirects from a loaded hive.
 // shortcut: only exact-name folders and keys, and Run values into the confirmed folder; no other users' shortcuts, App Paths, services or trace evidence.
 // shortcut: other programs claim names by settings name only, plus that user's per-user apps and folders while signed in.
@@ -13,7 +13,8 @@
 // shortcut: an unreadable ProfileList gives no section.
 // shortcut: the GUI preview runs without rights, so it shows "no access"; only the helper or an elevated scan reads other profiles.
 use crate::env::Env;
-use crate::inventory::list_apps;
+use crate::hive::{self, UserHive};
+use crate::inventory::read_app;
 use crate::model::*;
 use crate::ops::target_key;
 use crate::paths::{self, is_canonical, is_local_abs, is_real_dir, norm, same_or_inside};
@@ -175,20 +176,24 @@ fn look_one(env: &Env, sid: &str, dir: PathBuf, l: &Look) -> OtherProfile {
         out.detail = Some("an alias: 8.3 name, junction or SUBST in the path".into());
         return out;
     }
-    // The hive: read only when the user is signed in (already loaded under HKEY_USERS).
+    // The hive: where Windows loaded it (signed in), or a private copy of NTUSER.DAT (signed out; only with rights, `hive::work_dir`).
     let base = env.users.child(sid);
-    let mut theirs: Vec<InstalledApp> = vec![];
-    match registry::open(&base, KEY_READ) {
-        Ok(_) => {
+    let hive = match UserHive::loaded(&base) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => signed_out(env, &dir, &base),
+        r => r.map_err(|e| hive_access(&e)),
+    };
+    let hive = match hive {
+        Ok(h) => {
             out.registry = ProfileAccess::Read;
-            theirs = list_apps(&Env { uninstall_roots: vec![base.child(UNINSTALL)], ..env.clone() }, true).unwrap_or_default();
+            Some(h)
         }
-        Err(e) => {
-            let (access, why) = hive_access(&e);
+        Err((access, why)) => {
             out.registry = access;
             out.detail = out.detail.or(why);
+            None
         }
-    }
+    };
+    let theirs = hive.as_ref().map(|h| their_apps(h, &base)).unwrap_or_default();
     // Their own copy of the program: their data is not a leftover.
     let own = theirs.iter().find(|t| name_variants(&t.display_name).iter().any(|v| l.names.iter().any(|n| n.eq_ignore_ascii_case(v))));
     if let Some(t) = own {
@@ -197,6 +202,38 @@ fn look_one(env: &Env, sid: &str, dir: PathBuf, l: &Look) -> OtherProfile {
     }
     let taken: Vec<String> = l.taken.iter().cloned().chain(theirs.iter().flat_map(name_pairs).map(|(p, n)| rel(p.as_deref(), &n))).collect();
     let their_dirs: Vec<PathBuf> = theirs.iter().filter_map(|t| t.install_location.clone()).filter(|d| is_local_abs(d)).collect();
+    if let Some(h) = &hive {
+        for (p, n) in l.pairs {
+            if claimed(&rel(p.as_deref(), n), &taken) {
+                continue;
+            }
+            let Some(key) = data_key(&base.child("Software"), p.as_deref(), n) else { continue };
+            let Ok(k) = h.open(&key) else { continue };
+            let mut evidence = vec![ev(EvidenceCode::ExactName, W_EXACT_NAME, "key name equals the program name")];
+            if p.is_some() {
+                evidence.push(ev(EvidenceCode::PublisherMatch, W_PUBLISHER, "parent key equals the publisher"));
+            }
+            if l.confirmed.is_some_and(|d| value_points_inside(&k, d)) {
+                evidence.push(ev(EvidenceCode::RefersToInstallDir, W_REFERS, "a value points into the install folder"));
+            }
+            let target = Target::RegKey { key };
+            out.found.push(OtherItem { id: target_key(&target), target, size: 0, evidence });
+        }
+        if let Some(d) = l.confirmed {
+            let run = base.child(RUN);
+            if let Ok(k) = h.open(&run) {
+                for (name, _) in k.enum_values().flatten().filter(|(n, _)| !n.is_empty()) {
+                    let Some(v) = read_string(&k, &name, true) else { continue };
+                    if text_refers_to(&v, d) {
+                        let target = Target::RegValue { key: run.clone(), name };
+                        let evidence = vec![ev(EvidenceCode::RefersToInstallDir, W_REFERS, format!("autorun runs {v}"))];
+                        out.found.push(OtherItem { id: target_key(&target), target, size: 0, evidence });
+                    }
+                }
+            }
+        }
+    }
+    drop(hive); // the copy is deleted before the folder walk
     if matches!(out.folders, ProfileAccess::Read) {
         for r in ROOTS {
             let root = dir.join(r);
@@ -233,40 +270,29 @@ fn look_one(env: &Env, sid: &str, dir: PathBuf, l: &Look) -> OtherProfile {
             }
         }
     }
-    if out.registry == ProfileAccess::Read {
-        for (p, n) in l.pairs {
-            if claimed(&rel(p.as_deref(), n), &taken) {
-                continue;
-            }
-            let Some(key) = data_key(&base.child("Software"), p.as_deref(), n) else { continue };
-            let Ok(k) = registry::open(&key, KEY_READ) else { continue };
-            let mut evidence = vec![ev(EvidenceCode::ExactName, W_EXACT_NAME, "key name equals the program name")];
-            if p.is_some() {
-                evidence.push(ev(EvidenceCode::PublisherMatch, W_PUBLISHER, "parent key equals the publisher"));
-            }
-            if l.confirmed.is_some_and(|d| value_points_inside(&k, d)) {
-                evidence.push(ev(EvidenceCode::RefersToInstallDir, W_REFERS, "a value points into the install folder"));
-            }
-            let target = Target::RegKey { key };
-            out.found.push(OtherItem { id: target_key(&target), target, size: 0, evidence });
-        }
-        if let Some(d) = l.confirmed {
-            let run = base.child(RUN);
-            if let Ok(k) = registry::open(&run, KEY_READ) {
-                for (name, _) in k.enum_values().flatten().filter(|(n, _)| !n.is_empty()) {
-                    let Some(v) = read_string(&k, &name, true) else { continue };
-                    if text_refers_to(&v, d) {
-                        let target = Target::RegValue { key: run.clone(), name };
-                        let evidence = vec![ev(EvidenceCode::RefersToInstallDir, W_REFERS, format!("autorun runs {v}"))];
-                        out.found.push(OtherItem { id: target_key(&target), target, size: 0, evidence });
-                    }
-                }
-            }
-        }
-    }
     out.found.sort_by(|a, b| a.id.cmp(&b.id));
     out.found.dedup_by(|a, b| a.id == b.id);
     out
+}
+
+fn signed_out(env: &Env, dir: &Path, base: &RegPath) -> Result<UserHive, (ProfileAccess, Option<String>)> {
+    match hive::work_dir(env) {
+        Ok(None) => Err((ProfileAccess::NotLoaded, None)),
+        Err(e) => Err((ProfileAccess::Skipped, Some(format!("no private folder for a copy of the hive: {e}")))),
+        Ok(Some(work)) => UserHive::copy_of(&dir.join(hive::HIVE_FILE), &work, base).map_err(|e| {
+            (if e.kind() == io::ErrorKind::PermissionDenied { ProfileAccess::NoAccess } else { ProfileAccess::Skipped }, Some(e.to_string()))
+        }),
+    }
+}
+
+/// That user's own per-user programs (their hive's Uninstall key), sorted by name as `list_apps` sorts them.
+fn their_apps(h: &UserHive, base: &RegPath) -> Vec<InstalledApp> {
+    let root = base.child(UNINSTALL);
+    let Ok(k) = h.open(&root) else { return vec![] };
+    let mut v: Vec<InstalledApp> =
+        k.enum_keys().flatten().filter_map(|n| read_app(root.child(&n), &n, &k.open_subkey_with_flags(&n, KEY_READ).ok()?)).collect();
+    v.sort_by_key(|a| a.display_name.to_lowercase());
+    v
 }
 
 #[cfg(test)]

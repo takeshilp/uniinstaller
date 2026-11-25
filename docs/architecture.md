@@ -79,7 +79,7 @@ See docs/lab.md.
 - Process tree (`native.rs`): 150 ms polling can miss a short-lived orphaned grandchild; job object in the helper.
 - Waiting (`native.rs`, `ops.rs`): on timeout or "stop waiting" nothing is killed and scanning is allowed once the entry is gone; a batch queue stops there instead of starting the next uninstaller (`batch.rs`). Upgrade: a job object in the helper.
 - Batch uninstall (`batch.rs`, `app.js`, one comment per item in the code): the numbered list is in docs/batch.md.
-- Other users (`profiles.rs`, `env.rs`, one comment per item): report only; the list is in docs/profiles.md.
+- Other users (`profiles.rs`, `hive.rs`, `env.rs`; one comment per item): report only; see docs/profiles.md.
 - Registry backup (`registry.rs`): values, types, subkeys and view only; no ACLs.
 - Other volumes (`scan.rs`, `paths.rs`): leftovers on another drive than the data dir are shown as Blocked.
 - Aliased install dirs (`scan.rs`): 8.3, trailing-dot, junction or SUBST install paths are rejected.

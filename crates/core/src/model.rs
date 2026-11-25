@@ -347,7 +347,7 @@ pub struct OtherProfile {
     pub path: PathBuf,
     pub folders: ProfileAccess,
     pub registry: ProfileAccess,
-    /// English: why the profile was skipped.
+    /// English: why the profile, or only its registry, was not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The name of the user's own per-user entry of this program; nothing is listed then.
@@ -360,7 +360,7 @@ pub struct OtherProfile {
 #[serde(rename_all = "camelCase")]
 pub enum ProfileAccess {
     Read,
-    /// Registry only: the user is not signed in and their hive is never loaded.
+    /// Registry only: the user is not signed in and this process may not copy their hive (no rights: the unelevated preview; or a debug build).
     NotLoaded,
     NoAccess,
     Skipped,

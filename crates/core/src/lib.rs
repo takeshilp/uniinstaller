@@ -5,6 +5,7 @@ pub mod elevation;
 pub mod env;
 pub mod force;
 pub mod helper;
+pub mod hive;
 pub mod icon;
 pub mod inventory;
 pub mod model;

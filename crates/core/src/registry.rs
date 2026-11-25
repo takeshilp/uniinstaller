@@ -31,8 +31,9 @@ fn view_flag(v: View) -> u32 {
 pub const USERS_READ_ONLY: &str = "another user's registry is read only";
 
 /// Another user's registry is only ever read (docs/profiles.md): any other access is refused before Windows sees the call.
-// shortcut: the read-only rule guards registry::open and registry::create; a KEY_READ handle could still open a subkey for writing through winreg,
-// so only profiles.rs holds HKEY_USERS handles and it only enumerates and reads; add a read-only handle type if another module needs HKU.
+// shortcut: the read-only rule guards registry::open and registry::create; `UserHive::open` and the HKEY_USERS guard give KEY_READ handles, but a returned
+// winreg key could still open a subkey for writing; only profiles.rs uses `UserHive` and it only reads (on a copy such a write would land in the copy, which is
+// deleted); add a read-only handle type if another module needs HKU.
 fn guard_users(p: &RegPath, access: u32) -> io::Result<()> {
     if p.hive == Hive::Hku && access & !KEY_READ != 0 {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, USERS_READ_ONLY));

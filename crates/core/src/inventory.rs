@@ -31,7 +31,7 @@ pub fn app_id(src: &RegPath, key_name: &str) -> String {
 }
 
 // shortcut: only SystemComponent entries are listed as hidden; nameless entries, updates (ReleaseType) and ParentKeyName children stay invisible and are not other apps either (none of the last two on the owner's machine, 2026-11-18); list them if unwanted software is seen hiding that way.
-fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<InstalledApp> {
+pub(crate) fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<InstalledApp> {
     let name = read_string(k, "DisplayName", true)?.trim().to_string();
     if name.is_empty() || read_string(k, "ParentKeyName", false).is_some() {
         return None;

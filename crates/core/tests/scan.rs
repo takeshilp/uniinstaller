@@ -202,6 +202,10 @@ fn snapshot(f: &Fixture) -> (Vec<(String, u64)>, RegNode) {
     let mut stack = vec![f.root.clone()];
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(&d).unwrap().flatten() {
+            // Our own data folder holds the scratch folder of hive copies (`hive-tmp`), as in the other trees of these tests.
+            if paths::norm(&e.path()) == paths::norm(&f.env.data_dir) {
+                continue;
+            }
             let md = fs::symlink_metadata(e.path()).unwrap();
             files.push((paths::norm(&e.path()), md.len() ^ paths::mtime_ms(&md)));
             if md.is_dir() && !paths::is_reparse(&e.path()).unwrap() {

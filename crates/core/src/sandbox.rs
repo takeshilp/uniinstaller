@@ -1,6 +1,7 @@
 //! Fake apps for tests, the CLI and the GUI demo: temp folders, a junction, .lnk files and keys under
 //! `HKCU\Software\uniinstaller-tests\<tag>`. Nothing here touches the real system.
 use crate::env::{Env, SANDBOX_MARKER, TEST_KEY_PREFIX, valid_tag};
+use crate::hive;
 use crate::model::RegPath;
 use crate::paths::{canonical, is_local_abs, make_junction};
 use crate::registry::{self, set_dword, set_string};
@@ -11,7 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use winreg::enums::*;
 
-/// Two other users of the sandbox (docs/profiles.md): bob is signed in (his hive stand-in exists), carol is not.
+/// Two other users of the sandbox (docs/profiles.md): bob is signed in (his hive stand-in exists), carol is not (her registry lives only in the hive
+/// file `users\carol\NTUSER.DAT`, read through a private copy).
 pub const BOB_SID: &str = "S-1-5-21-1000-1000-1000-1101";
 pub const CAROL_SID: &str = "S-1-5-21-1000-1000-1000-1102";
 
@@ -200,7 +202,8 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     write_traced_scripts(&env)?;
 
     // 8. Other users' profiles (report only, docs/profiles.md): bob (signed in) and carol (signed out) both have Sandbox Notes settings; only bob has
-    // saves, a cache folder, a Software key and a Run value (carol's hive is not loaded, so none of that is visible for her).
+    // saves and a cache folder. Bob's Software key and Run value live in the Users stand-in; carol's live in a new hive file that the scan reads
+    // through a private copy.
     let users = env.folders.user_profiles.clone().expect("sandbox profiles folder");
     for (sid, name) in [(BOB_SID, "bob"), (CAROL_SID, "carol")] {
         write(&users.join(name).join(r"AppData\Roaming\Sandbox Soft\Sandbox Notes\settings.json"), b"{}")?;
@@ -215,6 +218,14 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     set_string(&sw, "InstallDir", &nd.to_string_lossy(), false)?;
     let run = registry::create(&hive.child(r"Software\Microsoft\Windows\CurrentVersion\Run"), KEY_ALL_ACCESS)?;
     set_string(&run, "SandboxNotes", &format!("\"{}\" --tray", exe.display()), false)?;
+    let carol = users.join("carol");
+    for suffix in ["", ".LOG1", ".LOG2"] {
+        let _ = fs::remove_file(carol.join(format!("{}{suffix}", hive::HIVE_FILE))); // a re-seed starts from a new hive
+    }
+    hive::create_new(&carol.join(hive::HIVE_FILE), |root| {
+        set_string(&root.create_subkey(r"Software\Sandbox Soft\Sandbox Notes")?.0, "InstallDir", &nd.to_string_lossy(), false)?;
+        set_string(&root.create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?.0, "SandboxNotes", &format!("\"{}\" --tray", exe.display()), false)
+    })?;
     // The folders now exist, so the returned env protects them (`Folders::build` reads UserProfiles).
     Ok(Env::sandbox(&root, tag))
 }
