@@ -6,6 +6,7 @@ use std::time::Duration;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::model::{EvidenceCode, ForceCheck, Group, Plan};
 use uni_core::native::RunOptions;
+use uni_core::helper::{self, Client, Reply, Request};
 use uni_core::{elevation, force, inventory, ops, paths, store, trace};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
@@ -18,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | show <op>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | show <op>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -197,6 +198,62 @@ fn store_probe(op: &str, out_dir: &str) -> Result<i32, String> {
     Ok(0)
 }
 
+/// The helper as the guest's elevated administrator, exactly as the GUI's grant starts it (real mode: `helper::run_main` checks that this
+/// process is elevated, same account, and opens the protected store). Guest only. Runs until its client leaves; the exit code is the helper's.
+fn helper_serve(pipe: &str, nonce: &str) -> Result<i32, String> {
+    check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
+    let sid = elevation::user_sid().map_err(|e| e.0)?;
+    let args: Vec<String> = ["--pipe", pipe, "--nonce", nonce, "--client-sid", &sid].iter().map(|s| s.to_string()).collect();
+    std::process::exit(helper::run_main(&args, env!("CARGO_PKG_VERSION")));
+}
+
+/// A client of the helper that is a standard user: the pipe work runs on a thread under the medium-integrity, non-administrator token of
+/// `lowtoken` (the property the owner's machine needs: a medium client talking to a high-integrity helper). It records that token's `elevated`,
+/// `adminEnabled` and `integrity`, whether it connected (`hello` is the helper's version), then asks the helper to restore `op`. Never calls
+/// `lab_env` or `store::open`. Writes `helper-client.json` and `op-restore.json` after it has reverted to the process token.
+fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &str) -> Result<i32, String> {
+    check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
+    ops::valid_op_id(op).map_err(|e| e.0)?;
+    let server_pid: u32 = server_pid.parse().map_err(|_| "the server pid is not a number".to_string())?;
+    let own = lowtoken::own()?;
+    let mut v = serde_json::json!({ "user": token_user() });
+    let (mut error, mut restored): (Option<String>, Option<uni_core::model::Operation>) = (None, None);
+    match lowtoken::restricted(own.0, 8192) {
+        Err(e) => error = Some(e),
+        Ok(tok) => {
+            v["elevated"] = elevation::token_elevated(tok.0).into();
+            v["integrity"] = elevation::integrity_rid(tok.0).ok().into();
+            match lowtoken::Impersonating::start(&tok) {
+                Err(e) => error = Some(e),
+                Ok(guard) => {
+                    v["adminEnabled"] = elevation::admin_enabled().into(); // the calling thread's token
+                    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                    match Client::connect(pipe, nonce, server_pid, deadline, &mut || true) {
+                        Err(e) => error = Some(format!("connect: {}", e.0)),
+                        Ok(mut c) => {
+                            v["hello"] = c.version.clone().into();
+                            match c.call(&Request::Restore { op_id: op.into() }) {
+                                Ok(Reply::Op { op }) => restored = Some(*op),
+                                Ok(Reply::Error { message }) => error = Some(format!("restore: {message}")),
+                                Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
+                                Err(e) => error = Some(format!("call: {e}")),
+                            }
+                        }
+                    }
+                    drop(guard);
+                }
+            }
+        }
+    }
+    v["error"] = error.clone().into();
+    let out = std::path::Path::new(out_dir);
+    if let Some(op) = &restored {
+        std::fs::write(out.join("op-restore.json"), pretty(op)?).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(out.join("helper-client.json"), pretty(&v)?).map_err(|e| e.to_string())?;
+    Ok(if error.is_none() { 0 } else { 1 })
+}
+
 /// `default`: the product's preselection. `default+reverts`: the preselection plus every unblocked revert, like a user who also
 /// confirms the "previous values" group. `unblocked`: every candidate without a hard block and without a user-data warning, i.e. a
 /// user who ticks everything the product does not warn about.
@@ -268,8 +325,17 @@ fn run(args: &[String]) -> Result<i32, String> {
         println!("{v}");
         return Ok(if guest { 0 } else { REFUSED });
     }
-    if cmd == "store-probe" {
-        return store_probe(arg(1)?, arg(2)?);
+    // The commands that never go through `lab_env`: the same refusal outside the guest, before anything else happens.
+    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client") {
+        if let Err(e) = check_guest(&token_user(), std::env::var_os(LAB_VAR)) {
+            eprintln!("refused: {e}");
+            return Ok(REFUSED);
+        }
+        return match cmd {
+            "store-probe" => store_probe(arg(1)?, arg(2)?),
+            "helper-serve" => helper_serve(arg(1)?, arg(2)?),
+            _ => helper_client(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?),
+        };
     }
     let env = match lab_env() {
         Ok(e) => e,

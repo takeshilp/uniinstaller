@@ -449,6 +449,23 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         }
     }
 
+    # Rule 21 (helper scenarios): the restore went through the helper from a medium-integrity, non-administrator client of the same user. A
+    # client that was elevated, had the Administrators group enabled or was not at medium integrity proves nothing (ERROR, never a pass).
+    # The restore result itself is judged by rules 6 to 11 (op-restore.json is the client's copy of the helper's answer).
+    if ($sc.helper) {
+        $hc = if (Test-Path (& $f 'helper-client.json')) { Read-Json (& $f 'helper-client.json') } else { $null }
+        if (-not $hc) { Add-Reason 'ERROR' 'helper-client.json is missing' }
+        else {
+            $res['helperClient'] = "integrity $($hc.integrity), elevated $($hc.elevated), adminEnabled $($hc.adminEnabled), connected $([bool]$hc.hello)"
+            if ($hc.elevated -or $hc.adminEnabled -or $null -eq $hc.integrity -or $hc.integrity -ge 12288) { Add-Reason 'ERROR' "the helper client was not a medium, non-administrator client (elevated $($hc.elevated), adminEnabled $($hc.adminEnabled), integrity $($hc.integrity))" }
+            if ($hc.error) { Add-Reason 'FAIL' "the helper client reported an error: $($hc.error)" }
+        }
+        if (-not (Test-Path (& $f 'op-restore.json'))) { Add-Reason 'FAIL' 'op-restore.json (the restore through the helper) is missing' }
+        $hs = $dn.exitCodes.'helper-serve'
+        if ($null -eq $hs) { Add-Reason 'ERROR' 'no exit code recorded for helper-serve' }
+        elseif ($hs -ne 0) { Add-Reason 'FAIL' "the helper exited with code $hs" }
+    }
+
     # Rule 13: known gaps (never part of the verdict).
     foreach ($id in $s5.Keys) { if ((& $classOf $id) -eq 'gap') { $gaps.Add("left behind: $id") } }
     if ($res.installDirStatus -eq 'notSet' -and $op.app.windowsInstaller) { $gaps.Add('MSI with empty InstallLocation') }
@@ -480,7 +497,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'systemRemoved', 'closed', 'probeIntegrity', 'probeManifestOwner') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'systemRemoved', 'closed', 'probeIntegrity', 'probeManifestOwner', 'helperClient') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

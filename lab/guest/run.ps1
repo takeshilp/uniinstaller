@@ -157,7 +157,20 @@ try {
         }
         if ((Lab 'op-rescan.json' @('scan', $op)) -ne 0) { throw 'rescan failed' }
         Save-Inventory $out 's4r' $T; Step 's4r'
-        if ((Lab 'op-restore.json' @('restore', $op)) -ne 0) { throw 'restore failed' }
+        if ($sc.helper) {
+            # The restore goes through the helper: the guest's elevated administrator serves the pipe (the same exe and the same checks as the GUI's
+            # grant), a medium-integrity client of the same user asks it to restore. The client retries until the pipe exists (no Test-Path on a pipe).
+            $pipe = 'uniinstaller-helper-' + [guid]::NewGuid().ToString('N')
+            $nonce = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+            $srv = Start-Process "$bin\uni-lab.exe" -ArgumentList @('helper-serve', "`"$pipe`"", "`"$nonce`"") -NoNewWindow -PassThru `
+                -RedirectStandardOutput "$out\helper-serve.out" -RedirectStandardError "$out\helper-serve.err"
+            $null = $srv.Handle
+            $code = Lab 'helper-client.out' @('helper-client', "`"$pipe`"", "`"$nonce`"", "`"$($srv.Id)`"", "`"$op`"", "`"$out`"")
+            $done.exitCodes['op-restore.json'] = $code   # the restore result is the client's, written as op-restore.json
+            $done.exitCodes['helper-serve'] = Wait-Exit $srv 5 'helper-serve'
+            Step "helper-serve -> $($done.exitCodes['helper-serve'])"
+            if ($code -ne 0) { throw 'restore through the helper failed' }
+        } elseif ((Lab 'op-restore.json' @('restore', $op)) -ne 0) { throw 'restore failed' }
         Save-Inventory $out 's5' $T; Step 's5'
     }
     $done.ok = $true
