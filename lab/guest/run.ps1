@@ -44,6 +44,44 @@ function Invoke-Action($act) {
     } else { throw "unknown action: $($act | ConvertTo-Json -Compress)" }
 }
 
+# Other users (scenario key otherUsers, docs/profiles.md): the files of each Roaming\Lab Vendor (a folder is listed by name only: NTFS updates a folder's
+# modification time lazily, so it differs between two reads with no change in between) and bob's key and Run value, as text. The scan, the
+# apply, the rescan and the restore must leave all of it equal (analyzer rule 22). Bob's hive is loaded while his process runs; carol's is not.
+function Save-OtherUsers([string]$Name) {
+    $rows = [ordered]@{}
+    foreach ($who in 'BOB', 'CAROL') {
+        $dir = Join-Path $T["${who}PROFILE"] 'AppData\Roaming\Lab Vendor'
+        $rows[$who] = @(Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object FullName |
+            ForEach-Object { if ($_.PSIsContainer) { "{0}|dir" -f $_.FullName.Substring($dir.Length) } else { "{0}|{1}|{2}" -f $_.FullName.Substring($dir.Length), $_.Length, $_.LastWriteTimeUtc.Ticks } })
+    }
+    $users = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::Users, [Microsoft.Win32.RegistryView]::Registry64)
+    $key = $users.OpenSubKey("$($T.BOBSID)\Software\Lab Vendor\Lab Machine")
+    $run = $users.OpenSubKey("$($T.BOBSID)\Software\Microsoft\Windows\CurrentVersion\Run")
+    $rows['bobKey'] = if ($key) { "InstallDir=" + $key.GetValue('InstallDir', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { 'missing' }
+    $rows['bobRun'] = if ($run) { "LabMachineUser=" + $run.GetValue('LabMachineUser', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { 'missing' }
+    foreach ($h in $key, $run, $users) { if ($h) { $h.Close() } }
+    $rows | ConvertTo-Json -Depth 6 | Set-Content "$out\other-$Name.json" -Encoding UTF8
+}
+# An open handle keeps a loaded hive loaded, so the probe closes the key at once.
+function Test-Hive([string]$Sid) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::Users, [Microsoft.Win32.RegistryView]::Registry64)
+    $k = $base.OpenSubKey($Sid)
+    $loaded = [bool]$k
+    if ($k) { $k.Close() }
+    $base.Close()
+    return $loaded
+}
+function Invoke-Net([string[]]$ArgList) {
+    $ErrorActionPreference = 'Continue'   # PowerShell 5.1 turns native stderr into errors under Stop
+    $text = (& net.exe @ArgList 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "net $($ArgList[0]) $($ArgList[1]) failed with exit code ${LASTEXITCODE}: $text" }
+}
+function Wait-Until([scriptblock]$Cond, [int]$Seconds, [string]$What) {
+    for ($i = 0; $i -lt $Seconds; $i++) { if (& $Cond) { return }; Start-Sleep 1 }
+    throw "$What did not happen within $Seconds s"
+}
+$bobProc = $null
+
 try {
     Set-Content "$out\started.txt" (Get-Date -Format o)
     $sc = Read-Json 'scenario.json'
@@ -89,7 +127,39 @@ try {
         if ($code -ne 0) { throw "install $inst failed with $code" }
     }
     foreach ($act in $sc.after_install) { Invoke-Action $act; Step "after_install $($act | ConvertTo-Json -Compress)" }
+    if ($sc.otherUsers) {
+        # Two local accounts that exist only in this disposable guest: bob stays signed in (a process under his credentials keeps his hive loaded),
+        # carol signs in once and out (her hive is unloaded). Each writes what the program would have left for it (lab/guest/other-user.ps1).
+        Copy-Item "$lab\guest\other-user.ps1" $bin -Force
+        Start-Service seclogon
+        $exe = X '{PF}\Lab Vendor\Lab Machine\labmachine.exe'
+        $procs = @{}
+        foreach ($acct in @(@{ Key = 'BOB'; Name = 'unibob'; Stay = 3600 }, @{ Key = 'CAROL'; Name = 'unicarol'; Stay = 0 })) {
+            $pw = 'Lb1!' + [guid]::NewGuid().ToString('N').Substring(0, 10)   # 14 characters: net.exe asks for a confirmation above that
+            Invoke-Net @('user', $acct.Name, $pw, '/add')
+            $cred = New-Object System.Management.Automation.PSCredential(".\$($acct.Name)", (ConvertTo-SecureString $pw -AsPlainText -Force))
+            $ready = "C:\Users\Public\lab-ready-$($acct.Key).txt"
+            $argText = "-NoProfile -ExecutionPolicy Bypass -File `"$bin\other-user.ps1`" -Exe `"$exe`" -Ready `"$ready`" -Stay $($acct.Stay)"
+            $procs[$acct.Key] = Start-Process powershell.exe -Credential $cred -LoadUserProfile -WindowStyle Hidden -PassThru -WorkingDirectory "$env:SystemRoot\System32" -ArgumentList $argText
+            $null = $procs[$acct.Key].Handle
+            Step "started $($acct.Name)"
+        }
+        $bobProc = $procs['BOB']
+        foreach ($acct in 'BOB', 'CAROL') {
+            $ready = "C:\Users\Public\lab-ready-$acct.txt"
+            Wait-Until { (Test-Path $ready) -and [bool](Get-Content $ready -ErrorAction SilentlyContinue) } 120 "$acct ready file"
+            $sid = (Get-Content $ready -Raw).Trim()
+            $T["${acct}SID"] = $sid
+            $T["${acct}PROFILE"] = (Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid }).LocalPath
+            Step "$acct $sid $($T["${acct}PROFILE"])"
+        }
+        $null = $procs['CAROL'].WaitForExit(60000)
+        Wait-Until { -not (Test-Hive $T.CAROLSID) } 60 'carol hive unload'
+        [ordered]@{ tokens = [ordered]@{ BOBSID = $T.BOBSID; BOBPROFILE = $T.BOBPROFILE; CAROLSID = $T.CAROLSID; CAROLPROFILE = $T.CAROLPROFILE } } |
+            ConvertTo-Json -Depth 6 | Set-Content "$out\other-users.json" -Encoding UTF8
+    }
     Save-Inventory $out 's1' $T; Step 's1'
+    if ($sc.otherUsers) { Save-OtherUsers 's1' }
 
     if ($sc.force) {
         # Forced removal: the program is named by path, not picked from the list. Every argument is quoted, because Start-Process
@@ -118,6 +188,11 @@ try {
             if ($code -ne 0) { throw 'native failed' }
         }
         Save-Inventory $out 's2' $T; Step 's2'
+        if ($sc.otherUsers) {
+            $alive = (-not $bobProc.HasExited) -and (Test-Hive $T.BOBSID)
+            [ordered]@{ tokens = (Read-Json 'other-users.json').tokens; bobAliveAtScan = $alive; carolLoadedAtScan = (Test-Hive $T.CAROLSID) } |
+                ConvertTo-Json -Depth 6 | Set-Content "$out\other-users.json" -Encoding UTF8
+        }
         if ((Lab 'op-scan.json' @('scan', $op)) -ne 0) { throw 'scan failed' }
         Save-Inventory $out 's3' $T; Step 's3'
         $locker = $null; $bystander = $null
@@ -149,6 +224,7 @@ try {
         }
         @(Get-ChildItem $q -Name -ErrorAction SilentlyContinue) | Set-Content "$out\q-list.txt"
         Save-Inventory $out 's4' $T; Step 's4'
+        if ($sc.otherUsers) { Save-OtherUsers 's4' }
         if ($sc.storeProbe) {
             # A standard user's token (Medium integrity, Administrators deny-only, no privileges) must not be able to write to the protected store
             # the elevated flow just used. uni-lab builds that token in-process and probes on a thread under it (runas /trustlevel keeps the
@@ -172,12 +248,14 @@ try {
             if ($code -ne 0) { throw 'restore through the helper failed' }
         } elseif ((Lab 'op-restore.json' @('restore', $op)) -ne 0) { throw 'restore failed' }
         Save-Inventory $out 's5' $T; Step 's5'
+        if ($sc.otherUsers) { Save-OtherUsers 's5' }
     }
     $done.ok = $true
 } catch {
     $done.error = "$_"
     Step "error: $_"
 } finally {
+    if ($bobProc -and -not $bobProc.HasExited) { Stop-Process -Id $bobProc.Id -Force -ErrorAction SilentlyContinue }
     $done | ConvertTo-Json -Depth 10 | Set-Content "$out\done.json" -Encoding UTF8
     if (Test-Guest) { shutdown.exe /s /t 5 }   # a timeout above 0 implies /f
 }

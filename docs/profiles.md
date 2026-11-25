@@ -89,6 +89,13 @@ Manual walk (sandbox only, ПЕСОЧНИЦА pill; UI Automation, `PostMessage`
    -> the preview says "У этого пользователя программа установлена отдельно («Sandbox Notes»)…" for bob, no rows, "найдено: 1" (carol's folder); then `reg delete` of that key.
 6. Real system (no sandbox variable): not opened in the GUI. `real_system_profiles` previews all 289 listed programs through the same `ops::preview`: no section, so no card on this single-user machine.
 
+## Lab (`other-users`, rule 22 of `docs/lab.md`)
+Windows Sandbox guest, elevated like every lab scenario: `labmachine.exe` (a plain per-machine program) is installed, two local accounts are created with `net user` and started through
+`Start-Process -Credential -LoadUserProfile`; bob stays signed in, carol signs in and out. Proven on the real ProfileList and HKEY_USERS shapes: the scan lists exactly two profiles (`C:\Users\unibob`, read / read, with
+the Roaming folder, the `HKU\<SID>\Software\Lab Vendor\Lab Machine` key and the `Run` value; `C:\Users\unicarol`, read / `notLoaded`, with the Roaming folder only); nothing in either profile or in HKEY_USERS
+is a candidate; files and keys of both users are equal before the scan, after the apply and after the restore. Run 20261125-224854: PASS; the full run 20261125-224954: 16 PASS, every other row equal to the previous full run.
+Not proven there: `noAccess` (the guest token is an elevated administrator), a profile loaded by someone else's sign-in while we scan, domain and Entra accounts.
+
 ## Next steps
 - **A2: signed-out users.** Copy their hive into the protected store and read the copy with `RegLoadAppKey` in the helper. Needs the owner's approval first.
 - **B: removal** (deferred, RISK HIGH). Prerequisites: (1) handle-based moves: the other user is a real security principal who can swap a folder for a
@@ -124,9 +131,10 @@ moved profiles and redirected AppData; the GUI plus the real helper with a real 
 11. The GUI preview runs without rights, so it shows "no access"; only the helper or an elevated scan reads other profiles.
 12. (`env.rs`) Moved profiles outside UserProfiles, and profiles created after the start, are not protected trees.
 13. (`registry.rs`) The guard covers `open` and `create`; only `profiles.rs` holds HKU handles.
-14. (`lab/guest/run.ps1`) Lab: two local accounts only.
+14. (`lab/guest/run.ps1`) Lab: two local accounts only (one signed in, one signed out), created with `net user` and started with `Start-Process -Credential`; no domain, Entra or roaming profile.
 
 ## Measurements
 (2026-11-25, the owner's single-user machine, not elevated, debug build)
 - `ProfileList`: 5 keys, 1 user SID, 0 `.bak`. Preview of all 289 listed programs (hidden included): 0 sections, 0 findings.
 - Preview dump of 100 programs, 2319 lines: identical before the change, after the protected trees and after the report-only findings (no `OTHER` line).
+- Lab: the `other-users` guest run took 35 s (driver.json, run 20261125-224854).

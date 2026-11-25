@@ -1,0 +1,11 @@
+{ "about": "Per-machine NSIS app and two other local accounts in the guest (docs/profiles.md): bob is signed in (settings, a Software key and a Run value in his loaded hive), carol is signed out (settings only). The scan reports both and offers nothing in either profile; scan, apply, rescan and restore change nothing there.",
+  "install": ["labmachine.exe"], "after_install": [], "target": "Lab Machine", "select": "unblocked", "otherUsers": true,
+  "owned": ["{PF}\\Lab Vendor", "{PUBDESKTOP}\\Lab Machine.lnk", "{COMMONPROGRAMS}\\Lab Vendor", "{APPDATA}\\Lab Vendor",
+    "key:hklm64:software\\lab vendor", "value:hklm64:software\\microsoft\\windows\\currentversion\\run|labmachine", "key:hklm64:software\\microsoft\\windows\\currentversion\\app paths\\labmachine.exe", "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\labmachine"],
+  "userdoc": [], "control": [], "gap": [],
+  "expectOther": [
+    { "sid": "{BOBSID}", "path": "{BOBPROFILE}", "folders": "read", "registry": "read",
+      "found": ["{BOBPROFILE}\\AppData\\Roaming\\Lab Vendor\\Lab Machine", "key:hku64:{BOBSID}\\software\\lab vendor\\lab machine",
+        "value:hku64:{BOBSID}\\software\\microsoft\\windows\\currentversion\\run|labmachineuser"] },
+    { "sid": "{CAROLSID}", "path": "{CAROLPROFILE}", "folders": "read", "registry": "notLoaded",
+      "found": ["{CAROLPROFILE}\\AppData\\Roaming\\Lab Vendor\\Lab Machine"] } ] }

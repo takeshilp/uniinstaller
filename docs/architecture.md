@@ -109,7 +109,7 @@ See docs/lab.md.
 - Lab, crash point (`uni-lab`): the kill is only "after the first quarantined path"; add a registry-phase kill if resume bugs show up there.
 - Lab, cost: one fresh sandbox per scenario (about 30 s of boot each) and a full `_in` copy per run (delete old runs by hand with `cmd /c rmdir /s /q`); batch scenarios if full runs get too slow.
 - Lab, payload: an inert `whoami.exe` copy that never runs, so there is no "app running during uninstall" case; the locked-file scenario `nsis-user` uses a window program (`lab/apps/lockholder.cs`) as the holder, a long-running payload is still not used.
-- Lab, coverage: reboot, MSIX, several users, drivers and update-over-previous are not exercised; add them with their stage-2/3 features.
+- Lab, coverage: reboot, MSIX, drivers and update-over-previous are not exercised; two local accounts (one signed in, one signed out) are, in `other-users` only; add them with their stage-2/3 features.
 - Lab, detection: sandbox detection uses `wsb list` plus the `WindowsSandbox`, `WindowsSandboxClient` and `WindowsSandboxRemoteSession` processes; switch to `wsb start`/`connect` with known ids if it proves unreliable.
 - Lab, build: WiX 5 comes from nuget.org on the first build; vendor a pinned copy if the lab must build offline.
 - Install tracing (`trace.rs`, one comment per item in the code):

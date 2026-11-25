@@ -466,6 +466,52 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         elseif ($hs -ne 0) { Add-Reason 'FAIL' "the helper exited with code $hs" }
     }
 
+    # Rule 22 (otherUsers scenarios, docs/profiles.md): two other local accounts, bob signed in and carol signed out. ERROR when the guest did not reach
+    # that state (no json, bob's hive not loaded at the scan, carol's still loaded, a snapshot missing). FAIL when the scan does not report exactly the
+    # expected profiles with the expected states and findings, when any candidate of the scan or the rescan lies in either profile or in HKEY_USERS, or
+    # when anything in either profile differs between s1 (before the scan), s4 (after the apply) and s5 (after the restore).
+    if ($sc.otherUsers) {
+        $ou = if (Test-Path (& $f 'other-users.json')) { Read-Json (& $f 'other-users.json') } else { $null }
+        $os = @{}
+        foreach ($n in 's1', 's4', 's5') { $os[$n] = if (Test-Path (& $f "other-$n.json")) { [IO.File]::ReadAllText((& $f "other-$n.json")) } else { $null } }
+        if (-not $ou) { Add-Reason 'ERROR' 'other-users.json is missing' }
+        else {
+            foreach ($p in $ou.tokens.PSObject.Properties) { $tok[$p.Name] = [string]$p.Value }
+            if (-not $ou.bobAliveAtScan) { Add-Reason 'ERROR' "bob was not signed in at the scan: his hive was not loaded" }
+            if ($ou.carolLoadedAtScan) { Add-Reason 'ERROR' "carol's hive was still loaded at the scan" }
+        }
+        foreach ($n in 's1', 's4', 's5') { if ($null -eq $os[$n]) { Add-Reason 'ERROR' "other-$n.json is missing" } }
+        if ($ou -and $null -ne $os['s1'] -and $null -ne $os['s4'] -and $null -ne $os['s5']) {
+            if ($os['s1'] -cne $os['s4']) { Add-Reason 'FAIL' "another user's files or keys changed between the start and the end of the apply (other-s1.json vs other-s4.json)" }
+            if ($os['s1'] -cne $os['s5']) { Add-Reason 'FAIL' "another user's files or keys changed between the start and the end of the restore (other-s1.json vs other-s5.json)" }
+            $expand = { param([string]$t) foreach ($k in $tok.Keys) { $t = $t.Replace("{$k}", $tok[$k]) }; $t }
+            $exp = @($sc.expectOther)
+            $got = @($plan.otherUsers)
+            if ($got.Count -ne $exp.Count) { Add-Reason 'FAIL' "the scan reports $($got.Count) other profiles, expected $($exp.Count): $(($got | ForEach-Object { $_.sid }) -join ', ')" }
+            foreach ($e in $exp) {
+                $sid = & $expand $e.sid
+                $g = @($got | Where-Object { $_.sid -ceq $sid })
+                if ($g.Count -ne 1) { Add-Reason 'FAIL' "profile $sid is not reported exactly once"; continue }
+                $g = $g[0]
+                if (([string]$g.path).ToLower() -cne (& $expand $e.path).ToLower()) { Add-Reason 'FAIL' "profile $sid reports the folder '$($g.path)', expected '$(& $expand $e.path)'" }
+                if ($g.folders -ne $e.folders -or $g.registry -ne $e.registry) { Add-Reason 'FAIL' "profile ${sid}: folders $($g.folders) / registry $($g.registry), expected $($e.folders) / $($e.registry)" }
+                if ($g.ownCopy) { Add-Reason 'FAIL' "profile $sid reports an own copy: $($g.ownCopy)" }
+                $want = @($e.found | ForEach-Object { $x = (& $expand $_).ToLower(); if (-not ($x.StartsWith('key:') -or $x.StartsWith('value:'))) { $x = "path:$x" }; $x } | Sort-Object)
+                $have = @($g.found | ForEach-Object { ([string]$_.id).ToLower() } | Sort-Object)
+                if (($want -join "`n") -cne ($have -join "`n")) { Add-Reason 'FAIL' "profile $sid reports other findings than expected: have [$($have -join '; ')], want [$($want -join '; ')]" }
+            }
+            $profiles = @($tok['BOBPROFILE'], $tok['CAROLPROFILE']) | ForEach-Object { $_.ToLower().TrimEnd('\') }
+            foreach ($file in 'op-scan.json', 'op-rescan.json') {
+                foreach ($c in @((Read-Json (& $f $file)).plan.candidates)) {
+                    $id = Norm-Id $c.id
+                    if ($id.StartsWith('key:hku', 'Ordinal') -or $id.StartsWith('value:hku', 'Ordinal')) { Add-Reason 'FAIL' "a candidate lies in HKEY_USERS ($file): $id" }
+                    foreach ($pr in $profiles) { if ($id -ceq "path:$pr" -or $id.StartsWith("path:$pr\", 'Ordinal')) { Add-Reason 'FAIL' "a candidate lies in another user's profile ($file): $id" } }
+                }
+            }
+            $res['otherUsers'] = "$($got.Count) profiles, found $((@($got | ForEach-Object { @($_.found).Count }) | Measure-Object -Sum).Sum), files and keys equal at s1, s4 and s5: $(($os['s1'] -ceq $os['s4']) -and ($os['s1'] -ceq $os['s5']))"
+        }
+    }
+
     # Rule 13: known gaps (never part of the verdict).
     foreach ($id in $s5.Keys) { if ((& $classOf $id) -eq 'gap') { $gaps.Add("left behind: $id") } }
     if ($res.installDirStatus -eq 'notSet' -and $op.app.windowsInstaller) { $gaps.Add('MSI with empty InstallLocation') }
@@ -497,7 +543,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'systemRemoved', 'closed', 'probeIntegrity', 'probeManifestOwner', 'helperClient') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'systemRemoved', 'closed', 'probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }
