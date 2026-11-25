@@ -334,6 +334,29 @@ fn tampered_plan_outside_zone_is_blocked() {
 }
 
 #[test]
+fn tampered_plan_into_other_profile_is_blocked() {
+    let f = Fixture::new();
+    let op = uninstalled(&f, NOTES);
+    let bob = f.root.join(r"users\bob\AppData\Roaming\Sandbox Soft\Sandbox Notes");
+    fs::create_dir_all(&bob).unwrap();
+    fs::write(bob.join("settings.json"), b"bob").unwrap();
+    let mut o = ops::load(&f.env, &op.id).unwrap();
+    let p = o.plan.as_mut().unwrap();
+    let fi = p.candidates.iter().position(|c| c.group == Group::ProgramFiles).unwrap();
+    p.candidates[fi].target = Target::Path { path: bob.clone(), kind: PathKind::Dir };
+    p.candidates[fi].id = ops::target_key(&p.candidates[fi].target);
+    let id = p.candidates[fi].id.clone();
+    ops::save(&f.env, &o).unwrap();
+    // the folder is another user's profile only for an env built after it exists (protected trees are read at the start)
+    let env = uni_core::env::Env::sandbox(&f.root, &f.tag);
+    let applied = ops::apply(&env, &op.id, std::slice::from_ref(&id)).unwrap();
+    let rec = item(&applied, &id);
+    assert_eq!(rec.status, ItemStatus::Blocked, "{rec:?}");
+    assert!(rec.detail.as_deref().unwrap().starts_with("ProtectedPath"), "{rec:?}");
+    assert_eq!(fs::read(bob.join("settings.json")).unwrap(), b"bob");
+}
+
+#[test]
 fn concurrent_apply_keeps_all_records() {
     let f = Fixture::new();
     let op = uninstalled(&f, NOTES);

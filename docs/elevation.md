@@ -79,7 +79,7 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   memory). A hijacked connection can: start operations for listed programs, report a fake native result, scan, move into quarantine (restorably) or back up and delete any candidate the helper's own scan
   offered without a hard block, stop and delete non-Windows services and tasks that reference a gone program's folder (backed up), close window programs that hold an operation's locked files, restore.
   It cannot run any program elevated, write chosen data, create services or tasks, read other users' stores or touch the user store.
-- HKCU and the user profile shape what the elevated scan sees (Uninstall entries, Shell Folders, `%VAR%`), as they do today; hard blocks still apply. `HKCU\Environment` overrides of system variables make the
+- HKCU and the user profile shape what the elevated scan sees (Uninstall entries, Shell Folders, `%VAR%`), as they do today; hard blocks still apply. A known folder that a same-user `User Shell Folders` write redirects into another user's profile is now `ProtectedPath` (that profile is a protected tree), so the elevated apply cannot remove it. `HKCU\Environment` overrides of system variables make the
   helper refuse (`ENVIRONMENT`, text `helperEnv`).
 
 ## Debug builds and tests

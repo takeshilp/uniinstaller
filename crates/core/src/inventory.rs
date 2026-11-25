@@ -12,6 +12,7 @@ fn hive_name(h: Hive) -> &'static str {
     match h {
         Hive::Hklm => "HKLM",
         Hive::Hkcu => "HKCU",
+        Hive::Hku => "HKU",
     }
 }
 

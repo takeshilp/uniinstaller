@@ -17,6 +17,7 @@ fn hive_key(h: Hive) -> RegKey {
     RegKey::predef(match h {
         Hive::Hklm => HKEY_LOCAL_MACHINE,
         Hive::Hkcu => HKEY_CURRENT_USER,
+        Hive::Hku => HKEY_USERS,
     })
 }
 
@@ -27,12 +28,26 @@ fn view_flag(v: View) -> u32 {
     }
 }
 
+pub const USERS_READ_ONLY: &str = "another user's registry is read only";
+
+/// Another user's registry is only ever read (docs/profiles.md): any other access is refused before Windows sees the call.
+// shortcut: the read-only rule guards registry::open and registry::create; a KEY_READ handle could still open a subkey for writing through winreg,
+// so only profiles.rs holds HKEY_USERS handles and it only enumerates and reads; add a read-only handle type if another module needs HKU.
+fn guard_users(p: &RegPath, access: u32) -> io::Result<()> {
+    if p.hive == Hive::Hku && access & !KEY_READ != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, USERS_READ_ONLY));
+    }
+    Ok(())
+}
+
 pub fn open(p: &RegPath, access: u32) -> io::Result<RegKey> {
+    guard_users(p, access)?;
     hive_key(p.hive).open_subkey_with_flags(&p.path, access | view_flag(p.view))
 }
 
 /// Creates the key (and parents) if missing, or opens it.
 pub fn create(p: &RegPath, access: u32) -> io::Result<RegKey> {
+    guard_users(p, KEY_ALL_ACCESS)?;
     Ok(hive_key(p.hive).create_subkey_with_flags(&p.path, access | view_flag(p.view))?.0)
 }
 
@@ -301,6 +316,27 @@ mod tests {
         other.kind = 2;
         assert!(!same_data(&other, &val("new")), "the kind counts");
         cleanup(&p);
+    }
+
+    #[test]
+    fn users_hive_is_read_only() {
+        let p = RegPath::new(Hive::Hku, View::V64, r"S-1-5-21-0-0-0-1000\Software\uniinstaller-never");
+        let val = RegVal { name: "v".into(), kind: 1, data: vec![0, 0] };
+        let node = RegNode { name: "n".into(), values: vec![], keys: vec![] };
+        let denied = |e: io::Error| {
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(e.to_string(), USERS_READ_ONLY);
+        };
+        denied(open(&p, KEY_ALL_ACCESS).unwrap_err());
+        denied(open(&p, KEY_SET_VALUE).unwrap_err());
+        denied(create(&p, KEY_READ).unwrap_err());
+        denied(delete_key(&p).unwrap_err());
+        denied(delete_value(&p, "v").unwrap_err());
+        denied(write_value(&p, &val).unwrap_err());
+        denied(restore_node(&p, &node).unwrap_err());
+        denied(restore_value(&p, &val).map(|_| ()).unwrap_err());
+        assert!(guard_users(&p, KEY_READ).is_ok());
+        assert!(guard_users(&RegPath::new(Hive::Hkcu, View::V64, "x"), KEY_ALL_ACCESS).is_ok());
     }
 
     #[test]

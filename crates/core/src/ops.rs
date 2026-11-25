@@ -144,7 +144,11 @@ pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
 /// Stable id of a target; the same across rescans.
 pub fn target_key(t: &Target) -> String {
     let rp = |k: &RegPath| {
-        let h = if k.hive == Hive::Hklm { "hklm" } else { "hkcu" };
+        let h = match k.hive {
+            Hive::Hklm => "hklm",
+            Hive::Hkcu => "hkcu",
+            Hive::Hku => "hku",
+        };
         let v = if k.view == View::V64 { "64" } else { "32" };
         format!("{h}{v}:{}", k.path.to_lowercase())
     };
@@ -1220,6 +1224,8 @@ mod tests {
         let k2 = RegPath::new(Hive::Hkcu, View::V32, r"SOFTWARE\foo\BAR");
         assert_eq!(target_key(&Target::RegKey { key: k.clone() }), target_key(&Target::RegKey { key: k2.clone() }));
         assert_eq!(target_key(&Target::RegKey { key: k.clone() }), r"key:hkcu32:software\foo\bar");
+        let hku = RegPath::new(Hive::Hku, View::V64, r"S-1-5-21-1-2-3-1000\Software\Foo");
+        assert_eq!(target_key(&Target::RegKey { key: hku }), r"key:hku64:s-1-5-21-1-2-3-1000\software\foo");
         assert_eq!(target_key(&Target::RegValue { key: k, name: "Run".into() }), r"value:hkcu32:software\foo\bar|run");
         let p = |s: &str| Target::Path { path: PathBuf::from(s), kind: PathKind::File };
         assert_eq!(target_key(&p(r"C:\A\B\")), target_key(&p("c:/a/b")));

@@ -215,7 +215,7 @@ pub fn restore_path(q: &Path, original: &Path) -> (RestoreStatus, Option<String>
     }
 }
 
-fn is_real_dir(p: &Path) -> bool {
+pub(crate) fn is_real_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).map(|m| m.is_dir() && m.file_attributes() & REPARSE_ATTR == 0).unwrap_or(false)
 }
 

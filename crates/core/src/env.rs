@@ -1,7 +1,7 @@
 //! The environment every operation runs against: folders, registry roots, data dir.
 //! Real system or a sandbox; destructive code never reads real locations except through `Env`.
 use crate::model::{Hive, RegPath, View};
-use crate::paths::{canonical, is_local_abs};
+use crate::paths::{canonical, is_local_abs, is_real_dir, norm};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -103,6 +103,15 @@ impl Folders {
         if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
             trees.push(canonical(&d).unwrap_or(d));
         }
+        // Other users' profiles and Default: every plain folder in UserProfiles except our own profile and Public is a protected tree (docs/profiles.md).
+        // shortcut: a profile folder outside UserProfiles (a moved profile) is not a protected tree (it is outside every zone unless a program's install
+        // folder lies in it), and a profile created after the start is not one until the next start; add the ProfileList folders here if one shows up.
+        if let Some(up) = get("UserProfiles")
+            && let Ok(rd) = std::fs::read_dir(&up)
+        {
+            let mine: Vec<String> = [get("Profile"), get("Public")].into_iter().flatten().map(|p| norm(&p)).collect();
+            trees.extend(rd.flatten().map(|e| e.path()).filter(|p| is_real_dir(p) && !mine.contains(&norm(p))));
+        }
         Ok(Folders {
             program_files,
             app_data,
@@ -202,7 +211,6 @@ impl Env {
     // shortcut: elevating with a different admin account changes %LOCALAPPDATA% and the SID, so that account has its own stores and its history looks
     // empty; the slice-1b helper works for the original account.
     pub fn system() -> Result<Env> {
-        // shortcut: only the current user's HKCU and profile are scanned, add other users' hives in stage 2.
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or_else(|| Error("LOCALAPPDATA is not set".into()))?;
         let data_dir = local.join("uniinstaller-data");
         let both = |hives: &[(Hive, View)], p: &str| hives.iter().map(|(h, v)| RegPath::new(*h, *v, p)).collect::<Vec<_>>();
@@ -347,6 +355,25 @@ mod tests {
         let s = Env::from_sandbox_var(None).unwrap();
         assert!(!s.sandbox);
         assert!(s.data_dir.ends_with("uniinstaller-data"));
+    }
+
+    #[test]
+    fn other_profiles_are_protected_trees() {
+        use crate::model::Group;
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        for d in [r"users\me", r"users\Public", r"users\bob", "outside"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        crate::paths::make_junction(&root.join(r"users\link"), &root.join("outside")).unwrap();
+        let env = Env::sandbox(&root, "pt1");
+        let trees = &env.folders.protected_trees;
+        let has = |p: &Path| trees.iter().any(|t| norm(t) == norm(p));
+        assert!(has(&root.join(r"users\bob")));
+        assert!(!has(&root.join(r"users\me")) && !has(&root.join(r"users\Public")) && !has(&root.join(r"users\link")));
+        let reason = |p: PathBuf| crate::safety::protected_reason(&env.folders, &p, Group::Data);
+        assert!(reason(root.join(r"users\bob\AppData\Roaming\X")).is_some());
+        assert!(reason(root.join(r"users\me\AppData\Roaming\X")).is_none());
     }
 
     #[test]

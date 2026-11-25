@@ -14,6 +14,8 @@ pub const TRACE_SCHEMA: u32 = 1;
 pub enum Hive {
     Hklm,
     Hkcu,
+    /// `HKEY_USERS`; only read (docs/profiles.md).
+    Hku,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -46,6 +48,7 @@ impl RegPath {
         let h = match self.hive {
             Hive::Hklm => "HKLM",
             Hive::Hkcu => "HKCU",
+            Hive::Hku => "HKU",
         };
         let v = match self.view {
             View::V64 => "64",
