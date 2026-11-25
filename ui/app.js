@@ -70,12 +70,13 @@ const state = {
   trace: null,
   showHidden: false, hiddenOk: false,
   force: null,
+  helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
 };
 
 function set(patch) { Object.assign(state, patch); render(); }
 // core errors are English texts; the ones that have a Russian text in S.errors show it, unknown ones show as they are
-const errText = (e) => { const s = String(e); return S.errors[s] || s; };
+const errText = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s); };
 const fail = (e) => set({ error: errText(e), busy: false, loading: null });
 
 // ---------- helpers on plans and operations ----------
@@ -149,14 +150,34 @@ const strip = (kind, text, btn = '') => `<div class="strip ${kind}"><span>${esc(
 const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(state.info.storeError)) : '');
 // Rights strips of the review and the result. `op` is null in a preview. The sandbox never elevates, so it shows none.
 // An operation lives in the store it was made in: one made with rights only changes with rights, one made without only without.
+const helperOn = () => state.helper.state === 'on';
+const grantBtn = () => `<button class="btn secondary" data-act="grant" ${dis()}>${S.grantAdmin}</button>`;
+// A grant of rights starts the helper: one elevated process that changes only what lives in the protected store (docs/elevation.md).
 const rightsStrips = (op, hasSystem) => {
   const { elevated, sandbox } = state.info;
-  if (sandbox) return [];
-  const restart = `<button class="btn secondary" data-act="admin">${S.restartAdmin}</button>`;
-  if (op?.protected && !elevated) return [strip('warn', S.protectedOpNeedsAdmin, restart)];
-  if (op && !op.protected && elevated) return [strip('info', S.userOpElevated)];
-  if (hasSystem && !elevated) return [op ? strip('warn', S.servicesUserOp) : strip('warn', S.servicesNeedAdmin, restart)];
+  if (op?.protected && !elevated && !helperOn()) return [strip('warn', S.helperNeeded, grantBtn())];
+  if (sandbox || op?.protected) return [];
+  if (elevated) return op ? [strip('info', S.userOpElevated)] : [];
+  if (hasSystem) return op ? [strip('warn', S.servicesUserOp)] : (helperOn() ? [] : [strip('warn', S.servicesNeedAdmin, grantBtn())]);
   return [];
+};
+// What happened to the last request for rights (the state itself is in the popover).
+const helperStrip = () => {
+  const h = state.helper;
+  const text = { refused: S.helperRefused, otherAccount: S.helperOtherAccount, lost: S.helperLost }[h.state];
+  if (text) return strip('warn', text);
+  if (h.state === 'storeBad') return strip('danger', S.helperStoreBad(h.path));
+  if (h.state === 'failed') return strip('danger', h.error === 'environment' ? S.helperEnv : S.helperFailed(h.error));
+  return '';
+};
+// The popover row of the rights: hidden when this process is elevated already.
+const helperRow = () => {
+  const h = state.helper;
+  if (state.info.elevated) return '';
+  const text = h.state === 'unavailable' && h.why === 'debug' ? S.helperDebug : S.helperState[h.state] || h.state;
+  const btn = h.state === 'on' ? `<button class="btn secondary" data-act="drop" ${dis()}>${S.dropAdmin}</button>`
+    : ['off', 'refused', 'lost', 'failed', 'otherAccount'].includes(h.state) ? grantBtn() : '';
+  return `<dt>${S.helperRow}</dt><dd><span>${esc(text)}</span>${btn}</dd>`;
 };
 const locksStrip = (op) => {
   const out = [];
@@ -210,7 +231,7 @@ function viewPrograms() {
     body = `<div class="search">${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" value="${esc(state.query)}"></div>
       <p class="count" id="count"></p><div id="list"></div>`;
   }
-  return { html: `<div class="col">${storeStrip()}${head}${body}</div>`, bar: '' };
+  return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${body}</div>`, bar: '' };
 }
 
 function tabsHtml() {
@@ -242,7 +263,7 @@ function viewHistory() {
         ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
     }).join('');
   }
-  return { html: `<div class="col">${storeStrip()}${head}${body}</div>`, bar: '' };
+  return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${body}</div>`, bar: '' };
 }
 
 function filtered() {
@@ -276,8 +297,8 @@ views.card = () => {
   const folder = (p) => p ? `<button class="iconbtn" data-act="folder" data-path="${esc(p)}" title="${S.showInFolder}">${ic('')}</button>` : '';
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
   const sub = [a.publisher, a.displayVersion, a.installDate].filter(Boolean).map(esc).join(' · ');
-  const warn = !a.perUser && !state.info.elevated && !state.info.sandbox
-    ? `<div class="strip warn"><span>${S.perMachineWarn}</span><button class="btn secondary" data-act="admin">${S.restartAdmin}</button></div>` : '';
+  const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn()
+    ? `<div class="strip warn"><span>${S.perMachineWarn}</span>${grantBtn()}</div>` : '';
   const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(d.launchError)}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? `<div class="strip info"><span>${esc(S.traceOnCard(fmtDate(d.trace.createdMs)))}</span></div>`
@@ -583,7 +604,7 @@ views.result = () => {
   const forcedStrip = op.forced ? `<div class="strip info"><span>${esc(op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped)}</span></div>` : '';
   const verCard = vLines.length ? `<div class="card"><h3 style="margin-bottom:8px">${S.verification}</h3>${vLines.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}</div>` : '';
   const denied = op.items.some((i) => i.status === 'accessDenied' && !lockFound(i)) && !state.info.elevated && !op.protected
-    ? `<div class="strip warn"><span>${S.deniedStrip}</span>${state.info.sandbox ? '' : `<button class="btn secondary" data-act="admin">${S.restartAdmin}</button>`}</div>` : '';
+    ? `<div class="strip warn"><span>${S.deniedStrip}</span></div>` : '';
   const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? `<div class="strip info"><span>${S.systemRestoredNote}</span></div>` : '';
   const rowsFor = (g) => op.items.filter((i) => itemGroup(op, i) === g).map((i) => {
     const p = i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
@@ -621,6 +642,7 @@ function renderPopover() {
     <dt>${S.rights}</dt><dd><span>${i.elevated ? S.rightsAdmin : S.rightsUser}</span></dd>
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${esc(i.dataDir)}</span></dd>` : ''}
     ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${esc(i.protectedDir)}</span></dd>` : ''}
+    ${helperRow()}
     <dt>${S.dataFolder}</dt><dd><span class="mono">${esc(i.dataDir)}</span><button class="iconbtn" data-act="folder" data-path="${esc(i.dataDir)}">${ic('')}</button></dd></dl>
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
@@ -709,7 +731,8 @@ function render() {
   bar.innerHTML = v.bar;
   document.querySelectorAll('[data-indet]').forEach((el) => { el.indeterminate = true; });
   $('#modepill').innerHTML = state.info?.sandbox ? `<span class="pill warn">${S.sandboxPill}</span>`
-    : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>` : '';
+    : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
+    : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
   if (state.view === 'list') renderList();
   renderPopover(); renderModal(); renderToast(); renderBanner();
   loadIcons();
@@ -791,8 +814,9 @@ async function runOp(cmd, args) {
 
 // Who holds the files of the locked items. An answer (or an error) that is not the latest request, or is for another operation, is dropped.
 let locksSeq = 0;
-// An operation of the other store is not looked at: the core refuses while the rights do not match its store (see rightsStrips).
-const otherStore = (op) => !state.info.sandbox && (op.protected ? !state.info.elevated : state.info.elevated);
+// An operation of the other store is not looked at: the core refuses while the rights do not match its store (see rightsStrips). One made with
+// rights is looked at through the helper once rights are granted.
+const otherStore = (op) => (op.protected ? !state.info.elevated && !helperOn() : state.info.elevated && !state.info.sandbox);
 function loadLocks(op) {
   const seq = ++locksSeq;
   if (!op || ['restored', 'partiallyRestored'].includes(op.status) || !op.items.some(lockedPath) || otherStore(op)) { set({ locks: null }); return; }
@@ -890,7 +914,11 @@ const actions = {
     if (h) { set({ op: h.op, plan: h.op.plan, view: 'result', closeInfo: null }); loadLocks(h.op); }
   },
   folder: (el) => invoke('open_in_explorer', { path: el.dataset.path }).catch(() => {}),
-  admin: () => invoke('restart_as_admin').catch(fail),
+  grant: async () => {
+    set({ helper: { state: 'starting' } });
+    try { set({ helper: await invoke('helper_start') }); } catch (e) { set({ helper: { state: 'failed', error: String(e) } }); }
+  },
+  drop: () => invoke('helper_stop').then((h) => set({ helper: h })).catch(fail),
   preview: () => doPreview(),
   'trace-open': () => traceOpen(),
   'trace-pick': () => tracePick(),
@@ -993,6 +1021,8 @@ T.event.listen('native-progress', (ev) => {
   if (el) el.innerHTML = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
 });
 
+T.event.listen('helper-state', (ev) => set({ helper: ev.payload }));
+
 appWindow.onResized?.(async () => {
   const g = $('#maxglyph');
   if (g) g.textContent = (await appWindow.isMaximized()) ? '' : '';
@@ -1000,6 +1030,7 @@ appWindow.onResized?.(async () => {
 
 (async function init() {
   state.info = await invoke('app_info');
+  state.helper = await invoke('helper_state').catch(() => state.helper);
   render();
   loadApps();
   checkUpdate(false);

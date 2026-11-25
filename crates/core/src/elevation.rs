@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows::Win32::UI::WindowsAndMessaging::{SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
 pub const DEBUG_NO_ELEVATION: &str = "debug build: Uniinstaller never asks for administrator rights";
@@ -174,8 +174,9 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
-/// The one place that asks Windows for administrator rights (UAC, or silently where `ConsentPromptBehaviorAdmin=0`).
-fn shell_runas(exe: &Path, params: &str, show: SHOW_WINDOW_CMD) -> Result<Elevated> {
+/// Starts `exe` elevated with a hidden window and returns its process. The one place that asks Windows for administrator rights (UAC, or
+/// silently where `ConsentPromptBehaviorAdmin=0`).
+pub fn run_elevated(exe: &Path, params: &str) -> Result<Elevated> {
     // This machine elevates without a prompt: a debug build or a test must never reach the API.
     if cfg!(debug_assertions) {
         return Err(Error(DEBUG_NO_ELEVATION.into()));
@@ -188,7 +189,7 @@ fn shell_runas(exe: &Path, params: &str, show: SHOW_WINDOW_CMD) -> Result<Elevat
         lpVerb: w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: if params.is_empty() { PCWSTR::null() } else { PCWSTR(args.as_ptr()) },
-        nShow: show.0,
+        nShow: SW_HIDE.0,
         ..Default::default()
     };
     // SAFETY: the file and parameter buffers outlive the call.
@@ -197,16 +198,6 @@ fn shell_runas(exe: &Path, params: &str, show: SHOW_WINDOW_CMD) -> Result<Elevat
         return Err(Error("Windows started no process".into()));
     }
     Ok(Elevated(sei.hProcess))
-}
-
-/// Starts `exe` elevated with a hidden window and returns its process.
-pub fn run_elevated(exe: &Path, params: &str) -> Result<Elevated> {
-    shell_runas(exe, params, SW_HIDE)
-}
-
-/// Starts this exe again with the `runas` verb (UAC prompt). The caller exits afterwards.
-pub fn relaunch_elevated() -> Result<()> {
-    shell_runas(&std::env::current_exe()?, "", SW_SHOWNORMAL).map(drop)
 }
 
 #[cfg(test)]
@@ -240,6 +231,5 @@ mod tests {
     fn run_elevated_refuses_in_debug() {
         let e = run_elevated(Path::new(r"C:\uniinstaller-test-missing\none.exe"), "").err().unwrap();
         assert_eq!(e.0, DEBUG_NO_ELEVATION);
-        assert_eq!(relaunch_elevated().unwrap_err().0, DEBUG_NO_ELEVATION);
     }
 }

@@ -8,11 +8,13 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
+use uni_core::helper::{self, Client, Reply, Request};
 use uni_core::{elevation, force, icon, inventory, ops, paths, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
@@ -46,11 +48,9 @@ fn stores(base: Env) -> (Env, Other, Option<String>) {
 enum Route {
     Own,
     Other,
-    /// The operation lives in the protected store and this process has no administrator rights.
-    NeedsAdmin,
+    /// The operation lives in the protected store and this process has no administrator rights: only the helper may change it.
+    Helper,
 }
-
-const NEEDS_ADMIN: &str = "this operation was made with administrator rights; restart Uniinstaller as administrator to change it";
 
 /// Which store holds the operation. An id in both stores is refused (it needs two creates in the same millisecond from two processes).
 fn route(own: &Env, other: &Other, op_id: &str) -> Res<Route> {
@@ -58,19 +58,252 @@ fn route(own: &Env, other: &Other, op_id: &str) -> Res<Route> {
     let in_other = other.env.as_ref().is_some_and(|e| ops::exists(e, op_id));
     match (ops::exists(own, op_id), in_other) {
         (true, true) => Err("this operation id exists in both stores".into()),
-        (false, true) if other.protected => Ok(Route::NeedsAdmin),
+        (false, true) if other.protected => Ok(Route::Helper),
         (false, true) => Ok(Route::Other),
         _ => Ok(Route::Own),
     }
 }
 
-/// The environment a change to `op_id` runs on and whether that store is the protected one. A protected operation without rights is refused here.
-fn target(own: &Env, other: &Other, op_id: &str) -> Res<(Env, bool)> {
-    match route(own, other, op_id)? {
-        Route::Own => Ok((own.clone(), own.protected)),
-        Route::Other => Ok((other.env.clone().ok_or("the other store is not available")?, other.protected)),
-        Route::NeedsAdmin => Err(NEEDS_ADMIN.into()),
+/// Where a change to an operation runs: on a store this process may change (with whether it is the protected one), or through the helper.
+// An `Env` is large but lives for one command: boxing it would only add noise.
+#[allow(clippy::large_enum_variant)]
+enum Dest {
+    Local(Env, bool),
+    Helper,
+}
+
+fn dest(own: &Env, other: &Other, op_id: &str) -> Res<Dest> {
+    Ok(match route(own, other, op_id)? {
+        Route::Own => Dest::Local(own.clone(), own.protected),
+        Route::Other => Dest::Local(other.env.clone().ok_or("the other store is not available")?, other.protected),
+        Route::Helper => Dest::Helper,
+    })
+}
+
+// ---------- the helper (docs/elevation.md) ----------
+
+/// What the UI shows about the administrator rights ("helper"): one elevated process of this same exe, started on request.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum HelperState {
+    /// This process cannot ask for rights: `why` is `elevated` (it already has them) or `debug` (a debug build outside the sandbox).
+    Unavailable { why: String },
+    Off {},
+    Starting {},
+    On { version: String },
+    /// The request for rights was declined.
+    Refused {},
+    /// The helper started but runs as another account.
+    OtherAccount {},
+    /// The protected folder is not ours or its permissions were changed.
+    StoreBad { path: String },
+    Lost {},
+    Failed { error: String },
+}
+
+#[derive(Debug, PartialEq)]
+enum Mode {
+    /// Sandbox mode: a child of this process, not elevated, serving the sandbox's stand-in store.
+    Spawn,
+    /// The real system: the same exe through `runas` (release builds only).
+    Elevate,
+}
+
+/// How a grant of rights would start. Pure, so that the decision is tested without starting anything.
+fn start_mode(debug: bool, sandbox: bool, elevated: bool) -> Result<Mode, HelperState> {
+    let no = |why: &str| Err(HelperState::Unavailable { why: why.into() });
+    if elevated {
+        return no("elevated");
     }
+    if debug && !sandbox {
+        return no("debug");
+    }
+    Ok(if sandbox { Mode::Spawn } else { Mode::Elevate })
+}
+
+/// The connection to the helper. The three parts have their own locks: a call holds only `client`, so the UI can read the state meanwhile.
+#[derive(Clone)]
+struct HelperSlot {
+    client: Arc<Mutex<Option<Client>>>,
+    state: Arc<Mutex<HelperState>>,
+    /// A native run the helper has not recorded yet (it was lost): the next grant sends it.
+    // shortcut: lost when the app closes before a new grant; the operation then stays Running, use forced removal.
+    pending: Arc<Mutex<Option<(String, NativeRun)>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl HelperSlot {
+    fn new(state: HelperState) -> HelperSlot {
+        HelperSlot { client: Arc::default(), state: Arc::new(Mutex::new(state)), pending: Arc::default() }
+    }
+
+    fn connected(&self) -> bool {
+        lock(&self.client).is_some()
+    }
+
+    fn set(&self, app: &AppHandle, state: HelperState) -> HelperState {
+        *lock(&self.state) = state.clone();
+        let _ = app.emit("helper-state", state.clone());
+        state
+    }
+
+    /// One request. A refusal of the helper is an error text; a broken connection also drops the client and says so.
+    fn call(&self, app: &AppHandle, req: &Request) -> Res<Reply> {
+        let mut guard = lock(&self.client);
+        let Some(client) = guard.as_mut() else { return Err(helper::NEEDED.into()) };
+        match client.call(req) {
+            Ok(Reply::Error { message }) => Err(message),
+            Ok(r) => Ok(r),
+            Err(e) => {
+                *guard = None;
+                drop(guard);
+                self.set(app, HelperState::Lost {});
+                Err(format!("{}: {e}", helper::LOST))
+            }
+        }
+    }
+
+    fn op(&self, app: &AppHandle, req: &Request) -> Res<Operation> {
+        match self.call(app, req)? {
+            Reply::Op { op } => Ok(mark(*op, true)),
+            other => Err(format!("unexpected answer of the helper: {other:?}")),
+        }
+    }
+
+    /// Reports the native run to the helper. If the connection is lost meanwhile the run is kept for the next grant.
+    fn report_native(&self, app: &AppHandle, op_id: String, run: NativeRun) -> Res<Operation> {
+        let r = self.op(app, &Request::Native { op_id: op_id.clone(), run: run.clone() });
+        if r.is_err() && !self.connected() {
+            *lock(&self.pending) = Some((op_id, run));
+        } else {
+            *lock(&self.pending) = None;
+        }
+        r
+    }
+}
+
+/// A process that may or may not be elevated, started for the helper.
+enum Child {
+    Spawned(std::process::Child),
+    Elevated(elevation::Elevated),
+}
+
+impl Child {
+    fn pid(&self) -> u32 {
+        match self {
+            Child::Spawned(c) => c.id(),
+            Child::Elevated(e) => e.pid(),
+        }
+    }
+
+    fn exit_code(&mut self) -> Option<u32> {
+        match self {
+            Child::Spawned(c) => c.try_wait().ok().flatten().map(|s| s.code().unwrap_or(1) as u32),
+            Child::Elevated(e) => e.exit_code(),
+        }
+    }
+}
+
+/// The protected folder a helper that exited with `STORE` complained about.
+fn store_root(own: &Env) -> String {
+    match store::dir(own) {
+        Ok(d) if own.sandbox => d.display().to_string(),
+        Ok(d) => d.parent().unwrap_or(&d).display().to_string(),
+        Err(e) => e.0,
+    }
+}
+
+/// Starts the helper and connects to it (blocking: up to 20 s). The only place that asks for rights; `start_mode` decides how.
+fn start_helper(app: &AppHandle, own: &Env, slot: &HelperSlot) -> HelperState {
+    if slot.connected() {
+        return lock(&slot.state).clone();
+    }
+    let mode = match start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()) {
+        Ok(m) => m,
+        Err(st) => return slot.set(app, st),
+    };
+    slot.set(app, HelperState::Starting {});
+    let failed = |e: String| slot.set(app, HelperState::Failed { error: e });
+    let (Ok(pipe), Ok(nonce), Ok(sid), Ok(exe)) = (helper::new_pipe_name(), helper::random_hex(32), elevation::user_sid(), std::env::current_exe()) else {
+        return failed("no random numbers or no user SID".into());
+    };
+    let common = format!("--helper --pipe {pipe} --nonce {nonce} --client-sid {sid}");
+    let started = match mode {
+        Mode::Spawn => {
+            let Some(root) = own.data_dir.parent() else { return failed("the sandbox folder has no parent".into()) };
+            std::process::Command::new(&exe)
+                .args(common.split(' ').chain(["--sandbox", &root.display().to_string()]))
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .spawn()
+                .map(Child::Spawned)
+                .map_err(|e| e.to_string())
+        }
+        Mode::Elevate => elevation::run_elevated(&exe, &common).map(Child::Elevated).map_err(|e| e.0),
+    };
+    let mut child = match started {
+        Ok(c) => c,
+        Err(e) if e == elevation::UAC_CANCELLED => return slot.set(app, HelperState::Refused {}),
+        Err(e) => return failed(e),
+    };
+    let connected = Client::connect(&pipe, &nonce, child.pid(), Instant::now() + Duration::from_secs(20), &mut || child.exit_code().is_none());
+    let client = match connected {
+        Ok(c) => c,
+        Err(e) => {
+            std::thread::sleep(Duration::from_millis(300)); // an exiting helper needs a moment to report its code
+            return match child.exit_code() {
+                Some(c) if c as i32 == helper::exit::OTHER_ACCOUNT => slot.set(app, HelperState::OtherAccount {}),
+                Some(c) if c as i32 == helper::exit::STORE => slot.set(app, HelperState::StoreBad { path: store_root(own) }),
+                Some(c) if c as i32 == helper::exit::ENVIRONMENT => failed("environment".into()),
+                Some(c) => failed(format!("the helper exited with code {c}")),
+                None => failed(e.0),
+            };
+        }
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    if client.version != version {
+        return failed("helper of another version".into());
+    }
+    *lock(&slot.client) = Some(client);
+    // A native run that could not be reported before is sent first.
+    let pending = lock(&slot.pending).take();
+    if let Some((op_id, run)) = pending {
+        let _ = slot.report_native(app, op_id, run);
+    }
+    if !slot.connected() {
+        return lock(&slot.state).clone(); // lost again while reporting
+    }
+    slot.set(app, HelperState::On { version: version.into() })
+}
+
+#[tauri::command]
+fn helper_state(slot: State<HelperSlot>) -> HelperState {
+    lock(&slot.state).clone()
+}
+
+/// Asks for administrator rights and connects (blocking, off the UI thread).
+#[tauri::command]
+async fn helper_start(app: AppHandle, env: State<'_, Env>, slot: State<'_, HelperSlot>) -> Res<HelperState> {
+    let (env, slot) = (env.inner().clone(), slot.inner().clone());
+    blocking(move || Ok(start_helper(&app, &env, &slot))).await
+}
+
+/// Gives the rights back: dropping the connection ends the helper process.
+#[tauri::command]
+async fn helper_stop(app: AppHandle, env: State<'_, Env>, slot: State<'_, HelperSlot>) -> Res<HelperState> {
+    let (env, slot) = (env.inner().clone(), slot.inner().clone());
+    blocking(move || {
+        *lock(&slot.client) = None;
+        let next = start_mode(cfg!(debug_assertions), env.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {});
+        Ok(slot.set(&app, next))
+    })
+    .await
+}
+
+fn initial_helper_state(own: &Env) -> HelperState {
+    start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {})
 }
 
 /// `protected` is never stored: the GUI sets it from the store the operation was read from.
@@ -247,7 +480,7 @@ async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: Stri
     let (env, other) = (env.inner().clone(), other.inner().clone());
     blocking(move || match route(&env, &other, &op_id)? {
         Route::Own => s(ops::export_report(&env, &op_id)),
-        Route::Other | Route::NeedsAdmin => {
+        Route::Other | Route::Helper => {
             let from = other.env.as_ref().ok_or("the other store is not available")?;
             s(ops::export_op(&env, s(ops::load(from, &op_id))?))
         }
@@ -257,20 +490,28 @@ async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: Stri
 
 /// begin + run_native in one blocking call; progress goes out as `native-progress` events.
 #[tauri::command]
-async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, id: String, hidden_ok: bool) -> Res<Operation> {
+async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, id: String, hidden_ok: bool) -> Res<Operation> {
     let env = env.inner().clone();
     let protected = env.protected;
+    let helper = helper.inner().clone();
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
     blocking(move || {
-        let op = s(ops::begin(&env, &id, hidden_ok))?;
+        let progress = app.clone();
         let opts = RunOptions {
             stop: flag,
             on_poll: Some(Box::new(move |p| {
-                let _ = app.emit("native-progress", p.to_vec());
+                let _ = progress.emit("native-progress", p.to_vec());
             })),
             ..Default::default()
         };
+        if helper.connected() {
+            // The operation lives in the protected store, so the helper creates it; the uninstaller runs here, unelevated, and its result goes back.
+            let op = helper.op(&app, &Request::Begin { app_id: id, hidden_ok })?;
+            let run = s(ops::run_launch(&env, &op.launch, &opts))?;
+            return helper.report_native(&app, op.id, run);
+        }
+        let op = s(ops::begin(&env, &id, hidden_ok))?;
         s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
     })
     .await
@@ -282,23 +523,39 @@ fn stop_waiting(stop: State<StopFlag>) {
 }
 
 #[tauri::command]
-async fn scan_leftovers(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Operation> {
-    let (env, protected) = target(&env, &other, &op_id)?;
-    blocking(move || s(ops::scan_leftovers(&env, &op_id)).map(|o| mark(o, protected))).await
+async fn scan_leftovers(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::scan_leftovers(&env, &op_id)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Scan { op_id })).await,
+    }
 }
 
 /// `plan_ms` is the creation time of the plan the user saw: a plan that was replaced in the meantime is refused.
 #[tauri::command]
-async fn apply(env: State<'_, Env>, other: State<'_, Other>, op_id: String, ids: Vec<String>, plan_ms: u64) -> Res<Operation> {
-    let (env, protected) = target(&env, &other, &op_id)?;
-    blocking(move || s(ops::apply_seen(&env, &op_id, plan_ms, &ids)).map(|o| mark(o, protected))).await
+async fn apply(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, ids: Vec<String>, plan_ms: u64) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::apply_seen(&env, &op_id, plan_ms, &ids)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Apply { op_id, plan_ms, ids })).await,
+    }
 }
 
 /// Who holds the files of the locked items (read-only). The answer is kept: a close acts only on what was shown.
 #[tauri::command]
-async fn lock_holders(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, HolderSlot>, op_id: String) -> Res<Vec<ItemHolders>> {
-    let (env, _) = target(&env, &other, &op_id)?;
-    let id = op_id.clone();
+async fn lock_holders(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, slot: State<'_, HolderSlot>, op_id: String) -> Res<Vec<ItemHolders>> {
+    let helper = helper.inner().clone();
+    let (env, id) = match dest(&env, &other, &op_id)? {
+        Dest::Local(env, _) => (env, op_id.clone()),
+        // The helper looks at the holders itself (it sees elevated ones) and keeps the list it showed: the GUI's slot is not used.
+        Dest::Helper => {
+            return blocking(move || match helper.call(&app, &Request::Holders { op_id })? {
+                Reply::Holders { items } => Ok(items),
+                other => Err(format!("unexpected answer of the helper: {other:?}")),
+            })
+            .await;
+        }
+    };
     let list = blocking(move || s(ops::lock_holders(&env, &id))).await?;
     *slot.get() = Some((op_id, list.clone()));
     Ok(list)
@@ -306,8 +563,22 @@ async fn lock_holders(env: State<'_, Env>, other: State<'_, Other>, slot: State<
 
 /// Closes the programs the modal listed and retries. The stored list is consumed: after a close the holders are looked up again.
 #[tauri::command]
-async fn close_and_retry(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, HolderSlot>, op_id: String, pids: Vec<u32>) -> Res<Closed> {
-    let (env, protected) = target(&env, &other, &op_id)?;
+async fn close_and_retry(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, slot: State<'_, HolderSlot>, op_id: String, pids: Vec<u32>) -> Res<Closed> {
+    let helper = helper.inner().clone();
+    let (env, protected) = match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => (env, protected),
+        Dest::Helper => {
+            return blocking(move || match helper.call(&app, &Request::CloseRetry { op_id, pids })? {
+                Reply::Closed { closed } => {
+                    let mut c = *closed;
+                    c.op = mark(c.op, true);
+                    Ok(c)
+                }
+                other => Err(format!("unexpected answer of the helper: {other:?}")),
+            })
+            .await;
+        }
+    };
     let confirmed = s(ops::confirmed_holders(slot.get().take(), &op_id, pids))?;
     blocking(move || {
         let mut c = s(ops::close_and_retry(&env, &op_id, &confirmed))?;
@@ -318,9 +589,12 @@ async fn close_and_retry(env: State<'_, Env>, other: State<'_, Other>, slot: Sta
 }
 
 #[tauri::command]
-async fn remind_after_reboot(env: State<'_, Env>, other: State<'_, Other>, op_id: String, on: bool) -> Res<Operation> {
-    let (env, protected) = target(&env, &other, &op_id)?;
-    blocking(move || s(ops::remind_after_reboot(&env, &op_id, on)).map(|o| mark(o, protected))).await
+async fn remind_after_reboot(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, on: bool) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::remind_after_reboot(&env, &op_id, on)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Remind { op_id, on })).await,
+    }
 }
 
 /// Operations of both stores that were waiting for a restart which has happened since.
@@ -338,9 +612,12 @@ async fn reboot_continuations(env: State<'_, Env>, other: State<'_, Other>) -> R
 }
 
 #[tauri::command]
-async fn restore(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Operation> {
-    let (env, protected) = target(&env, &other, &op_id)?;
-    blocking(move || s(ops::restore(&env, &op_id)).map(|o| mark(o, protected))).await
+async fn restore(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::restore(&env, &op_id)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Restore { op_id })).await,
+    }
 }
 
 /// Both stores, newest first; an operation of the protected store carries `protected`.
@@ -372,16 +649,6 @@ fn open_in_explorer(path: String) -> Res<()> {
         cmd.raw_arg(format!("\"{}\"", p.parent().map(|x| x.display().to_string()).unwrap_or(path.clone())));
     }
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn restart_as_admin(app: AppHandle, env: State<Env>) -> Res<()> {
-    if env.sandbox {
-        return Err("not available in sandbox mode: the elevated process would lose UNIINSTALLER_SANDBOX".into());
-    }
-    s(elevation::relaunch_elevated())?;
-    app.exit(0);
-    Ok(())
 }
 
 /// Asks for the installer to trace. Runs on a worker thread (the dialog blocks); the path stays here, so the UI never sends one back.
@@ -443,25 +710,39 @@ async fn force_check(env: State<'_, Env>, slot: State<'_, ForceSlot>) -> Res<For
 }
 
 /// begin_forced, then the uninstaller the user chose (if any); progress goes out as `native-progress` events.
+// Tauri injects each piece of state as its own argument.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
-async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, slot: State<'_, ForceSlot>, name: String, publisher: Option<String>, uninstaller: Option<PathBuf>) -> Res<Operation> {
+async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, slot: State<'_, ForceSlot>, helper: State<'_, HelperSlot>, name: String, publisher: Option<String>, uninstaller: Option<PathBuf>) -> Res<Operation> {
     let env = env.inner().clone();
     let protected = env.protected;
+    let helper = helper.inner().clone();
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
     let path = slot.get().clone().ok_or("choose a program or a folder first")?;
     blocking(move || {
-        let op = s(ops::begin_forced(&env, &path, &name, publisher.as_deref(), uninstaller.as_deref()))?;
+        let via_helper = helper.connected();
+        // With rights the helper begins the operation (it re-checks the pick), so the record is protected from the start.
+        let op = if via_helper {
+            helper.op(&app, &Request::BeginForced { picked: path.clone(), name: name.clone(), publisher: publisher.clone(), uninstaller: uninstaller.clone() })?
+        } else {
+            mark(s(ops::begin_forced(&env, &path, &name, publisher.as_deref(), uninstaller.as_deref()))?, protected)
+        };
         if op.launch.exe.as_os_str().is_empty() {
-            return Ok(mark(op, protected));
+            return Ok(op);
         }
+        let progress = app.clone();
         let opts = RunOptions {
             stop: flag,
             on_poll: Some(Box::new(move |p| {
-                let _ = app.emit("native-progress", p.to_vec());
+                let _ = progress.emit("native-progress", p.to_vec());
             })),
             ..Default::default()
         };
+        if via_helper {
+            let run = s(ops::run_launch(&env, &op.launch, &opts))?;
+            return helper.report_native(&app, op.id, run);
+        }
         s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
     })
     .await
@@ -543,8 +824,11 @@ async fn update_check(app: AppHandle) -> Res<Option<String>> {
 // shortcut: the updater has no rollback and its end-to-end check (0.1.0 -> 0.1.1) is manual,
 // add a rollback path if a broken release ever ships.
 #[tauri::command]
-async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>) -> Res<()> {
+async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: State<'_, HelperSlot>) -> Res<()> {
     use tauri_plugin_updater::UpdaterExt;
+    if helper.connected() {
+        return Err("close the administrator session first".into());
+    }
     if ops::is_busy() || slot.get().session.is_some() {
         return Err("operation in progress".into());
     }
@@ -555,6 +839,11 @@ async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>) -> Res<()> {
 }
 
 fn main() {
+    // The elevated helper is this same exe: it must not build a window, so it is dispatched before Tauri.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--helper") {
+        std::process::exit(helper::run_main(&args[2..], env!("CARGO_PKG_VERSION")));
+    }
     let base = match Env::from_process_env() {
         Ok(e) => e,
         Err(e) => {
@@ -564,12 +853,14 @@ fn main() {
         }
     };
     let (env, other, store_error) = stores(base);
+    let helper_slot = HelperSlot::new(initial_helper_state(&env));
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .manage(env)
         .manage(other)
         .manage(StoreError(store_error))
+        .manage(helper_slot)
         .manage(StopFlag(Arc::new(AtomicBool::new(false))))
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(None)))
@@ -594,7 +885,9 @@ fn main() {
             restore,
             history,
             open_in_explorer,
-            restart_as_admin,
+            helper_state,
+            helper_start,
+            helper_stop,
             pick_installer,
             force_pick,
             force_check,
@@ -642,7 +935,7 @@ mod tests {
         for protected in [true, false] {
             let other = other(protected);
             assert_eq!(route(&own, &other, "op-1"), Ok(Route::Own));
-            assert_eq!(route(&own, &other, "op-2"), Ok(if protected { Route::NeedsAdmin } else { Route::Other }));
+            assert_eq!(route(&own, &other, "op-2"), Ok(if protected { Route::Helper } else { Route::Other }));
             assert!(route(&own, &other, "op-3").unwrap_err().contains("both stores"));
             assert_eq!(route(&own, &other, "op-9"), Ok(Route::Own), "an unknown id is the own store's to refuse");
             assert!(route(&own, &other, "x").is_err());
@@ -650,10 +943,35 @@ mod tests {
         }
         let none = Other { env: None, protected: true };
         assert_eq!(route(&own, &none, "op-2"), Ok(Route::Own), "no other store: nothing to route to");
-        assert_eq!(target(&own, &other(true), "op-2").unwrap_err(), NEEDS_ADMIN);
-        assert!(target(&own, &other(false), "op-2").is_ok_and(|(e, p)| e.data_dir == o.data_dir && !p));
-        assert!(target(&own, &other(true), "op-1").is_ok_and(|(e, p)| e.data_dir == own.data_dir && !p));
+        assert!(matches!(dest(&own, &other(true), "op-2"), Ok(Dest::Helper)), "a protected operation goes through the helper");
+        assert!(matches!(dest(&own, &other(false), "op-2"), Ok(Dest::Local(e, false)) if e.data_dir == o.data_dir));
+        assert!(matches!(dest(&own, &other(true), "op-1"), Ok(Dest::Local(e, false)) if e.data_dir == own.data_dir));
         let _ = (std::fs::remove_dir_all(r1), std::fs::remove_dir_all(r2));
+    }
+
+    /// How a grant of rights starts. Real mode is `run_elevated`, which a debug build refuses; the decision here never starts anything.
+    #[test]
+    fn start_mode_table() {
+        let un = |why: &str| Err(HelperState::Unavailable { why: why.into() });
+        // (debug, sandbox, elevated)
+        assert_eq!(start_mode(false, false, false), Ok(Mode::Elevate), "a release build on the real system asks for rights");
+        assert_eq!(start_mode(true, false, false), un("debug"), "a debug build never does");
+        assert_eq!(start_mode(true, true, false), Ok(Mode::Spawn), "in the sandbox a debug build spawns an unelevated child");
+        assert_eq!(start_mode(false, true, false), Ok(Mode::Spawn));
+        for (debug, sandbox) in [(false, false), (true, false), (true, true), (false, true)] {
+            assert_eq!(start_mode(debug, sandbox, true), un("elevated"), "an elevated process already has the rights (debug {debug}, sandbox {sandbox})");
+        }
+    }
+
+    #[test]
+    fn helper_state_json() {
+        let j = |s: HelperState| serde_json::to_string(&s).unwrap();
+        assert_eq!(j(HelperState::On { version: "x".into() }), r#"{"state":"on","version":"x"}"#);
+        assert_eq!(j(HelperState::StoreBad { path: "C:/pd/uniinstaller".into() }), r#"{"state":"storeBad","path":"C:/pd/uniinstaller"}"#);
+        assert_eq!(j(HelperState::Off {}), r#"{"state":"off"}"#);
+        assert_eq!(j(HelperState::OtherAccount {}), r#"{"state":"otherAccount"}"#);
+        assert_eq!(j(HelperState::Unavailable { why: "debug".into() }), r#"{"state":"unavailable","why":"debug"}"#);
+        assert_eq!(j(HelperState::Failed { error: "e".into() }), r#"{"state":"failed","error":"e"}"#);
     }
 
     /// A broken manifest sorts by the number in its id, a readable one by its creation time.
