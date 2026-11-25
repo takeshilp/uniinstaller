@@ -456,6 +456,27 @@ export const S = {
 // The icon of the Windows services and tasks group (a Segoe Fluent glyph, added here so the line above stays untouched).
 S.groupIcon.services = '\uE916';
 
+// other users (docs/profiles.md)
+Object.assign(S, {
+  otherUsersIcon: '\uE716',
+  otherUsersTitle: 'Другие пользователи',
+  otherUsersDesc: 'Только отчёт: файлы и реестр других пользователей Uniinstaller не удаляет и не меняет.',
+  otherUsersBadge: 'ТОЛЬКО ОТЧЁТ',
+  otherUsersSummary: (p, n) => `${p} ${plural(p, ['профиль', 'профиля', 'профилей'])} · ${n ? `найдено: ${n}` : 'ничего не найдено'}`,
+  profileTitle: (name) => `Пользователь ${name}`,
+  profileFolders: {
+    noAccess: 'Папки не проверены: нет доступа. Профили других пользователей открываются только с правами администратора.',
+    skipped: 'Профиль не проверялся: временный, обязательный или повреждённый профиль либо папка недоступна.',
+  },
+  profileRegistry: {
+    notLoaded: 'Реестр не проверен: пользователь не вошёл в систему, а Uniinstaller не загружает чужой реестр. Возможно, программа установлена у него отдельно.',
+    noAccess: 'Реестр не проверен: нет доступа.',
+    skipped: 'Реестр не проверялся.',
+  },
+  profileOwnCopy: (name) => `У этого пользователя программа установлена отдельно («${name}»): его данные — не остатки, они не показаны.`,
+  profileNothing: 'Остатков не нашли.',
+});
+
 // Batch uninstall (docs/batch.md): selection mode, one confirmation, the queue screen and the summary.
 Object.assign(S, {
   pickStart: 'Выбрать несколько',

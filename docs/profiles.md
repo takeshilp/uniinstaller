@@ -69,6 +69,26 @@ machines are byte-identical). `OtherProfile { sid, path, folders, registry, deta
 evidence }`; `Hive::Hku` serializes as `"hku"` and its ids start with `hku64:`. `Plan` and `Operation` have no `deny_unknown_fields`, so an older build
 ignores the field, and it never deserializes `hku` because nothing stores an HKU target in an operation. No schema bump.
 
+## GUI (`ui/app.js` `otherUsersCard`, `ui/strings.js`)
+- The review (after an uninstall and in the preview) ends with a card "Другие пользователи" when `plan.otherUsers` is not empty: the tile with the People glyph,
+  "2 профиля · найдено: 5" in the size slot and a badge "ТОЛЬКО ОТЧЁТ". The header total, the selection, the bar and the group cards do not change.
+- Expanded (the existing `expand` handler, group `otherUsers`): per profile a line "Пользователь <folder name>" (the SID when the path is empty), note lines (folders
+  not read, registry not read, own copy, or "Остатков не нашли."), then one row per finding: name, where, the evidence texts joined with " · " (a tooltip lists the points)
+  and the size for folders. **No checkbox and no "open folder" button anywhere in the card**, and everything goes through `esc()`.
+- Skipped profiles are listed too, with the English `detail` in parentheses (open question 2 of the plan: yes).
+- Not shown: findings in the result and history views; the card has no part in "Удалить выбранное".
+
+Manual walk (sandbox only, ПЕСОЧНИЦА pill; UI Automation, `PostMessage` clicks on the render child, PrintWindow screenshots). Verified on 2026-11-25:
+1. Sandbox Notes -> "Предпросмотр остатков": the card collapsed, "2 профиля · найдено: 5", the header total 3,8 КБ (the same as without the card).
+2. Expanded: bob with 4 rows (Software key with "ссылается на папку установки", Local and Roaming folders, the Run value), carol with the "Реестр не проверен" line and 1 row;
+   no checkbox in the card.
+3. Sandbox Suite preview: both profiles say "Остатков не нашли." (carol also has the "Реестр не проверен" line).
+4. Notes: "Запустить деинсталлятор" -> the review shows the card (5 found, total 3,8 КБ) -> "Удалить выбранное" -> the result (4 removed) -> "Восстановить всё". A listing of
+   bob's and carol's folders (path, size, mtime) plus `reg query /s` of the `Users` and `ProfileList` stand-ins was identical before, after the apply and after the restore.
+5. Own copy: `reg add "HKCU\Software\uniinstaller-tests\sandbox\Users\S-1-5-21-1000-1000-1000-1101\Software\Microsoft\Windows\CurrentVersion\Uninstall\BobNotes" /v DisplayName /d "Sandbox Notes" /f`
+   -> the preview says "У этого пользователя программа установлена отдельно («Sandbox Notes»)…" for bob, no rows, "найдено: 1" (carol's folder); then `reg delete` of that key.
+6. Real system (no sandbox variable): not opened in the GUI. `real_system_profiles` previews all 289 listed programs through the same `ops::preview`: no section, so no card on this single-user machine.
+
 ## Next steps
 - **A2: signed-out users.** Copy their hive into the protected store and read the copy with `RegLoadAppKey` in the helper. Needs the owner's approval first.
 - **B: removal** (deferred, RISK HIGH). Prerequisites: (1) handle-based moves: the other user is a real security principal who can swap a folder for a

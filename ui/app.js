@@ -554,6 +554,35 @@ function childRow(c) {
     <span class="sizeval muted" style="font-size:15px">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
 
+// Other users' leftovers (docs/profiles.md): a report only, so no checkbox and no folder button anywhere in the card.
+function otherUsersCard(plan) {
+  const ps = plan.otherUsers || [];
+  if (!ps.length) return '';
+  const open = state.expanded.has('otherUsers');
+  const n = ps.reduce((s, p) => s + p.found.length, 0);
+  const head = `<div class="group-head" data-act="expand" data-group="otherUsers">
+    <span class="tile warn">${ic(S.otherUsersIcon)}</span>
+    <span class="grow"><h3>${esc(S.otherUsersTitle)}</h3><div class="desc">${esc(S.otherUsersDesc)}</div></span>
+    <span class="sizeval" style="font-size:15px">${esc(S.otherUsersSummary(ps.length, n))}</span>
+    <span class="badge call">${S.otherUsersBadge}</span>
+    <span class="ic chev">${open ? '\uE70E' : '\uE70D'}</span></div>`;
+  const profile = (p) => {
+    const notes = [];
+    if (p.folders !== 'read') notes.push((S.profileFolders[p.folders] || p.folders) + (p.detail ? ` (${p.detail})` : ''));
+    if (p.registry !== 'read' && p.folders !== 'skipped') notes.push(S.profileRegistry[p.registry] || p.registry);
+    if (p.ownCopy) notes.push(S.profileOwnCopy(p.ownCopy));
+    else if (p.folders === 'read' && !p.found.length) notes.push(S.profileNothing);
+    const rows = p.found.map((f) => {
+      const tip = f.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`).join('\n');
+      return `<div class="child" title="${esc(tip)}"><span class="grow"><div class="t">${esc(candName(f))}</div><div class="s">${esc(candWhere(f))}</div>
+        <div class="s">${esc(f.evidence.map((e) => evText(e.code)).join(' · '))}</div></span>
+        <span class="sizeval muted" style="font-size:15px">${f.target.type === 'path' ? fmtSize(f.size) : ''}</span></div>`;
+    }).join('');
+    return `<div class="child"><span class="grow"><div class="t">${esc(S.profileTitle(lastPart(p.path) || p.sid))}</div>${notes.map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span></div>${rows}`;
+  };
+  return `<div class="card">${head}${open ? `<div class="children">${ps.map(profile).join('')}</div>` : ''}</div>`;
+}
+
 views.review = () => {
   const plan = state.plan, op = state.op;
   const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
@@ -581,8 +610,8 @@ views.review = () => {
     <p class="subtitle">${S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
-  const body = plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`;
+  const body = (plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
+    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan);
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;
