@@ -20,7 +20,7 @@ History is a directory listing; an unreadable manifest is shown as `Broken`.
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
 `uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.
-`trace::load` rejects a bad header, a newer header or schema, a checksum mismatch, invalid JSON and an id that differs from the file name.
+`trace::load` rejects a bad header, a newer header or schema, a checksum mismatch, invalid JSON and an id that differs from the file name. `trace::find_for` reads journals only where `ops::store_guard` allows (an elevated process: the protected store) and marks a journal whose kept previous value does not hash to its `before` as `Distrust::Altered` (docs/tracing.md).
 Journals are never deleted; the newest journal linked to a program supersedes older ones.
 
 ## Data model
@@ -30,7 +30,7 @@ Schema 2 (stage 2) adds `Target::RegRevert { key, name, previous }` (ids `revert
 `ItemStatus::Reverted`, `EvidenceCode::{TraceCreated, TraceModified}`, `Plan.trace` and `AppDetails.trace` (`TraceUse`, `serde(default)`), and the
 trace types `Print`, `Change`, `TraceChange`, `TraceJournal`, `TraceLink`, `TraceSummary`, `Distrust`. Schema-1 manifests (0.1.x) still load and restore
 (a test keeps a real 0.1.1 manifest as a fixture); a manifest with a newer schema is refused. Downgrade: 0.1.x lists a schema-2 manifest that uses
-the new variants as `Broken`.
+the new variants as `Broken`. `Distrust::Altered` is additive; an older build lists an operation whose plan says `altered` as `Broken`.
 `InstalledApp.hidden` (`HiddenReason`, `serde(default, skip_serializing_if = "Option::is_none")`) marks an entry Apps & Features hides; visible
 programs serialize byte-identically, so there is no schema bump and 0.2.0 ignores the field.
 `Operation.forced` (`Forced { picked, folder, search_names }`, `serde(default, skip_serializing_if = "Option::is_none")`) marks a forced removal; normal manifests stay
@@ -121,8 +121,7 @@ See docs/lab.md.
   6. Linking needs exactly one new visible Uninstall entry; updates, reinstalls and bundles stay unlinked.
   7. Hidden components make a journal untrusted only after the program's own uninstaller ran; the card and the preview do not check them.
   8. `find_for` parses every journal, newest first; add an index if users keep hundreds.
-  9. Journals are user-writable (the checksum catches corruption, not tampering) and hold the previous data of attributable values in clear text; protected
-     store and DPAPI in stage 2, together with the manifests.
+  9. Journals in the user store are user-writable and hold the previous data of attributable values in clear text: the checksum and the `Altered` check catch corruption and partial edits, not a same-user forgery that recomputes both (out of the threat model; an elevated process reads only protected-store journals). Upgrade: a keyed MAC with a DPAPI-wrapped key, together with the manifests, once either gets a reader with more rights than its writer (tracing through the helper).
   10. Revert shapes: named Run values, App Paths default values and vendor keys only, and only when the new text points into the confirmed install folder; no
       reverts without a confirmed folder.
   11. Modified files and deleted objects are report-only (no content backup); deleted paths are stored in lowercase.

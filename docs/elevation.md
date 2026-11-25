@@ -8,6 +8,7 @@ Stage 2, feature 5. Slice 1a: the protected store and the rule below. Slice 1b: 
 - `ops::elevated_store_ok(sandbox, protected, elevated) = sandbox || protected || !elevated` is the whole rule. `ops::store_guard(env)` applies it, and `ops::guard(env)` (the debug rule first, then
   the store rule) is the first line of `begin`, `begin_forced`, `run_native`, `apply`, `apply_seen`, `close_and_retry`, `restore` and `trace::install`. `scan_leftovers`, `remind_after_reboot`
   and `lock_holders` call `store_guard` only (they run in debug builds on the real system, as before).
+- `trace::find_for`, the only journal reader, applies `store_guard` too: an elevated process never reads a journal of the user store, not even for a card or a preview (docs/tracing.md, Integrity).
 - `Env.protected` is set only by `store::open`. `Env::system()` and `Env::sandbox()` never set it, so an elevated process that has not opened the store is refused everywhere.
 - The GUI (`src-tauri/src/main.rs`, `stores()`): an elevated process on the real system opens the store and uses it as its own store; the user store becomes the "other" store (read only). A process
   without rights keeps the user store and reads the protected store through `store::reader` (creates nothing) so that History lists operations made with rights. `route()` sends every command to the

@@ -563,6 +563,8 @@ pub enum Distrust {
     FolderChanged,
     UninstallerChanged,
     ComponentStillInstalled,
+    /// A kept previous value does not hash to the fingerprint the journal recorded for it: the journal was damaged or edited after it was written.
+    Altered,
 }
 
 /// What a plan or a card says about the trace journal of a program.

@@ -554,3 +554,59 @@ fn revert_respects_changes() {
     assert!(it.detail.as_deref().unwrap().contains("no longer exists"), "{:?}", it.detail);
     assert!(registry::read_value(&run, "SandboxTraced").is_err(), "not recreated");
 }
+
+/// What an edited, truncated or copied journal does (docs/tracing.md, Integrity).
+#[test]
+fn tampered_journals() {
+    let f = Fixture::new();
+    let j0 = traced(&f);
+    let op = uninstalled(&f, TRACED);
+    let rescan = || ops::scan_leftovers(&f.env, &op.id).unwrap().plan.unwrap();
+    let path = f.env.data_dir.join("traces").join(format!("{}.json", j0.id));
+    let good = fs::read(&path).unwrap();
+    let nl = good.iter().position(|&b| b == b'\n').unwrap();
+    let unused = |p: &Plan| p.candidates.iter().all(|c| c.group != Group::Revert && trace_points(c).is_none());
+    let reverts = |p: &Plan, suffix: &str| p.candidates.iter().any(|c| c.id.starts_with("revert:") && c.id.ends_with(suffix));
+    let run_idx = j0.changes.iter().position(|c| c.id.ends_with(r"\run|sandboxtraced")).unwrap();
+    let forged = sz("SandboxTraced", r"C:\evil\x.exe");
+    // the untouched journal: trusted, with evidence and the Run revert
+    let p = rescan();
+    assert!(p.trace.as_ref().unwrap().trusted && !unused(&p) && reverts(&p, r"run|sandboxtraced"));
+    // 1. a changed previous value under the old checksum: damaged, skipped whole
+    let mut j = j0.clone();
+    j.changes[run_idx].previous = Some(forged.clone());
+    fs::write(&path, [&good[..=nl], &serde_json::to_vec(&j).unwrap()[..]].concat()).unwrap();
+    let p = rescan();
+    assert!(p.trace.is_none() && unused(&p));
+    // 2. truncated in the body and in the header
+    fs::write(&path, &good[..good.len() / 2]).unwrap();
+    assert!(rescan().trace.is_none());
+    fs::write(&path, &good[..nl / 2]).unwrap();
+    assert!(rescan().trace.is_none());
+    // 3. the same edit with a recomputed checksum: the previous value no longer matches its own fingerprint
+    trace::save(&f.env, &j).unwrap();
+    let p = rescan();
+    assert_eq!(p.trace.as_ref().map(|t| (t.trusted, t.distrust)), Some((false, Some(Distrust::Altered))));
+    assert!(unused(&p), "no evidence and no reverts");
+    // 4. a changed fingerprint (checksum recomputed): compared with the live value, it only takes the revert away
+    let mut j = j0.clone();
+    j.changes[run_idx].after = Some(Print::Value { kind: 1, sha256: "0".repeat(64) });
+    trace::save(&f.env, &j).unwrap();
+    let p = rescan();
+    assert!(p.trace.as_ref().unwrap().trusted);
+    assert!(!reverts(&p, r"run|sandboxtraced") && reverts(&p, r"common|handler"));
+    // 5. a copy under a newer id (a swapped file): its id does not match its name, it is skipped and the original is used
+    fs::write(&path, &good).unwrap();
+    let newer = format!("tr-{}", j0.id[3..].parse::<u64>().unwrap() + 1);
+    fs::copy(&path, path.with_file_name(format!("{newer}.json"))).unwrap();
+    assert_eq!(rescan().trace.unwrap().id, j0.id);
+    // 6. the boundary: a same-user forgery that recomputes the fingerprint and the checksum is used in the user store
+    //    (out of the threat model, like a user-store manifest); the helper never reads it (tests/helper.rs).
+    let mut j = j0.clone();
+    j.changes[run_idx].previous = Some(forged.clone());
+    j.changes[run_idx].before = Some(trace::value_print(&forged).unwrap());
+    trace::save(&f.env, &j).unwrap();
+    let p = rescan();
+    assert!(p.trace.as_ref().unwrap().trusted);
+    assert!(matches!(&cand(&p, r"run|sandboxtraced").target, Target::RegRevert { previous, .. } if *previous == forged));
+}

@@ -535,8 +535,10 @@ fn traces_dir(env: &Env) -> PathBuf {
     env.data_dir.join("traces")
 }
 
-// shortcut: journals are user-writable and hold the previous data of attributable values in clear text; the checksum catches
-// corruption, not tampering. Protected store and DPAPI in stage 2, together with the manifests.
+// shortcut: journals in the user store are user-writable and hold the previous data of attributable values in clear text; the checksum
+// and `consistent` catch corruption and partial edits, not a same-user forgery that recomputes both (out of the threat model: an elevated
+// process reads only protected-store journals, see `find_for`). Upgrade: a keyed MAC (DPAPI-wrapped key) together with the manifests, once
+// either gets a reader with more rights than its writer (tracing through the helper).
 /// Line 1: `uniinstaller-trace <version> sha256:<hex>`, then compact JSON; the hash covers exactly the JSON bytes. Written to
 /// `.tmp`, synced, renamed.
 pub fn save(env: &Env, j: &TraceJournal) -> Result<PathBuf> {
@@ -600,6 +602,11 @@ fn trust(t: &InstalledApp, app: &InstalledApp) -> Option<Distrust> {
     }
 }
 
+/// Every kept previous value hashes to the fingerprint the journal recorded before the install (`Differ::visit` takes both from one capture).
+fn consistent(j: &TraceJournal) -> bool {
+    j.changes.iter().all(|c| c.previous.as_ref().is_none_or(|p| value_print(p).ok() == c.before))
+}
+
 // shortcut: hidden components make a journal untrusted only after the program's own uninstaller ran (`find_for(.., true)`); the card
 // and the preview do not check them, because that would flag a bundle while it is installed.
 /// A hidden component the install created (an Uninstall key other than the program's own) is still installed.
@@ -614,6 +621,8 @@ fn components_left(env: &Env, j: &TraceJournal, t: &InstalledApp) -> bool {
 /// The newest loadable journal linked to `app` (same hive, view and key), whether it is still trusted and what it only reports.
 /// `uninstalled`: the program's own uninstaller has run, so a hidden component that is still installed makes the journal untrusted.
 pub fn find_for(env: &Env, app: &InstalledApp, uninstalled: bool) -> Option<(TraceJournal, TraceUse)> {
+    // An elevated process reads journals only from the protected store (docs/elevation.md): a user-writable journal never steers it.
+    ops::store_guard(env).ok()?;
     let mut ids: Vec<(u64, String)> = fs::read_dir(traces_dir(env))
         .ok()?
         .flatten()
@@ -632,7 +641,7 @@ pub fn find_for(env: &Env, app: &InstalledApp, uninstalled: bool) -> Option<(Tra
             if !t.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s))) {
                 continue;
             }
-            trust(t, app).or_else(|| (uninstalled && components_left(env, &j, t)).then_some(Distrust::ComponentStillInstalled))
+            (!consistent(&j)).then_some(Distrust::Altered).or_else(|| trust(t, app)).or_else(|| (uninstalled && components_left(env, &j, t)).then_some(Distrust::ComponentStillInstalled))
         };
         let reported = j.changes.iter().filter(|c| !c.noise && (c.change == Change::Deleted || (c.change == Change::Modified && matches!(c.target, Target::Path { .. })))).count();
         let u = TraceUse { id: j.id.clone(), created_ms: j.created_ms, trusted: distrust.is_none(), distrust, reported };
@@ -1084,6 +1093,24 @@ mod tests {
     fn modified(k: &RegPath, name: &str, prev: RegVal) -> TraceChange {
         let t = Target::RegValue { key: k.clone(), name: name.into() };
         TraceChange { id: target_key(&t), change: Change::Modified, target: t, before: None, after: None, previous: Some(prev), noise: false }
+    }
+
+    #[test]
+    fn kept_previous_must_match_its_fingerprint() {
+        let old = val("Mode", 1, b"o\0");
+        let mut c = modified(&key(r"Software\V"), "Mode", old.clone());
+        c.before = Some(value_print(&old).unwrap());
+        let mut j = journal("tr-1", TraceLink::NoProgram {});
+        assert!(consistent(&j), "nothing kept");
+        j.changes.push(c);
+        assert!(consistent(&j));
+        j.changes[1].previous = Some(val("Mode", 1, b"x\0"));
+        assert!(!consistent(&j), "other data");
+        j.changes[1].previous = Some(val("Mode", 4, b"o\0"));
+        assert!(!consistent(&j), "another type");
+        j.changes[1].previous = Some(old);
+        j.changes[1].before = None;
+        assert!(!consistent(&j), "no recorded fingerprint");
     }
 
     #[test]

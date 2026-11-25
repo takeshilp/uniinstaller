@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 use uni_core::helper::{self, Client, Reply, Request};
 use uni_core::model::*;
 use uni_core::native::RunOptions;
-use uni_core::{Result, elevation, ops, store};
+use uni_core::sandbox::traced_setup;
+use uni_core::{Result, elevation, ops, store, trace};
 
 const NOTES: &str = "HKCU64:SandboxNotes";
+const TRACED: &str = "HKCU64:SandboxTraced";
 
 fn opts() -> RunOptions {
     RunOptions { show_window: false, poll: Duration::from_millis(50), ..Default::default() }
@@ -151,6 +153,36 @@ fn helper_never_reads_the_user_store() {
     }
     assert!(error_of(call(&mut c, Request::Restore { op_id: r"..\x".into() })).contains("invalid operation id"));
     assert!(ops::load(&f.env, &own.id).unwrap().items.is_empty(), "the user-store operation is untouched");
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+/// The helper uses only journals of its own (protected) store: the journal an unelevated trace writes into the user store never reaches its
+/// scan; the same file in the protected store does (in the real store only administrators can put it there).
+#[test]
+fn helper_uses_only_protected_store_journals() {
+    let f = Fixture::new();
+    let launch = trace::installer_launch(&f.env, &traced_setup(&f.env)).unwrap();
+    let mut session = trace::begin(&f.env, launch).unwrap();
+    trace::install(&f.env, &mut session, &opts()).unwrap();
+    let j = trace::finish(&f.env, session).unwrap();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = op_of(call(&mut c, Request::Begin { app_id: TRACED.into(), hidden_ok: false }));
+    let run = ops::run_launch(&f.env, &op.launch, &opts()).unwrap();
+    op_of(call(&mut c, Request::Native { op_id: op.id.clone(), run }));
+    let used = |op: &Operation| {
+        let p = op.plan.as_ref().unwrap();
+        (p.trace.clone(), p.candidates.iter().filter(|c| c.group == Group::Revert || c.evidence.iter().any(|e| e.code == EvidenceCode::TraceCreated)).count())
+    };
+    let first = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
+    assert_eq!(used(&first), (None, 0), "a user-store journal never reaches the helper");
+    let (name, dir) = (format!("{}.json", j.id), f.root.join("pstore").join("traces"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(f.env.data_dir.join("traces").join(&name), dir.join(&name)).unwrap();
+    let second = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
+    let (u, n) = used(&second);
+    assert!(u.as_ref().is_some_and(|u| u.trusted && u.id == j.id) && n > 0, "{u:?} {n}");
     drop(c);
     s.thread.join().unwrap().unwrap();
 }
