@@ -6,14 +6,16 @@
 // (its own protected store); a helper that works for the original account replaces the restart in slice 1b.
 use crate::{Error, Result};
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSID, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenIntegrityLevel, TokenUser, WinBuiltinAdministratorsSid,
+    TokenIntegrityLevel, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcessToken, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
+};
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNORMAL};
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
@@ -80,6 +82,37 @@ pub fn token_sid(token: HANDLE) -> Result<String> {
 /// The user SID of this process.
 pub fn user_sid() -> Result<String> {
     with_own_token(token_sid).ok_or_else(|| Error("cannot open the process token".into()))?
+}
+
+/// The terminal session of a token.
+pub fn token_session(token: HANDLE) -> Result<u32> {
+    let buf = token_info(token, TokenSessionId)?;
+    Ok(buf[0] as u32) // the DWORD sits in the first four bytes
+}
+
+/// The terminal session of this process.
+pub fn session() -> Result<u32> {
+    with_own_token(token_session).ok_or_else(|| Error("cannot open the process token".into()))?
+}
+
+/// Another process by id: its user SID, whether its token is elevated and its image path (read-only: query-limited access, token query).
+pub fn process_info(pid: u32) -> Result<(String, bool, PathBuf)> {
+    // SAFETY: the handles are opened, used and closed here; the path buffer is passed with its length.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let r = (|| {
+            let mut token = HANDLE::default();
+            OpenProcessToken(p, TOKEN_QUERY, &mut token)?;
+            let t = (token_sid(token), token_elevated(token));
+            let _ = CloseHandle(token);
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)?;
+            Ok((t.0?, t.1, PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))))
+        })();
+        let _ = CloseHandle(p);
+        r
+    }
 }
 
 /// The mandatory integrity level (the last component of the label SID): 8192 medium, 12288 high.
@@ -179,6 +212,16 @@ pub fn relaunch_elevated() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_token_and_process_info() {
+        let (sid, elevated, exe) = process_info(std::process::id()).unwrap();
+        assert_eq!(sid, user_sid().unwrap());
+        assert_eq!(elevated, is_elevated());
+        assert_eq!(exe, std::env::current_exe().unwrap());
+        assert_eq!(session().unwrap(), with_own_token(token_session).unwrap().unwrap());
+        assert!(process_info(u32::MAX - 1).is_err());
+    }
 
     #[test]
     fn own_token() {

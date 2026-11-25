@@ -427,6 +427,38 @@ fn export_op_from_another_store() {
     assert!(!ops::exists(&own.env, r"..\x") && !ops::exists(&own.env, "op-1"));
 }
 
+/// A native run reported from elsewhere (`run_launch` here, `record_native` for the manifest) leaves the operation exactly as `run_native` does.
+#[test]
+fn record_native_matches_run_native() {
+    let (a, b) = (Fixture::new(), Fixture::new());
+    let via_native = {
+        let op = ops::begin(&a.env, NOTES, false).unwrap();
+        ops::run_native(&a.env, &op.id, &opts()).unwrap()
+    };
+    let op = ops::begin(&b.env, NOTES, false).unwrap();
+    let run = ops::run_launch(&b.env, &op.launch, &opts()).unwrap();
+    assert!(run.launch_error.is_none(), "{run:?}");
+    let recorded = ops::record_native(&b.env, &op.id, run).unwrap();
+    assert_eq!(recorded.status, via_native.status);
+    assert_eq!(recorded.status_detail, via_native.status_detail);
+    assert_eq!(recorded.entry_after, via_native.entry_after);
+    assert_eq!(recorded.entry_after, Some(EntryState::Gone), "the entry state is looked at live");
+    assert_eq!(recorded.continue_after_reboot, via_native.continue_after_reboot);
+    assert_eq!(recorded.native.as_ref().unwrap().exit_code, via_native.native.as_ref().unwrap().exit_code);
+    assert_eq!(ops::load(&b.env, &op.id).unwrap().status, recorded.status, "and it is saved");
+    // once only
+    let again = ops::record_native(&b.env, &op.id, NativeRun::default()).unwrap_err();
+    assert!(again.0.contains("already run"), "{again}");
+    // no uninstaller chosen: nothing to run, nothing to record
+    let empty = Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None };
+    assert!(ops::run_launch(&b.env, &empty, &opts()).unwrap_err().0.contains("no uninstaller"));
+    let mut blank = ops::begin(&b.env, "HKCU64:SandboxSuite", false).unwrap();
+    blank.launch = empty;
+    ops::save(&b.env, &blank).unwrap();
+    assert!(ops::record_native(&b.env, &blank.id, NativeRun::default()).unwrap_err().0.contains("no uninstaller"));
+    assert!(ops::record_native(&b.env, r"..\x", NativeRun::default()).is_err());
+}
+
 #[test]
 fn history_lists_newest_first() {
     let f = Fixture::new();

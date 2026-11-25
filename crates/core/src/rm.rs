@@ -8,6 +8,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::System::RestartManager::*;
 use windows::Win32::Foundation::FILETIME;
 use windows::core::{PCWSTR, PWSTR};
@@ -184,13 +185,23 @@ pub fn holders(files: &[PathBuf]) -> io::Result<(Vec<Holder>, u32)> {
     Ok((hs, reasons))
 }
 
+// shortcut: the helper's client is one process for the helper's whole life, so one process-wide pid is enough; a helper that serves several
+// clients at once would need a set.
+static ALSO_OURS: AtomicU32 = AtomicU32::new(0);
+
+/// The helper marks its client (the GUI) as ours after a valid `Hello`: the GUI's own windows are never offered for closing, like the
+/// helper's own process.
+pub fn also_ours(pid: u32) {
+    ALSO_OURS.store(pid, Ordering::Relaxed);
+}
+
 /// Why this holder is not closed from here, if it is not. Our own process and any WebView2 process come first, then the recorded
 /// uninstaller, then the application type.
 // shortcut: only window programs are closed. Refused: console programs (RM would send Ctrl+C to every program in that console and attach
 // to it from inside our process), services, Explorer, critical, unknown-type, elevated or other-session holders, any WebView2 process and
 // the recorded uninstaller; upgrade to per-kind handling if users ask.
 pub fn block(h: &Holder, own_pid: u32, uninstaller: &[ProcInfo]) -> Option<HolderBlock> {
-    if h.pid == own_pid || h.image.eq_ignore_ascii_case("msedgewebview2.exe") {
+    if h.pid == own_pid || (h.pid != 0 && h.pid == ALSO_OURS.load(Ordering::Relaxed)) || h.image.eq_ignore_ascii_case("msedgewebview2.exe") {
         return Some(HolderBlock::Ours);
     }
     if uninstaller.iter().any(|p| p.pid == h.pid && p.created == h.started) {
@@ -333,6 +344,19 @@ mod tests {
         ] {
             assert_eq!(b(&holder(9, 1, "x.exe", k), &[]), want, "{k:?}");
         }
+    }
+
+    /// The helper's client is treated like our own process, and pid 0 never matches.
+    #[test]
+    fn client_pid_is_ours() {
+        let h = |pid| holder(pid, 1, "gui.exe", HolderKind::MainWindow);
+        assert_eq!(block(&h(777), 100, &[]), None, "before the helper knows its client");
+        also_ours(777);
+        assert_eq!(block(&h(777), 100, &[]), Some(HolderBlock::Ours));
+        assert_eq!(block(&h(778), 100, &[]), None, "only that pid");
+        also_ours(0);
+        assert_eq!(block(&h(0), 100, &[]), None, "pid 0 is never ours");
+        assert_eq!(block(&h(777), 100, &[]), None);
     }
 
     fn item(id: &str, reasons: u32, holders: Vec<Holder>) -> ItemHolders {

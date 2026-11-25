@@ -319,24 +319,73 @@ fn skips_native(op: &Operation) -> bool {
     op.forced.is_some() && op.launch.exe.as_os_str().is_empty()
 }
 
-pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation> {
-    guard(env)?;
-    valid_op_id(op_id)?;
-    let _g = lock();
-    let mut op = load(env, op_id)?;
+/// The uninstaller is run once, and only if one was chosen.
+fn native_runnable(op: &Operation) -> Result<()> {
     if op.native.is_some() {
         return Err(Error("the uninstaller was already run for this operation".into()));
     }
     if op.launch.exe.as_os_str().is_empty() {
         return Err(Error("no uninstaller was chosen for this operation".into()));
     }
+    Ok(())
+}
+
+pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation> {
+    guard(env)?;
+    valid_op_id(op_id)?;
+    let _g = lock();
+    let op = load(env, op_id)?;
+    native_runnable(&op)?;
     let run = run_uninstaller(&op.launch, opts);
+    record_locked(env, op, run)
+}
+
+/// Stores the result of the uninstaller run: the live entry state, the run, the status and the restart marker. `OP_LOCK` is held.
+fn record_locked(env: &Env, mut op: Operation, run: NativeRun) -> Result<Operation> {
     op.entry_after = Some(entry_state(&op.app, &op.launch, run.exit_code, &env.folders.windows_dir));
     op.native = Some(run);
     (op.status, op.status_detail) = overall_status(&op);
     mark_native_reboot(&mut op);
     save(env, &op)?;
     Ok(op)
+}
+
+/// Records a native run that happened elsewhere (the unelevated GUI ran the uninstaller; the helper owns the manifest). The run itself is
+/// the caller's word; the entry state is looked at live, like `run_native`.
+pub fn record_native(env: &Env, op_id: &str, run: NativeRun) -> Result<Operation> {
+    guard(env)?;
+    valid_op_id(op_id)?;
+    let _g = lock();
+    let op = load(env, op_id)?;
+    native_runnable(&op)?;
+    record_locked(env, op, run)
+}
+
+/// Runs a recorded launch without an operation (the GUI runs the uninstaller of an operation that lives in the protected store, then reports
+/// the result with `record_native`). Holding `OP_LOCK` makes `is_busy()` true meanwhile.
+pub fn run_launch(env: &Env, launch: &Launch, opts: &RunOptions) -> Result<NativeRun> {
+    guard(env)?;
+    if launch.exe.as_os_str().is_empty() {
+        return Err(Error("no uninstaller was chosen for this operation".into()));
+    }
+    let _g = lock();
+    Ok(run_uninstaller(launch, opts))
+}
+
+/// The holders a close may act on: the stored list for `op_id`, and only if the PIDs the UI confirmed (the modal's) are exactly its PIDs.
+// shortcut: the close needs the PIDs the modal showed to equal the last list stored; a list that changed in between needs another look.
+pub fn confirmed_holders(shown: Option<(String, Vec<ItemHolders>)>, op_id: &str, pids: Vec<u32>) -> Result<Vec<Holder>> {
+    let Some((_, items)) = shown.filter(|(id, _)| id == op_id) else { return Err("look at the programs that hold the files again".into()) };
+    let mut a: Vec<u32> = items.iter().flat_map(|i| i.holders.iter().map(|h| h.pid)).collect();
+    a.sort_unstable();
+    a.dedup();
+    let mut b = pids;
+    b.sort_unstable();
+    b.dedup();
+    if a != b {
+        return Err("the list of programs changed; look at it again".into());
+    }
+    Ok(items.into_iter().flat_map(|i| i.holders).collect())
 }
 
 /// Start time of this boot as Unix ms, from uptime.
@@ -1114,6 +1163,28 @@ mod tests {
         ] {
             assert_eq!(elevated_store_ok(s, p, e), ok, "sandbox {s}, protected {p}, elevated {e}");
         }
+    }
+
+    fn holder(pid: u32) -> Holder {
+        Holder { pid, started: 1, name: "x".into(), image: "x.exe".into(), service: None, kind: HolderKind::MainWindow, block: None }
+    }
+
+    fn holders_item(pids: &[u32]) -> ItemHolders {
+        ItemHolders { candidate_id: "c".into(), files: 1, folders: 0, truncated: false, holders: pids.iter().map(|p| holder(*p)).collect(), reasons: 0, error: None }
+    }
+
+    /// The close acts only on the stored list for this operation, and only if the confirmed PIDs are exactly its PIDs.
+    #[test]
+    fn close_needs_the_pids_that_were_shown() {
+        let shown = || Some(("op-1".to_string(), vec![holders_item(&[10, 11]), holders_item(&[11])]));
+        assert!(confirmed_holders(None, "op-1", vec![10, 11]).is_err(), "nothing was shown");
+        assert!(confirmed_holders(shown(), "op-2", vec![10, 11]).is_err(), "another operation");
+        assert!(confirmed_holders(shown(), "op-1", vec![]).is_err(), "nothing confirmed");
+        assert!(confirmed_holders(shown(), "op-1", vec![10]).is_err(), "fewer than shown");
+        assert!(confirmed_holders(shown(), "op-1", vec![10, 11, 12]).is_err(), "more than shown");
+        assert!(confirmed_holders(shown(), "op-1", vec![10, 12]).is_err(), "other pid");
+        let ok = confirmed_holders(shown(), "op-1", vec![11, 10, 10]).unwrap();
+        assert_eq!(ok.iter().map(|h| h.pid).collect::<Vec<_>>(), vec![10, 11, 11]);
     }
 
     #[test]

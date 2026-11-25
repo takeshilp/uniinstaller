@@ -118,22 +118,6 @@ impl HolderSlot {
     }
 }
 
-/// The holders a close may act on: the stored list for `op_id`, and only if the PIDs the UI confirmed (the modal's) are exactly its PIDs.
-// shortcut: the close needs the PIDs the modal showed to equal the last list stored; a list that changed in between needs another look.
-fn confirmed_holders(shown: Option<(String, Vec<ItemHolders>)>, op_id: &str, pids: Vec<u32>) -> Res<Vec<Holder>> {
-    let Some((_, items)) = shown.filter(|(id, _)| id == op_id) else { return Err("look at the programs that hold the files again".into()) };
-    let mut a: Vec<u32> = items.iter().flat_map(|i| i.holders.iter().map(|h| h.pid)).collect();
-    a.sort_unstable();
-    a.dedup();
-    let mut b = pids;
-    b.sort_unstable();
-    b.dedup();
-    if a != b {
-        return Err("the list of programs changed; look at it again".into());
-    }
-    Ok(items.into_iter().flat_map(|i| i.holders).collect())
-}
-
 /// Program icons: the apps of every `list_apps` answer by id (the UI sends only ids), and PNG data URLs by icon file and index
 /// (many hidden entries share one); None means no usable icon and the UI keeps the letter tile.
 // shortcut: the cache lives for the session, so an updated program shows its old icon until the app restarts; key it by file time if that matters.
@@ -324,7 +308,7 @@ async fn lock_holders(env: State<'_, Env>, other: State<'_, Other>, slot: State<
 #[tauri::command]
 async fn close_and_retry(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, HolderSlot>, op_id: String, pids: Vec<u32>) -> Res<Closed> {
     let (env, protected) = target(&env, &other, &op_id)?;
-    let confirmed = confirmed_holders(slot.get().take(), &op_id, pids)?;
+    let confirmed = s(ops::confirmed_holders(slot.get().take(), &op_id, pids))?;
     blocking(move || {
         let mut c = s(ops::close_and_retry(&env, &op_id, &confirmed))?;
         c.op = mark(c.op, protected);
@@ -630,28 +614,6 @@ fn main() {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
-
-    fn holder(pid: u32) -> Holder {
-        Holder { pid, started: 1, name: "x".into(), image: "x.exe".into(), service: None, kind: HolderKind::MainWindow, block: None }
-    }
-
-    fn item(pids: &[u32]) -> ItemHolders {
-        ItemHolders { candidate_id: "c".into(), files: 1, folders: 0, truncated: false, holders: pids.iter().map(|p| holder(*p)).collect(), reasons: 0, error: None }
-    }
-
-    /// The close acts only on the stored list for this operation, and only if the confirmed PIDs are exactly its PIDs.
-    #[test]
-    fn close_needs_the_pids_that_were_shown() {
-        let shown = || Some(("op-1".to_string(), vec![item(&[10, 11]), item(&[11])]));
-        assert!(confirmed_holders(None, "op-1", vec![10, 11]).is_err(), "nothing was shown");
-        assert!(confirmed_holders(shown(), "op-2", vec![10, 11]).is_err(), "another operation");
-        assert!(confirmed_holders(shown(), "op-1", vec![]).is_err(), "nothing confirmed");
-        assert!(confirmed_holders(shown(), "op-1", vec![10]).is_err(), "fewer than shown");
-        assert!(confirmed_holders(shown(), "op-1", vec![10, 11, 12]).is_err(), "more than shown");
-        assert!(confirmed_holders(shown(), "op-1", vec![10, 12]).is_err(), "other pid");
-        let ok = confirmed_holders(shown(), "op-1", vec![11, 10, 10]).unwrap();
-        assert_eq!(ok.iter().map(|h| h.pid).collect::<Vec<_>>(), vec![10, 11, 11]);
-    }
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 

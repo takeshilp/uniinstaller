@@ -1,0 +1,302 @@
+//! The helper's pipe protocol end to end, in this process: a server thread on a fixture protected store (`<root>\pstore`, no DACL), a fresh pipe
+//! name per test. Nothing here elevates or touches the real ProgramData.
+mod common;
+use common::Fixture;
+use std::fs::File;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use uni_core::helper::{self, Client, Reply, Request};
+use uni_core::model::*;
+use uni_core::native::RunOptions;
+use uni_core::{Result, elevation, ops, store};
+
+const NOTES: &str = "HKCU64:SandboxNotes";
+
+fn opts() -> RunOptions {
+    RunOptions { show_window: false, poll: Duration::from_millis(50), ..Default::default() }
+}
+
+struct Srv {
+    pipe: String,
+    nonce: String,
+    connected: Arc<AtomicBool>,
+    thread: JoinHandle<Result<helper::Served>>,
+}
+
+/// A helper serving one client on the fixture's protected store.
+fn start(f: &Fixture) -> Srv {
+    let env = store::open(&f.env).unwrap();
+    assert!(env.protected);
+    let (pipe, nonce) = (helper::new_pipe_name().unwrap(), helper::random_hex(32).unwrap());
+    let connected = Arc::new(AtomicBool::new(false));
+    let (p, n, c) = (pipe.clone(), nonce.clone(), connected.clone());
+    let own_sid = elevation::user_sid().unwrap();
+    let thread = std::thread::spawn(move || helper::serve(env, &p, &n, &own_sid, "test-version", Some(&c)));
+    Srv { pipe, nonce, connected, thread }
+}
+
+fn connect(s: &Srv) -> Client {
+    Client::connect(&s.pipe, &s.nonce, std::process::id(), Instant::now() + Duration::from_secs(10), &mut || true).unwrap()
+}
+
+/// The raw pipe, for the cases the client type would never produce.
+fn raw(s: &Srv) -> File {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match helper::open_pipe(&s.pipe) {
+            Ok(f) => return f,
+            Err(e) if e.raw_os_error() == Some(2) && Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => panic!("cannot open the pipe: {e}"),
+        }
+    }
+}
+
+fn put(f: &mut File, req: &Request) {
+    helper::write_frame(f, &serde_json::to_vec(req).unwrap()).unwrap();
+}
+
+fn put_bytes(f: &mut File, body: &[u8]) {
+    helper::write_frame(f, body).unwrap();
+}
+
+fn get(f: &mut File) -> Option<Reply> {
+    helper::read_frame(f, helper::MAX_REPLY).unwrap().map(|b| serde_json::from_slice(&b).unwrap())
+}
+
+fn hello(s: &Srv, f: &mut File) {
+    put(f, &Request::Hello { proto: helper::PROTO, nonce: s.nonce.clone() });
+    assert!(matches!(get(f), Some(Reply::Hello { .. })));
+}
+
+fn error_of(r: Reply) -> String {
+    match r {
+        Reply::Error { message } => message,
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
+fn op_of(r: Reply) -> Operation {
+    match r {
+        Reply::Op { op } => *op,
+        other => panic!("expected an operation, got {other:?}"),
+    }
+}
+
+fn call(c: &mut Client, r: Request) -> Reply {
+    c.call(&r).unwrap()
+}
+
+/// Begin through the helper, run the uninstaller here (the unelevated side), report it back.
+fn uninstalled(f: &Fixture, c: &mut Client) -> Operation {
+    let op = op_of(call(c, Request::Begin { app_id: NOTES.into(), hidden_ok: false }));
+    let run = ops::run_launch(&f.env, &op.launch, &opts()).unwrap();
+    assert!(run.launch_error.is_none(), "{run:?}");
+    op_of(call(c, Request::Native { op_id: op.id.clone(), run }))
+}
+
+fn selectable(op: &Operation) -> Vec<String> {
+    op.plan.as_ref().unwrap().candidates.iter().filter(|c| c.blocks.is_empty()).map(|c| c.id.clone()).collect()
+}
+
+#[test]
+fn flow_through_the_pipe() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut c = connect(&s);
+    assert_eq!(c.version, "test-version");
+    assert!(s.connected.load(Ordering::SeqCst), "connected after a valid Hello");
+    let op = uninstalled(&f, &mut c);
+    assert_eq!(op.native.as_ref().unwrap().exit_code, Some(0));
+    assert_eq!(op.entry_after, Some(EntryState::Gone));
+    assert!(f.root.join("pstore").join("operations").join(&op.id).join("manifest.json").is_file(), "the manifest is in the protected store");
+    assert!(!f.env.data_dir.join("operations").join(&op.id).exists(), "and not in the user store");
+    // the same result cannot be recorded twice
+    let again = error_of(call(&mut c, Request::Native { op_id: op.id.clone(), run: NativeRun::default() }));
+    assert!(again.contains("already run"), "{again}");
+
+    let scanned = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
+    let ids = selectable(&scanned);
+    assert!(ids.len() >= 10, "{ids:?}");
+    let plan_ms = scanned.plan.as_ref().unwrap().created_ms;
+    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms, ids }));
+    assert!(!applied.items.is_empty() && applied.items.iter().all(|i| i.status == ItemStatus::Removed), "{:#?}", applied.items);
+    assert!(f.root.join("pstore").join("operations").join(&op.id).join("q").is_dir(), "the quarantine is in the protected store");
+    let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
+    assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);
+    drop(c);
+    let served = s.thread.join().unwrap().unwrap();
+    assert!(served.requests >= 6);
+    assert_eq!(served.client.unwrap().pid, std::process::id());
+}
+
+#[test]
+fn helper_never_reads_the_user_store() {
+    let f = Fixture::new();
+    let own = ops::begin(&f.env, NOTES, false).unwrap(); // an operation of the user store
+    let s = start(&f);
+    let mut c = connect(&s);
+    for req in [
+        Request::Restore { op_id: own.id.clone() },
+        Request::Scan { op_id: own.id.clone() },
+        Request::Remind { op_id: own.id.clone(), on: true },
+        Request::Holders { op_id: own.id.clone() },
+        Request::Native { op_id: own.id.clone(), run: NativeRun::default() },
+        Request::Apply { op_id: own.id.clone(), plan_ms: 1, ids: vec![] },
+    ] {
+        let name = format!("{req:?}");
+        let e = error_of(call(&mut c, req));
+        assert!(!e.is_empty(), "{name}");
+    }
+    assert!(error_of(call(&mut c, Request::Restore { op_id: r"..\x".into() })).contains("invalid operation id"));
+    assert!(ops::load(&f.env, &own.id).unwrap().items.is_empty(), "the user-store operation is untouched");
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn stale_plan_and_replay() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = uninstalled(&f, &mut c);
+    let first = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
+    let second = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
+    let (a, b) = (first.plan.as_ref().unwrap().created_ms, second.plan.as_ref().unwrap().created_ms);
+    assert!(b > a, "a rescan makes a strictly newer plan");
+    let ids = selectable(&second);
+    let e = error_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: a, ids: ids.clone() }));
+    assert_eq!(e, ops::PLAN_CHANGED);
+    assert!(ops::load(&store::open(&f.env).unwrap(), &op.id).unwrap().items.is_empty(), "a refused apply records nothing");
+    let done = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: b, ids: ids.clone() }));
+    // replaying the same apply touches no final item
+    let stamps: Vec<(String, u64)> = done.items.iter().map(|i| (i.candidate_id.clone(), i.at_ms)).collect();
+    std::thread::sleep(Duration::from_millis(5));
+    let again = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: b, ids }));
+    assert_eq!(again.items.iter().map(|i| (i.candidate_id.clone(), i.at_ms)).collect::<Vec<_>>(), stamps);
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn hello_first_and_nonce() {
+    let f = Fixture::new();
+    // a request before Hello: an error, then the end
+    let s = start(&f);
+    let mut p = raw(&s);
+    put(&mut p, &Request::Scan { op_id: "op-1".into() });
+    assert!(error_of(get(&mut p).unwrap()).contains("Hello"));
+    assert!(get(&mut p).is_none(), "then the pipe is closed");
+    assert!(s.thread.join().unwrap().is_err());
+    assert!(!s.connected.load(Ordering::SeqCst));
+    // a wrong nonce
+    let s = start(&f);
+    let mut p = raw(&s);
+    put(&mut p, &Request::Hello { proto: helper::PROTO, nonce: "0".repeat(64) });
+    assert!(error_of(get(&mut p).unwrap()).contains("bad hello"));
+    assert!(get(&mut p).is_none());
+    assert!(s.thread.join().unwrap().is_err());
+    assert!(!s.connected.load(Ordering::SeqCst), "a wrong nonce never connects");
+    // another protocol version
+    let s = start(&f);
+    let mut p = raw(&s);
+    put(&mut p, &Request::Hello { proto: helper::PROTO + 1, nonce: s.nonce.clone() });
+    assert!(error_of(get(&mut p).unwrap()).contains("bad hello"));
+    assert!(s.thread.join().unwrap().is_err());
+    // a second Hello after a good one: an error, then the end
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    put(&mut p, &Request::Hello { proto: helper::PROTO, nonce: s.nonce.clone() });
+    assert!(error_of(get(&mut p).unwrap()).contains("already"));
+    assert!(get(&mut p).is_none());
+    assert!(s.thread.join().unwrap().is_err());
+    assert!(s.connected.load(Ordering::SeqCst), "the first Hello was valid");
+}
+
+#[test]
+fn hello_required_before_connected() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut p = raw(&s); // a client that connects and says nothing
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!s.connected.load(Ordering::SeqCst), "a bare connection is not connected");
+    put(&mut p, &Request::Scan { op_id: "op-1".into() });
+    assert!(matches!(get(&mut p), Some(Reply::Error { .. })));
+    assert!(get(&mut p).is_none());
+    assert!(s.thread.join().unwrap().is_err());
+    assert!(!s.connected.load(Ordering::SeqCst), "still refused, still not connected");
+}
+
+#[test]
+fn one_client_only() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let c = connect(&s);
+    let e = helper::open_pipe(&s.pipe).unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(231), "a second client finds the pipe busy: {e}");
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn garbled_and_oversized_frames_close() {
+    let f = Fixture::new();
+    // garbled JSON: an error, then the end
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    put_bytes(&mut p, b"{bad");
+    assert!(error_of(get(&mut p).unwrap()).contains("bad request"));
+    assert!(get(&mut p).is_none());
+    assert!(s.thread.join().unwrap().is_err());
+    // an oversized header: the end without a reply
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    std::io::Write::write_all(&mut p, &u32::MAX.to_le_bytes()).unwrap();
+    assert!(get(&mut p).is_none(), "no reply to an oversized frame");
+    assert!(s.thread.join().unwrap().is_err());
+}
+
+#[test]
+fn server_pid_is_checked() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let e = Client::connect(&s.pipe, &s.nonce, 1, Instant::now() + Duration::from_secs(10), &mut || true).err().unwrap();
+    assert!(e.0.contains("not served by"), "{e}");
+    assert!(s.thread.join().unwrap().is_err(), "the server saw a client that never said Hello");
+    assert!(!s.connected.load(Ordering::SeqCst));
+}
+
+#[test]
+fn path_bearing_requests_refused() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    put_bytes(&mut p, br#"{"type":"apply","opId":"op-1","planMs":1,"ids":[],"path":"C:\\Windows"}"#);
+    assert!(error_of(get(&mut p).unwrap()).contains("bad request"));
+    assert!(get(&mut p).is_none(), "the session ends");
+    assert!(s.thread.join().unwrap().is_err());
+    // an unknown request type ends it too
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    put_bytes(&mut p, br#"{"type":"runCommand","command":"cmd.exe"}"#);
+    assert!(error_of(get(&mut p).unwrap()).contains("bad request"));
+    assert!(s.thread.join().unwrap().is_err());
+}
+
+#[test]
+fn close_retry_needs_holders_first() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = uninstalled(&f, &mut c);
+    let e = error_of(call(&mut c, Request::CloseRetry { op_id: op.id.clone(), pids: vec![] }));
+    assert!(e.contains("look at the programs"), "{e}");
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
