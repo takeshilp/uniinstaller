@@ -232,13 +232,16 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
         return Err(Error("a hidden component is uninstalled only after an explicit confirmation".into()));
     }
     let launch = d.launch.ok_or_else(|| Error(d.launch_error.unwrap_or_else(|| "no usable uninstall command".into())))?;
-    if let Some(dir) = d.app.install_location.as_deref()
-        && let Ok(exe) = std::env::current_exe()
-        && paths::same_or_inside(&exe, dir)
-    {
-        return Err(Error("refusing to uninstall Uniinstaller itself".into()));
+    if is_self(&d.app) {
+        return Err(Error(SELF.into()));
     }
     create(env, d.app, launch, None)
+}
+
+pub const SELF: &str = "refusing to uninstall Uniinstaller itself";
+/// The program's folder holds the running exe (Uniinstaller itself): never uninstalled, not even in a batch.
+pub(crate) fn is_self(app: &InstalledApp) -> bool {
+    app.install_location.as_deref().is_some_and(|dir| std::env::current_exe().is_ok_and(|exe| paths::same_or_inside(&exe, dir)))
 }
 
 /// Writes the operation record; the id is the first free `op-<ms>`.

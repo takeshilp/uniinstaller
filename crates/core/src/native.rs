@@ -4,7 +4,8 @@
 // shortcut: Toolhelp polling every 150 ms can miss a grandchild that is spawned and orphaned within one interval,
 // upgrade to a job object in the elevated helper (stage 2).
 // shortcut: on timeout or "stop waiting" nothing is killed, and scanning is allowed once the uninstall entry is gone
-// even if recorded processes still run (the UI warns); revisit when there is a batch queue.
+// even if recorded processes still run (the UI warns); a batch queue stops there instead of starting the next uninstaller (batch.rs).
+// Upgrade: a job object in the helper.
 use crate::model::{Launch, NativeRun, ProcInfo};
 use crate::now_ms;
 use crate::shortcuts::ComGuard;

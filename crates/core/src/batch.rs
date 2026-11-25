@@ -1,0 +1,309 @@
+//! Batch uninstall: several programs' own uninstallers started one after another from one confirmation (docs/batch.md).
+//! Each program stays its own `Operation` (journal, history, restore, review); the batch only runs the queue and keeps a small record
+//! (`batches\b-<ms>.json`) to show and continue an interrupted queue. Nothing here scans or applies: the user reviews every program's
+//! leftovers afterwards, one program at a time.
+// shortcut: uninstallers run with their own UI (`UninstallString`, never `QuietUninstallString`), so a queue of wizard uninstallers is not
+// unattended; upgrade: an opt-in silent mode with per-vendor switches.
+use crate::env::Env;
+use crate::model::*;
+use crate::ops;
+use crate::{Error, Result, now_ms};
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+pub const GONE: &str = "the program is no longer in the list";
+pub const CHANGED: &str = "the uninstall command changed after the list was confirmed";
+pub const LIST_CHANGED: &str = "the list changed; look at it again";
+pub const RUNNING: &str = "a batch is already running";
+pub const NOTHING: &str = "none of these programs can be uninstalled";
+
+/// `^b-[0-9]{1,20}$` without a regex crate.
+pub fn valid_id(id: &str) -> Result<()> {
+    match id.strip_prefix("b-") {
+        Some(n) if (1..=20).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) => Ok(()),
+        _ => Err(Error("invalid batch id".into())),
+    }
+}
+
+fn dir(env: &Env) -> PathBuf {
+    env.data_dir.join("batches")
+}
+
+// shortcut: records live in the store of the GUI process that ran the batch and are never purged; an elevated GUI and a GUI without rights do
+// not see each other's records.
+fn path(env: &Env, id: &str) -> PathBuf {
+    dir(env).join(format!("{id}.json"))
+}
+
+/// Describes the programs for the confirmation screen, in the given order without duplicates. Read-only, like `ops::preview`.
+pub fn prepare(env: &Env, ids: &[String]) -> Vec<BatchEntry> {
+    let mut seen: Vec<&String> = Vec::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        out.push(match ops::describe(env, id) {
+            // Fail closed: a program that cannot be read is never started.
+            Err(_) => BatchEntry { app_id: id.clone(), app: None, launch: None, excluded: Some(GONE.into()) },
+            Ok(d) => {
+                let excluded = if ops::is_self(&d.app) { Some(ops::SELF.to_string()) } else if d.launch.is_none() { d.launch_error } else { None };
+                let launch = d.launch.filter(|_| excluded.is_none());
+                BatchEntry { app_id: id.clone(), app: Some(d.app), launch, excluded }
+            }
+        });
+    }
+    out
+}
+
+/// The entries the user confirmed: `shown` is what `prepare` returned to the UI, and `ids` must be exactly its runnable ids in order.
+pub fn confirmed(shown: Option<Vec<BatchEntry>>, ids: &[String]) -> Result<Vec<BatchEntry>> {
+    match shown {
+        Some(entries) if entries.iter().filter(|e| e.launch.is_some()).map(|e| &e.app_id).eq(ids.iter()) => Ok(entries),
+        _ => Err(Error(LIST_CHANGED.into())),
+    }
+}
+
+/// Starts the record for the confirmed entries. The guard comes first: debug builds refuse outside the sandbox, an elevated process
+/// refuses the user store.
+pub fn create(env: &Env, entries: &[BatchEntry]) -> Result<Batch> {
+    ops::guard(env)?;
+    let items: Vec<BatchItem> = entries
+        .iter()
+        .filter_map(|e| match (&e.app, &e.launch) {
+            (Some(app), Some(launch)) => Some(BatchItem { app_id: e.app_id.clone(), name: app.display_name.clone(), launch: launch.clone(), op_id: None, status: None, skipped: None }),
+            _ => None,
+        })
+        .collect();
+    if items.is_empty() {
+        return Err(Error(NOTHING.into()));
+    }
+    let mut ms = now_ms();
+    while path(env, &format!("b-{ms}")).exists() {
+        ms += 1;
+    }
+    let b = Batch { id: format!("b-{ms}"), created_ms: ms, items, stopped: None, ended_ms: None };
+    save(env, &b)?;
+    Ok(b)
+}
+
+pub fn save(env: &Env, b: &Batch) -> Result<()> {
+    valid_id(&b.id)?;
+    fs::create_dir_all(dir(env))?;
+    let target = path(env, &b.id);
+    let tmp = target.with_extension("json.tmp");
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(serde_json::to_string_pretty(b)?.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, target)?;
+    Ok(())
+}
+
+pub fn load(env: &Env, id: &str) -> Result<Batch> {
+    valid_id(id)?;
+    let b: Batch = serde_json::from_str(&fs::read_to_string(path(env, id))?)?;
+    if b.id != id {
+        return Err(Error("batch id does not match its file name".into()));
+    }
+    Ok(b)
+}
+
+/// Records that never ended (a crash, a closed window, a restart started by an uninstaller), newest first. Bad files are skipped.
+// shortcut: any record without `endedMs` at start counts as interrupted, so a batch running in a second Uniinstaller window looks interrupted
+// to the first; one window is assumed, as for `OP_LOCK`.
+pub fn interrupted(env: &Env) -> Result<Vec<Batch>> {
+    ops::store_guard(env)?;
+    let Ok(rd) = fs::read_dir(dir(env)) else { return Ok(vec![]) };
+    let mut all: Vec<Batch> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let stem = p.file_stem()?.to_str()?.to_string();
+            (p.extension()? == "json" && valid_id(&stem).is_ok()).then_some(stem)
+        })
+        .filter_map(|id| load(env, &id).ok())
+        .filter(|b| b.ended_ms.is_none())
+        .collect();
+    all.sort_by_key(|b| std::cmp::Reverse(b.created_ms));
+    Ok(all)
+}
+
+/// Closes an interrupted record (the user looked at it or dismissed it); an ended one is returned unchanged.
+pub fn close(env: &Env, id: &str) -> Result<Batch> {
+    ops::store_guard(env)?;
+    let mut b = load(env, id)?;
+    if b.ended_ms.is_none() {
+        b.stopped.get_or_insert(BatchStop::Interrupted {});
+        b.ended_ms = Some(now_ms());
+        save(env, &b)?;
+    }
+    Ok(b)
+}
+
+/// Why the queue must not go on after this run, if it must not (the next uninstaller would overlap this one, or a restart began).
+// shortcut: the queue continues after a failure, a cancel, a launch error (including a declined UAC prompt) and exit 3010; an uninstaller
+// that refuses to run while a restart is pending fails its own item. Upgrade: stop on 3010 if users report that.
+pub fn stop_after_run(op: &Operation) -> Option<BatchStop> {
+    let Some(n) = &op.native else { return Some(BatchStop::Failed { error: "the uninstaller run was not recorded".into() }) };
+    if n.timed_out || n.stopped_by_user {
+        Some(BatchStop::StillRunning {})
+    } else if n.exit_code == Some(1641) {
+        Some(BatchStop::Restart {})
+    } else {
+        None
+    }
+}
+
+/// Runs the queue, strictly one uninstaller at a time. `begin` and `native` are the operation's two steps (the GUI routes them locally or
+/// through the helper); `progress` is called before each item and once at the end. `stop` (the "do not wait" button, shared with the wait)
+/// and `stop_after` ("stop after this program") end the queue early. A save error returns at once: the record on disk then has no `endedMs`
+/// and the next start shows it as interrupted. `run` takes no lock itself; every `ops` call does.
+pub fn run(
+    env: &Env,
+    b: &mut Batch,
+    stop: &AtomicBool,
+    stop_after: &AtomicBool,
+    mut begin: impl FnMut(&BatchItem) -> Result<Operation>,
+    mut native: impl FnMut(&Operation) -> Result<Operation>,
+    mut progress: impl FnMut(&Batch, Option<usize>),
+) -> Result<()> {
+    for i in 0..b.items.len() {
+        if stop.load(SeqCst) || stop_after.load(SeqCst) {
+            b.stopped = Some(BatchStop::User {});
+            break;
+        }
+        progress(b, Some(i));
+        let why = match ops::describe(env, &b.items[i].app_id).map(|d| d.launch) {
+            Err(_) => Some(GONE),
+            Ok(l) if l.as_ref() != Some(&b.items[i].launch) => Some(CHANGED),
+            Ok(_) => None,
+        };
+        if let Some(w) = why {
+            b.items[i].skipped = Some(w.into());
+            save(env, b)?;
+            continue;
+        }
+        let op = match begin(&b.items[i]) {
+            Ok(op) => op,
+            Err(e) => {
+                b.items[i].skipped = Some(e.0);
+                save(env, b)?;
+                continue;
+            }
+        };
+        b.items[i].op_id = Some(op.id.clone());
+        if op.launch != b.items[i].launch {
+            b.items[i].skipped = Some(CHANGED.into());
+            save(env, b)?;
+            continue;
+        }
+        save(env, b)?;
+        // shortcut: "do not wait" pressed while the next program is being prepared leaves its operation begun but never run (Running, no native
+        // run) in History; nothing was started. Upgrade: a discard for never-run operations.
+        if stop.load(SeqCst) {
+            b.stopped = Some(BatchStop::User {});
+            break;
+        }
+        // shortcut: hand-offs outside the process tree (a service, a task, an orphan the 150 ms polling missed) are not waited for, so the next
+        // uninstaller may overlap them; a Windows Installer 1618 is that item's failure, not retried; there is no lab batch scenario. Upgrade: a
+        // settle wait or a retry, plus a lab scenario with two MSI products back to back, if it shows up.
+        let op = match native(&op) {
+            Ok(op) => op,
+            Err(e) => {
+                b.stopped = Some(BatchStop::Failed { error: e.0 });
+                break;
+            }
+        };
+        b.items[i].status = Some(op.status);
+        save(env, b)?;
+        if let Some(s) = stop_after_run(&op) {
+            b.stopped = Some(s);
+            break;
+        }
+    }
+    if !matches!(b.stopped, Some(BatchStop::Restart {})) {
+        b.ended_ms = Some(now_ms());
+    }
+    save(env, b)?;
+    progress(b, None);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op_with(run: Option<NativeRun>) -> Operation {
+        Operation {
+            schema: SCHEMA,
+            id: "op-1".into(),
+            created_ms: 1,
+            app: InstalledApp {
+                id: "HKCU64:X".into(), key_name: "X".into(), sources: vec![], display_name: "X".into(), display_version: None, publisher: None,
+                install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
+                install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None,
+            },
+            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None },
+            native: run,
+            entry_after: None,
+            plan: None,
+            items: vec![],
+            empty_dirs_removed: vec![],
+            verify: None,
+            status: OpStatus::Running,
+            status_detail: None,
+            forced: None,
+            continue_after_reboot: None,
+            protected: false,
+        }
+    }
+
+    #[test]
+    fn stop_after_run_table() {
+        let run = |f: &dyn Fn(&mut NativeRun)| {
+            let mut n = NativeRun::default();
+            f(&mut n);
+            stop_after_run(&op_with(Some(n)))
+        };
+        assert_eq!(run(&|n| n.timed_out = true), Some(BatchStop::StillRunning {}));
+        assert_eq!(run(&|n| n.stopped_by_user = true), Some(BatchStop::StillRunning {}));
+        assert_eq!(run(&|n| n.exit_code = Some(1641)), Some(BatchStop::Restart {}));
+        assert_eq!(run(&|n| n.exit_code = Some(3010)), None);
+        assert_eq!(run(&|n| n.exit_code = Some(1)), None);
+        assert_eq!(run(&|n| n.launch_error = Some("x".into())), None);
+        assert_eq!(run(&|_| {}), None);
+        assert!(matches!(stop_after_run(&op_with(None)), Some(BatchStop::Failed { .. })));
+    }
+
+    #[test]
+    fn batch_id_validation() {
+        assert!(valid_id("b-1").is_ok());
+        assert!(valid_id("b-1731800000000").is_ok());
+        for bad in [r"..\x", "b-", "b-12a", "b-123456789012345678901", "", "op-1", "b--1", "B-1", r"b-1\..\x"] {
+            assert_eq!(valid_id(bad), Err(Error("invalid batch id".into())), "{bad}");
+        }
+    }
+
+    #[test]
+    fn confirmed_table() {
+        let entry = |id: &str, runnable: bool| BatchEntry {
+            app_id: id.into(),
+            app: None,
+            launch: runnable.then(|| Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None }),
+            excluded: (!runnable).then(|| "no uninstall command".to_string()),
+        };
+        let shown = || Some(vec![entry("a", true), entry("x", false), entry("b", true)]);
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list_changed = Err(Error(LIST_CHANGED.into()));
+        assert_eq!(confirmed(None, &ids(&["a", "b"])).map(|_| ()), list_changed);
+        assert_eq!(confirmed(shown(), &ids(&["b", "a"])).map(|_| ()), list_changed);
+        assert_eq!(confirmed(shown(), &ids(&["a"])).map(|_| ()), list_changed);
+        assert_eq!(confirmed(shown(), &ids(&["a", "b", "c"])).map(|_| ()), list_changed);
+        assert_eq!(confirmed(shown(), &ids(&["a", "x", "b"])).map(|_| ()), list_changed);
+        assert_eq!(confirmed(shown(), &ids(&["a", "b"])).unwrap().len(), 3);
+    }
+}

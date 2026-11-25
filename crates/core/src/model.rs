@@ -671,3 +671,57 @@ pub struct TraceSummary {
     pub noise: usize,
     pub unreadable: usize,
 }
+
+/// One program on the batch confirmation screen (`batch::prepare`). Never stored. `launch` is the exact command that will be started;
+/// None = excluded, and `excluded` says why (an English core text the UI translates).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchEntry {
+    pub app_id: String,
+    /// None when the id is no longer listed.
+    pub app: Option<InstalledApp>,
+    pub launch: Option<Launch>,
+    pub excluded: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItem {
+    pub app_id: String,
+    pub name: String,
+    /// The command the confirmation listed; the program is started only while its live command is exactly this one.
+    pub launch: Launch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_id: Option<String>,
+    /// The operation's status right after its uninstaller ran (the operation itself moves on with its review).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<OpStatus>,
+    /// Why it was not started (an English core text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum BatchStop {
+    User {},
+    StillRunning {},
+    Restart {},
+    Failed { error: String },
+    /// Closed by the user after an interruption.
+    Interrupted {},
+}
+
+/// `batches\b-<ms>.json` in the store of the GUI process that ran it. UI metadata: the helper never reads it; continuing needs a new confirmation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Batch {
+    pub id: String,
+    pub created_ms: u64,
+    pub items: Vec<BatchItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<BatchStop>,
+    /// None while the queue runs, after a crash or a closed window, and after an uninstaller started a restart: the next start offers the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+}

@@ -487,6 +487,8 @@ fn debug_guard_refuses_system_env() {
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::begin_forced(&env, std::path::Path::new(r"C:\x"), "X", None, None).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
+    let e = uni_core::batch::create(&env, &[]).unwrap_err();
+    assert!(e.0.contains("sandbox"), "{e}");
 }
 
 

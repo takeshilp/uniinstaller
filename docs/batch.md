@@ -1,0 +1,125 @@
+# Batch uninstall
+
+Several programs are ticked in the list, confirmed once, and their own uninstallers run one after another. Leftovers are reviewed per
+program afterwards, with the existing review and result screens. Core: `crates/core/src/batch.rs`; GUI: `src-tauri/src/main.rs`, `ui/app.js`.
+
+## What it does and does not do
+- Each program stays its own `Operation`: journal, history, restore, review, plan binding, helper route, locked files and services are unchanged.
+  Nothing changed in `Operation`, the manifests, the helper pipe protocol, `scan`, `apply` or `restore`: no schema bump.
+- The batch itself never scans or applies. The user opens each program's leftovers and confirms them as for a single program.
+- `batch::prepare` describes the ticked programs; `batch::run` is the queue loop; `batches\b-<ms>.json` is a small record kept only to show and
+  continue an interrupted queue.
+
+## Decisions (with the alternatives that were compared)
+- **D1. One review per program, after the whole queue.** "Проверить остатки" in the summary calls `afterNative`, `scanOp`, then the review; the scan
+  runs when the user opens it (lazy), so it sees the final state: all batch uninstallers have run and earlier reviews have applied their removals.
+  Rejected: (a) one combined review over all operations (a new screen, a multi-operation apply with N plan bindings, per-operation rights strips,
+  holder slots, modals: large, and it duplicates UI that safety depends on; the supposed gain, shared-file rules computed after all uninstalls, comes
+  from *when* the scan runs, not from the layout); (b) uninstall A, review A, uninstall B (not unattended, and A's scan still sees B installed);
+  (c) scan everything automatically at the end (a plan goes stale after an earlier review's apply, with misleading sizes).
+- **D2. Shared files between selected programs: the existing rule, unchanged.** `ops::others` is the live `list_apps(env, true)` minus the target;
+  it is read at scan time and again at apply time. While another selected program is still installed (its uninstaller failed, was cancelled,
+  skipped or not started), its anchors (install folder, uninstaller, icon, derived folder, name-derived settings folders and keys, Uninstall entry,
+  registry text pointing into its folder) block the target's overlapping candidates with `SharedWithOtherApp`. Once its Uninstall entry is gone it
+  is no longer "another app", so a later scan of the target can offer what they shared (the version-free settings of "Editor 1" and "Editor 2"; a
+  plugin folder inside a host's folder, Review 45, not preselected). Both reviews can show the same item; the second apply ends `NotFound`
+  ("уже удалено"). Test `shared_files_follow_the_live_list`: Sandbox Suite and Sandbox Shared Tool; the `Shared Tool` folder is Blocked while
+  Shared Tool is installed, and offered unticked, without the block, once its entry is gone.
+- **D3. A batch record, no field on `Operation`.** Rejected: `Operation.batch` (the helper `Begin` request would gain a field, every
+  `Operation { .. }` literal changes, and queued-but-not-started programs would still need a home); no persistence (a crash, a closed window or an
+  uninstaller that restarts Windows would forget the queue). The record is UI metadata: the helper never reads it and it never starts anything
+  without a fresh confirmation.
+- **D4. The runner lives in core with injected `begin` and `native` closures.** The stop rules are what makes the queue safe, so they are tested with
+  real processes; src-tauri only plugs in the routing (local or through the helper). Rejected: a JS loop calling `uninstall` per program (the stop
+  rules would be untestable and the confirmed commands would round-trip through JS).
+- **D5. Never parallel.** `OP_LOCK` already serialises `run_native` and `run_launch`. Overlap is possible only when a wait ends while the uninstaller
+  still runs (timeout, or the user stopped waiting), so the queue stops after such a run. In batch mode "Не ждать дальше" reads "Не ждать и
+  остановить очередь"; "Остановить после этой программы" is a graceful flag.
+- **D6. Confirmation binding.** The confirmation screen shows each program's `Launch` from `prepare`; Tauri keeps that list (`BatchSlot`), and
+  `batch_run` receives only ids, accepted only if they equal the shown runnable ids in order (`batch::confirmed`, the pattern of
+  `ops::confirmed_holders`). Right before each `begin` the live `describe(..).launch` must equal the confirmed one, else the item is skipped
+  (an earlier uninstaller may have rewritten or removed a later entry, for example a bundle removing its components); after `begin`, `op.launch`
+  must still be equal (closes a few-millisecond race). The single-program flow has no such comparison, so this is stricter.
+- **D7. Order = the order of ticking** (insertion order of the JS `Set`). No reorder control, no dependency analysis (shortcut 7).
+- **D8. Crash or restart never auto-resumes** (that would start uninstallers without a fresh confirmation). On the next start a record without
+  `endedMs` shows a banner; "Показать" opens the summary; "Продолжить с оставшимися" re-prepares the never-started programs and shows a new
+  confirmation.
+- **D9. Rights.** The route is chosen once at the start (`helper.connected()`). Connected: every `begin` goes through the helper (`Request::Begin`),
+  the uninstaller runs unelevated in the GUI (`ops::run_launch`), the result returns with `Request::Native`. A connection lost mid-queue never falls
+  back to the user store: `begin` fails and the item is skipped with the helper text, or the native step fails and the queue stops `Failed`. The
+  elevated-store rule is enforced by `ops::guard` / `store_guard` inside the existing calls and by `batch::create`.
+
+## Queue rules (`batch::run`, per item, in order)
+| Situation | Item in the record | Queue |
+|---|---|---|
+| "stop after this program" or "do not wait" was pressed before this item | untouched | stop, `User` |
+| live `describe` fails (entry gone or unreadable) | `skipped = GONE` | continue |
+| live launch differs from the confirmed one | `skipped = CHANGED` | continue |
+| `begin` errors (hidden without confirmation, Uniinstaller itself, helper missing) | `skipped = <error text>` | continue |
+| `op.launch` differs from the confirmed one after `begin` | `opId` set, `skipped = CHANGED`, nothing run | continue |
+| "do not wait" pressed while this item was being prepared | `opId` set, no status, nothing run | stop, `User` |
+| native step returns `Err` (helper lost, save failed) | `opId`, no status | stop, `Failed{error}` |
+| launch error (missing exe, UAC declined) | `status` Failed | continue |
+| finished, program still installed (cancelled in its own UI, 1602, any failure) | `status` Failed | continue |
+| exit 3010 (a restart is needed) | `status` as computed | continue |
+| exit 1641 (it started a restart) | `status` | stop, `Restart`; `endedMs` stays None |
+| wait timed out or "do not wait" | `status` (Running or AwaitingReview) | stop, `StillRunning` |
+| success | `status` AwaitingReview | continue |
+
+Excluded before the queue (confirmation screen, never in the record): no uninstall command, an unparsable command, Uniinstaller itself
+(`ops::is_self`, shared with `begin`), an id that is no longer listed. MSIX packages are not listed at all.
+
+## The record
+`<own data_dir>\batches\b-<ms>.json` (sandbox: `<root>\data\batches`; an elevated GUI: the protected store). Ids `^b-[0-9]{1,20}$`, pretty JSON,
+written to `.tmp`, synced, renamed (the same six lines as `ops::save`; not refactored). Types `Batch`, `BatchItem`, `BatchStop`, `BatchEntry`
+(`model.rs`). `BatchItem.status` is the operation's status right after its uninstaller ran; the operation moves on with its review. Records are
+never purged. `batch::create` runs `ops::guard` first (debug builds refuse outside the sandbox, an elevated process refuses the user store);
+`interrupted` and `close` run `store_guard`.
+
+## Crash and restart
+A kill leaves a record with `endedMs` None whose items before the kill point have an `opId` or `skipped` (test
+`crash_points_leave_an_interrupted_record` checks what is on disk before each item). `batch::interrupted` lists them, `batch::close` marks one
+`Interrupted`. Closing the app while an uninstaller runs leaves that operation without a recorded run, exactly as in the single flow (the
+elevation shortcut 15 class); the summary shows such an item as "прервана во время работы деинсталлятора".
+
+## Tests and what each proves (`crates/core/tests/batch.rs`, plus unit tests in `batch.rs`)
+- `prepare_lists_commands_and_exclusions`: order kept, duplicate dropped, commands equal `describe`, the four exclusion reasons, `begin` on
+  Uniinstaller's own folder still refuses (pins the `is_self` extraction), only excluded entries give `NOTHING` and write no record.
+- `queue_runs_in_order_past_failures`: a launch error, 1602, 3010, an orphan and a normal program: statuses, no overlap (each run starts after the
+  previous one ended), the record on disk equals the returned one, every operation is in History.
+- `still_running_stops_the_queue`: a timed-out run stops the queue; the next program is untouched.
+- `stop_after_and_restart`: (a) the graceful flag, (b) exit 1641 leaves the record open and listed as interrupted, (c) "do not wait" during
+  preparation begins but never runs.
+- `changed_or_gone_is_skipped`: a rewritten command and a deleted entry are skipped; a command that changes between `describe` and `begin` runs
+  nothing.
+- `begin_and_native_errors`: a hidden program without the confirmation is skipped; a failing native step stops with `Failed`.
+- `crash_points_leave_an_interrupted_record`: disk state before each item, `interrupted`, `close`, a file whose content names another id, an
+  invalid id.
+- `shared_files_follow_the_live_list`: D2.
+- `confirmed_table`, `stop_after_run_table`, `batch_id_validation` (unit); `debug_guard_refuses_system_env` also covers `batch::create`.
+- Not covered: the lab has no batch scenario (shortcut 3). The per-operation flow is lab-proven; the queue logic is proven with real processes.
+
+## Preview dump
+`real_system_preview_dump` (100 programs, 2315 lines) before and after the core change: byte-identical (`cmp`). The scan code is untouched.
+
+## Shortcuts (each is a `// shortcut:` comment at the named place)
+1. `batch.rs` header: uninstallers run with their own UI (`UninstallString`, never `QuietUninstallString`), so a queue of wizard uninstallers is not
+   unattended. Upgrade: an opt-in silent mode with per-vendor switches.
+2. `stop_after_run`: the queue continues after a failure, a cancel, a launch error (including a declined UAC prompt) and exit 3010; an uninstaller
+   that refuses to run while a restart is pending fails its own item. Upgrade: stop on 3010 if users report that.
+3. `run`, before the native step: hand-offs outside the process tree (a service, a task, an orphan the 150 ms polling missed) are not waited for,
+   so the next uninstaller may overlap them; a Windows Installer 1618 is that item's failure, not retried; no lab batch scenario. Upgrade: a settle
+   wait or a retry, plus a lab scenario with two MSI products back to back.
+4. `run`, the pre-native stop check: "do not wait" pressed while the next program is being prepared leaves its operation begun but never run
+   (Running, no native run) in History. Upgrade: a discard for never-run operations.
+5. `path()`: records live in the store of the GUI process that ran the batch and are never purged; an elevated GUI and a GUI without rights do not
+   see each other's records.
+6. `interrupted()`: any record without `endedMs` at start counts as interrupted, so a batch running in a second window looks interrupted to the
+   first. One window is assumed, as for `OP_LOCK`.
+7. `app.js`, pick: no reordering, no dependency or bundle analysis. Upgrade: reordering, if users remove a host before its plugin by mistake.
+8. `app.js`, summary: leftovers that two batch programs shared are offered by both reviews once both are gone, and the second apply reports them
+   already gone. Upgrade: a combined review, if that confuses users.
+
+## Not done
+A combined review screen; an automatic "next program" after each review; a batch pill or grouping in History (needs `Operation.batch` and a helper
+`Begin` field); silent uninstallers; a lab batch scenario; a maximum batch size.

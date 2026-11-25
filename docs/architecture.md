@@ -4,7 +4,7 @@
 `crates/core` (`uni_core`): `model` (serde types), `env` (Env, Folders, sandbox), `paths` (normalisation, canonical form, file id,
 walk, move/restore), `safety` (protected paths, registry shapes, tiers), `registry` (view-aware access, capture, restore),
 `inventory` (list apps, hidden entries, entry state), `command` (UninstallString to Launch), `native` (run uninstaller, process tree), `shortcuts` (.lnk),
-`scan` (evidence, candidates, plan), `ops` (journalled flow), `elevation` (token facts, the `runas` launch), `store` (the protected store, docs/elevation.md), `helper` (the elevated helper: named-pipe protocol, server and client, docs/elevation.md), `sandbox`, `trace` (install tracing: snapshots, diff, journals), `force` (forced removal by path), `icon` (program icons for the GUI: DisplayIcon or uninstaller exe read as data, 64 px PNG), `sysobj` (Windows services and scheduled tasks: readers, Service Control Manager and Task Scheduler calls, sandbox stand-ins). `crates/cli`: read-only `uni`. `crates/lab`: `uni-lab`, the lab-only driver (never shipped, see docs/lab.md). `src-tauri`: Tauri commands.
+`scan` (evidence, candidates, plan), `ops` (journalled flow), `elevation` (token facts, the `runas` launch), `store` (the protected store, docs/elevation.md), `helper` (the elevated helper: named-pipe protocol, server and client, docs/elevation.md), `sandbox`, `batch` (batch uninstall: the queue and its record, docs/batch.md), `trace` (install tracing: snapshots, diff, journals), `force` (forced removal by path), `icon` (program icons for the GUI: DisplayIcon or uninstaller exe read as data, 64 px PNG), `sysobj` (Windows services and scheduled tasks: readers, Service Control Manager and Task Scheduler calls, sandbox stand-ins). `crates/cli`: read-only `uni`. `crates/lab`: `uni-lab`, the lab-only driver (never shipped, see docs/lab.md). `src-tauri`: Tauri commands.
 
 ## Pipeline
 `describe` parses the uninstall command; `begin` records the pre-uninstall snapshot; `run_native` runs the vendor uninstaller and waits for
@@ -22,6 +22,7 @@ An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbo
 `uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.
 `trace::load` rejects a bad header, a newer header or schema, a checksum mismatch, invalid JSON and an id that differs from the file name. `trace::find_for` reads journals only where `ops::store_guard` allows (an elevated process: the protected store) and marks a journal whose kept previous value does not hash to its `before` as `Distrust::Altered` (docs/tracing.md).
 Journals are never deleted; the newest journal linked to a program supersedes older ones.
+`batches\b-<ms>.json` (sandbox: `<root>\data\batches`): one batch uninstall record each, ids `^b-[0-9]{1,20}$`, in the store of the process that ran it, never purged. See docs/batch.md.
 
 ## Data model
 Rust sends codes (EvidenceCode, BlockCode, ItemStatus, OpStatus, Group); `ui/strings.js` maps them to Russian. Candidate ids are
@@ -75,7 +76,8 @@ See docs/lab.md.
 - Protected store (docs/elevation.md, one comment per item in the code): environment check of six variables only (`store.rs`); 0.3.x elevated backups can be restored only by hand from `q` (`ops.rs`); operations made without rights cannot be continued with rights, use forced removal (`ops.rs`); an elevated process ignores journals made without rights (`ops.rs`); quarantined payloads keep their ACL (`ops.rs`, `paths.rs`); manifests are readable by their user (`store.rs`); the sandbox store has no DACL (`store.rs`); quarantine volume is the ProgramData volume for protected operations (`scan.rs`); path-based moves have a TOCTOU window in user-writable folders (`paths.rs`); the owner of files is not checked.
 - Debug builds (`ops.rs`): destructive operations refuse non-sandbox Env; intended, keep.
 - Process tree (`native.rs`): 150 ms polling can miss a short-lived orphaned grandchild; job object in the helper.
-- Waiting (`native.rs`, `ops.rs`): on timeout or "stop waiting" nothing is killed and scanning is allowed once the entry is gone.
+- Waiting (`native.rs`, `ops.rs`): on timeout or "stop waiting" nothing is killed and scanning is allowed once the entry is gone; a batch queue stops there instead of starting the next uninstaller (`batch.rs`). Upgrade: a job object in the helper.
+- Batch uninstall (`batch.rs`, `app.js`, one comment per item in the code): the numbered list is in docs/batch.md.
 - Users (`env.rs`): only the current user's HKCU and profile; other users in stage 2.
 - Registry backup (`registry.rs`): values, types, subkeys and view only; no ACLs.
 - Other volumes (`scan.rs`, `paths.rs`): leftovers on another drive than the data dir are shown as Blocked.

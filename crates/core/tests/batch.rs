@@ -1,0 +1,343 @@
+mod common;
+use common::Fixture;
+use std::fs;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::time::Duration;
+use uni_core::model::*;
+use uni_core::native::RunOptions;
+use uni_core::sandbox::*;
+use uni_core::{Error, batch, ops, registry};
+use winreg::enums::KEY_ALL_ACCESS;
+
+const NOTES: &str = "HKCU64:SandboxNotes";
+const SUITE: &str = "HKCU64:SandboxSuite";
+const SHARED: &str = "HKCU64:SandboxSharedTool";
+const ORPHAN: &str = "HKCU64:SandboxOrphan";
+
+fn opts(timeout_ms: u64) -> RunOptions {
+    RunOptions { timeout: Duration::from_millis(timeout_ms), show_window: false, poll: Duration::from_millis(50), ..Default::default() }
+}
+
+fn cmd(f: &Fixture) -> String {
+    format!("\"{}\"", f.env.folders.system_dir.join("cmd.exe").display())
+}
+
+/// Registers `HKCU64:<key>` with a name and an uninstall command line; returns its app id.
+fn program(f: &Fixture, key: &str, name: &str, cmdline: &str) -> String {
+    let k = registry::create(&f.env.uninstall_roots[0].child(key), KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "DisplayName", name, false).unwrap();
+    registry::set_string(&k, "UninstallString", cmdline, false).unwrap();
+    format!("HKCU64:{key}")
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// prepare + create, with the real begin and run_native.
+fn batch_of(f: &Fixture, list: &[&str]) -> Batch {
+    let entries = batch::prepare(&f.env, &ids(list));
+    batch::create(&f.env, &entries).unwrap()
+}
+
+fn run_plain(f: &Fixture, b: &mut Batch, hidden_ok: bool, timeout_ms: u64) {
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let o = opts(timeout_ms);
+    batch::run(&f.env, b, &stop, &after, |it| ops::begin(&f.env, &it.app_id, hidden_ok), |op| ops::run_native(&f.env, &op.id, &o), |_, _| {}).unwrap();
+}
+
+fn notes_exe(f: &Fixture) -> std::path::PathBuf {
+    notes_dir(&f.env).join("Sandbox Notes.exe")
+}
+
+fn untouched(b: &Batch, i: usize) {
+    let it = &b.items[i];
+    assert!(it.op_id.is_none() && it.status.is_none() && it.skipped.is_none(), "{it:?}");
+}
+
+#[test]
+fn prepare_lists_commands_and_exclusions() {
+    let f = Fixture::new();
+    let me = program(&f, "SandboxSelf", "Sandbox Self", &format!("{} /c exit 0", cmd(&f)));
+    let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    registry::set_string(&registry::create(&f.env.uninstall_roots[0].child("SandboxSelf"), KEY_ALL_ACCESS).unwrap(), "InstallLocation", &exe_dir.to_string_lossy(), false).unwrap();
+    let list = ids(&[NOTES, "HKCU64:SandboxSystemComponent", &me, NOTES, "HKCU64:NoSuchProgram"]);
+    let e = batch::prepare(&f.env, &list);
+    assert_eq!(e.iter().map(|x| x.app_id.as_str()).collect::<Vec<_>>(), [NOTES, "HKCU64:SandboxSystemComponent", me.as_str(), "HKCU64:NoSuchProgram"], "order kept, duplicate dropped");
+    assert_eq!(e[0].launch, ops::describe(&f.env, NOTES).unwrap().launch);
+    assert!(e[0].launch.is_some() && e[0].excluded.is_none() && e[0].app.is_some());
+    assert_eq!(e[1].excluded.as_deref(), Some("no uninstall command"));
+    assert!(e[1].launch.is_none());
+    assert_eq!(e[2].excluded.as_deref(), Some(ops::SELF));
+    assert!(e[2].launch.is_none() && e[2].app.is_some());
+    assert_eq!(e[3].excluded.as_deref(), Some(batch::GONE));
+    assert!(e[3].app.is_none() && e[3].launch.is_none());
+    // the refactored check in `begin` still refuses it
+    assert_eq!(ops::begin(&f.env, &me, false).unwrap_err(), Error(ops::SELF.into()));
+    // nothing runnable: no record is written
+    assert_eq!(batch::create(&f.env, &e[1..]).unwrap_err(), Error(batch::NOTHING.into()));
+    assert!(batch::interrupted(&f.env).unwrap().is_empty());
+    assert!(!f.env.data_dir.join("batches").exists());
+}
+
+#[test]
+fn queue_runs_in_order_past_failures() {
+    let f = Fixture::new();
+    let junk = f.second_dir().join("broken.exe");
+    fs::write(&junk, b"not an executable").unwrap();
+    let broken = program(&f, "QBroken", "Q Broken", &format!("\"{}\"", junk.display()));
+    let cancel = program(&f, "QCancel", "Q Cancel", &format!("{} /c exit 1602", cmd(&f)));
+    let reboot = program(&f, "QReboot", "Q Reboot", &format!("{} /c exit 3010", cmd(&f)));
+    let mut b = batch_of(&f, &[&broken, &cancel, &reboot, ORPHAN, NOTES]);
+    run_plain(&f, &mut b, false, 60_000);
+    let st: Vec<_> = b.items.iter().map(|i| i.status).collect();
+    use OpStatus::*;
+    assert_eq!(st, [Some(Failed), Some(Failed), Some(Failed), Some(AwaitingReview), Some(AwaitingReview)], "{b:#?}");
+    assert!(b.stopped.is_none() && b.ended_ms.is_some() && b.items.iter().all(|i| i.skipped.is_none()));
+    assert!(ops::load(&f.env, b.items[0].op_id.as_deref().unwrap()).unwrap().native.unwrap().launch_error.is_some());
+    // one at a time: each run starts after the previous one ended
+    let runs: Vec<NativeRun> = b.items.iter().map(|i| ops::load(&f.env, i.op_id.as_deref().unwrap()).unwrap().native.unwrap()).collect();
+    for w in runs.windows(2) {
+        assert!(w[1].started_ms >= w[0].ended_ms, "{w:?}");
+    }
+    assert_eq!(batch::load(&f.env, &b.id).unwrap(), b);
+    let history = ops::history(&f.env).unwrap();
+    for i in &b.items {
+        assert!(history.iter().any(|h| matches!(h, HistoryEntry::Ok { op } if Some(&op.id) == i.op_id.as_ref())), "{i:?}");
+    }
+}
+
+#[test]
+fn still_running_stops_the_queue() {
+    let f = Fixture::new();
+    let slow = program(&f, "QSlow", "Q Slow", &format!("{} /c ping -n 6 127.0.0.1", cmd(&f)));
+    let mut b = batch_of(&f, &[&slow, NOTES]);
+    run_plain(&f, &mut b, false, 300);
+    assert!(ops::load(&f.env, b.items[0].op_id.as_deref().unwrap()).unwrap().native.unwrap().timed_out);
+    assert_eq!(b.stopped, Some(BatchStop::StillRunning {}));
+    assert!(b.ended_ms.is_some());
+    untouched(&b, 1);
+    assert!(notes_exe(&f).exists() && registry::exists(&f.env.uninstall_roots[0].child("SandboxNotes")));
+    assert_eq!(ops::history(&f.env).unwrap().len(), 1);
+}
+
+#[test]
+fn stop_after_and_restart() {
+    // (a) "stop after this program" set during the first run
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES, SUITE]);
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let o = opts(60_000);
+    batch::run(
+        &f.env,
+        &mut b,
+        &stop,
+        &after,
+        |it| ops::begin(&f.env, &it.app_id, false),
+        |op| {
+            let r = ops::run_native(&f.env, &op.id, &o);
+            after.store(true, SeqCst);
+            r
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(b.stopped, Some(BatchStop::User {}));
+    assert!(b.items[0].status.is_some() && b.ended_ms.is_some());
+    untouched(&b, 1);
+    assert!(registry::exists(&f.env.uninstall_roots[0].child("SandboxSuite")));
+
+    // (b) an uninstaller that started a restart: the queue stops, the record stays open for the next start
+    let f = Fixture::new();
+    let restart = program(&f, "QRestart", "Q Restart", &format!("{} /c exit 1641", cmd(&f)));
+    let mut b = batch_of(&f, &[&restart, NOTES]);
+    run_plain(&f, &mut b, false, 60_000);
+    assert_eq!(b.stopped, Some(BatchStop::Restart {}));
+    assert!(b.ended_ms.is_none());
+    untouched(&b, 1);
+    assert!(notes_exe(&f).exists());
+    assert_eq!(batch::interrupted(&f.env).unwrap(), [b]);
+
+    // (c) "do not wait" pressed while the next program is being prepared: begun, never run
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES, SUITE]);
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let natives = AtomicUsize::new(0);
+    batch::run(
+        &f.env,
+        &mut b,
+        &stop,
+        &after,
+        |it| {
+            let r = ops::begin(&f.env, &it.app_id, false);
+            stop.store(true, SeqCst);
+            r
+        },
+        |op| {
+            natives.fetch_add(1, SeqCst);
+            ops::run_native(&f.env, &op.id, &opts(60_000))
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(b.stopped, Some(BatchStop::User {}));
+    assert_eq!(natives.load(SeqCst), 0);
+    let op_id = b.items[0].op_id.clone().expect("begun");
+    assert!(b.items[0].status.is_none() && b.items[0].skipped.is_none());
+    assert!(ops::load(&f.env, &op_id).unwrap().native.is_none());
+    untouched(&b, 1);
+    assert!(notes_exe(&f).exists());
+}
+
+#[test]
+fn changed_or_gone_is_skipped() {
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES, SUITE, ORPHAN]);
+    // after the confirmation: Suite's command is rewritten, Orphan's entry is gone
+    let suite = f.env.uninstall_roots[0].child("SandboxSuite");
+    registry::set_string(&registry::create(&suite, KEY_ALL_ACCESS).unwrap(), "UninstallString", &format!("{} /c exit 0", cmd(&f)), false).unwrap();
+    registry::delete_key(&f.env.uninstall_roots[0].child("SandboxOrphan")).unwrap();
+    run_plain(&f, &mut b, false, 60_000);
+    assert!(b.items[0].status.is_some());
+    assert_eq!(b.items[1].skipped.as_deref(), Some(batch::CHANGED));
+    assert!(b.items[1].op_id.is_none());
+    assert!(registry::exists(&suite) && suite_dir(&f.env).join("suite.exe").exists());
+    assert_eq!(b.items[2].skipped.as_deref(), Some(batch::GONE));
+    assert!(b.items[2].op_id.is_none());
+    assert!(b.stopped.is_none() && b.ended_ms.is_some());
+
+    // the command changes between `describe` and `begin`: the operation exists but nothing is run
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES]);
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let natives = AtomicUsize::new(0);
+    batch::run(
+        &f.env,
+        &mut b,
+        &stop,
+        &after,
+        |it| {
+            let mut op = ops::begin(&f.env, &it.app_id, false)?;
+            op.launch.args.push_str(" /extra");
+            Ok(op)
+        },
+        |op| {
+            natives.fetch_add(1, SeqCst);
+            Ok(op.clone())
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    assert!(b.items[0].op_id.is_some());
+    assert_eq!(b.items[0].skipped.as_deref(), Some(batch::CHANGED));
+    assert_eq!(natives.load(SeqCst), 0);
+    assert!(notes_exe(&f).exists());
+}
+
+#[test]
+fn begin_and_native_errors() {
+    // a hidden program without the confirmation is skipped with the core's own text; the queue goes on
+    let f = Fixture::new();
+    for root in &f.env.uninstall_roots[..2] {
+        registry::set_dword(&registry::create(&root.child("SandboxNotes"), KEY_ALL_ACCESS).unwrap(), "SystemComponent", 1).unwrap();
+    }
+    let mut b = batch_of(&f, &[NOTES, SUITE]);
+    run_plain(&f, &mut b, false, 60_000);
+    assert!(b.items[0].skipped.as_deref().unwrap().contains("hidden"), "{:?}", b.items[0]);
+    assert!(b.items[0].op_id.is_none());
+    assert_eq!(b.items[1].status, Some(OpStatus::AwaitingReview));
+    assert!(notes_exe(&f).exists());
+    assert_eq!(ops::history(&f.env).unwrap().len(), 1, "a refused begin leaves no record");
+
+    // a native step that fails (the helper connection was lost) stops the queue
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES, SUITE]);
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    batch::run(&f.env, &mut b, &stop, &after, |it| ops::begin(&f.env, &it.app_id, false), |_| Err(Error("helper connection lost: test".into())), |_, _| {}).unwrap();
+    assert_eq!(b.stopped, Some(BatchStop::Failed { error: "helper connection lost: test".into() }));
+    assert!(b.items[0].op_id.is_some() && b.items[0].status.is_none());
+    untouched(&b, 1);
+    assert!(b.ended_ms.is_some());
+}
+
+#[test]
+fn crash_points_leave_an_interrupted_record() {
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES, SUITE, ORPHAN]);
+    let id = b.id.clone();
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let o = opts(60_000);
+    let mut snap: Option<Batch> = None;
+    batch::run(
+        &f.env,
+        &mut b,
+        &stop,
+        &after,
+        |it| ops::begin(&f.env, &it.app_id, false),
+        |op| ops::run_native(&f.env, &op.id, &o),
+        |_, at| {
+            let Some(i) = at else { return };
+            // what a kill at this point would leave on disk
+            let disk = batch::load(&f.env, &id).unwrap();
+            assert!(disk.ended_ms.is_none());
+            for (n, it) in disk.items.iter().enumerate() {
+                if n < i {
+                    assert!(it.op_id.is_some() || it.skipped.is_some(), "{n}: {it:?}");
+                } else {
+                    assert!(it.op_id.is_none() && it.skipped.is_none() && it.status.is_none(), "{n}: {it:?}");
+                }
+            }
+            if i == 1 {
+                snap = Some(disk);
+            }
+        },
+    )
+    .unwrap();
+    assert!(batch::interrupted(&f.env).unwrap().is_empty());
+    let snap = snap.expect("progress was called for item 1");
+
+    // the state a kill before item 1 left: the next start offers it
+    batch::save(&f.env, &snap).unwrap();
+    // a file whose content names another id is not a record
+    let mut wrong = snap.clone();
+    wrong.id = "b-1".into();
+    fs::write(f.env.data_dir.join("batches").join("b-2.json"), serde_json::to_string_pretty(&wrong).unwrap()).unwrap();
+    assert!(batch::load(&f.env, "b-2").is_err());
+    assert_eq!(batch::interrupted(&f.env).unwrap(), std::slice::from_ref(&snap));
+
+    let closed = batch::close(&f.env, &snap.id).unwrap();
+    assert_eq!(closed.stopped, Some(BatchStop::Interrupted {}));
+    assert!(closed.ended_ms.is_some());
+    assert!(batch::interrupted(&f.env).unwrap().is_empty());
+    assert_eq!(batch::close(&f.env, "..\\x").unwrap_err(), Error("invalid batch id".into()));
+}
+
+fn folder_candidate<'a>(op: &'a Operation, tail: &str) -> &'a Candidate {
+    op.plan.as_ref().unwrap().candidates.iter().find(|c| c.id.ends_with(tail)).unwrap_or_else(|| panic!("no candidate ending with {tail}"))
+}
+
+/// Two selected programs that share a folder: the existing shared-with-other-app rule follows the live program list.
+#[test]
+fn shared_files_follow_the_live_list() {
+    const TOOL: &str = r"sandbox soft\shared tool";
+    // A: Shared Tool stays installed (its uninstaller leaves the key), so its folder stays Blocked in Suite's review
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[SUITE, SHARED]);
+    run_plain(&f, &mut b, false, 60_000);
+    assert_eq!(b.items[1].status, Some(OpStatus::Failed), "Shared Tool is still installed");
+    let op = ops::scan_leftovers(&f.env, b.items[0].op_id.as_deref().unwrap()).unwrap();
+    let c = folder_candidate(&op, TOOL);
+    assert!(c.tier == Tier::Blocked && !c.selected && c.blocks.iter().any(|x| x.code == BlockCode::SharedWithOtherApp), "{:?}", c.blocks);
+
+    // B: Shared Tool's uninstaller removes its own entry, so its folder is no longer another program's and is offered, unticked
+    let f = Fixture::new();
+    let key = format!(r"HKCU\{}\SandboxSharedTool", f.env.uninstall_roots[0].path);
+    registry::set_string(&registry::create(&f.env.uninstall_roots[0].child("SandboxSharedTool"), KEY_ALL_ACCESS).unwrap(), "UninstallString", &format!("{} /c reg delete \"{key}\" /f", cmd(&f)), false).unwrap();
+    let mut b = batch_of(&f, &[SUITE, SHARED]);
+    run_plain(&f, &mut b, false, 60_000);
+    assert_eq!(b.items[1].status, Some(OpStatus::AwaitingReview));
+    let op = ops::scan_leftovers(&f.env, b.items[0].op_id.as_deref().unwrap()).unwrap();
+    let c = folder_candidate(&op, TOOL);
+    assert!(c.blocks.iter().all(|x| x.code != BlockCode::SharedWithOtherApp), "{:?}", c.blocks);
+    assert!(!c.selected, "{c:?}");
+}
