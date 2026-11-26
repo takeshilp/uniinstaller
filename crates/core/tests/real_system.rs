@@ -218,7 +218,7 @@ fn real_system_force_probe() {
             Ok(ForceCheck::Ok { found }) => {
                 let others = list_apps(&env, true).unwrap();
                 let app = uni_core::force::app_for(&found.forced, &found.name, found.publisher.as_deref(), found.file_version.as_deref());
-                let plan = uni_core::scan::scan(&env, &app, None, &others, true, None, Some(&found.forced)).unwrap();
+                let plan = uni_core::scan::scan(&env, &app, None, &others, true, None, Some(&found.forced), None).unwrap();
                 let mut tiers: BTreeMap<String, usize> = BTreeMap::new();
                 let mut blocks: BTreeMap<String, usize> = BTreeMap::new();
                 for c in &plan.candidates {
@@ -246,6 +246,140 @@ fn real_system_force_probe() {
                 );
             }
         }
+    }
+}
+
+/// Read-only: what the Windows Installer manifest would add (docs/msi.md). For every listed program msiexec removes: `msi::capture`,
+/// `msi::Live::read` and a dry-run scan with the manifest while the program is still installed (its own registrations then give
+/// AppStillInstalled, which is ignored here: it stands for "after the uninstall"). The scan is compared with the same program's preview
+/// (both after one untimed preview that warms the file cache). Counts and ms only, no names or paths.
+/// `UNI_PREVIEW_HIDDEN=1` adds hidden entries:
+/// `cargo test --release -p uni-core --test real_system real_system_msi_counts -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_msi_counts() {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use uni_core::model::{BlockCode, EvidenceCode, PathKind, Target};
+    use uni_core::{msi, paths, safety, scan};
+    let env = Env::system().unwrap();
+    let apps = list_apps(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
+    let all = list_apps(&env, true).unwrap();
+    let pf = &env.folders.program_files;
+    let app_data = &env.folders.app_data; // Roaming, Local, LocalLow, ProgramData
+    assert_eq!(app_data.len(), 4);
+    let user_pf = pf.iter().find(|p| app_data.iter().any(|a| paths::is_inside(p, a)));
+    let (mut msiexec, mut errors, mut with_paths, mut total, mut max_paths, mut folders, mut tilde, mut bytes) = (0, 0, 0, 0, 0, 0, 0, 0);
+    let (mut capture_ms, mut live_ms, mut scan_ms, mut preview_ms) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // (scan, its Live::read, preview, candidates of the scan, of the preview) per program
+    let mut pairs: Vec<(u128, u128, u128, usize, usize)> = Vec::new();
+    let mut offered: BTreeMap<String, usize> = BTreeMap::new();
+    let mut blocked: BTreeMap<String, usize> = BTreeMap::new();
+    let mut zones: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut zone_children, mut publisher_named, mut holding, mut heuristic, mut heuristic_apps) = (0, 0, 0, 0, 0);
+    for a in &apps {
+        let Some(launch) = ops::describe(&env, &a.id).ok().and_then(|d| d.launch) else { continue };
+        let Some(product) = launch.msi_product.clone() else { continue };
+        msiexec += 1;
+        let t = Instant::now();
+        let Ok(m) = msi::capture(&env, &product) else {
+            errors += 1;
+            continue;
+        };
+        capture_ms.push(t.elapsed().as_millis());
+        with_paths += usize::from(!m.paths.is_empty());
+        total += m.paths.len();
+        max_paths = max_paths.max(m.paths.len());
+        folders += m.paths.iter().filter(|p| p.folder).count();
+        tilde += m.paths.iter().filter(|p| p.path.to_string_lossy().contains('~')).count();
+        bytes = bytes.max(serde_json::to_string_pretty(&m).unwrap().len());
+        let t = Instant::now();
+        let live = msi::Live::read(&env, &m);
+        live_ms.push(t.elapsed().as_millis());
+        assert!(live.is_ok(), "the registrations cannot be read");
+        let others: Vec<_> = all.iter().filter(|o| o.id != a.id).cloned().collect();
+        let _ = ops::preview(&env, &a.id);
+        let t = Instant::now();
+        let Ok(plan) = scan::scan(&env, a, Some(&launch), &others, true, None, None, Some(&m)) else {
+            errors += 1;
+            continue;
+        };
+        scan_ms.push(t.elapsed().as_millis());
+        let t = Instant::now();
+        if let Ok(preview) = ops::preview(&env, &a.id) {
+            let ms = t.elapsed().as_millis();
+            preview_ms.push(ms);
+            pairs.push((*scan_ms.last().unwrap(), *live_ms.last().unwrap(), ms, plan.candidates.len(), preview.candidates.len()));
+        }
+        let mut found: Vec<PathBuf> = Vec::new(); // path candidates without Windows Installer evidence
+        let mut ruled = 0;
+        for c in &plan.candidates {
+            let has_msi = c.evidence.iter().any(|e| e.code == EvidenceCode::MsiComponent);
+            let rest: Vec<_> = c.blocks.iter().filter(|b| b.code != BlockCode::AppStillInstalled).collect();
+            if !has_msi {
+                if let Target::Path { path, .. } = &c.target {
+                    found.push(path.clone());
+                }
+                ruled += usize::from(rest.iter().any(|b| b.detail.contains("Windows Installer") || b.detail.contains("SharedDLLs")));
+                continue;
+            }
+            assert!(c.tier != Tier::Safe && !c.selected, "Windows Installer evidence made a candidate Safe or selected");
+            if c.evidence.iter().any(|e| e.points > 0 && e.code != EvidenceCode::MsiComponent) {
+                continue;
+            }
+            let Target::Path { path, kind } = &c.target else { continue };
+            if let Some(b) = rest.first() {
+                *blocked.entry(format!("{:?}", b.code)).or_default() += 1;
+                continue;
+            }
+            let dir = *kind == PathKind::Dir;
+            *offered.entry(format!("{:?} {}", safety::tier(c.score, false), if dir { "folder" } else { "file or link" })).or_default() += 1;
+            if dir {
+                let zone = if user_pf.is_some_and(|u| paths::is_inside(path, u)) {
+                    "UserProgramFiles"
+                } else if pf.iter().any(|z| paths::is_inside(path, z)) {
+                    "Program Files"
+                } else if paths::is_inside(path, &app_data[3]) {
+                    "ProgramData"
+                } else {
+                    "user AppData"
+                };
+                *zones.entry(zone).or_default() += 1;
+                zone_children += usize::from(path.parent().is_some_and(|d| pf.iter().chain(app_data).any(|z| paths::norm(z) == paths::norm(d))));
+            }
+        }
+        heuristic += ruled;
+        heuristic_apps += usize::from(ruled > 0);
+        // Existing component folders inside a zone that section J skips by its two folder rules.
+        let pubs: Vec<String> = a.publisher.as_deref().map(scan::publisher_variants).unwrap_or_default().iter().map(|p| p.to_lowercase()).collect();
+        let mut dirs: HashMap<String, PathBuf> = HashMap::new();
+        for e in &m.paths {
+            if let Some(d) = if e.folder { Some(e.path.as_path()) } else { e.path.parent() } {
+                dirs.insert(paths::norm(d), d.to_path_buf());
+            }
+        }
+        let inside: HashSet<&PathBuf> = dirs.values().filter(|d| d.is_dir() && pf.iter().chain(app_data).any(|z| paths::is_inside(d, z))).collect();
+        publisher_named += inside.iter().filter(|d| d.file_name().is_some_and(|n| pubs.contains(&n.to_string_lossy().to_lowercase()))).count();
+        holding += inside.iter().filter(|d| found.iter().any(|f| paths::is_inside(f, d))).count();
+    }
+    let stat = |v: &mut Vec<u128>| {
+        v.sort_unstable();
+        format!("median {} ms, max {} ms", v.get(v.len() / 2).copied().unwrap_or(0), v.last().copied().unwrap_or(0))
+    };
+    println!("{} programs, {msiexec} removed by msiexec, {errors} errors", apps.len());
+    println!("manifests with paths: {with_paths}; {total} paths in total, at most {max_paths} per program, {folders} folder paths, {tilde} with `~`, largest manifest {bytes} bytes");
+    println!("Windows Installer only, would offer if left: {offered:?}");
+    println!("Windows Installer only, blocked if left: {blocked:?}");
+    println!("offered folders by zone: {zones:?}; direct children of a zone root: {zone_children}");
+    println!("component folders in a zone skipped: {publisher_named} named like the publisher, {holding} holding a candidate of another section");
+    println!("heuristic candidates the rule blocks: {heuristic} in {heuristic_apps} programs");
+    println!("capture: {}", stat(&mut capture_ms));
+    println!("Live::read: {}", stat(&mut live_ms));
+    println!("scan with the manifest (its own Live::read included): {}", stat(&mut scan_ms));
+    println!("preview of the same programs: {}", stat(&mut preview_ms));
+    let mut extra: Vec<u128> = pairs.iter().map(|p| p.0.saturating_sub(p.1).saturating_sub(p.2)).collect();
+    println!("scan minus Live::read minus preview, per program: {}", stat(&mut extra));
+    if let Some(p) = pairs.iter().max_by_key(|p| p.0) {
+        println!("slowest scan: {} ms (Live::read about {} ms), {} candidates; its preview: {} ms, {} candidates", p.0, p.1, p.3, p.2, p.4);
     }
 }
 

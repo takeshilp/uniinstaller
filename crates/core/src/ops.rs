@@ -136,7 +136,7 @@ pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let d = describe(env, app_id)?;
     let others = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);
-    let mut plan = crate::scan::scan(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None)?;
+    let mut plan = crate::scan::scan(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None)?;
     plan.trace = tr.map(|(_, u)| u);
     Ok(plan)
 }
@@ -239,7 +239,12 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     if is_self(&d.app) {
         return Err(Error(SELF.into()));
     }
-    create(env, d.app, launch, None)
+    // What Windows Installer registered, read before the uninstaller can remove it (docs/msi.md).
+    // shortcut: only products msiexec removes (`launch.msi_product`) are captured; Burn bundles and setup.exe wrappers that remove MSI
+    // packages are not; capture their packages if the lab or users show such leftovers.
+    // shortcut: a failed read leaves the operation without a manifest, exactly as before stage 3 (no evidence and no Windows Installer rule).
+    let msi = launch.msi_product.as_deref().and_then(|p| crate::msi::capture(env, p).ok());
+    create(env, d.app, launch, None, msi)
 }
 
 pub const SELF: &str = "refusing to uninstall Uniinstaller itself";
@@ -249,7 +254,7 @@ pub(crate) fn is_self(app: &InstalledApp) -> bool {
 }
 
 /// Writes the operation record; the id is the first free `op-<ms>`.
-fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>) -> Result<Operation> {
+fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, msi: Option<MsiManifest>) -> Result<Operation> {
     let mut ms = now_ms();
     while op_dir(env, &format!("op-{ms}")).exists() {
         ms += 1;
@@ -270,6 +275,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>) 
         status_detail: None,
         forced,
         continue_after_reboot: None,
+        msi,
         protected: false,
     };
     (op.status, op.status_detail) = overall_status(&op);
@@ -310,7 +316,7 @@ pub fn begin_forced(env: &Env, picked: &Path, name: &str, publisher: Option<&str
     let mut forced = found.forced;
     forced.search_names = crate::force::search_names(&name, &forced.picked, forced.folder.as_deref(), found.product.as_deref());
     let app = crate::force::app_for(&forced, &name, publisher.as_deref(), found.file_version.as_deref());
-    create(env, app, launch, Some(forced))
+    create(env, app, launch, Some(forced), None)
 }
 
 /// A forced operation in a sandbox must still point inside the sandbox folder (a manifest copied in cannot aim at real folders).
@@ -450,7 +456,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let others = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
-    let mut plan = crate::scan::scan(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref())?;
+    let mut plan = crate::scan::scan(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref())?;
     plan.trace = tr.map(|(_, u)| u);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
     // An apply is bound to the plan it was shown (`apply_seen`): a rescan always makes a newer plan, even inside the same millisecond.
@@ -559,9 +565,11 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     }
     let others = others(env, &op.app)?;
     let anchors = anchors_of(env, &others);
+    // Read once per call; `evaluate` checks every item against it right before acting.
+    let live = op.msi.as_ref().map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
     let (app, launch) = (op.app.clone(), op.launch.clone());
-    let ctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env) };
+    let ctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref() };
     recover_in_progress(env, &mut op);
 
     let mut chosen: Vec<&Candidate> = Vec::new();
@@ -1067,6 +1075,7 @@ mod tests {
             launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None },
             native, entry_after: entry, plan: None, items, empty_dirs_removed: vec![], verify: None, status: OpStatus::Running, status_detail: None, forced: None,
             continue_after_reboot: None,
+            msi: None,
             protected: false,
         }
     }

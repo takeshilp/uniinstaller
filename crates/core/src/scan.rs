@@ -16,7 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use winreg::enums::*;
 
-// shortcut: little leftover coverage for MSI apps with an empty InstallLocation, add MSI component queries later.
+// shortcut: MSI apps with an empty InstallLocation get program-file leftovers only through the Windows Installer manifest (component
+// folders, docs/msi.md); their other folders are not derived.
 // shortcut: install dirs given as 8.3, trailing-dot, junction or SUBST paths are rejected, so those apps get no
 // file leftovers; accept the alias when its canonical form is fully verified, if users hit it.
 
@@ -252,6 +253,8 @@ pub struct Ctx<'a> {
     pub install_dir: Option<&'a Path>,
     pub anchors: &'a Anchors,
     pub data_volume: std::result::Result<u32, String>,
+    /// The Windows Installer rule of an operation with a manifest (docs/msi.md); None for previews and other operations.
+    pub msi: Option<&'a crate::msi::Live>,
 }
 
 pub struct Eval {
@@ -418,6 +421,11 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
         Ok(i) => i,
         Err(e) => return unverifiable(blocks, e),
     };
+    if let Some(live) = ctx.msi
+        && let Some(b) = live.block(path, md.is_dir())
+    {
+        blocks.push(b);
+    }
     match &ctx.data_volume {
         Ok(v) if *v != id.volume => blocks.push(block(BlockCode::OtherVolume, "backup on another drive is not supported yet")),
         Err(e) => blocks.push(block(BlockCode::Unverifiable, format!("data folder volume unknown: {e}"))),
@@ -506,6 +514,37 @@ fn near_dir(confirmed: Option<&Path>, p: &Path) -> bool {
     confirmed.is_some_and(|d| same_or_inside(p, d) || is_inside(d, p))
 }
 
+/// The group of a created or registered file or folder (trace and Windows Installer candidates).
+fn path_group(env: &Env, confirmed: Option<&Path>, p: &Path) -> Group {
+    let f = &env.folders;
+    let is_lnk = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    if is_lnk && (f.start_menu.iter().any(|s| is_inside(p, s)) || p.parent().is_some_and(|d| f.desktops.iter().any(|x| norm(x) == norm(d)))) {
+        Group::Shortcuts
+    } else if f.program_files.iter().any(|z| is_inside(p, z)) || confirmed.is_some_and(|d| same_or_inside(p, d)) {
+        Group::ProgramFiles
+    } else {
+        Group::Data
+    }
+}
+
+/// Windows Installer evidence is offered only strictly inside a Program Files or AppData zone and outside every protected tree (env and
+/// real folders): Windows folders, Common Files and places outside the zones are never offered or walked for it.
+fn msi_place_ok(env: &Env, p: &Path) -> bool {
+    env.folders.program_files.iter().chain(&env.folders.app_data).any(|z| is_inside(p, z))
+        && protected_reason(&env.folders, p, Group::Data).is_none()
+        && real_folders().as_ref().is_ok_and(|r| protected_reason(r, p, Group::Data).is_none())
+}
+
+/// Windows Installer evidence only tops up: its initial points are its cap (`W_MSI` or `W_MSI_FOLDER`), minus the other positive evidence,
+/// never below 0. So it never makes a candidate Safe or preselected (docs/msi.md).
+// shortcut: W_MSI and W_MSI_FOLDER are not calibrated; recalibrate with lab statistics like the other weights.
+fn top_up_msi(evidence: &mut [Evidence]) {
+    let others: i32 = evidence.iter().filter(|x| x.points > 0 && x.code != EvidenceCode::MsiComponent).map(|x| x.points).sum();
+    for x in evidence.iter_mut().filter(|x| x.code == EvidenceCode::MsiComponent) {
+        x.points = (x.points - others).max(0);
+    }
+}
+
 // shortcut: a trace-created folder or key that is blocked as a whole hides the heuristic children inside it (same class as the shared
 // containers above); add per-child candidates if lab recall asks for them.
 /// Section G: what a trusted trace journal says the install created.
@@ -525,18 +564,6 @@ impl TraceScan<'_> {
         vec![ev(EvidenceCode::TraceCreated, W_TRACE_CREATED, format!("created by the traced install {}", self.j.id))]
     }
 
-    fn path_group(&self, p: &Path) -> Group {
-        let f = &self.env.folders;
-        let is_lnk = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-        if is_lnk && (f.start_menu.iter().any(|s| is_inside(p, s)) || p.parent().is_some_and(|d| f.desktops.iter().any(|x| norm(x) == norm(d)))) {
-            Group::Shortcuts
-        } else if f.program_files.iter().any(|z| is_inside(p, z)) || self.confirmed.is_some_and(|d| same_or_inside(p, d)) {
-            Group::ProgramFiles
-        } else {
-            Group::Data
-        }
-    }
-
     fn reg_group(&self, k: &RegPath) -> Group {
         let env = self.env;
         let under = |r: &RegPath| k.same(r) || k.below(r).is_some();
@@ -553,7 +580,7 @@ impl TraceScan<'_> {
     /// inside a protected folder such as a Start Menu) its created children are considered one by one.
     fn emit_path(&mut self, p: &Path) {
         let Some(kind) = path_kind(p) else { return };
-        let group = self.path_group(p);
+        let group = path_group(self.env, self.confirmed, p);
         let protected = protected_reason(&self.env.folders, p, group).is_some();
         if !protected && trace::unchanged_path(p, &self.created, &self.blind) {
             let evidence = self.evidence();
@@ -614,7 +641,8 @@ impl TraceScan<'_> {
     }
 }
 
-pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>) -> Result<Plan> {
+#[allow(clippy::too_many_arguments)]
+pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>) -> Result<Plan> {
     let anchors = anchors_of(env, others);
     let anchor = find_anchor(env, app, launch, &anchors);
     let confirmed: Option<PathBuf> = matches!(anchor.status, DirStatus::Confirmed {}).then(|| anchor.dir.clone()).flatten();
@@ -873,6 +901,44 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         raw.retain(|r| !matches!(&r.target, Target::RegKey { key } if protect.iter().any(|p| p.same(key) || p.below(key).is_some())));
     }
 
+    // J. What Windows Installer registered for the program before its uninstaller ran (`Operation.msi`, docs/msi.md): each registered file
+    // and each component folder that still exists, outside the confirmed install folder (section A covers it), once per path. A folder named
+    // like the publisher, or one that holds a path candidate sections A to G found, is never offered: a vendor folder must not swallow them.
+    // shortcut: a component folder of another name that holds an unlisted program or user data is still offered (Weak, ticked one by one).
+    if let Some(m) = msi {
+        let before = raw.len();
+        // `tried`: each path is filtered once per kind (a component folder repeats for each of its files and the zone checks are the
+        // expensive part). `seen`: the paths offered.
+        let mut tried: HashSet<(String, bool)> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for e in &m.paths {
+            let file = (!e.folder).then_some(e.path.as_path());
+            let dir = if e.folder { Some(e.path.as_path()) } else { e.path.parent() };
+            // The folder first: a file directly in an offered folder would only be dropped again as nested (below), so it is skipped.
+            for (p, is_folder) in dir.map(|d| (d, true)).into_iter().chain(file.map(|f| (f, false))) {
+                if !tried.insert((norm(p), is_folder)) || (!is_folder && p.parent().is_some_and(|d| seen.contains(&norm(d)))) {
+                    continue;
+                }
+                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let holds_found = raw[..before].iter().any(|r| matches!(&r.target, Target::Path { path, .. } if is_inside(path, p)));
+                if near_dir(confirmed.as_deref(), p) || !msi_place_ok(env, p) || (is_folder && (eq_any(&name, &pubs) || holds_found)) || !seen.insert(norm(p)) {
+                    continue;
+                }
+                let (Some(_), Some(kind)) = (p.to_str(), path_kind(p)) else { continue };
+                let (cap, detail) = match (is_folder, eq_any(&name, &names)) {
+                    (false, _) => (W_MSI, "Windows Installer registered this file for the program"),
+                    (true, true) => (W_MSI, "Windows Installer put the program's files into this folder, named like the program"),
+                    (true, false) => (W_MSI_FOLDER, "Windows Installer put the program's files into this folder"),
+                };
+                let t = Raw { group: path_group(env, confirmed.as_deref(), p), target: Target::Path { path: p.to_path_buf(), kind }, evidence: vec![ev(EvidenceCode::MsiComponent, cap, detail)] };
+                match raw.iter_mut().find(|r| target_key(&r.target) == target_key(&t.target)) {
+                    Some(r) => r.evidence.extend(t.evidence),
+                    None => raw.push(t),
+                }
+            }
+        }
+    }
+
     // Finish: drop nested path candidates (keep the outer one) and duplicates.
     let all_paths: Vec<PathBuf> = raw.iter().filter_map(|r| if let Target::Path { path, .. } = &r.target { Some(path.clone()) } else { None }).collect();
     raw.retain(|r| match &r.target {
@@ -882,7 +948,8 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     raw.sort_by_key(|r| (r.group, display_key(&r.target)));
     raw.dedup_by(|a, b| target_key(&a.target) == target_key(&b.target));
 
-    let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env) };
+    let live = msi.map(|m| crate::msi::Live::read(env, m)).transpose()?;
+    let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref() };
     let candidates = raw
         .into_iter()
         .map(|r| {
@@ -891,6 +958,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
             if e.user_data {
                 evidence.push(ev(EvidenceCode::UserDataLikely, W_USER_DATA, "looks like documents, saves or other user data"));
             }
+            top_up_msi(&mut evidence);
             // Trace-only evidence away from the program's folder is Review, never preselected (a background writer looks the same).
             let heuristic = evidence.iter().any(|x| x.points > 0 && x.code != EvidenceCode::TraceCreated);
             let is_near = matches!(&r.target, Target::Path { path, .. } if near_dir(confirmed.as_deref(), path));
@@ -950,6 +1018,24 @@ mod tests {
         assert_eq!(publisher_variants("Acme, Inc."), vec!["Acme"], "a name ending with a dot is dropped");
         assert_eq!(publisher_variants("Acme Corporation"), vec!["Acme Corporation", "Acme"]);
         assert_eq!(publisher_variants("Sandbox Soft"), vec!["Sandbox Soft"]);
+    }
+
+    #[test]
+    fn msi_tops_up_only() {
+        use EvidenceCode::*;
+        // (evidence before, the Windows Installer points after)
+        let msi = |v: &[(EvidenceCode, i32)]| {
+            let mut e: Vec<Evidence> = v.iter().map(|(c, p)| ev(*c, *p, "x")).collect();
+            top_up_msi(&mut e);
+            e.iter().find(|x| x.code == MsiComponent).map(|x| x.points)
+        };
+        assert_eq!(msi(&[(MsiComponent, 50)]), Some(50));
+        assert_eq!(msi(&[(MsiComponent, 35)]), Some(35));
+        assert_eq!(msi(&[(ExactName, 20), (PublisherMatch, 10), (MsiComponent, 50)]), Some(20));
+        assert_eq!(msi(&[(ExactName, 20), (PublisherMatch, 10), (MsiComponent, 35)]), Some(5));
+        assert_eq!(msi(&[(RefersToInstallDir, 30), (InstallDirCorroborated, 35), (ExactName, 20), (MsiComponent, 50)]), Some(0));
+        assert_eq!(msi(&[(TraceCreated, 100), (MsiComponent, 50)]), Some(0));
+        assert_eq!(msi(&[(UserDataLikely, -50), (MsiComponent, 50)]), Some(50), "negative evidence is not topped up: the total is 0");
     }
 
     #[test]

@@ -135,7 +135,7 @@ fn outside_zone_children_are_weak() {
     fs::create_dir_all(&tool).unwrap();
     fs::write(tool.join("a.dll"), b"x").unwrap();
     fs::write(tool.join("Tool.exe"), b"x").unwrap();
-    let plan = scan::scan(&f.env, &bogus_app(&tool), None, &[], true, None, None).unwrap();
+    let plan = scan::scan(&f.env, &bogus_app(&tool), None, &[], true, None, None, None).unwrap();
     assert!(matches!(plan.install_dir_status, DirStatus::Confirmed {}), "{:?}", plan.install_dir_status);
     for n in ["a.dll", "Tool.exe"] {
         check(find_path(&plan, &tool.join(n)), 25, Tier::Weak, false);
@@ -167,7 +167,7 @@ fn rejects_bogus_install_dirs() {
         _ => println!("skipped 8.3 case: no short name"),
     }
     for (what, dir) in cases {
-        let plan = scan::scan(&f.env, &bogus_app(&dir), None, &[], true, None, None).unwrap();
+        let plan = scan::scan(&f.env, &bogus_app(&dir), None, &[], true, None, None, None).unwrap();
         assert!(matches!(plan.install_dir_status, DirStatus::Rejected { .. }), "{what}: {:?}", plan.install_dir_status);
         assert!(plan.candidates.iter().all(|c| !matches!(c.group, Group::ProgramFiles | Group::Shortcuts)), "{what}: no file candidates from a rejected dir");
     }
@@ -399,7 +399,7 @@ fn broad_install_location_does_not_claim_references() {
         o.display_name = format!("Broad {i}");
         others.push(o);
     }
-    let plan = scan::scan(&f.env, &target, None, &others, true, None, None).unwrap();
+    let plan = scan::scan(&f.env, &target, None, &others, true, None, None, None).unwrap();
     assert!(matches!(plan.install_dir_status, DirStatus::Rejected { .. }), "{:?}", plan.install_dir_status);
     let key = find_key(&plan, |k| k.path.ends_with(r"Sandbox Soft\Sandbox Notes"));
     assert_eq!(key.len(), 1);
@@ -432,7 +432,7 @@ fn forced_target_rules() {
     let mut app = uni_core::force::app_for(&forced, "Forced Tool", None, None);
     // The icon sits in the folder: a listed program with this icon is corroborated (b), a forced target never is (a).
     app.display_icon = Some(exe.to_string_lossy().to_string());
-    let plan = scan::scan(&f.env, &app, None, &[], true, None, Some(&forced)).unwrap();
+    let plan = scan::scan(&f.env, &app, None, &[], true, None, Some(&forced), None).unwrap();
     assert!(matches!(plan.install_dir_status, DirStatus::Confirmed {}), "{:?}", plan.install_dir_status);
     assert!(!plan.corroborated);
     assert!(plan.candidates.iter().all(|c| !c.selected), "a forced plan preselects nothing");
@@ -446,13 +446,13 @@ fn forced_target_rules() {
     assert!(!plan.candidates.iter().any(|c| path_of(c).is_some_and(|p| p.ends_with("Abc"))));
 
     // (b) the same app as a listed program: corroborated, the shortcut is preselected.
-    let plan = scan::scan(&f.env, &app, None, &[], true, None, None).unwrap();
+    let plan = scan::scan(&f.env, &app, None, &[], true, None, None, None).unwrap();
     assert!(plan.corroborated);
     check(find_path(&plan, &lnk), 85, Tier::Safe, true);
 
     // (c) no search names: no settings folder by name.
     let none = forced_of(&dir, Some(&dir), &[]);
-    let plan = scan::scan(&f.env, &app, None, &[], true, None, Some(&none)).unwrap();
+    let plan = scan::scan(&f.env, &app, None, &[], true, None, Some(&none), None).unwrap();
     assert!(plan.candidates.iter().all(|c| c.group != Group::Data), "{:?}", plan.candidates.iter().map(|c| &c.id).collect::<Vec<_>>());
     check(find_path(&plan, &lnk), 50, Tier::Review, false);
 
@@ -460,7 +460,7 @@ fn forced_target_rules() {
     let abc = forced_of(&dir, Some(&dir), &["Abc 2"]);
     let mut app2 = uni_core::force::app_for(&abc, "Abc 2", None, None);
     app2.display_icon = None;
-    let plan = scan::scan(&f.env, &app2, None, &[], true, None, Some(&abc)).unwrap();
+    let plan = scan::scan(&f.env, &app2, None, &[], true, None, Some(&abc), None).unwrap();
     check(find_path(&plan, &roaming(&f.env).join("Abc 2")), 20, Tier::Weak, false);
     assert!(!plan.candidates.iter().any(|c| path_of(c).is_some_and(|p| paths::norm(p) == paths::norm(&roaming(&f.env).join("Abc")))));
 
@@ -472,7 +472,7 @@ fn forced_target_rules() {
     uni_core::shortcuts::create(&dlnk, &lonely).unwrap();
     let file_only = forced_of(&lonely, None, &["Lonely"]);
     let app3 = uni_core::force::app_for(&file_only, "Lonely", None, None);
-    let plan = scan::scan(&f.env, &app3, None, &[], true, None, Some(&file_only)).unwrap();
+    let plan = scan::scan(&f.env, &app3, None, &[], true, None, Some(&file_only), None).unwrap();
     assert!(matches!(plan.install_dir_status, DirStatus::NotSet {}), "{:?}", plan.install_dir_status);
     let c = find_path(&plan, &lonely);
     check(c, 60, Tier::Review, false);

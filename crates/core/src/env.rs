@@ -21,6 +21,7 @@ const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
 const INSTALLER_DATA: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+const SHARED_DLLS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs";
 pub(crate) const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 
 #[derive(Clone, Debug, Default)]
@@ -197,6 +198,8 @@ pub struct Env {
     pub software_roots: Vec<RegPath>,
     /// `...\Installer\UserData`: Windows Installer's per-user component registrations (read by `force::check`).
     pub installer_data: RegPath,
+    /// `...\SharedDLLs` (both views on the real system): reference counts installers keep for shared files (read by `msi::Live`).
+    pub shared_dlls: Vec<RegPath>,
     /// `...\Services` (read by `force::check` and `sysobj`).
     pub services: RegPath,
     /// HKLM `ProfileList`: the only source of other users' SIDs and profile folders (docs/profiles.md).
@@ -228,6 +231,7 @@ impl Env {
             app_paths_roots: both(&[(Hklm, V64), (Hklm, V32), (Hkcu, V64)], APP_PATHS),
             software_roots: vec![RegPath::new(Hkcu, V64, "Software"), RegPath::new(Hklm, V64, "SOFTWARE"), RegPath::new(Hklm, V32, "SOFTWARE")],
             installer_data: RegPath::new(Hklm, V64, INSTALLER_DATA),
+            shared_dlls: both(&[(Hklm, V64), (Hklm, V32)], SHARED_DLLS),
             services: RegPath::new(Hklm, V64, SERVICES),
             profile_list: RegPath::new(Hklm, V64, PROFILE_LIST),
             users: RegPath::new(Hku, V64, ""),
@@ -295,6 +299,7 @@ impl Env {
             app_paths_roots: vec![k("AppPaths", View::V64)],
             software_roots: vec![k("Software", View::V64)],
             installer_data: k("InstallerUserData", View::V64),
+            shared_dlls: vec![k("SharedDLLs", View::V64)],
             services: k("Services", View::V64),
             profile_list: k("ProfileList", View::V64),
             users: k("Users", View::V64),

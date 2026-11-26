@@ -41,12 +41,16 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
   equals or points into another app's install or derived folder. An app whose folder contains ours (a host and its plugin) claims
   nothing, a drive root or protected root is never counted as an app's folder here, and the target's own Uninstall entry is exempt
   (a launcher's uninstaller may live in another app's folder).
+- For an operation with a Windows Installer manifest (scan and apply, not previews): a path at or above a component registration of another
+  product, of another user's installation or of any permanent component, or a SharedDLLs entry, or a file in the folder of such a component, is
+  SharedWithOtherApp; one at or above a registration Windows Installer still keeps for the program itself is AppStillInstalled (docs/msi.md).
 
 ## Scoring (calibrations, not measured)
 InInstallDir +45, InstallDirCorroborated +35 (reference candidates only, never install-dir children), RefersToInstallDir +30,
 TargetMissing +15, OwnUninstallEntry +60, ExactAnchor +60, ExactName +20, PublisherMatch +10, UserDataLikely -50, OutsideKnownZones -20.
 Trace evidence (a trusted journal only, see docs/tracing.md): TraceCreated +100 (`W_TRACE_CREATED`) when the candidate is the confirmed install folder,
 holds it or lies inside it, or also has positive heuristic evidence; +50 (`W_TRACE_FAR`) otherwise; TraceModified +50 (`W_TRACE_MODIFIED`) on reverts.
+MsiComponent (docs/msi.md) only tops up: to 50 (`W_MSI`) for a registered file or a component folder named like the program, to 35 (`W_MSI_FOLDER`) for any other component folder, never above the other evidence; it never makes a candidate Safe.
 Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert or Services group and without
 `UserDataLikely` (`default_selected`), so install-dir children (at most 45 without a trace) are never preselected. Expected values are asserted in
 `tests/scan.rs` and `tests/trace.rs`. The weights are calibrations, not measurements.

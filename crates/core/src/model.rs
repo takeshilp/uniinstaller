@@ -260,6 +260,8 @@ pub enum EvidenceCode {
     OutsideKnownZones,
     TraceCreated,
     TraceModified,
+    /// Registered by Windows Installer before the uninstaller ran (docs/msi.md).
+    MsiComponent,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -461,6 +463,10 @@ pub struct Operation {
     /// one. Absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_after_reboot: Option<u64>,
+    /// What Windows Installer registered for the program, read by `ops::begin` before the uninstaller ran (docs/msi.md). Only on operations
+    /// whose uninstaller is msiexec; absent otherwise, so other manifests stay byte-identical and older builds ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msi: Option<MsiManifest>,
     /// Set only by the GUI after loading: the operation lives in the protected store (docs/elevation.md). Never read from a manifest,
     /// absent when false, so manifests stay byte-identical and there is no schema bump.
     #[serde(default, skip_deserializing, skip_serializing_if = "is_false")]
@@ -548,6 +554,24 @@ pub struct Forced {
     pub folder: Option<PathBuf>,
     /// Name variants that settings folders and keys may be looked for by (`force::search_names`); empty = no name search.
     pub search_names: Vec<String>,
+}
+
+/// What Windows Installer registered for a product before its uninstaller ran (docs/msi.md). Stored on the operation only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MsiManifest {
+    /// The product code msiexec removes, `{GUID}` in upper case.
+    pub product: String,
+    /// Local file and folder key paths of its components, sorted by normalised path, at most `msi::MAX_PATHS`.
+    pub paths: Vec<MsiPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MsiPath {
+    pub path: PathBuf,
+    /// A folder component: the key path is the folder itself.
+    pub folder: bool,
 }
 
 /// How a picked path belongs to a listed program (hidden ones included).

@@ -18,6 +18,7 @@ cargo test -p uni-core --test real_system real_system_snapshot_cost -- --ignored
 cargo test -p uni-core --test real_system real_system_icons -- --ignored --nocapture   # icon of every program: icons, letters, ms
 cargo test -p uni-core --test real_system real_system_lock_holders -- --ignored --nocapture   # Restart Manager, read-only: who holds NTUSER.DAT (ms, holders, reasons); UNI_LOCK_PATHS=<a;b> adds files of your choice. Never closes anything
 cargo test -p uni-core --test real_system real_system_services_tasks -- --ignored --nocapture   # services and tasks: counts, ms, every candidate (read-only; run it elevated to see the admin-only keys)
+cargo test --release -p uni-core --test real_system real_system_msi_counts -- --ignored --nocapture   # Windows Installer manifests: what they would add, counts and ms only (UNI_PREVIEW_HIDDEN=1 adds hidden entries)
 npm run tauri dev                             # GUI; always through npm, plain `cargo run` gives a blank window
 cargo run -p uni-cli -- list                  # read-only CLI on the real machine; `list --hidden` adds the SystemComponent entries
 # dry run of every program to a file (diff two dumps to see what a rule change does to real data; UNI_PREVIEW_HIDDEN=1 adds hidden entries):

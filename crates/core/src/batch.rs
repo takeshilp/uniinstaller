@@ -258,6 +258,7 @@ mod tests {
             status_detail: None,
             forced: None,
             continue_after_reboot: None,
+            msi: None,
             protected: false,
         }
     }

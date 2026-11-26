@@ -38,6 +38,11 @@ pub const W_TRACE_CREATED: i32 = 100;
 pub const W_TRACE_FAR: i32 = 50;
 /// A revert candidate: the trace recorded the value before the install.
 pub const W_TRACE_MODIFIED: i32 = 50;
+/// The most Windows Installer evidence tops a registered file, or a component folder named like the program, up to: Review, never Safe
+/// (docs/msi.md; calibration, not measured).
+pub const W_MSI: i32 = 50;
+/// The same for any other component folder: Weak, so only an individual tick takes it (a vendor or shared folder must not go with the group).
+pub const W_MSI_FOLDER: i32 = 35;
 pub const SAFE_AT: i32 = 80;
 pub const REVIEW_AT: i32 = 40;
 

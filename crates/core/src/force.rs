@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use winreg::enums::{KEY_QUERY_VALUE, KEY_READ};
+use winreg::enums::KEY_READ;
 
 /// Ids of forced targets start with this; a listed program's id always starts with a hive (`HKLM64:`...), so they never collide.
 pub const ID_PREFIX: &str = "force:";
@@ -148,21 +148,6 @@ fn uninstallers_in(env: &Env, folder: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` from the squished form Windows Installer uses as a registry key name (the digits of the
-/// first three groups reversed, the last eight pairs swapped), or None.
-fn unsquish(s: &str) -> Option<String> {
-    if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut groups = Vec::new();
-    let mut at = 0;
-    for n in [8, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2] {
-        groups.push(s[at..at + n].chars().rev().collect::<String>());
-        at += n;
-    }
-    Some(format!("{{{}-{}-{}-{}{}-{}}}", groups[0], groups[1], groups[2], groups[3], groups[4], groups[5..].concat()).to_uppercase())
-}
-
 /// The local path a component key path names; registry (`00:`...`22:`), assembly (`>...`, `<...`) and empty forms name none.
 fn keypath(kp: &str) -> Option<&Path> {
     let p = Path::new(kp.trim());
@@ -177,35 +162,18 @@ fn keypath_dir(kp: &str) -> Option<PathBuf> {
 
 /// Product codes with a component at or below `anchor` (downward), or whose component folder holds `anchor` (upward; never a
 /// drive root, protected root or above). All values are read; the all-zero name (a permanent component) is skipped.
-// shortcut: reads every component key on each check (25,087 keys, 25,418 values on the owner's machine); cache per session if slow.
+// shortcut: reads every component key on each check (`msi::registrations`); cache per session if slow.
 // shortcut: the upward rule gives a whole folder to a product that put one file in it (fail closed: refusals in vendor folders).
 fn msi_products(env: &Env, anchor: &Path, rootish: &dyn Fn(&Path) -> bool) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
-    let root = match registry::open(&env.installer_data, KEY_READ) {
-        Ok(k) => k,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-        Err(e) => return Err(Error(format!("cannot read the Windows Installer registrations: {e}"))),
-    };
-    for sid in root.enum_keys() {
-        let sid = sid?;
-        let comps = match root.open_subkey_with_flags(format!(r"{sid}\Components"), KEY_READ) {
-            Ok(k) => k,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(Error(format!("cannot read the Windows Installer registrations: {e}"))),
-        };
-        for c in comps.enum_keys() {
-            let ck = comps.open_subkey_with_flags(c?, KEY_QUERY_VALUE)?;
-            for v in ck.enum_values() {
-                let (name, value) = v?;
-                if name.bytes().all(|b| b == b'0') {
-                    continue;
-                }
-                let Some(kp) = registry::raw_text(&value) else { continue };
-                let hit = keypath(&kp).is_some_and(|f| same_or_inside(f, anchor)) || keypath_dir(&kp).is_some_and(|d| !rootish(&d) && same_or_inside(anchor, &d));
-                if hit {
-                    out.insert(unsquish(&name).unwrap_or(name));
-                }
-            }
+    for r in crate::msi::registrations(env)? {
+        if r.client.bytes().all(|b| b == b'0') {
+            continue;
+        }
+        let kp = r.raw;
+        let hit = keypath(&kp).is_some_and(|f| same_or_inside(f, anchor)) || keypath_dir(&kp).is_some_and(|d| !rootish(&d) && same_or_inside(anchor, &d));
+        if hit {
+            out.insert(crate::msi::unsquish(&r.client).unwrap_or(r.client));
         }
     }
     Ok(out)
@@ -510,17 +478,6 @@ mod tests {
         let f = Forced { picked: PathBuf::from(r"C:\X"), folder: Some(PathBuf::from(r"C:\X")), search_names: vec![] };
         let a = app_for(&f, "Foo", None, None);
         assert_eq!((a.install_location.as_deref(), a.display_icon.as_deref()), (Some(Path::new(r"C:\X")), None));
-    }
-
-    #[test]
-    fn unsquish_product_codes() {
-        // The real Node.js product, and a synthetic one.
-        assert_eq!(unsquish("BDC6334C04C08B84F92B32335DE85C5C").as_deref(), Some("{C4336CDB-0C40-48B8-9FB2-2333D58EC5C5}"));
-        assert_eq!(unsquish("87654321CBA90FED21436587A9CBED0F").as_deref(), Some("{12345678-9ABC-DEF0-1234-56789ABCDEF0}"));
-        assert_eq!(unsquish("87654321CBA90FED21436587A9CBED0"), None, "31 digits");
-        assert_eq!(unsquish("87654321CBA90FED21436587A9CBED0FF"), None, "33 digits");
-        assert_eq!(unsquish("87654321CBA90FED21436587A9CBED0G"), None, "not hex");
-        assert_eq!(unsquish(""), None);
     }
 
     #[test]

@@ -34,6 +34,7 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `docs/safety.md`: hard blocks, shared-with-other-app rules, scoring weights, hidden programs.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
+- `docs/msi.md`: Windows Installer manifest evidence: capture at begin, key path forms, candidates and weight, the shared-component and SharedDLLs rule, measurements, shortcuts.
 - `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, measurements, owner checks, shortcuts.
 - `docs/lab.md`: Windows Sandbox lab: commands, guard, snapshots, trace and hidden-entry scenarios.
 - `docs/locked.md`: locked files: who holds them (Restart Manager), close and retry, continuing after a restart, measurements.

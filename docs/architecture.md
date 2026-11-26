@@ -4,7 +4,7 @@
 `crates/core` (`uni_core`): `model` (serde types), `env` (Env, Folders, sandbox), `paths` (normalisation, canonical form, file id,
 walk, move/restore), `safety` (protected paths, registry shapes, tiers), `registry` (view-aware access, capture, restore),
 `inventory` (list apps, hidden entries, entry state), `command` (UninstallString to Launch), `native` (run uninstaller, process tree), `shortcuts` (.lnk),
-`scan` (evidence, candidates, plan), `ops` (journalled flow), `elevation` (token facts, the `runas` launch), `store` (the protected store, docs/elevation.md), `helper` (the elevated helper: named-pipe protocol, server and client, docs/elevation.md), `sandbox`, `batch` (batch uninstall: the queue and its record, docs/batch.md), `trace` (install tracing: snapshots, diff, journals), `force` (forced removal by path), `icon` (program icons for the GUI: DisplayIcon or uninstaller exe read as data, 64 px PNG), `sysobj` (Windows services and scheduled tasks: readers, Service Control Manager and Task Scheduler calls, sandbox stand-ins). `crates/cli`: read-only `uni`. `crates/lab`: `uni-lab`, the lab-only driver (never shipped, see docs/lab.md). `src-tauri`: Tauri commands.
+`scan` (evidence, candidates, plan), `ops` (journalled flow), `elevation` (token facts, the `runas` launch), `store` (the protected store, docs/elevation.md), `helper` (the elevated helper: named-pipe protocol, server and client, docs/elevation.md), `sandbox`, `batch` (batch uninstall: the queue and its record, docs/batch.md), `trace` (install tracing: snapshots, diff, journals), `force` (forced removal by path), `msi` (Windows Installer registrations: the manifest and the shared-component rule, docs/msi.md), `icon` (program icons for the GUI: DisplayIcon or uninstaller exe read as data, 64 px PNG), `sysobj` (Windows services and scheduled tasks: readers, Service Control Manager and Task Scheduler calls, sandbox stand-ins). `crates/cli`: read-only `uni`. `crates/lab`: `uni-lab`, the lab-only driver (never shipped, see docs/lab.md). `src-tauri`: Tauri commands.
 
 ## Pipeline
 `describe` parses the uninstall command; `begin` records the pre-uninstall snapshot; `run_native` runs the vendor uninstaller and waits for
@@ -38,6 +38,7 @@ programs serialize byte-identically, so there is no schema bump and 0.2.0 ignore
 byte-identical, there is no schema bump and no new `OpStatus` (0.2.0 and the hidden-apps build ignore the field, list the operation as a normal one and can restore it).
 Downgrade: 0.2.0 lists a forced operation as a normal one and can restore it, but a rescan there treats the folder as corroborated (the found uninstaller sits in it)
 and preselects shortcuts and Run values; do not rescan forced operations in an older version.
+`Operation.msi` (`MsiManifest`) and `EvidenceCode::MsiComponent`: docs/msi.md.
 `Operation.continue_after_reboot` (`Option<u64>`, `serde(default, skip_serializing_if = "Option::is_none")`, JSON `continueAfterReboot`): when the operation started waiting for a restart. `run_native`
 sets it when the uninstaller asked for one (`PendingReboot` with no items); "Повторить после перезагрузки" sets it on an operation with a `Locked` or `AccessDenied` item. Normal manifests stay byte-identical, there is
 no schema bump, older builds ignore it. The transient `Holder`, `HolderKind`, `HolderBlock`, `ItemHolders` and `Closed` are answers of `ops::lock_holders` and `ops::close_and_retry`; they are never stored (docs/locked.md).
@@ -94,7 +95,7 @@ See docs/lab.md.
 - Scoring (`safety.rs`): weights and the DOC_EXT / DATA_DIR_NAMES lists are not calibrated.
 - Reboot (`ops.rs`): "rebooted since" comes from uptime, see "Locked files and restarts" below.
 - Concurrency (`ops.rs`): `OP_LOCK` is per process.
-- MSI with empty InstallLocation (`scan.rs`): little leftover coverage.
+- Windows Installer evidence (`msi.rs`, `scan.rs`, `ops.rs`, one comment per item in the code): the list is in docs/msi.md; MSI apps with an empty InstallLocation are covered only through it.
 - Icons (`icon.rs`): MSI `ProductIcon` is not read (5 of 16 visible MSI entries without DisplayIcon) and monochrome icons get the letter.
 - Icon cache (`main.rs`): it lasts the session, an updated program shows its old icon until restart.
 - WOW64 redirection (tests): only plumbing is tested because HKCU is not redirected. The lab's `msi-bare-x86` covers HKLM 32-bit removal and restore.
