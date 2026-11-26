@@ -222,7 +222,7 @@ function viewPrograms() {
   const traceBtn = `<button class="btn secondary" data-act="trace-open" ${dis()}>${ic('\uE896')} ${S.traceStart}</button>`;
   const forceBtn = `<button class="btn secondary" data-act="force-open" ${dis()}>${ic('\uE74D')} ${S.forceStart}</button>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
-  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle">${S.homeSub}</p></div><div style="display:flex;gap:12px;align-items:center">${hiddenToggle}${pickBtn()}${forceBtn}${traceBtn}${tabs}</div></div>`;
+  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${hiddenToggle}${pickBtn()}${forceBtn}${traceBtn}</div>`;
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
@@ -282,9 +282,9 @@ function renderList() {
       ${appTile(a, 'sm')}
       <span class="grow"><div class="name">${esc(a.displayName)}</div>
         <div class="muted">${esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—')}</div></span>
-      <span class="muted">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
+      <span class="muted colsize">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
       ${a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : ''}
-      ${pill(['muted', a.perUser ? S.onlyMe : S.forAll])}${ic('')}
+      <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span>${ic('')}
     </button>`).join('') : `<div class="card muted">${S.nothingFound}</div>`;
   loadIcons();
 }
@@ -308,7 +308,7 @@ views.card = () => {
   const html = `<div class="col">${back}
     <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
       ${appTile(a, 'lg')}
-      <div><h1 class="display" style="font-size:40px">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
+      <div><h1 class="display">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
     ${hid}${warn}${err}${tr}
     <div class="card"><h3 style="margin-bottom:16px">${S.details}</h3><dl class="kv">
       ${row(S.kId, esc(a.id), true)}
@@ -328,7 +328,7 @@ views.card = () => {
   return { html, bar };
 };
 
-views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display" style="font-size:32px">${esc(state.loading)}</h1></div>`, bar: '' });
+views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.loading)}</h1></div>`, bar: '' });
 
 views.running = () => runningView(S.waitingTitle, S.waitingSub);
 
@@ -336,7 +336,7 @@ function runningView(title, subtitle, stopLabel = S.stopWaiting, stopNote = S.st
   const list = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
   return {
     html: `<div class="center"><div class="spinner"></div>
-      <h1 class="display" style="font-size:36px">${title}</h1>
+      <h1 class="display">${title}</h1>
       <p class="subtitle" style="max-width:560px">${subtitle}</p>
       <div class="mono muted" id="elapsed">${fmtElapsed(state.elapsed)}</div>
       <div class="card proc"><div class="muted" style="margin-bottom:6px">${S.waitingProcs}</div><div class="mono muted" id="procs">${list}</div></div>
@@ -359,7 +359,7 @@ const listCard = (title, items, note) => {
 views.trace = () => {
   const t = state.trace;
   if (t.phase === 'before' || t.phase === 'after') {
-    return { html: `<div class="center"><div class="spinner"></div><h1 class="display" style="font-size:32px">${esc(t.phase === 'before' ? S.traceBefore : S.traceAfter)}</h1>
+    return { html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(t.phase === 'before' ? S.traceBefore : S.traceAfter)}</h1>
       <p class="subtitle">${S.traceSnapshotSub}</p></div>`, bar: '' };
   }
   if (t.phase === 'running') return runningView(S.traceWaitingTitle, S.traceWaitingSub);
@@ -372,7 +372,7 @@ views.trace = () => {
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="trace-cancel">${S.traceCancel}</button>
       ${failed ? '' : `<button class="btn primary" data-act="trace-done">${S.traceDone}</button>`}</div>`;
     return { html: `<div class="col"><div class="center" style="align-items:flex-start;text-align:left">${warn}
-      <h1 class="display" style="font-size:40px">${esc(title)}</h1>${failed ? '' : `<p class="subtitle">${S.traceLaunchOnce}</p>`}${detail}</div></div>`, bar };
+      <h1 class="display">${esc(title)}</h1>${failed ? '' : `<p class="subtitle">${S.traceLaunchOnce}</p>`}${detail}</div></div>`, bar };
   }
   if (t.phase === 'done') {
     const sm = t.summary;
@@ -389,7 +389,7 @@ views.trace = () => {
       + listCard(S.tModifiedFiles, sm.modifiedFiles) + listCard(S.tDeleted, sm.deleted);
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="home">${S.toPrograms}</button>
       ${link.type === 'linked' ? `<button class="btn primary" data-act="trace-open-app" data-id="${esc(link.app.id)}">${S.traceOpenApp}</button>` : ''}</div>`;
-    return { html: `<div class="col"><div class="head"><div><h1 class="display" style="font-size:40px">${S.traceSaved}</h1></div></div>
+    return { html: `<div class="col"><div class="head"><div><h1 class="display">${S.traceSaved}</h1></div></div>
       ${strip}${counts}${lists}<div class="strip warn"><span>${S.traceAttribution}</span></div></div>`, bar };
   }
   // pick
@@ -409,7 +409,7 @@ views.force = () => {
   const f = state.force;
   const back = `<button class="link back" data-act="force-cancel">${ic('')} ${S.allPrograms}</button>`;
   if (f.phase === 'checking') {
-    return { html: `<div class="center"><div class="spinner"></div><h1 class="display" style="font-size:32px">${S.forceChecking}</h1><p class="subtitle">${S.forceCheckingSub}</p></div>`, bar: '' };
+    return { html: `<div class="center"><div class="spinner"></div><h1 class="display">${S.forceChecking}</h1><p class="subtitle">${S.forceCheckingSub}</p></div>`, bar: '' };
   }
   if (f.phase === 'refused') {
     const c = f.check;
@@ -501,7 +501,7 @@ views.outcome = () => {
   const o = state.outcome;
   return {
     html: `<div class="col"><div class="center" style="align-items:flex-start;text-align:left">
-      <h1 class="display" style="font-size:40px">${esc(o.title)}</h1>
+      <h1 class="display">${esc(o.title)}</h1>
       ${o.sub ? `<p class="subtitle">${esc(o.sub)}</p>` : ''}
       ${o.detail ? `<div class="card mono muted pre" style="margin-top:12px">${esc(o.detail)}</div>` : ''}
       <div style="margin-top:16px;display:flex;gap:12px">
@@ -526,7 +526,7 @@ function reviewGroupCard(g) {
     <input type="checkbox" data-act="toggle-group" data-group="${g}" ${checked ? 'checked' : ''} ${indet ? 'data-indet' : ''} ${!toggleable.length || state.preview ? 'disabled' : ''} aria-label="${esc(title)}">
     <span class="tile ${allSafe ? '' : 'warn'}">${ic(S.groupIcon[g])}</span>
     <span class="grow"><h3>${esc(title)}</h3><div class="desc">${esc(desc)}</div></span>
-    <span class="sizeval">${fmtSize(size)}</span>
+    <span class="sizeval">${size ? fmtSize(size) : esc(S.objects(cands.length))}</span>
     <span class="badge ${allSafe ? 'safe' : 'call'}">${allSafe ? S.badgeSafe : S.badgeCall}</span>
     <span class="ic chev">${open ? '' : ''}</span></div>`;
   let kids = '';
@@ -551,7 +551,7 @@ function childRow(c) {
     <input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || state.preview ? 'disabled' : ''}>
     <span class="grow"><div class="t">${esc(candName(c))}</div><div class="s">${esc(candWhere(c))}</div>${was}${sys}
       <div class="s">${esc(why)}</div>${blocked}</span>
-    <span class="sizeval muted" style="font-size:15px">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
+    <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
 
 // Other users' leftovers (docs/profiles.md): a report only, so no checkbox and no folder button anywhere in the card.
@@ -563,7 +563,7 @@ function otherUsersCard(plan) {
   const head = `<div class="group-head" data-act="expand" data-group="otherUsers">
     <span class="tile warn">${ic(S.otherUsersIcon)}</span>
     <span class="grow"><h3>${esc(S.otherUsersTitle)}</h3><div class="desc">${esc(S.otherUsersDesc)}</div></span>
-    <span class="sizeval" style="font-size:15px">${esc(S.otherUsersSummary(ps.length, n))}</span>
+    <span class="sizeval">${esc(S.otherUsersSummary(ps.length, n))}</span>
     <span class="badge call">${S.otherUsersBadge}</span>
     <span class="ic chev">${open ? '\uE70E' : '\uE70D'}</span></div>`;
   const profile = (p) => {
@@ -576,7 +576,7 @@ function otherUsersCard(plan) {
       const tip = f.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`).join('\n');
       return `<div class="child" title="${esc(tip)}"><span class="grow"><div class="t">${esc(candName(f))}</div><div class="s">${esc(candWhere(f))}</div>
         <div class="s">${esc(f.evidence.map((e) => evText(e.code)).join(' · '))}</div></span>
-        <span class="sizeval muted" style="font-size:15px">${f.target.type === 'path' ? fmtSize(f.size) : ''}</span></div>`;
+        <span class="sizeval muted">${f.target.type === 'path' ? fmtSize(f.size) : ''}</span></div>`;
     }).join('');
     return `<div class="child"><span class="grow"><div class="t">${esc(S.profileTitle(lastPart(p.path) || p.sid))}</div>${notes.map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span></div>${rows}`;
   };
@@ -622,7 +622,7 @@ views.review = () => {
     : `<div><div class="lbl">${S.selected}</div><div class="tot">${fmtSize(selSize)}${regN ? `<small>· ${S.registryRecords(regN)}</small>` : ''}${sysN ? `<small>· ${S.systemObjects(sysN)}</small>` : ''}</div></div>
        <div class="acts"><button class="btn secondary" data-act="scan-op" ${dis()}>${S.scanAgain}</button>
        <button class="btn primary" data-act="apply" ${dis()} ${sel.length ? '' : 'disabled'}>${ic('')} ${S.deleteSelected}</button></div>`;
-  return { html: `<div><button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>${strips.join('')}${head}${body}</div>`, bar: plan.candidates.length || state.preview ? bar : '' };
+  return { html: `<div class="col"><button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>${strips.join('')}${head}${body}</div>`, bar: plan.candidates.length || state.preview ? bar : '' };
 };
 
 views.result = () => {
@@ -653,8 +653,9 @@ views.result = () => {
     <div class="acts">${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.toPrograms}</button>`}</div>`;
-  const html = `<div class="col"><div class="head"><div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
-    <h1 class="display" style="font-size:44px">${esc(S.opStatus[op.status] || op.status)}</h1>
+  const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
+  const html = `<div class="col"><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
+    <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     <button class="link" data-act="export-report">${S.exportReport}</button></div>
     ${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
@@ -757,7 +758,7 @@ function renderBanner() {
 // shortcut: the order is the tick order; there is no reordering and no dependency or bundle analysis, upgrade: reordering, if users remove a
 // host before its plugin by mistake.
 const pickBtn = () => (state.pick
-  ? `<button class="btn secondary" data-act="pick-cancel" ${dis()}>${S.cancel}</button>`
+  ? ''
   : `<button class="btn secondary" data-act="pick-start" ${dis()}>${S.pickStart}</button>`);
 const pickHint = () => (state.pick ? strip('info', S.pickHint) : '');
 const pickBar = () => {
@@ -773,9 +774,9 @@ const pickRow = (a) => `
     ${appTile(a, 'sm')}
     <span class="grow"><div class="name">${esc(a.displayName)}</div>
       <div class="muted">${esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—')}</div></span>
-    <span class="muted">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
+    <span class="muted colsize">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
     ${a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : ''}
-    ${pill(['muted', a.perUser ? S.onlyMe : S.forAll])}</label>`;
+    <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span></label>`;
 
 const reasonText = (r) => S.errors[r] || detailText(r);
 const cmdText = (l) => [l.exe, l.args].filter(Boolean).join(' ');

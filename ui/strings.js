@@ -52,8 +52,8 @@ export const S = {
   loadingRegistry: 'Читаем реестр…',
   retry: 'Повторить',
   nothingFound: 'Ничего не найдено.',
-  forAll: 'ДЛЯ ВСЕХ',
-  onlyMe: 'ТОЛЬКО ДЛЯ МЕНЯ',
+  forAll: 'Для всех',
+  onlyMe: 'Только для меня',
   loadError: 'Не удалось прочитать список программ',
 
   // card
