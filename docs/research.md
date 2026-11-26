@@ -147,9 +147,27 @@ it identical except where stated.
 | 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
 | 4 | **Inno log evidence** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
 | 5 | **New reference scanners, report only** (firewall, handlers, AppCompat, COM, event sources) | shown in the review, never candidates; real-machine counts | low (report only) |
+| 5b | **"Who references this file", report only** (section 8; added at the owner's request) | fixtures per source; a snapshot proves nothing was changed; the file is never run or loaded | low (read only) |
 | 6 | Make them removable one type at a time, firewall first | per type: blocks, backup, restore, lab | high per type |
 
 Separately and small: count file bytes only in sizes; add `cargo audit` to the release workflow.
+
+## 8. Stage 5b: who references this file (report only)
+Use case: an antivirus reported a file; the user pastes its path and sees what in the system points at it, before and after the antivirus cleans it.
+**This is not malware removal** and the screen must say so: the past cannot be reconstructed, and no references does not mean the computer is clean.
+
+- **Input:** a text field for a pasted path (quotes trimmed), or a file dialog. One local absolute path to a file or folder; network paths are refused.
+  A path that no longer exists is still searched for (references to a quarantined file are the point). Protected folders are allowed: nothing is changed.
+- **Looks at:** Run and RunOnce, Startup folders and shortcuts, services (image and `ServiceDll`), scheduled tasks **including arguments** (and decoded
+  PowerShell `-EncodedCommand`), the stage 5 places (firewall, handlers, COM, event sources, AppCompat), `Image File Execution Options` and Winlogon
+  values, WMI permanent event subscriptions, running processes with that image. A source that cannot be read (rights) is listed as **not checked**,
+  never as "nothing found". Whether WMI subscriptions need rights is not checked yet.
+- **About the file:** SHA-256, size, times, Authenticode signature (no network revocation check). The hash can be copied; **nothing is uploaded or
+  looked up online.**
+- **Safety:** the file is never run, loaded or parsed beyond hashing and signature verification (no icon or version-resource extraction); every string
+  from the system is untrusted and escaped in the window; no remove, kill or quarantine button in this stage.
+- **Not covered, said in the UI:** injected code, drivers and rootkits, browser extensions, `hosts` and proxy settings, other users, indirect launches
+  (a script that builds the path at run time), copies under other names.
 
 ## Not checked
 Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; the Inno record numbers against a real log;
