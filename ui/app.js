@@ -590,7 +590,8 @@ views.review = () => {
   const strips = [];
   if (plan.stillRunning?.length) strips.push(`<div class="strip warn"><span>${esc(S.stillRunning(plan.stillRunning.join(', ')))}</span></div>`);
   if (plan.installDirStatus.type === 'rejected') strips.push(`<div class="strip warn"><span>${esc(S.dirRejected(plan.installDirStatus.reason))}</span></div>`);
-  if (plan.installDirStatus.type === 'notSet') strips.push(`<div class="strip warn"><span>${esc(op?.forced ? S.forceFileOnly(op.forced.picked) : S.dirNotSet)}</span></div>`);
+  const msiN = !state.preview && op?.msi ? op.msi.paths.length : 0;
+  if (plan.installDirStatus.type === 'notSet') strips.push(`<div class="strip warn"><span>${esc(op?.forced ? S.forceFileOnly(op.forced.picked) : msiN ? S.dirNotSetMsi : S.dirNotSet)}</span></div>`);
   if (op?.forced) {
     strips.push(`<div class="strip info"><span>${S.forceReviewNote}</span></div>`);
     if (!op.forced.searchNames.length) strips.push(`<div class="strip warn"><span>${esc(S.forceNoNameSearch(op.app.displayName))}</span></div>`);
