@@ -1,16 +1,22 @@
 //! Path helpers: lexical comparison, canonical form, file identity, safe walk, move and restore.
 use crate::model::{DirPrint, FileId, ItemStatus, RestoreStatus};
 use crate::safety::{DATA_DIR_NAMES, DOC_EXT};
-use std::ffi::OsString;
-use std::fs;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, MOVE_FILE_FLAGS, MoveFileExW};
+use windows::Wdk::Storage::FileSystem::{FileRenameInformation, NtSetInformationFile};
+use windows::Win32::Foundation::{HANDLE, RtlNtStatusToDosError};
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_NAME_NORMALIZED, FILE_RENAME_INFO, FileDispositionInfo, FileDispositionInfoEx, GETFINALPATHNAMEBYHANDLE_FLAGS,
+    GetFileInformationByHandle, GetFinalPathNameByHandleW, MOVE_FILE_FLAGS, MoveFileExW, SetFileInformationByHandle, VOLUME_NAME_DOS,
+};
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::core::PCWSTR;
 
 pub const REPARSE_ATTR: u32 = 0x400;
@@ -120,10 +126,7 @@ pub fn file_id(p: &Path) -> io::Result<FileId> {
         .share_mode(7)
         .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
         .open(p)?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is valid for the lifetime of `f`.
-    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info)? };
-    Ok(FileId { volume: info.dwVolumeSerialNumber, index: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64 })
+    Ok(id_of(&info(&f)?))
 }
 
 pub fn mtime_ms(md: &fs::Metadata) -> u64 {
@@ -288,7 +291,116 @@ pub fn has_doc_ext(name: &str) -> bool {
     Path::new(name).extension().and_then(|e| e.to_str()).map(|e| DOC_EXT.contains(&e.to_lowercase().as_str())).unwrap_or(false)
 }
 
+/// The restore detail when the destination folder is not itself any more (Russian text in `ui/strings.js`).
+pub const REDIRECTED_DETAIL: &str = "blocked: a link or another folder was put in place of the destination folder; nothing was moved";
+
+const DELETE: u32 = 0x0001_0000;
+const READ_ATTRIBUTES: u32 = 0x80;
+const TRAVERSE: u32 = 0x20;
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// The object at `p` itself (a link is opened as the link), for a rename or a delete.
+fn open_object(p: &Path) -> io::Result<File> {
+    fs::OpenOptions::new().access_mode(DELETE | READ_ATTRIBUTES).share_mode(7).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(p)
+}
+
+/// A folder to rename into. A link in its place is followed: the caller's final-path check (restore) sees it.
+fn open_dir(p: &Path) -> io::Result<File> {
+    fs::OpenOptions::new().access_mode(READ_ATTRIBUTES | TRAVERSE).share_mode(7).custom_flags(BACKUP_SEMANTICS).open(p)
+}
+
+fn info(f: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is valid for the lifetime of `f`.
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info)? };
+    Ok(info)
+}
+
+fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> FileId {
+    FileId { volume: info.dwVolumeSerialNumber, index: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64 }
+}
+
+/// Where the handle really is (a `\\?\` path; compare with `norm`).
+fn final_path(f: &File) -> io::Result<PathBuf> {
+    let mut buf = vec![0u16; 1024];
+    loop {
+        // SAFETY: the buffer is passed with its length; the handle is valid for the lifetime of `f`.
+        let n = unsafe { GetFinalPathNameByHandleW(HANDLE(f.as_raw_handle()), &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0)) } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n < buf.len() {
+            return Ok(PathBuf::from(OsString::from_wide(&buf[..n])));
+        }
+        buf.resize(n + 1, 0);
+    }
+}
+
+/// Renames the object `f` (opened with DELETE) into the folder `dir` as `name`, relative to that folder's handle: no path is resolved again, so a
+/// folder or link swapped into the path after `dir` was opened cannot redirect it. Never replaces (183), never copies across volumes (17).
+fn rename_into(f: &File, dir: &File, name: &OsStr) -> io::Result<()> {
+    let name: Vec<u16> = name.encode_wide().collect();
+    if name.is_empty() || name.iter().any(|&c| c == u16::from(b'\\') || c == u16::from(b'/')) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let head = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let len = (head + name.len() * 2).max(std::mem::size_of::<FILE_RENAME_INFO>()); // shorter is refused with 24
+    let mut buf = vec![0u64; len.div_ceil(8)]; // zeroed: Flags (ReplaceIfExists) is 0; 8-byte aligned for the HANDLE field
+    let ri = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
+    // SAFETY: `buf` holds at least `len` bytes and is aligned for FILE_RENAME_INFO; the name is copied within it; both handles are valid.
+    let status = unsafe {
+        (*ri).RootDirectory = HANDLE(dir.as_raw_handle());
+        (*ri).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(name.as_ptr(), std::ptr::addr_of_mut!((*ri).FileName) as *mut u16, name.len());
+        let mut iosb = IO_STATUS_BLOCK::default();
+        NtSetInformationFile(HANDLE(f.as_raw_handle()), &mut iosb, ri as *const _, len as u32, FileRenameInformation)
+    };
+    if status.0 < 0 {
+        // SAFETY: converts a status code; no memory is involved.
+        return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32));
+    }
+    Ok(())
+}
+
 // shortcut: path leftovers on another volume than data_dir are Blocked (OtherVolume), add a per-volume quarantine folder if users need it.
+/// Moves `src` to `dst` (the quarantine) only if `src` is still the object the revalidation accepted as `id`: Ok(false) when another object is there
+/// now, and then nothing was moved. The object is moved by its handle, so a folder swapped into the path cannot redirect the move.
+pub fn move_checked(src: &Path, id: FileId, dst: &Path) -> io::Result<bool> {
+    let f = open_object(src)?;
+    if id_of(&info(&f)?) != id {
+        return Ok(false);
+    }
+    let (Some(dir), Some(name)) = (dst.parent(), dst.file_name()) else { return Err(io::ErrorKind::InvalidInput.into()) };
+    rename_into(&f, &open_dir(dir)?, name)?;
+    Ok(true)
+}
+
+/// Deletes the empty folder `d` through a handle, only when that handle is `d` itself: not a link, not reached through a swapped folder. False when
+/// it is not empty (the delete is refused), is something else now, or cannot be deleted.
+pub fn remove_empty_dir(d: &Path) -> bool {
+    let Ok(f) = open_object(d) else { return false };
+    let plain_dir = info(&f).is_ok_and(|i| i.dwFileAttributes & 0x10 != 0 && i.dwFileAttributes & REPARSE_ATTR == 0);
+    if !plain_dir || !final_path(&f).is_ok_and(|p| norm(&p) == norm(d)) {
+        return false;
+    }
+    delete_on_close(&f)
+}
+
+/// POSIX delete, as `RemoveDirectoryW` does: the name is gone at once even while another program holds the folder with delete sharing, so its
+/// parent can go too. The plain disposition is for a file system without it. Both refuse a non-empty or read-only folder.
+fn delete_on_close(f: &File) -> bool {
+    let h = HANDLE(f.as_raw_handle());
+    let ex = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0) };
+    let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: each buffer has the type its class names and is passed with its size; the handle is valid and was opened with DELETE.
+    unsafe {
+        SetFileInformationByHandle(h, FileDispositionInfoEx, &ex as *const _ as *const _, std::mem::size_of_val(&ex) as u32)
+            .or_else(|_| SetFileInformationByHandle(h, FileDispositionInfo, &plain as *const _ as *const _, std::mem::size_of_val(&plain) as u32))
+    }
+    .is_ok()
+}
+
 /// `MoveFileExW(src, dst, 0)`: never replaces an existing target and never copies across volumes.
 pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
     let w = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(std::iter::once(0)).collect() };
@@ -297,17 +409,28 @@ pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
     unsafe { MoveFileExW(PCWSTR(s.as_ptr()), PCWSTR(d.as_ptr()), MOVE_FILE_FLAGS(0)) }.map_err(|_| io::Error::last_os_error())
 }
 
-/// Moves the quarantined payload `q` back to `original`. Never overwrites.
+/// Moves the quarantined payload `q` back to `original`. Never overwrites. The destination folder must still be itself when the payload moves.
+// shortcut: missing parent folders are created by path (`create_dir_all`), so a folder swapped into the path can make a restore create empty folders
+// elsewhere (nothing is moved into them: the final-path check refuses); create each level relative to a checked parent handle if that matters.
 pub fn restore_path(q: &Path, original: &Path) -> (RestoreStatus, Option<String>) {
-    if let Some(parent) = original.parent()
-        && let Err(e) = fs::create_dir_all(parent)
-    {
-        return (RestoreStatus::Failed, Some(e.to_string()));
+    let fail = |e: io::Error| (RestoreStatus::Failed, Some(e.to_string()));
+    let (Some(parent), Some(name)) = (original.parent(), original.file_name()) else { return fail(io::ErrorKind::InvalidInput.into()) };
+    if let Err(e) = fs::create_dir_all(parent) {
+        return fail(e);
     }
-    match move_path(q, original) {
+    let dir = match open_dir(parent) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    match final_path(&dir) {
+        Ok(p) if norm(&p) == norm(parent) => {}
+        Ok(_) => return (RestoreStatus::Failed, Some(REDIRECTED_DETAIL.into())),
+        Err(e) => return fail(e),
+    }
+    match open_object(q).and_then(|f| rename_into(&f, &dir, name)) {
         Ok(()) => (RestoreStatus::Restored, None),
         Err(e) if matches!(e.raw_os_error(), Some(80) | Some(183)) => merge_dirs(q, original),
-        Err(e) => (RestoreStatus::Failed, Some(e.to_string())),
+        Err(e) => fail(e),
     }
 }
 
@@ -419,7 +542,7 @@ mod tests {
         let r = canonical(t.path()).unwrap();
         fs::write(r.join("a"), b"1").unwrap();
         fs::write(r.join("b"), b"2").unwrap();
-        assert!(move_path(&r.join("a"), &r.join("b")).is_err());
+        assert!(move_checked(&r.join("a"), file_id(&r.join("a")).unwrap(), &r.join("b")).is_err());
         assert_eq!(fs::read(r.join("b")).unwrap(), b"2");
         // dir merge: original already has one of the two children
         fs::create_dir_all(r.join("q/d")).unwrap();
@@ -450,6 +573,172 @@ mod tests {
         assert_eq!(w.files, 4); // a.exe, unins000.exe, Saves, link
         assert!(!w.truncated);
         assert!(walk(&r.join("app"), 2).unwrap().truncated);
+    }
+
+    /// Renames `dir` away to `<dir>.real` and puts a junction to `decoy` (or, without one, a new real folder) in its place.
+    fn swap(dir: &Path, decoy: Option<&Path>) -> PathBuf {
+        let away = PathBuf::from(format!("{}.real", dir.display()));
+        fs::rename(dir, &away).unwrap();
+        match decoy {
+            Some(d) => make_junction(dir, d).unwrap(),
+            None => fs::create_dir(dir).unwrap(),
+        }
+        away
+    }
+
+    fn entries(d: &Path) -> usize {
+        fs::read_dir(d).unwrap().count()
+    }
+
+    #[test]
+    fn rename_into_stays_in_the_opened_folder() {
+        for junction in [true, false] {
+            let t = tempfile::tempdir().unwrap();
+            let r = canonical(t.path()).unwrap();
+            let (dst, decoy, f) = (r.join("dst"), r.join("decoy"), r.join("f"));
+            fs::create_dir(&dst).unwrap();
+            fs::create_dir(&decoy).unwrap();
+            fs::write(&f, b"x").unwrap();
+            let dir = open_dir(&dst).unwrap();
+            let away = swap(&dst, junction.then_some(decoy.as_path()));
+            rename_into(&open_object(&f).unwrap(), &dir, OsStr::new("f")).unwrap();
+            assert_eq!(fs::read(away.join("f")).unwrap(), b"x", "junction {junction}");
+            assert_eq!((entries(&decoy), entries(&dst)), (0, 0), "junction {junction}");
+            assert!(!f.exists());
+            // a bare name only
+            for bad in ["", r"a\b", "a/b"] {
+                assert_eq!(rename_into(&open_object(&away.join("f")).unwrap(), &dir, OsStr::new(bad)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            }
+        }
+    }
+
+    #[test]
+    fn move_checked_moves_only_the_checked_object() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let (a, q, decoy) = (r.join("a"), r.join("q"), r.join("decoy"));
+        for d in [&a, &q, &decoy] {
+            fs::create_dir(d).unwrap();
+        }
+        fs::write(a.join("f"), b"checked").unwrap();
+        // the object that was checked is moved
+        let id = file_id(&a.join("f")).unwrap();
+        assert!(move_checked(&a.join("f"), id, &q.join("1_f")).unwrap());
+        assert_eq!(fs::read(q.join("1_f")).unwrap(), b"checked");
+        assert!(!a.join("f").exists());
+        // a junction swapped into the path after the check
+        fs::write(a.join("f"), b"checked").unwrap();
+        let id = file_id(&a.join("f")).unwrap();
+        fs::write(decoy.join("f"), b"other").unwrap();
+        let away = swap(&a, Some(&decoy));
+        assert!(!move_checked(&a.join("f"), id, &q.join("2_f")).unwrap());
+        assert_eq!(fs::read(decoy.join("f")).unwrap(), b"other");
+        assert_eq!(fs::read(away.join("f")).unwrap(), b"checked");
+        assert_eq!(entries(&q), 1);
+        // a real folder swapped into the path
+        fs::remove_dir(&a).unwrap();
+        fs::rename(&away, &a).unwrap();
+        let away = swap(&a, None);
+        fs::write(a.join("f"), b"new").unwrap();
+        assert!(!move_checked(&a.join("f"), id, &q.join("2_f")).unwrap());
+        assert_eq!(fs::read(a.join("f")).unwrap(), b"new");
+        assert_eq!(fs::read(away.join("f")).unwrap(), b"checked");
+        assert_eq!(entries(&q), 1);
+        // a folder item
+        let dir = r.join("dir");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("inner"), b"i").unwrap();
+        assert!(move_checked(&dir, file_id(&dir).unwrap(), &q.join("3_dir")).unwrap());
+        assert_eq!(fs::read(q.join("3_dir").join("inner")).unwrap(), b"i");
+        assert!(!dir.exists());
+        // a junction item is moved as the link
+        let link = r.join("link");
+        make_junction(&link, &decoy).unwrap();
+        assert!(move_checked(&link, file_id(&link).unwrap(), &q.join("4_link")).unwrap());
+        assert!(is_reparse(&q.join("4_link")).unwrap());
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(decoy.join("f")).unwrap(), b"other");
+    }
+
+    #[test]
+    fn remove_empty_dir_only_removes_itself() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let e = r.join("e");
+        fs::create_dir(&e).unwrap();
+        assert!(remove_empty_dir(&e));
+        assert!(fs::symlink_metadata(&e).is_err());
+        let full = r.join("full");
+        fs::create_dir(&full).unwrap();
+        fs::write(full.join("f"), b"x").unwrap();
+        assert!(!remove_empty_dir(&full));
+        assert_eq!(fs::read(full.join("f")).unwrap(), b"x");
+        assert!(!remove_empty_dir(&full.join("f")), "a file is not a folder");
+        assert!(full.join("f").exists());
+        let (target, j) = (r.join("target"), r.join("j"));
+        fs::create_dir(&target).unwrap();
+        make_junction(&j, &target).unwrap();
+        assert!(!remove_empty_dir(&j));
+        assert!(is_reparse(&j).unwrap() && target.is_dir());
+        // another program's handle with delete sharing (Explorer, an indexer) does not keep the name, so the parent can go too
+        let (outer, inner) = (r.join("outer"), r.join("outer").join("inner"));
+        fs::create_dir_all(&inner).unwrap();
+        let other = fs::read_dir(&inner).unwrap();
+        assert!(remove_empty_dir(&inner));
+        assert!(remove_empty_dir(&outer));
+        assert!(fs::symlink_metadata(&outer).is_err());
+        drop(other);
+        let (p, decoy) = (r.join("p"), r.join("decoy"));
+        fs::create_dir_all(p.join("e")).unwrap();
+        fs::create_dir_all(decoy.join("e")).unwrap();
+        let away = swap(&p, Some(&decoy));
+        assert!(!remove_empty_dir(&p.join("e")));
+        assert!(decoy.join("e").is_dir() && away.join("e").is_dir());
+    }
+
+    #[test]
+    fn restore_path_refuses_a_redirected_parent() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let (q, p, decoy) = (r.join("q"), r.join("o").join("p"), r.join("decoy"));
+        for d in [&q, &p, &decoy] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(q.join("1_f"), b"payload").unwrap();
+        swap(&p, Some(&decoy));
+        assert_eq!(restore_path(&q.join("1_f"), &p.join("f")), (RestoreStatus::Failed, Some(REDIRECTED_DETAIL.into())));
+        assert_eq!(entries(&decoy), 0);
+        assert_eq!(fs::read(q.join("1_f")).unwrap(), b"payload");
+    }
+
+    /// The statuses `apply` derives from a failed move are the ones `MoveFileExW(src, dst, 0)` gave.
+    #[test]
+    fn move_checked_errors_are_as_before() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let q = r.join("q");
+        fs::create_dir(&q).unwrap();
+        let run = |src: &Path, dst: &Path| move_checked(src, file_id(src).unwrap(), dst).unwrap_err();
+        // never replaces
+        fs::write(r.join("a"), b"1").unwrap();
+        fs::write(q.join("a"), b"2").unwrap();
+        assert_eq!(run(&r.join("a"), &q.join("a")).raw_os_error(), Some(183));
+        assert_eq!(fs::read(q.join("a")).unwrap(), b"2");
+        // a file held without delete sharing
+        let id = file_id(&r.join("a")).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(r.join("a")).unwrap();
+        let e = move_checked(&r.join("a"), id, &q.join("b")).unwrap_err();
+        assert_eq!(io_status(&e), ItemStatus::Locked, "{e}");
+        drop(held);
+        // a folder with a file open inside, every share flag set
+        let dir = r.join("dir");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("f"), b"x").unwrap();
+        let inside = fs::OpenOptions::new().read(true).share_mode(7).open(dir.join("f")).unwrap();
+        let e = run(&dir, &q.join("dir"));
+        assert_eq!(io_status(&e), ItemStatus::AccessDenied, "{e}");
+        drop(inside);
+        assert!(dir.join("f").exists() && !q.join("dir").exists());
     }
 
     /// `dirs` folders `dN\eM` with `files` files each (sizes differ), plus `extra` files at relative paths.
