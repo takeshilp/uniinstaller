@@ -61,6 +61,44 @@ fn real_system_preview_dump() {
     println!("{} programs, {} lines, {} ms", apps.len(), lines.len(), t.elapsed().as_millis());
 }
 
+/// Read-only: times the dry run of every listed program (`UNI_PREVIEW_HIDDEN=1` adds the hidden entries) and the folder walk of every direct
+/// child folder of the Program Files roots. Prints counts, milliseconds and one digest of every walk result (no names or paths): two builds that
+/// walk alike print the same digest. Compare runs taken back to back with the same build profile:
+/// `cargo test --release -p uni-core --test real_system real_system_preview_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_preview_timing() {
+    use std::hash::{DefaultHasher, Hasher};
+    let env = Env::system().unwrap();
+    let apps = list_apps(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
+    assert!(!apps.is_empty());
+    let (mut ms, mut errors) = (Vec::new(), 0);
+    let t = Instant::now();
+    for a in &apps {
+        let one = Instant::now();
+        errors += usize::from(ops::preview(&env, &a.id).is_err());
+        ms.push(one.elapsed().as_millis());
+    }
+    let total = t.elapsed().as_millis();
+    ms.sort_unstable();
+    let at = |pct: usize| ms[(ms.len() - 1) * pct / 100];
+    println!("previews: {} programs, {errors} errors, {total} ms in total, median {} ms, p90 {} ms, max {} ms", ms.len(), at(50), at(90), at(100));
+    let (mut dirs, mut entries, mut digest) = (0, 0u64, DefaultHasher::new());
+    let t = Instant::now();
+    for root in &env.folders.program_files {
+        for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            if !e.file_type().is_ok_and(|k| k.is_dir()) {
+                continue;
+            }
+            let w = uni_core::paths::walk(&e.path(), 200_000);
+            dirs += 1;
+            entries += w.as_ref().map_or(0, |w| w.files);
+            digest.write(format!("{:?}", w.map_err(|e| e.to_string())).as_bytes());
+        }
+    }
+    println!("walks: {dirs} folders, {entries} entries, {} ms, digest {:016x}", t.elapsed().as_millis(), digest.finish());
+}
+
 /// Read-only: other users' profiles as the report sees them (docs/profiles.md). Prints counts only (no names, paths or SIDs): the elevation, the
 /// `ProfileList` keys, user SIDs and `.bak` twins, the listed other profiles by folder and registry state, the findings, the own copies and the
 /// milliseconds. Asserts that our own SID is not listed, every listed SID is a user SID, no candidate lies in a listed profile, and the
