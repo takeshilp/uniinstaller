@@ -668,7 +668,7 @@ function renderPopover() {
   p.hidden = !state.popover;
   if (!state.popover) return;
   const i = state.info;
-  p.innerHTML = `<div class="card"><h3 style="margin-bottom:12px">${S.settings}</h3><dl class="kv" style="grid-template-columns:110px 1fr">
+  p.innerHTML = `<div class="card"><h3 style="margin-bottom:12px">${S.settings}</h3><dl class="kv">
     <dt>${S.version}</dt><dd><span>${esc(i.version)}</span></dd>
     <dt>${S.rights}</dt><dd><span>${i.elevated ? S.rightsAdmin : S.rightsUser}</span></dd>
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${esc(i.dataDir)}</span></dd>` : ''}
@@ -798,7 +798,7 @@ function batchConfirm(b) {
   let n = 0;
   const cards = b.entries.map((e) => {
     if (!e.launch) {
-      return `<div class="card row">${e.app ? appTile(e.app, 'sm') : '<span class="tile letter sm">?</span>'}
+      return `<div class="card row"><span style="min-width:28px"></span>${e.app ? appTile(e.app, 'sm') : '<span class="tile letter sm">?</span>'}
         <span class="grow"><div class="name">${esc(e.app ? e.app.displayName : e.appId)}</div><div class="bl">${esc(S.batchExcluded(reasonText(e.excluded)))}</div></span></div>`;
     }
     return `<div class="card row"><span class="sizeval muted" style="min-width:28px;text-align:center">${++n}</span>${appTile(e.app, 'sm')}
@@ -887,10 +887,14 @@ const withBatchBack = (v) => {
 for (const k of ['outcome', 'review', 'result']) { const f = views[k]; views[k] = () => withBatchBack(f()); }
 
 // ---------- rendering ----------
+let shownScreen;
 function render() {
   const v = views[state.view]();
   const main = $('#main');
-  const top = main.scrollTop;
+  // the scroll position is kept while the same screen is redrawn; another screen starts at the top
+  const screen = [state.view, state.tab, state.trace?.phase, state.force?.phase, state.batch?.phase].join();
+  const top = screen === shownScreen ? main.scrollTop : 0;
+  shownScreen = screen;
   main.innerHTML = v.html;
   main.scrollTop = top;
   const bar = $('#bar');

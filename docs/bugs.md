@@ -213,3 +213,9 @@ Verified pitfalls and fixed bugs. Entry template: symptom, cause, fix, how it wa
 - Cause: confirmed only by exclusion: not the zero-length logs, not a damaged file (healthy base block, `offreg.dll` reads it); most likely the one-security-descriptor rule of application hives.
 - Fix: none shipped; the feature (A2) was abandoned, see docs/profiles.md. A fixture hive is no proof that a real hive loads: measure on a real one in the lab first.
 - Verified: lab guest runs 20261126-000810 and 20261126-145938.
+
+## Settings popover: the rights status printed one letter per line
+- Symptom: in the 360 px popover "не выданы" stood as a vertical column of letters, the grant button and the long paths ran out of the popover.
+- Cause: the `1fr` value column of `.kv` has an automatic minimum and `dd` is a non-wrapping flex row, so a long `nowrap` button took the width and squeezed the `flex: 1` value.
+- Fix: `minmax(0, 1fr)`; inside `#popover` the `dd` wraps and the button may take two lines. A new popover row with a button must be checked at the 360 px width.
+- Verified: 2026-11-26, sandbox GUI at 1180x800 and 900x640, rights granted and not granted (UI Automation and window screenshots).
