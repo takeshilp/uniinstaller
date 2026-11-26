@@ -622,6 +622,15 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     let corroborated = anchor.corroborated && forced.is_none();
     // References point into the confirmed folder, or at the picked file itself for a file-only forced target.
     let refs: Option<PathBuf> = confirmed.clone().or_else(|| forced.filter(|f| f.folder.is_none()).map(|f| f.picked.clone()));
+    // Section H reads every scheduled task (about 305 ms on the owner's machine): start that read now, on a second thread, so it runs while
+    // sections A to D and the services read run here. Its result is used exactly as before (an error offers no task, a panic is raised again
+    // at the join); the thread has its own COM apartment (`sysobj::tasks` holds a ComGuard).
+    let tasks_job = if refs.is_some() {
+        let env = env.clone();
+        std::thread::Builder::new().spawn(move || sysobj::tasks(&env)).ok()
+    } else {
+        None
+    };
     let names = name_variants(&app.display_name);
     let pubs = app.publisher.as_deref().map(publisher_variants).unwrap_or_default();
     let mut raw: Vec<Raw> = Vec::new();
@@ -757,7 +766,11 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
             let evidence = refers(format!("the service runs {}", bin.display()), !bin.exists());
             raw.push(Raw { group: Group::Services, target: Target::Service { name: s.name }, evidence });
         }
-        for t in sysobj::tasks(env).unwrap_or_default() {
+        let tasks = match tasks_job {
+            Some(job) => job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+            None => sysobj::tasks(env), // the thread could not be started
+        };
+        for t in tasks.unwrap_or_default() {
             let Some(action) = t.actions.iter().find(|a| crate::force::names(a, confirmed.as_deref(), d)) else { continue };
             let missing = match split_command(action, &env.folders.system_dir, &|p| p.is_file()) {
                 Ok((exe, _)) => !exe.exists(),

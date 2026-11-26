@@ -177,6 +177,7 @@ Every step was compared with a worktree of the harness commit, run back to back:
 |---|---|---|
 | before | 75.6 s / 957 ms / 1166 ms / 4599 ms | 3003 ms |
 | 1. one COM apartment for all links in `links_into` | 52.5 s / 589 ms / 800 ms / 4211 ms | 3039 ms |
+| 2. scheduled tasks read on a second thread (started once the install folder is known, joined at section H) | 47.7 s / 505 ms / 699 ms / 4165 ms | 3378 ms |
 
 - **Cut.** The per-request snapshot: no request previews many programs (the GUI previews one program per request, `batch::prepare` only describes
   the programs, `uni plan` takes one id; only the real-system tests loop), so the "100 previews in 15-20 s" estimate in section 1 does not apply.
