@@ -45,10 +45,15 @@ foreach ($app in $nsis) {
 $wix = "$tools\wix\wix.exe"
 if (-not (Test-Path $wix)) { Invoke-Native 'dotnet' @('tool', 'install', 'wix', '--version', '5.0.2', '--tool-path', "$tools\wix") }
 $msis = @(
-    @{ Out = 'labmsi-x64.msi'; Arch = 'x64'; D = @('Name=Lab Msi', 'Exe=labmsi.exe', 'RunName=LabMsi', 'SetLoc=1',
+    @{ Out = 'labmsi-x64.msi'; Arch = 'x64'; D = @('Name=Lab Msi', 'Exe=labmsi.exe', 'RunName=LabMsi', 'SetLoc=1', 'Keep=0', 'Shared=0',
         'ProductCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F01}', 'UpgradeCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F11}') },
-    @{ Out = 'labmsi-x86.msi'; Arch = 'x86'; D = @('Name=Lab Msi Bare', 'Exe=labmsibare.exe', 'RunName=LabMsiBare', 'SetLoc=0',
-        'ProductCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F02}', 'UpgradeCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F12}') }
+    @{ Out = 'labmsi-x86.msi'; Arch = 'x86'; D = @('Name=Lab Msi Bare', 'Exe=labmsibare.exe', 'RunName=LabMsiBare', 'SetLoc=0', 'Keep=0', 'Shared=0',
+        'ProductCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F02}', 'UpgradeCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F12}') },
+    # msi-keep: Keep=1 needs Shared=1 (the folders are declared in the Shared block). The twin shares the Lab Shared Data component.
+    @{ Out = 'labmsi-keep.msi'; Arch = 'x64'; D = @('Name=Lab Msi Keep', 'Exe=labmsikeep.exe', 'RunName=LabMsiKeep', 'SetLoc=1', 'Keep=1', 'Shared=1',
+        'ProductCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F03}', 'UpgradeCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F13}') },
+    @{ Out = 'labmsi-twin.msi'; Arch = 'x64'; D = @('Name=Lab Msi Twin', 'Exe=labmsitwin.exe', 'RunName=LabMsiTwin', 'SetLoc=1', 'Keep=0', 'Shared=1',
+        'ProductCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F04}', 'UpgradeCode={6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F14}') }
 )
 foreach ($msi in $msis) {
     $defs = @('build', '-arch', $msi.Arch)

@@ -6,7 +6,7 @@
     { "regval": "hkcu64:Software\\Lab Vendor\\Lab Msi|FirstRun", "data": "1" },
     { "regval": "hklm64:SOFTWARE\\Lab Vendor\\Lab Msi|FirstRun", "data": "1" },
     { "regval": "hkcu64:Software\\Microsoft\\Windows\\CurrentVersion\\Run|LabMsiTray", "data": "\"{PF}\\Lab Vendor\\Lab Msi\\labmsi.exe\" /tray" } ],
-  "target": "Lab Msi", "select": "unblocked",
+  "target": "Lab Msi", "select": "unblocked", "msi": true,
   "owned": ["{PF}\\Lab Vendor", "{APPDATA}\\Lab Vendor", "{COMMONPROGRAMS}\\Lab Msi.lnk",
     "key:hkcu64:software\\lab vendor", "key:hklm64:software\\lab vendor",
     "value:hkcu64:software\\microsoft\\windows\\currentversion\\run|labmsitray", "value:hklm64:software\\microsoft\\windows\\currentversion\\run|labmsi", "key:hklm64:software\\microsoft\\windows\\currentversion\\app paths\\labmsi.exe",

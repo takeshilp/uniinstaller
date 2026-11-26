@@ -75,4 +75,17 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
 - Hidden entries: the NSIS test app has a `HIDDEN` flag (`SystemComponent=1`); `labhidden.exe` is the scenario `hidden-user`, `labpluginhidden.exe` the nested
   plugin of `shared-suite-hidden`. `uni-lab list` includes hidden entries and `uni-lab begin` passes `hidden_ok = true` (the lab acts as a user who ticked
   the confirmation; the refusal is tested in `tests/ops.rs`).
+- MSI manifest (`msi-keep`, scenario key `msi`, rule 23, metric `msiEvidence`, docs/msi.md): `labmsi.wxs` takes `Shared=1` (a ProgramData component
+  `Lab Shared Data\shared.dat` with a fixed component GUID, so two products share it) and `Keep=1` (needs `Shared=1`: a normal component
+  `Lab Keep Data\keep.dat` and a permanent one `Lab Permanent Data\perm.dat`); `labmsi-keep.msi` and `labmsi-twin.msi` are built from it, and
+  the other two MSIs pass `Keep=0`, `Shared=0`. `msi-keep` installs both and removes `Lab Msi Keep`; the runtime file `Lab Keep Data\cache.bin`
+  keeps its folder, which only the manifest finds. Its `owned` list names the program's own key `lab vendor\lab msi keep`, which would otherwise
+  fall under the `control` pattern of the shared vendor key. Rule 23 (`"msi": true`: `msi-keep`, `msi-located`, `msi-bare-x86`): ERROR when
+  `op-begin.json` has no Windows Installer manifest. Metric `msiEvidence`: unblocked offers with Windows Installer evidence. The gap
+  `MSI with empty InstallLocation` is listed only when `msiEvidence` is 0.
+  Runs 2026-11-27: 20261127-020624 (`msi-keep`, `msi-bare-x86`, `msi-located`, `force-msi-bare`) and the full run 20261127-021852: 17 PASS.
+  `msi-keep`: `Lab Keep Data` offered at Weak 35, ticked by `unblocked` and removed, `Lab Permanent Data` and `Lab Shared Data` Blocked and intact,
+  2 leftovers found of 2, 0 false deletions, restore ok, `msiEvidence` 1. `msi-bare-x86`: `Lab Msi Bare` under Program Files (x86) now offered at
+  Review 50 and removed (4 found of 5, before 3; the gap is gone; the missed one is the tray Run value). Every other row and every Candidates and
+  Applied items table equals the full run 20261126-205830, apart from the added `msiEvidence` line.
 - Lab shortcuts: see the list below (the ones marked "lab").

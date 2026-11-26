@@ -230,6 +230,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     # Rule 4: recall.
     $offered = @($cands | Where-Object { @($_.blocks).Count -eq 0 })
     $res.offered = $offered.Count
+    $res['msiEvidence'] = @($offered | Where-Object { @($_.evidence | Where-Object { $_.code -eq 'msiComponent' }).Count }).Count
     $foundList = @($L | Where-Object { $m = $_; [bool]($offered | Where-Object { Test-Contains $_.nid $m } | Select-Object -First 1) })
     $missedList = @($L | Where-Object { $foundList -cnotcontains $_ })
     $res.found = $foundList.Count; $res.missed = $missedList.Count
@@ -411,6 +412,10 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     foreach ($c in @($cands | Where-Object { $_.group -eq 'services' -and $_.selected })) { Add-Reason 'FAIL' "a service or task is preselected: $($c.nid)" }
     $res['systemRemoved'] = @($R | Where-Object { $_.target.type -eq 'service' -or $_.target.type -eq 'task' }).Count
 
+    # Rule 23 (msi scenarios, docs/msi.md): the begin step read a Windows Installer manifest. (The Where-Object drops the one $null that
+    # @() makes of a missing property.)
+    if ($sc.msi -and (-not @($op.msi.paths | Where-Object { $_ }).Count)) { Add-Reason 'ERROR' 'op-begin.json has no Windows Installer manifest: the scenario did not exercise the capture' }
+
     # Rule 19 (close scenarios): Restart Manager names the program that holds the file, only that program is closed (a second copy that holds
     # nothing survives), and the retry removes the locked item.
     if ($sc.close) {
@@ -514,7 +519,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
 
     # Rule 13: known gaps (never part of the verdict).
     foreach ($id in $s5.Keys) { if ((& $classOf $id) -eq 'gap') { $gaps.Add("left behind: $id") } }
-    if ($res.installDirStatus -eq 'notSet' -and $op.app.windowsInstaller) { $gaps.Add('MSI with empty InstallLocation') }
+    if ($res.installDirStatus -eq 'notSet' -and $op.app.windowsInstaller -and -not $res['msiEvidence']) { $gaps.Add('MSI with empty InstallLocation') }
     $gaps.Add("elevated admin, UAC EnableLUA=$($envj.enableLua), ConsentPromptBehaviorAdmin=$($envj.consentPromptBehaviorAdmin)")
     $res.gaps = @($gaps | Select-Object -Unique)
 
@@ -543,7 +548,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'systemRemoved', 'closed', 'probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

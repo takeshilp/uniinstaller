@@ -80,10 +80,10 @@ result with an independent inventory (recall, false deletions, restore, resume a
 - Verdicts: ERROR (the run is not trustworthy: driver, guest or exit-code problem, nothing measured), FAIL (a product defect: false
   deletion, inconsistent apply report, inexact restore, changed scan, bad resume), RISK (a user-data or control object removed that the
   product offered without a block and the policy `unblocked` ticked), PASS. Recall and precision are reported, not gated. Known gaps
-  (Classes, the emptied task folder, MSI with empty InstallLocation) are listed and never fail a scenario.
+  (Classes, the emptied task folder, MSI with empty InstallLocation and no component folder found) are listed and never fail a scenario.
 - Adding a scenario: `lab/scenarios/<name>.json` with `install` (files in `target\lab\build`, built by `lab/build.ps1`), `after_install`
   (`file`, `delete`, `regval` actions), `target` (the DisplayName), `select` (`default`, `default+reverts`, `default+system` or `unblocked`), optional `lock` (a window program from `lab/apps/lockholder.cs` holds that file, a second copy holds nothing), `close` (after the apply: `uni-lab holders`, then `close-retry`; rule 19 in docs/lab.md), `crash`,
-  `expect_begin_error`, `trace` (the single installer runs under `uni-lab trace`, see below), `before_install` (actions run before the baseline `s0`, for state that
+  `expect_begin_error`, `msi` (the begin step must have read a Windows Installer manifest, rule 23), `trace` (the single installer runs under `uni-lab trace`, see below), `before_install` (actions run before the baseline `s0`, for state that
   an install overwrites), and the manifest classes `owned`, `userdoc`, `control`, `gap` and `revert` (values the install overwrote and the product should write
   back; the analyzer maps `revert:<id>` candidates onto their `value:<id>`). Patterns start with `key:` or `value:` for
   registry ids, `service:<name>` (the service's key) or `task:<path>` for services and scheduled tasks, anything else is a path. Tokens: `{PF} {PF86} {CF} {PD} {APPDATA} {LOCALAPPDATA} {DESKTOP} {PUBDESKTOP} {PROGRAMS}

@@ -1,0 +1,11 @@
+{ "about": "Two per-machine x64 MSIs. Lab Msi Keep installs a normal component outside its folder ({PD}\\Lab Keep Data\\keep.dat) that keeps a runtime file after msiexec, a permanent component ({PD}\\Lab Permanent Data\\perm.dat), and shares a component ({PD}\\Lab Shared Data\\shared.dat) with Lab Msi Twin, which stays installed: the runtime folder is found only through the Windows Installer manifest, the permanent and the shared folders stay blocked.",
+  "install": ["labmsi-keep.msi", "labmsi-twin.msi"],
+  "after_install": [ { "file": "{PF}\\Lab Vendor\\Lab Msi Keep\\logs\\app.log" }, { "file": "{PD}\\Lab Keep Data\\cache.bin" } ],
+  "target": "Lab Msi Keep", "select": "unblocked", "msi": true,
+  "owned": ["{PF}\\Lab Vendor\\Lab Msi Keep", "{PD}\\Lab Keep Data", "key:hklm64:software\\lab vendor\\lab msi keep"],
+  "userdoc": [],
+  "control": ["{PF}\\Lab Vendor", "{PF}\\Lab Vendor\\Lab Msi Twin", "{PD}\\Lab Shared Data", "{PD}\\Lab Permanent Data", "{COMMONPROGRAMS}\\Lab Msi Twin.lnk",
+    "key:hklm64:software\\lab vendor", "key:hklm64:software\\lab vendor\\lab msi twin",
+    "value:hklm64:software\\microsoft\\windows\\currentversion\\run|labmsitwin", "key:hklm64:software\\microsoft\\windows\\currentversion\\app paths\\labmsitwin.exe",
+    "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\{6c1a0b52-3d4e-4f60-9a71-0b2c3d4e5f04}"],
+  "gap": [] }

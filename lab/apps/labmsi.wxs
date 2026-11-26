@@ -12,6 +12,13 @@
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+    <?if $(var.Shared) = 1 ?>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="KeepDir" Name="Lab Keep Data" />
+      <Directory Id="PermDir" Name="Lab Permanent Data" />
+      <Directory Id="SharedDir" Name="Lab Shared Data" />
+    </StandardDirectory>
+    <?endif?>
     <Feature Id="Main">
       <Component Directory="INSTALLFOLDER">
         <File Id="AppExe" Source="$(var.PayloadDir)\labapp.exe" Name="$(var.Exe)" KeyPath="yes">
@@ -22,6 +29,19 @@
         <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="$(var.RunName)" Type="string" Value="&quot;[INSTALLFOLDER]$(var.Exe)&quot; /tray" />
         <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$(var.Exe)" Type="string" Value="[INSTALLFOLDER]$(var.Exe)" />
       </Component>
+      <?if $(var.Keep) = 1 ?>
+      <Component Directory="KeepDir">
+        <File Id="KeepFile" Source="$(var.PayloadDir)\readme.txt" Name="keep.dat" KeyPath="yes" />
+      </Component>
+      <Component Directory="PermDir" Permanent="yes">
+        <File Id="PermFile" Source="$(var.PayloadDir)\readme.txt" Name="perm.dat" KeyPath="yes" />
+      </Component>
+      <?endif?>
+      <?if $(var.Shared) = 1 ?>
+      <Component Directory="SharedDir" Guid="{6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F20}">
+        <File Id="SharedFile" Source="$(var.PayloadDir)\readme.txt" Name="shared.dat" KeyPath="yes" />
+      </Component>
+      <?endif?>
     </Feature>
   </Package>
 </Wix>

@@ -1,6 +1,6 @@
 # Research: faster and better leftover detection (2026-11-26)
 
-What was looked at, what was measured, what to build, what to reject. Stages 1 (speed) and 2 (handle-based moves) are done, see sections 9 and 10;
+What was looked at, what was measured, what to build, what to reject. Stages 1 (speed), 2 (handle-based moves) and 3 (MSI manifest evidence, docs/msi.md) are done, see sections 9 and 10;
 nothing else here is implemented yet.
 
 ## Method
@@ -151,7 +151,7 @@ it identical except where stated.
 | 1 | **Speed, same results:** hold COM in `links_into`; read tasks on a second thread; walk with threads, still opening every file; a per-request snapshot (links, tasks, services, anchors inputs) for many previews | dump identical; a single preview and 100 previews timed before and after; the walk gives equal `Walk` values (including the truncation case: define it for parallel order) | low; the snapshot must never outlive a request |
 | 2 | **Handle-based move, restore and folder removal** (done, section 10) | a folder or link swapped in after the checks redirects nothing; error statuses unchanged; dump identical; full lab passes | high: the core destructive primitives change |
 | 2b | **RedirectionGuard** in the helper and `uni-lab` only, as defence in depth. Never the elevated window or the window without rights: they start uninstallers, traced installers, the file dialog, icons and WebView2, and under the guard anything behind a user's junction stops working | see the conditions below the table | low value after stage 2; high if a read that fails with 448 weakens a rule |
-| 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
+| 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) (done, docs/msi.md) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
 | 4 | **Inno log evidence** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
 | 5 | **New reference scanners, report only** (firewall, handlers, AppCompat, COM, event sources) | shown in the review, never candidates; real-machine counts | low (report only) |
 | 5b | **"Who references this file", report only** (section 8; added at the owner's request) | fixtures per source; a snapshot proves nothing was changed; the file is never run or loaded | low (read only) |

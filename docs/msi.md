@@ -138,7 +138,14 @@ the hidden programs comes from installed SDK and runtime packages: while install
 the folders that survived are offered.
 
 ## Lab
-Not run yet.
+Scenario `msi-keep` and rule 23 are described in docs/lab.md. Runs 2026-11-27 (Windows Sandbox, real msiexec): 20261127-020624 (the four MSI
+scenarios) and the full run 20261127-021852, 17 PASS.
+- `msi-keep`: the manifest held 4 key paths. Windows Installer evidence gave `Lab Keep Data` (the folder kept by a runtime file) at Weak 35; it
+  was ticked by the lab's `unblocked` policy, removed and restored. `Lab Permanent Data` (permanent) and `Lab Shared Data` (shared with the
+  installed twin) were Blocked `sharedWithOtherApp` and stayed. 0 false deletions.
+- `msi-bare-x86` (empty InstallLocation): the program folder is now offered at Review 50 (named like the program) and removed.
+- `msi-located` and `force-msi-bare`: unchanged.
+Not exercised in the lab: per-user MSI packages, run-from-source entries, SharedDLLs references and Burn bundles.
 
 ## Shortcuts
 Each is a `// shortcut:` comment unless marked "doc only".
