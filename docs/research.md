@@ -178,7 +178,15 @@ Every step was compared with a worktree of the harness commit, run back to back:
 | before | 75.6 s / 957 ms / 1166 ms / 4599 ms | 3003 ms |
 | 1. one COM apartment for all links in `links_into` | 52.5 s / 589 ms / 800 ms / 4211 ms | 3039 ms |
 | 2. scheduled tasks read on a second thread (started once the install folder is known, joined at section H) | 47.7 s / 505 ms / 699 ms / 4165 ms | 3378 ms |
+| 3. folder walk on threads (trees over 500 entries, up to 8 threads, every file still opened) | 42.4 s / 486 ms / 668 ms / 2006 ms | 1573 ms (base in the same pair: 3193 ms) |
 
+Row 3 is from a repeated pair: a folder under Program Files changed during the second one, so its digests differed; in the repeat and in one more
+base run after it all three digests were equal.
+
+- **Walk rule.** Up to 500 entries the sequential walk runs alone. A larger tree is walked one folder level at a time on threads with the same
+  reads per entry, and that result is used only when nothing order-dependent happened: no read error, not over the limit, at most one uninstaller
+  name. Otherwise the sequential walk runs again and decides (the first error, the counts at the limit, the first ten uninstallers). Sizes still
+  include folder index sizes and every file is still opened, so fingerprints in plans made by older builds compare equal.
 - **Cut.** The per-request snapshot: no request previews many programs (the GUI previews one program per request, `batch::prepare` only describes
   the programs, `uni plan` takes one id; only the real-system tests loop), so the "100 previews in 15-20 s" estimate in section 1 does not apply.
   Repeats inside one scan that were found and left: `anchors_of` canonicalises `System32\msiexec.exe` once per MSI program (estimated about 1% of

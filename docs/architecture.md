@@ -82,6 +82,7 @@ See docs/lab.md.
 - Other users (`profiles.rs`, `env.rs`, one comment per item): report only; the list is in docs/profiles.md.
 - Registry backup (`registry.rs`): values, types, subkeys and view only; no ACLs.
 - Other volumes (`scan.rs`, `paths.rs`): leftovers on another drive than the data dir are shown as Blocked.
+- Threaded walk (`paths.rs`): a tree over 500 entries with a read error, more entries than the limit or two uninstaller names is walked again sequentially (that order decides those results); make it order-exact if such trees are common.
 - Aliased install dirs (`scan.rs`): 8.3, trailing-dot, junction or SUBST install paths are rejected.
 - Shared references (`safety.rs`): registry text is matched as normalized text, so 8.3 and other alias spellings, folders reached through a junction or SUBST (anchors are canonical), comma-separated lists, a folder followed by arguments without a trailing backslash and unexpanded REG_MULTI_SZ items are missed; resolve each path-like token if a lab run or user report shows one slipping through.
 - Shared containers (`scan.rs`): a key or settings folder shared with another app is blocked whole, so the target's own values and files inside it are not offered; add per-value and per-file candidates if lab recall asks for them.
