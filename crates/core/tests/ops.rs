@@ -215,6 +215,34 @@ fn restore_conflict_keeps_quarantine_copy() {
 }
 
 #[test]
+fn restore_refuses_a_swapped_destination() {
+    let f = Fixture::new();
+    let op = uninstalled(&f, NOTES);
+    let applied = ops::apply(&f.env, &op.id, &selectable(&op)).unwrap();
+    assert!(applied.items.iter().all(|i| i.status == ItemStatus::Removed), "{:#?}", applied.items);
+    let nd = notes_dir(&f.env);
+    assert!(!nd.exists(), "the emptied install folder is removed");
+    let empty = f.second_dir().join("empty");
+    fs::create_dir(&empty).unwrap();
+    paths::make_junction(&nd, &empty).unwrap();
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    let mut inside = 0;
+    for i in &restored.items {
+        match &i.target {
+            Target::Path { path, .. } if paths::is_inside(path, &nd) => {
+                inside += 1;
+                assert_eq!(i.restore, Some(RestoreStatus::Failed), "{i:?}");
+                assert!(i.restore_detail.as_ref().unwrap().starts_with("blocked:"), "{i:?}");
+                assert!(i.quarantine.as_ref().unwrap().exists(), "the payload stays in quarantine");
+            }
+            _ => assert_eq!(i.restore, Some(RestoreStatus::Restored), "{i:?}"),
+        }
+    }
+    assert!(inside > 0);
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0, "nothing was moved through the junction");
+}
+
+#[test]
 fn interrupted_apply_is_restorable() {
     let f = Fixture::new();
     let op = uninstalled(&f, NOTES);

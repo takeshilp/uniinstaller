@@ -108,6 +108,7 @@ export const S = {
     'was not moved': 'не перемещено',
     'no payload and nothing at the original location': 'нет сохранённой копии, и на прежнем месте ничего нет',
     'backup does not match the target': 'копия не подходит к этому объекту',
+    'blocked: a link or another folder was put in place of the destination folder; nothing was moved': 'заблокировано: на месте папки назначения теперь ссылка или другая папка; ничего не перемещено',
     'blocked: quarantine path is outside this operation': 'заблокировано: путь в карантине не принадлежит этой операции',
     'blocked: the backup is of another service': 'заблокировано: копия относится к другой службе',
     'the key has other contents now; existing values were kept': 'в разделе теперь другое содержимое; имеющиеся значения сохранены',

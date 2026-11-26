@@ -531,6 +531,16 @@ pub fn apply(env: &Env, op_id: &str, candidate_ids: &[String]) -> Result<Operati
 
 pub const PLAN_CHANGED: &str = "the plan changed since it was shown; look at it again";
 
+const CHANGED: &str = "changed since the scan; left untouched";
+
+/// The object a path candidate was identified as.
+fn path_id(i: &Ident) -> Option<FileId> {
+    match i {
+        Ident::File { id, .. } | Ident::Dir { id, .. } | Ident::Link { id } => Some(*id),
+        _ => None,
+    }
+}
+
 /// `apply` bound to the plan the user saw: refused unless the stored plan is the one created at `plan_ms` (a rescan always makes a newer one).
 pub fn apply_seen(env: &Env, op_id: &str, plan_ms: u64, candidate_ids: &[String]) -> Result<Operation> {
     guard(env)?;
@@ -598,7 +608,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             if !e.blocks.is_empty() {
                 refuse(&mut rec, ItemStatus::Blocked, first_block(&e.blocks));
             } else if !same_ident(&e.ident, &c.ident) {
-                refuse(&mut rec, ItemStatus::Changed, "changed since the scan; left untouched".into());
+                refuse(&mut rec, ItemStatus::Changed, CHANGED.into());
             }
         }
         let slot = op.items.iter().position(|i| i.candidate_id == c.id);
@@ -632,8 +642,16 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         op.items[idx] = rec.clone();
         save(env, &op)?;
         let mut deferred = false;
+        let mut changed = false;
         let result: std::io::Result<()> = match &c.target {
-            Target::Path { path, .. } => paths::move_path(path, rec.quarantine.as_ref().expect("set above")),
+            Target::Path { path, .. } => match path_id(&c.ident) {
+                // The revalidation accepted this object: the move refuses any other one put at the path since.
+                Some(id) => paths::move_checked(path, id, rec.quarantine.as_ref().expect("set above")).map(|same| changed = !same),
+                None => {
+                    changed = true;
+                    Ok(())
+                }
+            },
             Target::Service { name } => sysobj::remove_service(env, name).map(|d| deferred = d),
             Target::Task { path } => sysobj::delete_task(env, path),
             Target::RegKey { key } => registry::delete_key(key),
@@ -641,6 +659,11 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             Target::RegRevert { key, name, previous } => registry::write_value(key, &RegVal { name: name.clone(), ..previous.clone() }),
         };
         match result {
+            Ok(()) if changed => {
+                rec.status = ItemStatus::Changed;
+                rec.detail = Some(CHANGED.into());
+                rec.quarantine = None; // nothing was moved
+            }
             Ok(()) => {
                 rec.status = if matches!(c.target, Target::RegRevert { .. }) { ItemStatus::Reverted } else { ItemStatus::Removed };
                 if let Target::Path { path, .. } = &c.target {
@@ -670,8 +693,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             if zone_root_of(env, confirmed.as_deref(), &d).is_none() || is_protected_root(env, &d) || !is_canonical(&d) {
                 break;
             }
-            let empty = fs::read_dir(&d).is_ok_and(|mut r| r.next().is_none());
-            if !empty || fs::remove_dir(&d).is_err() {
+            if !paths::remove_empty_dir(&d) {
                 break;
             }
             if !op.empty_dirs_removed.contains(&d) {

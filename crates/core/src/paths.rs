@@ -14,10 +14,9 @@ use windows::Win32::Foundation::{HANDLE, RtlNtStatusToDosError};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_NAME_NORMALIZED, FILE_RENAME_INFO, FileDispositionInfo, FileDispositionInfoEx, GETFINALPATHNAMEBYHANDLE_FLAGS,
-    GetFileInformationByHandle, GetFinalPathNameByHandleW, MOVE_FILE_FLAGS, MoveFileExW, SetFileInformationByHandle, VOLUME_NAME_DOS,
+    GetFileInformationByHandle, GetFinalPathNameByHandleW, SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
-use windows::core::PCWSTR;
 
 pub const REPARSE_ATTR: u32 = 0x400;
 
@@ -399,14 +398,6 @@ fn delete_on_close(f: &File) -> bool {
             .or_else(|_| SetFileInformationByHandle(h, FileDispositionInfo, &plain as *const _ as *const _, std::mem::size_of_val(&plain) as u32))
     }
     .is_ok()
-}
-
-/// `MoveFileExW(src, dst, 0)`: never replaces an existing target and never copies across volumes.
-pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
-    let w = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(std::iter::once(0)).collect() };
-    let (s, d) = (w(src), w(dst));
-    // SAFETY: both buffers are NUL-terminated and outlive the call.
-    unsafe { MoveFileExW(PCWSTR(s.as_ptr()), PCWSTR(d.as_ptr()), MOVE_FILE_FLAGS(0)) }.map_err(|_| io::Error::last_os_error())
 }
 
 /// Moves the quarantined payload `q` back to `original`. Never overwrites. The destination folder must still be itself when the payload moves.
