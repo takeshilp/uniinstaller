@@ -112,6 +112,8 @@ mod tests {
         let lnk = root.join("sub").join("App.lnk");
         create(&lnk, &target).unwrap();
         assert_eq!(resolve(&lnk).unwrap(), target);
+        let _outer = ComGuard::new(); // as `scan::links_into` holds it: the inner guard only counts up and down
+        assert_eq!(resolve(&lnk).unwrap(), target);
         assert_eq!(list_links(std::slice::from_ref(&root), 4), vec![lnk.clone()]);
         assert!(list_links(std::slice::from_ref(&root), 1).is_empty());
     }

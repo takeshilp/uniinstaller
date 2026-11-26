@@ -1,6 +1,6 @@
 # Research: faster and better leftover detection (2026-11-26)
 
-What was looked at, what was measured, what to build, what to reject. Nothing here is implemented yet.
+What was looked at, what was measured, what to build, what to reject. Stage 1 (speed) is done, see section 9; nothing else here is implemented yet.
 
 ## Method
 - Read-only measurements on the owner's machine (Windows 11, build 26300), release build, warm cache: a throwaway benchmark outside the repo that links
@@ -168,6 +168,23 @@ Use case: an antivirus reported a file; the user pastes its path and sees what i
   from the system is untrusted and escaped in the window; no remove, kill or quarantine button in this stage.
 - **Not covered, said in the UI:** injected code, drivers and rootkits, browser extensions, `hosts` and proxy settings, other users, indirect launches
   (a script that builds the path at run time), copies under other names.
+
+## 9. Stage 1 done: speed, same results (2026-11-26)
+Every step was compared with a worktree of the harness commit, run back to back: the preview dump and the walk digest of
+`real_system_preview_timing` were identical. Times: release build, warm cache, the second of two alternating runs (base, new, base, new).
+
+| Step | Dry runs of 100 programs: total / median / p90 / max | Walks of the Program Files child folders |
+|---|---|---|
+| before | 75.6 s / 957 ms / 1166 ms / 4599 ms | 3003 ms |
+| 1. one COM apartment for all links in `links_into` | 52.5 s / 589 ms / 800 ms / 4211 ms | 3039 ms |
+
+- **Cut.** The per-request snapshot: no request previews many programs (the GUI previews one program per request, `batch::prepare` only describes
+  the programs, `uni plan` takes one id; only the real-system tests loop), so the "100 previews in 15-20 s" estimate in section 1 does not apply.
+  Repeats inside one scan that were found and left: `anchors_of` canonicalises `System32\msiexec.exe` once per MSI program (estimated about 1% of
+  a scan, not measured); `evaluate` re-reads per candidate what the scan already read (the shortcut's target, the parent folder's canonical form,
+  all services for `dependents`) because apply shares it and must read live; `ops::preview` lists the programs twice (15 ms).
+- **Possible next.** Start the tasks read before `anchors_of` (about 90 ms more overlap, but it needs a guess whether section H will run);
+  run `anchors_of` per program on threads and concatenate in order (identical results; its 13% share is untouched).
 
 ## Not checked
 Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; the Inno record numbers against a real log;

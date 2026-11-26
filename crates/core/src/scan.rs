@@ -226,6 +226,9 @@ fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: 
 pub(crate) fn links_into(env: &Env, d: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut links = shortcuts::list_links(&env.folders.start_menu, 4);
     links.extend(shortcuts::list_links(&env.folders.desktops, 1));
+    // One COM apartment for the whole loop: `resolve`'s own guard then only counts up and down instead of starting and stopping COM for every
+    // link (measured: 155 links in 414-502 ms before, 60-63 ms with this guard, the same targets).
+    let _com = shortcuts::ComGuard::new();
     let mut out = Vec::new();
     for lnk in links {
         if lnk.to_str().is_none() {
