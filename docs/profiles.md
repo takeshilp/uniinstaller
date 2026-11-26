@@ -41,12 +41,24 @@ restored, loaded or written. Core: `crates/core/src/profiles.rs`; GUI: the "Др
 1. `RegLoadKey` of the real `NTUSER.DAT`: **rejected.** It needs SeRestore and SeBackup, replays the hive's logs into their file, locks it (their next
    sign-in gets a temporary profile) and stays loaded after a crash until the next restart.
 2. Copy `NTUSER.DAT` and its logs into the protected store and open the copy with `RegLoadAppKey`: private, unloads when the handle closes or the process
-   dies, never touches their file. **The recommended next step A2**; it needs the owner's approval because it loads a hive, even a copy.
+   dies, never touches their file. **Tried as step A2: Windows refuses a real hive this way** (see "A2: abandoned").
 3. Parse the regf format ourselves or add the `nt-hive` crate: **rejected** (a new crate, or about 500 lines parsing attacker-controlled data in an
    elevated process).
 
 The code never calls `RegLoadKey`, `RegLoadAppKey` or `RegUnLoadKey`; the check is `grep -rnE "RegLoadKey|RegLoadAppKey|RegUnLoadKey|RegUnloadKey" crates src-tauri`,
 which must print nothing.
+
+### A2: abandoned (2026-11-26, owner's decision)
+- **Measured in the lab guest** (build 26100, runs 20261126-000810 and 20261126-145938, a signed-out second account): `RegLoadAppKey(KEY_READ,
+  REG_PROCESS_APPKEY)` on a byte-exact copy of a real `NTUSER.DAT` fails with 1009 (`ERROR_BADDB`), with and without its zero-length logs. The base
+  block was healthy (equal sequence numbers, version 1.5, checksum correct). The likely cause, confirmed only by exclusion, is the application-hive rule
+  that all keys share one security descriptor. Synthetic hives made by an application hive load fine, so fixture tests alone do not show this.
+- **`offreg.dll` reads the same copy** (`OROpenHive` returned 0, the values were correct, the copy was not modified or held open).
+- **Not taken:** the reader would run in the elevated process on a file another local user can craft. The gain is small for a report-only feature (a
+  signed-out user's program key, `Run` value and own-copy detection). Options if it is ever needed: that library in a restricted child process (low
+  integrity, a memory-limited job, a timeout), with a marker so a hive that crashed a read is not read again. `RegLoadKey` of a copy is worse: while it is
+  mounted its keys carry the other user's permissions, so they can hold a handle and block the unload.
+- The unmerged branch `claude/profiles-a2` holds the application-hive reader; it does not work on real hives.
 
 ## Invariants
 - **Findings are never candidates.** They live in `Plan.other_users`, so `ops::apply`, restore, the helper protocol (ids only), plan binding and the
@@ -97,11 +109,11 @@ is a candidate; files and keys of both users are equal before the scan, after th
 Not proven there: `noAccess` (the guest token is an elevated administrator), a profile loaded by someone else's sign-in while we scan, domain and Entra accounts.
 
 ## Next steps
-- **A2: signed-out users.** Copy their hive into the protected store and read the copy with `RegLoadAppKey` in the helper. Needs the owner's approval first.
+- **Signed-out users' hives:** not planned (see "A2: abandoned").
 - **B: removal** (deferred, RISK HIGH). Prerequisites: (1) handle-based moves: the other user is a real security principal who can swap a folder for a
   junction between check and move, so the helper's path-based move (elevation shortcut 10, TOCTOU) would become a cross-user attack; (2) per-user
   known-folder blocks (Documents, Desktop, OneDrive and browser folders come only from that user's `User Shell Folders`); (3) BlockCodes for "a signed-in
-  user", "service, Default, Public, temporary, .bak, mandatory, roaming"; (4) hive access without `RegLoadKey` (A2); (5) ids carrying `hku...` and other-profile
+  user", "service, Default, Public, temporary, .bak, mandatory, roaming"; (4) a safe way to read and write a signed-out user's hive (none today, see "A2: abandoned"); (5) ids carrying `hku...` and other-profile
   paths, backups in the protected store, a restore that writes into another user's profile, and a lab with kill points around hive load and unload.
 
 ## Tests
@@ -118,8 +130,8 @@ Not proven there: `noAccess` (the guest token is an elevated administrator), a p
 moved profiles and redirected AppData; the GUI plus the real helper with a real second profile (the owner's machine has none); hundreds of profiles.
 
 ## Shortcuts (each is a `// shortcut:` comment)
-1. Report only: removal needs handle-based moves, per-user known-folder blocks and hive access without `RegLoadKey` first (`profiles.rs`).
-2. Signed-out hives are never read, so their registry and a per-user copy are unknown; upgrade: A2.
+1. Report only: removal needs handle-based moves, per-user known-folder blocks and safe hive access first (`profiles.rs`).
+2. Signed-out hives are never read, so their registry and a per-user copy are unknown; upgrade: only if needed, see "A2: abandoned".
 3. Only `AppData\{Roaming,Local,LocalLow}`; User Shell Folders redirects are not followed.
 4. Only exact-name folders and keys, and Run values into the confirmed folder; no other users' shortcuts, App Paths, services or trace evidence.
 5. Other programs claim names by settings name only, plus that user's per-user programs and folders while signed in.
