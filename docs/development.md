@@ -176,3 +176,8 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   installer again and note whether a security prompt appears, whether the run fails or waits, and what the result screen shows; then
   `Remove-Item -LiteralPath <that file> -Stream Zone.Identifier`. `ShellExecuteExW` runs with `SEE_MASK_FLAG_NO_UI`, so a prompt may be suppressed and
   the run may end with a launch error; record the observed behaviour in `docs/bugs.md`.
+
+## UI style
+Plain CSS in `ui/styles.css`, tokens in `:root`. Four text sizes (13, 15, 18, 32 px: `--fs-*`) and two weights (400, 600); icon glyph sizes are separate.
+Spacing is a multiple of 4. Muted and faint text keep at least 4.5:1 contrast, control borders 3:1. Status texts are stored in capitals in `strings.js` and shown
+as sentences by CSS. Animations stop under `prefers-reduced-motion`.
