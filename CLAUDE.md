@@ -40,4 +40,5 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `docs/services.md`: Windows services and scheduled tasks as leftovers: detection, blocks, apply, restore, measurements.
 - `docs/profiles.md`: other users' leftovers (report only): what is read, access states, never loading a hive, invariants, next steps, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
+- `docs/research.md`: research on speed and detection (2026-11): measurements, junction protection, installer file lists, rejected ideas, staged plan.
 - `docs/bugs.md`: verified pitfalls and fixed bugs.

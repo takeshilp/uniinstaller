@@ -1,0 +1,157 @@
+# Research: faster and better leftover detection (2026-11-26)
+
+What was looked at, what was measured, what to build, what to reject. Nothing here is implemented yet.
+
+## Method
+- Read-only measurements on the owner's machine (Windows 11, build 26300), release build, warm cache: a throwaway benchmark outside the repo that links
+  `uni-core`; phase timings came from a copy of `uni-core` with timers added. Nothing was uninstalled, changed or elevated.
+- RedirectionGuard was tried in the benchmark process on its own temporary files.
+- Web and GitHub: searches plus primary pages. Claims marked "unverified" were not confirmed at a primary source.
+
+## 1. Where the time goes today
+`ops::preview` for the 100 listed programs: **71-86 s in total, median 0.9-1.0 s, p90 1.1-1.3 s, max 4.4-6.6 s** (`list_apps` is only 15 ms).
+Shares from one instrumented run (71 s):
+
+| Phase of `scan::scan` | Time | Share | Cause |
+|---|---|---|---|
+| C. shortcuts (`links_into`) | 27.3 s | 38% | every scan resolves every `.lnk`, and `shortcuts::resolve` starts and stops COM for each one |
+| H. services and tasks | 20.4 s | 29% | enumerated again on every scan; **tasks take 305 ms, services 25 ms** (202 tasks, 882 services) |
+| G onwards (candidate evaluation; the label is the last section header before it) | 11.3 s | 16% | folder walks (`paths::walk`) and the per-candidate rules; not split further |
+| other programs' anchors (`anchors_of`, `find_anchor`) | 9.0 s | 13% | path canonicalisation for every other program, every scan |
+| everything else | < 0.2 s | | |
+
+### Shortcuts: measured fix
+155 links: resolving as today took 414-502 ms; with one `ComGuard` held around the loop **60-63 ms, identical targets** (two rounds).
+
+### Folder walk: measured
+`paths::walk` calls `fs::symlink_metadata` for every entry, which opens every file. Windows already returns attributes, size and times with the
+directory listing (`DirEntry::metadata`).
+
+| Root (files) | today | today, 8 threads | listing metadata | listing, 8 threads |
+|---|---|---|---|---|
+| Program Files (31k) | 1.08-1.20 s | 0.26 s | 0.15 s | 0.03 s |
+| Program Files (x86) (32k) | 1.51 s | not measured | 0.18 s | 0.04 s |
+| LocalAppData (214k) | 10.0-11.3 s | 2.7 s (16 threads: 2.4 s) | 2.8 s | 0.68 s |
+
+Listing metadata is **not** a drop-in replacement:
+- Directory sizes differ for about 30% of directories: an opened directory reports its index size, a listing reports 0. `walk` adds `len()` for
+  directories too, so today's "size" includes index sizes (11 MB too much under Program Files). Counting file bytes only would be more correct.
+- NTFS updates the listing copy lazily, and only through the link that was used to write
+  ([Old New Thing](https://devblogs.microsoft.com/oldnewthing/20111226-00/?p=8813),
+  [MS-FSA](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/2362e698-410d-42db-8475-6123d88b3263)). Measured: 0 stale files in both
+  Program Files; in LocalAppData 4 stale sizes and 9 stale times out of 163,360 files.
+- The walk feeds the fingerprint that revalidation compares before an item is moved. A stale entry could hide a change. Rule: **fingerprints keep
+  opening every file** (parallel threads give 3.7-4x with the same data); listing metadata is acceptable only for sizes that are display only.
+
+### Expected result (an estimate, not measured)
+Held COM guard, tasks read on a second thread: a single preview from about 0.9 s to about 0.4-0.5 s. A request that previews many programs (batch)
+reusing links, tasks and services: 100 previews from 71-86 s to about 15-20 s.
+
+**Cache rule:** a snapshot lives for one request only, never across an uninstaller run or an apply. `apply` keeps reading the live system.
+
+## 2. Safety: junction planting against elevated cleanup
+The most relevant news. In 2026 uninstallers were patched for deleting through a planted junction while elevated: CCleaner
+([CVE-2026-12410](https://www.zerodayinitiative.com/advisories/ZDI-26-565/)) and Okta Verify
+([CVE-2026-78622](https://trust.okta.com/security-advisories/improper-link-resolution-in-okta-verify-for-windows-uninstaller-data-removal-cve-2026-78622))
+(search summaries; the advisories themselves were not read). We refuse aliased paths and revalidate, but `docs/elevation.md` shortcut 10
+(path-based moves, a TOCTOU window) is the same class.
+
+**RedirectionGuard** is a Windows 11 process mitigation: an opted-in process does not follow junctions made by non-administrators
+([MSRC](https://www.microsoft.com/en-us/msrc/blog/2025/06/redirectionguard-mitigating-unsafe-junction-traversal-in-windows),
+[API](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process-mitigation-redirection-trust-policy)).
+Call: `SetProcessMitigationPolicy(ProcessRedirectionTrustPolicy = 16, {EnforceRedirectionTrust = 1}, 4)`.
+
+**Measured here** (unelevated process, a junction made with `mklink /J` without rights): before the call, reading through it, listing it and renaming
+a file out through it all worked; after the call **all three failed with os error 448** (`ERROR_UNTRUSTED_MOUNT_POINT`); removing the junction itself
+still worked.
+
+Limits: not hard links and not documented for symbolic links; junctions made by administrators, or made before the mitigation existed, are trusted;
+the minimum build is not documented (Windows 10 behaviour not tested: treat a failed call as "not available"); not measured: restore, the quarantine,
+the COM servers we call, child processes. A user's own junctions (a moved folder) would fail closed; we already refuse aliased paths.
+Inno Setup has its own `ufRedirectionGuard` uninstall flag, so installers adopt it too.
+
+## 3. Better evidence: the installer's own file list
+Today evidence is heuristic unless the install was traced. Two installer types keep an exact list. On this machine, of 100 listed programs **43 have an
+MSI product code and 10 an Inno-style uninstaller** (`unins0*`); 48 have an install folder.
+
+The list must be read **before** the native uninstaller runs (it removes it). After it, anything from the list that still exists is a near-certain
+leftover, including files outside the install folder that no name rule finds.
+
+- **MSI.** `force.rs` already reads `Installer\UserData\<sid>\Components` (25,087 keys, 1.8 s in release on this machine): the key paths per product,
+  including which components other products share (those stay blocked). Component key paths are one file or value per component, not every file; the
+  full list needs the cached package's `File`, `Registry` and `Component` tables
+  ([MsiOpenDatabase](https://learn.microsoft.com/windows/win32/api/msiquery/nf-msiquery-msiopendatabasew)). Start with key paths; measure how much
+  the tables add before reading them. Never touch the cached package.
+- **Inno Setup `unins000.dat`.** Format read from the source
+  ([Setup.UninstallLog.pas](https://github.com/jrsoftware/issrc/blob/main/Projects/Src/Setup.UninstallLog.pas)): a packed header (`ID` is a 64-byte
+  field "Inno Setup Uninstall Log (b)" or "... (b) 64-bit", then `AppId`, `AppName`, `Version` at most 1055, `NumRecs`, `EndOffset`, flags, CRC32),
+  payload in chunks of at most 4096 bytes each with size, inverted size and CRC32, records of `type u16, extra u32, size u32, data`, strings with a
+  length prefix (UTF-16 when the 32-bit length is negative). Useful records: delete file `0x81`/`0x82` (shortcuts too) and the registry records
+  `0x86`-`0x89`. The number for each delete record must be re-checked against the source when written: the agent's summary and the third-party port
+  name them, a test with a real log decides. About 200-400 lines.
+  **The log is untrusted input** (CRC32 proves nothing, per-user installs keep it user-writable): our own parser with caps and bounds checks;
+  never execute or follow anything in it (run, INI, shared-count, registration records are ignored); entries are only *evidence* for candidates that
+  still pass every hard block; it may raise preselection only when the file's ACL lets administrators alone write it, and for paths in or near the
+  confirmed folder. License: Inno Setup's own permissive licence; we write our own code from the format.
+- NSIS keeps no log. Existing C# readers (CollapseLauncher/InnoSetupLogParser, isulr; both WTFPL) are references only.
+
+## 4. Places we do not look
+Bulk Crap Uninstaller (Apache-2.0, [repository](https://github.com/BCUninstaller/Bulk-Crap-Uninstaller), file names read, scanner bodies not) has
+scanners for COM, firewall rules, event log sources, file associations and RegisteredApplications, AppCompat flags, UserAssist, audio policy,
+tracing keys and installer folders.
+
+**Measured here:** references into the 48 install folders, read from the registry in 0.34 s in total. **41 of 48 programs have at least one.**
+A substring match, so an upper bound before our anchor rules.
+
+| Place | References | Programs | Verdict |
+|---|---|---|---|
+| firewall rules | 74 | 24 | add: real, and they stay open rules for a missing exe. Remove through `INetFwPolicy2`, not the registry (unverified that registry edits are picked up) |
+| file and protocol handlers (`Classes\<ProgID>\shell\open\command`) | 299 | 21 | add: a visible leftover ("Open with"). Needs care with shared ProgIDs and `UserChoice` |
+| AppCompat flags (`Layers`, `Compatibility Assistant\Store`) | 32 | 23 | cheap, harmless values, low user value |
+| COM servers (`CLSID\...\InprocServer32`, `LocalServer32`) | 41 | 9 | report only first: shared COM servers are the classic way to break other programs |
+| event log sources | 7 | 3 | report only first |
+
+All use the evidence we already trust (a reference into the confirmed folder). Each removable type needs a new allowed registry shape with backup and
+restore, and a lab scenario. Ship them **report only first** (as for other users' profiles), then make one type removable at a time.
+
+BCU's confidence score is a sum of small weights with Sift4 name similarity. We should not take fuzzy matching: it trades precision for recall, and
+precision is our rule.
+
+## 5. Dependencies
+- `tauri` 2.12.6: patched for [GHSA-w28w-mhc8-qvjv](https://github.com/tauri-apps/tauri/security/advisories/GHSA-w28w-mhc8-qvjv) (fixed in 2.11.6)
+  and [GHSA-7gmj-67g7-phm9](https://github.com/tauri-apps/tauri/security/advisories/GHSA-7gmj-67g7-phm9) (2.11.1).
+- `tauri-plugin-fs` 2.7.1 (patched from 2.5.2); the window has no fs permission.
+- `npm audit`: 0 findings. `cargo audit` is not installed here and was not run. A search also named updater and CSP advisories
+  (CVE-2026-95624, CVE-2026-95626); their GitHub pages returned 404: **unverified**.
+- Add `cargo audit` to the release workflow.
+
+## 6. Rejected
+| Idea | Why not |
+|---|---|
+| Reading the MFT or USN journal ([ntfs-reader](https://crates.io/crates/ntfs-reader), [usn-journal-rs](https://github.com/wangfu91/usn-journal-rs)) | needs administrator rights (the window has none), reads the whole volume past file permissions, and parses raw NTFS in an elevated process. It pays off for whole-disk search; we walk only candidate folders, and the trace capture already takes 1.8 s |
+| `jwalk` or another walking crate | about 60 lines of `std` threads gave the measured speed-up; jwalk was reported (2021) to query metadata twice (unverified today) |
+| Everything SDK | a third-party service and binary as a dependency |
+| `winapp2.ini` rules | licence unclear (a mirror says it has no explicit licence, another source says CC-BY-SA 4.0); rules target caches, not evidence that a program owns something |
+| cleaning UserAssist, MuiCache, BAM | usage history, not leftovers; removing it wipes traces and gains the user nothing |
+| fuzzy name matching | more false positives |
+| vendor "leftover count" benchmarks | the two found contradict each other and come from a competing vendor's blog |
+
+## 7. Plan, in order of value for risk
+Each stage is a separate branch with its own planner run; the preview dump (`real_system_preview_dump`) is the safety net: stages 1 and 2 must leave
+it identical except where stated.
+
+| # | Stage | Done when | Risk |
+|---|---|---|---|
+| 1 | **Speed, same results:** hold COM in `links_into`; read tasks on a second thread; walk with threads, still opening every file; a per-request snapshot (links, tasks, services, anchors inputs) for many previews | dump identical; a single preview and 100 previews timed before and after; the walk gives equal `Walk` values (including the truncation case: define it for parallel order) | low; the snapshot must never outlive a request |
+| 2 | **RedirectionGuard** in the helper, the elevated window and `uni-lab`, before any file work; failure on old Windows is logged, not fatal | a test shows a non-admin junction is refused with 448 and surfaces as Blocked; full lab passes (real installers, services, restore) | low code, must be measured: a legitimate junction that now fails |
+| 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
+| 4 | **Inno log evidence** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
+| 5 | **New reference scanners, report only** (firewall, handlers, AppCompat, COM, event sources) | shown in the review, never candidates; real-machine counts | low (report only) |
+| 6 | Make them removable one type at a time, firewall first | per type: blocks, backup, restore, lab | high per type |
+
+Separately and small: count file bytes only in sizes; add `cargo audit` to the release workflow.
+
+## Not checked
+Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; the Inno record numbers against a real log;
+cold-cache timings (all runs were warm); how many of the 41 programs' references survive the anchor rules; BCU's scanner bodies and its drive
+scanners; commercial tools' internals (nothing public found).
