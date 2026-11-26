@@ -1,6 +1,7 @@
 # Research: faster and better leftover detection (2026-11-26)
 
-What was looked at, what was measured, what to build, what to reject. Stage 1 (speed) is done, see section 9; nothing else here is implemented yet.
+What was looked at, what was measured, what to build, what to reject. Stages 1 (speed) and 2 (handle-based moves) are done, see sections 9 and 10;
+nothing else here is implemented yet.
 
 ## Method
 - Read-only measurements on the owner's machine (Windows 11, build 26300), release build, warm cache: a throwaway benchmark outside the repo that links
@@ -69,6 +70,11 @@ Limits: not hard links and not documented for symbolic links; junctions made by 
 the minimum build is not documented (Windows 10 behaviour not tested: treat a failed call as "not available"); not measured: restore, the quarantine,
 the COM servers we call, child processes. A user's own junctions (a moved folder) would fail closed; we already refuse aliased paths.
 Inno Setup has its own `ufRedirectionGuard` uninstall flag, so installers adopt it too.
+
+**Decision (stage 2):** the three destructive file operations (the apply's move, the restore, the removal of emptied folders) work on handles. That
+closes the class for every link type, a real folder put in place included, on every Windows build and in every process, with ordinary tests that run
+in CI. RedirectionGuard is deferred to stage 2b: it covers only new junctions made without rights, and as a process-wide switch it makes every read
+that fails with 448 look like "absent" to rules that must not weaken (section 7, row 2b).
 
 ## 3. Better evidence: the installer's own file list
 Today evidence is heuristic unless the install was traced. Two installer types keep an exact list. On this machine, of 100 listed programs **43 have an
@@ -143,12 +149,26 @@ it identical except where stated.
 | # | Stage | Done when | Risk |
 |---|---|---|---|
 | 1 | **Speed, same results:** hold COM in `links_into`; read tasks on a second thread; walk with threads, still opening every file; a per-request snapshot (links, tasks, services, anchors inputs) for many previews | dump identical; a single preview and 100 previews timed before and after; the walk gives equal `Walk` values (including the truncation case: define it for parallel order) | low; the snapshot must never outlive a request |
-| 2 | **RedirectionGuard** in the helper, the elevated window and `uni-lab`, before any file work; failure on old Windows is logged, not fatal | a test shows a non-admin junction is refused with 448 and surfaces as Blocked; full lab passes (real installers, services, restore) | low code, must be measured: a legitimate junction that now fails |
+| 2 | **Handle-based move, restore and folder removal** (done, section 10) | a folder or link swapped in after the checks redirects nothing; error statuses unchanged; dump identical; full lab passes | high: the core destructive primitives change |
+| 2b | **RedirectionGuard** in the helper and `uni-lab` only, as defence in depth. Never the elevated window or the window without rights: they start uninstallers, traced installers, the file dialog, icons and WebView2, and under the guard anything behind a user's junction stops working | see the conditions below the table | low value after stage 2; high if a read that fails with 448 weakens a rule |
 | 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
 | 4 | **Inno log evidence** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
 | 5 | **New reference scanners, report only** (firewall, handlers, AppCompat, COM, event sources) | shown in the review, never candidates; real-machine counts | low (report only) |
 | 5b | **"Who references this file", report only** (section 8; added at the owner's request) | fixtures per source; a snapshot proves nothing was changed; the file is never run or loaded | low (read only) |
 | 6 | Make them removable one type at a time, firewall first | per type: blocks, backup, restore, lab | high per type |
+
+Conditions for 2b, all required:
+- the link resolver is a pure, unit-tested function: a target only when `is_local_abs`, paths with `.` or `..` refused (448), 63 links (the OS limit);
+  an elevated process never opens a root-relative (`\RPC Control\...`), UNC or `\\?\GLOBALROOT` target;
+- "cannot look" counts as present for every existence check, `is_file` included, or the docs say exactly where it does not;
+- `clippy.toml` `disallowed-methods` for `Path::{exists, is_file, is_dir, try_exists}` and `fs::canonicalize` in `uni-core` (allowed with a reason on
+  store, sandbox and `data_volume` paths), and fixtures for App Paths, a service image and a task action reached through a junction;
+- the guarded child test also measures a child started by an elevated guarded process (`guard-probe` field `childRead`, FAIL on 448);
+- the read sites that treat an error as absent, which would weaken a rule: `safety::canon_if_exists`, the data dirs in `scan::anchors_of`, the closure
+  in `command::parse_uninstall`, `inventory::entry_state`, the AppStillInstalled check of the scan, `safety::program_protected`,
+  `sysobj::service_binary`, two sites in `env::Folders::build`, the TargetMissing evidence in `scan.rs`, `ops::target_exists`, the Missing branch of
+  the restore. Restart Manager calls run in-process (paths are canonical there). A guarded preview dump needs `--exact`. That the policy can never be
+  turned off again is unverified.
 
 Separately and small: count file bytes only in sizes; add `cargo audit` to the release workflow.
 
@@ -194,6 +214,30 @@ base run after it all three digests were equal.
   all services for `dependents`) because apply shares it and must read live; `ops::preview` lists the programs twice (15 ms).
 - **Possible next.** Start the tasks read before `anchors_of` (about 90 ms more overlap, but it needs a guess whether section H will run);
   run `anchors_of` per program on threads and concatenate in order (identical results; its 13% share is untouched).
+
+## 10. Stage 2 done: handle-based moves, restore and folder removal (2026-11-26)
+- **Apply** (`paths::move_checked`): the item is opened with DELETE as itself (a link as the link), its file id must equal the one the revalidation
+  accepted (otherwise the item ends `Changed` and nothing moves), and the handle is renamed into the quarantine folder's handle.
+- **Restore** (`paths::restore_path`): the destination folder is opened, its final path must be the expected parent (otherwise `Failed`, "a link or
+  another folder was put in place"), and the payload is renamed relative to that handle. A folder merge repeats this for every child.
+- **Emptied folders** (`paths::remove_empty_dir`): the handle must be a plain folder at that final path; the delete is refused unless it is empty.
+- **Rename call:** `NtSetInformationFile(FileRenameInformation)` with `RootDirectory`, no replace. The `SetFileInformationByHandle` fallback was
+  not needed.
+- **Measurements (unit tests in `paths.rs`, unelevated).** M1: with a junction, and again with a real folder, put in place of the opened folder,
+  the file lands in the opened folder. The first run failed with 24 for a one-character name only: a buffer-length bug (docs/bugs.md). M2: after a
+  junction or a real folder swap `move_checked` returns Ok(false) and nothing moves; a folder item and a junction item move. M3: only the folder
+  itself, when empty, is removed. M4: a redirected parent is refused, the payload stays. M5: onto an existing name 183, held without delete sharing
+  32 (Locked), a folder with an open file 5 (AccessDenied).
+- **Compared once with `MoveFileExW`** (17 cases, a throwaway test): the same code in 16, among them the four collisions (183), another volume (17),
+  a folder that is a process's current folder (32), a running exe and a read-only file (both move). Only a missing destination folder differs (2
+  instead of 3, both NotFound); both callers create or open that folder first.
+- **Folder removal** needs the POSIX disposition to behave like `fs::remove_dir` while another program holds the folder (docs/bugs.md).
+- The preview dump (100 programs, 2400 lines) is byte-identical before and after.
+- **Full lab run 20261126-205830** (also the first full run since the threaded walk of stage 1): 16 of 16 PASS. Every result and table equals run
+  20261125-224954 except the `crash-resume` resume cell: the kill landed "after the move, before the journal update" instead of "between items", so one
+  applied item reads "recovered after an interruption" and `finalBefore` is 2 instead of 3. That cell depends on timing (docs/lab.md); of three reruns of
+  the scenario one (20261126-211308) equals the baseline's result files byte for byte and two hit the other window, all PASS.
+- Left: missing parent folders on restore are created by path (empty folders only), docs/elevation.md shortcut 10.
 
 ## Not checked
 Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; the Inno record numbers against a real log;

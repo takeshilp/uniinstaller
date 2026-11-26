@@ -219,3 +219,15 @@ Verified pitfalls and fixed bugs. Entry template: symptom, cause, fix, how it wa
 - Cause: the `1fr` value column of `.kv` has an automatic minimum and `dd` is a non-wrapping flex row, so a long `nowrap` button took the width and squeezed the `flex: 1` value.
 - Fix: `minmax(0, 1fr)`; inside `#popover` the `dd` wraps and the button may take two lines. A new popover row with a button must be checked at the 360 px width.
 - Verified: 2026-11-26, sandbox GUI at 1180x800 and 900x640, rights granted and not granted (UI Automation and window screenshots).
+
+## `NtSetInformationFile(FileRenameInformation)` refuses a one-character name with error 24
+- Symptom: the first measurement of the handle-relative rename failed with os error 24 (`ERROR_BAD_LENGTH`); names of two or more characters worked.
+- Cause: the buffer length was `offset_of(FileName) + 2 * name length` (22 bytes for one character), and the call refuses a length below `sizeof(FILE_RENAME_INFORMATION)` (24 on x64).
+- Fix: `paths::rename_into` passes at least `size_of::<FILE_RENAME_INFO>()`.
+- Verified: 2026-11-26, one source file renamed under names of 1, 2, 3, 4 and 13 characters with the short length: only the first failed. `rename_into_stays_in_the_opened_folder` and `move_never_overwrites_and_restore_merges` use one-character names.
+
+## A folder deleted with `FileDispositionInfo` stays listed while another program holds it, so its parent cannot be removed
+- Symptom: found before release, by comparing the new handle-based removal with `fs::remove_dir`: with a second handle open with delete sharing (as Explorer, an indexer or an antivirus opens folders, or an open `read_dir`) the call succeeded, the name stayed, and the parent was "not empty".
+- Cause: `SetFileInformationByHandle(FileDispositionInfo)` only marks the folder for deletion until the last handle closes; `RemoveDirectoryW` on this build removes the name at once (POSIX semantics).
+- Fix: `paths::delete_on_close` uses `FileDispositionInfoEx` with `FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS` and falls back to `FileDispositionInfo` where that is refused. The fallback is not exercised by a test.
+- Verified: 2026-11-26, seven cases (plain, read-only, hidden and system, handle with share 7, open `read_dir`, handle with share 3, current folder of a process) give the same outcome as `fs::remove_dir`; `remove_empty_dir_only_removes_itself` holds a listing handle while it removes the folder and its parent.

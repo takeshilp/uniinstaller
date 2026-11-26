@@ -71,7 +71,8 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
 - **GUI states** (`helper-state` event, `HelperState`): `unavailable{why}`, `off`, `starting`, `on{version}`, `refused` (UAC declined), `otherAccount` (exit 3: a standard user typed an administrator's
   password; the helper accepts only its own account's SID, so the fallback is "Запуск от имени администратора" for the whole GUI), `storeBad{path}` (exit 4), `lost` (the connection broke; a new grant
   continues), `failed{error}` (`environment` for exit 6). `update_install` is refused while rights are granted.
-- **Threat model.** It defends against: elevated actions driven by tampered user files (the helper never reads the user store, traces or plans; restore recreates only what the helper itself removed,
+- **Threat model.** It defends against: a folder or link swapped into the path between the checks and a move, a restore or a folder removal (they act on handles: the object is checked by id, the
+  destination folder by its final path, and the rename is relative to that folder's handle); elevated actions driven by tampered user files (the helper never reads the user store, traces or plans; restore recreates only what the helper itself removed,
   payloads and backups come from the admin-only store); arbitrary elevated commands (no command line, registry key, service name or path is accepted; targets come from the helper's own scan of the live
   system and every hard block is recomputed at apply); untrusted text rendered elevated (no WebView, dialog, Explorer launch or updater runs elevated); other users (pipe DACL, per-SID folders, remote
   clients and other sessions refused); low-integrity and AppContainer code; pipe squatting and spoofed servers (first instance, server pid, identification QoS). It does **not** defend against active
@@ -162,7 +163,8 @@ elevated, had Administrators enabled or had integrity 12288 or more (checked off
 7. **Readable manifests** (`store.rs`): readable by their user, including HKLM backups and service security descriptors in clear text (extends "Secrets at rest").
 8. **Sandbox store** (`store.rs`): `<root>\pstore` has no DACL; the DACL is proven on temp dirs and in the lab.
 9. **Quarantine volume** (`scan.rs`): see above.
-10. **Path-based moves** (`paths.rs`): a TOCTOU window in user-writable folders. Upgrade: a handle-based rename after a file-id check.
+10. **Folder creation on restore** (`paths.rs`): moves, restores and empty-folder removal work on checked handles; missing parent folders and removed empty folders are still created by path, so a swap
+    can make a restore create empty folders elsewhere (nothing is moved into them). Upgrade: create each level relative to a checked parent handle.
 11. **Owner of files**: not checked (covered by the OWNER RIGHTS ACE).
 12. **Another admin account**: elevating with a different account gives that account its own stores and its history looks empty (`env.rs`).
 13. **Helper, same account only** (`helper.rs` `run_main`): exit 3 when the SID differs. Upgrade: map HKCU to `HKEY_USERS\<SID>` and resolve known folders through the client token.
@@ -176,5 +178,5 @@ elevated, had Administrators enabled or had integrity 12288 or more (checked off
 
 ## Not done
 No Program Files copy of the helper and no per-machine install (the trust root stays the per-user exe), no install traces in helper operations, no adoption of operations made without rights, no NSIS hook that removes
-the store, no handle-based moves, no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are
+the store, no RedirectionGuard (stage 2b in docs/research.md), no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are
 not exercised by the lab (the guest has UAC off); they are the owner's manual checks above.
