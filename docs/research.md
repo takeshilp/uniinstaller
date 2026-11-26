@@ -87,8 +87,8 @@ leftover, including files outside the install folder that no name rule finds.
   field "Inno Setup Uninstall Log (b)" or "... (b) 64-bit", then `AppId`, `AppName`, `Version` at most 1055, `NumRecs`, `EndOffset`, flags, CRC32),
   payload in chunks of at most 4096 bytes each with size, inverted size and CRC32, records of `type u16, extra u32, size u32, data`, strings with a
   length prefix (UTF-16 when the 32-bit length is negative). Useful records: delete file `0x81`/`0x82` (shortcuts too) and the registry records
-  `0x86`-`0x89`. The number for each delete record must be re-checked against the source when written: the agent's summary and the third-party port
-  name them, a test with a real log decides. About 200-400 lines.
+  `0x86`-`0x89` (values read from that source file; the 64-byte `ID` texts from `Shared.Struct.pas`). There is no record type for shortcuts. About
+  200-400 lines; a test with real logs decides.
   **The log is untrusted input** (CRC32 proves nothing, per-user installs keep it user-writable): our own parser with caps and bounds checks;
   never execute or follow anything in it (run, INI, shared-count, registration records are ignored); entries are only *evidence* for candidates that
   still pass every hard block; it may raise preselection only when the file's ACL lets administrators alone write it, and for paths in or near the
