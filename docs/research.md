@@ -152,7 +152,7 @@ it identical except where stated.
 | 2 | **Handle-based move, restore and folder removal** (done, section 10) | a folder or link swapped in after the checks redirects nothing; error statuses unchanged; dump identical; full lab passes | high: the core destructive primitives change |
 | 2b | **RedirectionGuard** in the helper and `uni-lab` only, as defence in depth. Never the elevated window or the window without rights: they start uninstallers, traced installers, the file dialog, icons and WebView2, and under the guard anything behind a user's junction stops working | see the conditions below the table | low value after stage 2; high if a read that fails with 448 weakens a rule |
 | 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) (done, docs/msi.md) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
-| 4 | **Inno log evidence** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
+| 4 | **Inno log evidence: skipped after measuring, see section 11** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
 | 5 | **New reference scanners, report only** (firewall, handlers, AppCompat, COM, event sources) | shown in the review, never candidates; real-machine counts | low (report only) |
 | 5b | **"Who references this file", report only** (section 8; added at the owner's request) | fixtures per source; a snapshot proves nothing was changed; the file is never run or loaded | low (read only) |
 | 6 | Make them removable one type at a time, firewall first | per type: blocks, backup, restore, lab | high per type |
@@ -239,7 +239,22 @@ base run after it all three digests were equal.
   the scenario one (20261126-211308) equals the baseline's result files byte for byte and two hit the other window, all PASS.
 - Left: missing parent folders on restore are created by path (empty folders only), docs/elevation.md shortcut 10.
 
+## 11. Stage 4 skipped: Inno logs add almost nothing (2026-11-27, owner's decision)
+Read-only probe of the 10 listed programs with an `unins*.exe` uninstaller, counts only:
+- All 10 logs parse with the layout of section 3 (CRCs correct, versions 1048, 1054 and 1055, every non-empty string UTF-16); the largest is 16.3 MB
+  with 64,053 records. One log writes 10,437 paths with a `\?\` prefix, all inside the program's folder.
+- Outside the install folders: 299 files, 87 folders (51 in Roaming, 36 in the Start Menu), 16 `[UninstallDelete]` records; none in Program Files or
+  ProgramData. Of 37 existing shortcuts 35 are already found by reference. Registry records: 8,797, of which 8,705 are under `Classes` (a protected
+  shape today); **0 new candidates**.
+- What would survive an uninstall: of 50 existing Roaming folders only **1** holds files the log does not list, and no current rule finds it; 3 Local
+  `[UninstallDelete]` folders would stay only if the uninstaller failed to delete them. So about **1 new finding for 10 programs**.
+- 8 of the 10 logs are writable by the user.
+
+Decision: not built. The cost was an own parser of an untrusted, usually user-writable file inside the elevated helper, plus a stored-format change,
+for about one folder. Revisit only if reports show leftovers that only these logs name. The smallest design considered: folders only, inside the user's
+profile only, no preselection.
+
 ## Not checked
-Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; the Inno record numbers against a real log;
+Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; whether the Inno record numbers hold for versions before 1048;
 cold-cache timings (all runs were warm); how many of the 41 programs' references survive the anchor rules; BCU's scanner bodies and its drive
 scanners; commercial tools' internals (nothing public found).
