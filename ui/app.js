@@ -583,6 +583,50 @@ function otherUsersCard(plan) {
   return `<div class="card">${head}${open ? `<div class="children">${ps.map(profile).join('')}</div>` : ''}</div>`;
 }
 
+// References into the program's folder (docs/references.md): a report only, so no checkbox and no folder button anywhere in the card.
+// shortcut: not shown in the result and history views; records are grouped per kind and file here only (the core keeps one record per registry entry).
+const REF_KINDS = ['firewall', 'handler', 'com', 'eventSource'];
+function referencesCard(plan) {
+  const r = plan.references;
+  if (!r || !(r.found.length || r.unchecked.length || r.droppedKeys || r.error)) return '';
+  const open = state.expanded.has('references');
+  const fileKey = (x) => String(x.path).toLowerCase();
+  const files = new Set(r.found.map(fileKey)).size;
+  const gone = new Set(r.found.filter((x) => x.missing).map(fileKey)).size;
+  const partial = r.unchecked.length > 0 || r.droppedKeys > 0 || !!r.error;
+  const head = `<div class="group-head" data-act="expand" data-group="references">
+    <span class="tile warn">${ic(S.refsIcon)}</span>
+    <span class="grow"><h3>${esc(S.refsTitle)}</h3><div class="desc">${esc(S.refsDesc)}</div></span>
+    <span class="sizeval">${esc(S.refsSummary(r.found.length, files, gone, partial))}</span>
+    <span class="badge call">${S.refsBadge}</span>
+    <span class="ic chev">${open ? '\uE70E' : '\uE70D'}</span></div>`;
+  if (!open) return `<div class="card">${head}</div>`;
+  // One row per kind and file: a program can register a hundred ProgIDs for one exe.
+  const rows = new Map();
+  for (const x of r.found) {
+    const k = `${x.kind}|${fileKey(x)}`;
+    if (!rows.has(k)) rows.set(k, { kind: x.kind, path: x.path, missing: x.missing, items: [] });
+    rows.get(k).items.push(x);
+  }
+  const groups = [...rows.values()].sort((a, b) => (REF_KINDS.indexOf(a.kind) - REF_KINDS.indexOf(b.kind)) || (b.missing - a.missing));
+  const row = (g) => {
+    const labels = g.items.map((x) => x.label);
+    const tip = g.items.slice(0, 20).map((x) => `${x.label} — ${regDisplay(x.key)}${x.value ? ` → ${x.value}` : ''}`).join('\n')
+      + (g.items.length > 20 ? `\n${S.refMore(g.items.length - 20)}` : '');
+    const what = `${S.refKind[g.kind] || g.kind}: ${S.refCount(g.items.length)} · ${labels.slice(0, 3).join(', ')}${labels.length > 3 ? ` ${S.refMore(labels.length - 3)}` : ''}`;
+    return `<div class="child" title="${esc(tip)}"><span class="grow"><div class="t">${esc(lastPart(g.path))}</div><div class="s">${esc(g.path)}</div>
+      <div class="s">${esc(what)}</div>${g.missing ? `<div class="s">${esc(S.refMissing)}</div>` : ''}</span></div>`;
+  };
+  const notes = [
+    ...(r.error ? [S.refFailed] : r.found.length ? [] : [S.refNothing]),
+    ...r.unchecked.map((u) => S.refUnchecked(regDisplay(u.key), u.denied ? S.refNoAccess : u.detail)),
+    ...(r.dropped ? [S.refDropped(r.dropped)] : []),
+    ...(r.droppedKeys ? [S.refDroppedKeys(r.droppedKeys)] : []),
+    S.refSecurityLog,
+  ].map((t) => `<div class="child"><span class="grow"><div class="s">${esc(t)}</div></span></div>`);
+  return `<div class="card">${head}<div class="children">${groups.map(row).join('')}${notes.join('')}</div></div>`;
+}
+
 views.review = () => {
   const plan = state.plan, op = state.op;
   const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
@@ -612,7 +656,7 @@ views.review = () => {
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
   const body = (plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan);
+    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan);
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;

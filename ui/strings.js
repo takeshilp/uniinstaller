@@ -480,6 +480,28 @@ Object.assign(S, {
   profileNothing: 'Остатков не нашли.',
 });
 
+// references into the program's folder (docs/references.md)
+Object.assign(S, {
+  refsIcon: '\uE71B',
+  refsTitle: 'Ссылки в системе',
+  refsDesc: 'Только отчёт: правила брандмауэра, обработчики файлов и ссылок, COM-серверы и источники событий, которые указывают на программу. Uniinstaller их не удаляет и не меняет.',
+  refsBadge: 'ТОЛЬКО ОТЧЁТ',
+  refsSummary: (n, files, gone, partial) => (n
+    ? `${n} ${plural(n, ['запись', 'записи', 'записей'])} · ${files} ${plural(files, ['файл', 'файла', 'файлов'])}${gone ? ` · нет на диске: ${gone}` : ''}`
+    : 'ничего не найдено') + (partial ? ' · проверено не всё' : ''),
+  refKind: { firewall: 'Правила брандмауэра', handler: 'Обработчики файлов и ссылок', com: 'COM-серверы', eventSource: 'Источники событий' },
+  refCount: (n) => `${n} ${plural(n, ['запись', 'записи', 'записей'])}`,
+  refMore: (n) => `и ещё ${n}`,
+  refMissing: 'Файла нет на диске: запись указывает на несуществующий файл.',
+  refNothing: 'В проверенных местах ссылок на программу нет.',
+  refFailed: 'Ссылки прочитать не удалось.',
+  refUnchecked: (where, why) => `Не проверено: ${where} (${why}).`,
+  refNoAccess: 'нет доступа',
+  refDropped: (n) => `Ещё ${n} ${plural(n, ['запись не показана', 'записи не показаны', 'записей не показано'])}: их слишком много.`,
+  refDroppedKeys: (n) => `Ещё ${n} ${plural(n, ['раздел реестра не прочитан', 'раздела реестра не прочитаны', 'разделов реестра не прочитано'])}.`,
+  refSecurityLog: 'Журнал событий Security не просматривается: его могут читать только администраторы.',
+});
+
 // Batch uninstall (docs/batch.md): selection mode, one confirmation, the queue screen and the summary.
 Object.assign(S, {
   pickStart: 'Выбрать несколько',

@@ -103,6 +103,22 @@ the notes (nothing found, the read failed, each key not checked, the dropped cou
 checkbox and no folder button, every string goes through `esc()`, and the header total, the selection and the bar do not change. The text of a "not
 checked" detail is Windows' own error text, in the system language, shown in parentheses like other users' details.
 
+**Manual walk** (sandbox only, the title bar shows the ПЕСОЧНИЦА pill; never open the GUI on the real system for this, the counts come from the
+real-system tests): `sandbox-clean`, `sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set.
+1. Sandbox Notes -> "Предпросмотр остатков": the card is collapsed with "7 записей · 3 файла · нет на диске: 2"; the header total counts the
+   candidates only.
+2. Expanded: 6 rows (firewall `notes.exe` with "Файла нет на диске…" first, then `Sandbox Notes.exe`; handlers `Sandbox Notes.exe` "2 записи";
+   COM `notes-shell.dll` with "Файла нет на диске…" first, then `Sandbox Notes.exe`; event sources `Sandbox Notes.exe`), then the Security note;
+   no checkbox in the card.
+3. "Запустить деинсталлятор": the review card says "нет на диске: 3" -> "Удалить выбранное" -> "Восстановить всё". `reg query /s` of the
+   sandbox `FirewallRules`, `Classes`, `Clsid32` and `EventLog` keys is identical before the uninstall, after it, after the apply and after the
+   restore.
+4. Sandbox Suite preview: one firewall row (`suite.exe`), no Shared Tool row. Sandbox Broken: no card.
+
+Verified on 2026-11-27 with UI Automation, posted clicks and `PrintWindow` screenshots: all of the above; the header total (3,8 КБ) equals the
+3,934 bytes of unblocked candidates in `uni plan`; the four registry listings were identical. Not seen in the window: the tooltips and the notes
+for a key not checked, a failed read, nothing found and the dropped counts (the sandbox seeds none of those).
+
 ## Tests
 - Unit tables in `references.rs`: `program_of`, `hits`, `rule_field`, `wow32`, lists, labels and the prefilter; caps and order (counts the probe
   calls); `disk_is_touched_only_inside_the_target`, whose probe panics on any path outside the target.
@@ -190,3 +206,4 @@ Each is a `// shortcut:` comment in the code.
 11. Event sources: classic ones only, no manifest publishers (`references.rs`).
 12. Every scan reads every place again on a second thread; no cache (`scan.rs`).
 13. References into a nested program's folder are dropped after the caps are applied (`scan.rs`).
+14. Not shown in the result and history views; rows are grouped per kind and file in the GUI only (`app.js`).
