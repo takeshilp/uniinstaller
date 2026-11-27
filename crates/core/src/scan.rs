@@ -659,6 +659,15 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     } else {
         None
     };
+    // K (started here, joined at the end): references into the folder or the picked file (docs/references.md). The read takes about 0.3 s,
+    // mostly the 13,000 COM class keys, so it runs on a second thread like the tasks (measured: preview median +57 to +64 ms). An early
+    // return before the join (only `msi::Live::read` failing in a scan with a Windows Installer manifest) leaves it to finish on its own: it only
+    // reads and holds an Env clone.
+    // shortcut: every scan reads every reference place again on its own thread; nothing is cached across scans.
+    let refs_job = refs.clone().map(|t| {
+        let (env, folder) = (env.clone(), confirmed.is_some());
+        std::thread::Builder::new().spawn(move || crate::references::find(&env, &t, folder)).ok()
+    });
     let names = name_variants(&app.display_name);
     let pubs = app.publisher.as_deref().map(publisher_variants).unwrap_or_default();
     let mut raw: Vec<Raw> = Vec::new();
@@ -988,6 +997,22 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     // I. Other users' profiles (docs/profiles.md): reported, never candidates.
     let other_users = if forced.is_none() && crate::profiles::machine_wide(env.sandbox, app) { crate::profiles::look(env, app, confirmed.as_deref(), others) } else { vec![] };
 
+    // K. References (docs/references.md): reported, never candidates. A failed read is reported, not raised: a report must never cost the user the
+    // review. A record inside another listed program's folder nested in ours is that program's, by the folders `Anchors::referenced_in` uses
+    // (measured: 40 firewall rules of games inside a launcher's folder).
+    // shortcut: references into a nested program's folder are dropped after the caps are applied.
+    let references = refs.as_ref().map(|t| {
+        let mut r = match refs_job.flatten() {
+            Some(job) => job.join().unwrap_or_else(|_| References { error: Some("the read failed".into()), ..Default::default() }),
+            None => crate::references::find(env, t, confirmed.is_some()), // the thread could not be started
+        };
+        if let Some(d) = &confirmed {
+            let nested: Vec<&PathBuf> = anchors.dirs.iter().chain(&anchors.derived_dirs).filter(|o| is_inside(o, d)).collect();
+            r.found.retain(|x| !nested.iter().any(|o| same_or_inside(&x.path, o)));
+        }
+        r
+    });
+
     Ok(Plan {
         schema: SCHEMA,
         created_ms: now_ms(),
@@ -1000,6 +1025,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         candidates,
         trace: None,
         other_users,
+        references,
     })
 }
 

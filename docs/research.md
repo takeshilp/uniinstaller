@@ -1,6 +1,6 @@
 # Research: faster and better leftover detection (2026-11-26)
 
-What was looked at, what was measured, what to build, what to reject. Stages 1 (speed), 2 (handle-based moves) and 3 (MSI manifest evidence, docs/msi.md) are done, see sections 9 and 10;
+What was looked at, what was measured, what to build, what to reject. Stages 1 (speed), 2 (handle-based moves), 3 (MSI manifest evidence, docs/msi.md) and 5 (reference scanners, report only, docs/references.md) are done, see sections 9 and 10;
 nothing else here is implemented yet.
 
 ## Method
@@ -122,6 +122,8 @@ restore, and a lab scenario. Ship them **report only first** (as for other users
 
 BCU's confidence score is a sum of small weights with Sift4 name similarity. We should not take fuzzy matching: it trades precision for recall, and
 precision is our rule.
+
+Re-measured with the product's anchor rules and parsed paths: docs/references.md.
 
 ## 5. Dependencies
 - `tauri` 2.12.6: patched for [GHSA-w28w-mhc8-qvjv](https://github.com/tauri-apps/tauri/security/advisories/GHSA-w28w-mhc8-qvjv) (fixed in 2.11.6)

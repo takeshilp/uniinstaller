@@ -19,6 +19,7 @@ cargo test -p uni-core --test real_system real_system_icons -- --ignored --nocap
 cargo test -p uni-core --test real_system real_system_lock_holders -- --ignored --nocapture   # Restart Manager, read-only: who holds NTUSER.DAT (ms, holders, reasons); UNI_LOCK_PATHS=<a;b> adds files of your choice. Never closes anything
 cargo test -p uni-core --test real_system real_system_services_tasks -- --ignored --nocapture   # services and tasks: counts, ms, every candidate (read-only; run it elevated to see the admin-only keys)
 cargo test --release -p uni-core --test real_system real_system_msi_counts -- --ignored --nocapture   # Windows Installer manifests: what they would add, counts and ms only (UNI_PREVIEW_HIDDEN=1 adds hidden entries)
+cargo test --release -p uni-core --test real_system real_system_references -- --ignored --nocapture   # references into program folders: counts and ms only
 npm run tauri dev                             # GUI; always through npm, plain `cargo run` gives a blank window
 cargo run -p uni-cli -- list                  # read-only CLI on the real machine; `list --hidden` adds the SystemComponent entries
 # dry run of every program to a file (diff two dumps to see what a rule change does to real data; UNI_PREVIEW_HIDDEN=1 adds hidden entries):
@@ -39,7 +40,7 @@ $env:UNIINSTALLER_SANDBOX = "$env:TEMP\uni-sandbox"; cargo run -p uni-cli -- san
 ```
 Seeded programs: Sandbox Notes (full flow), Sandbox Suite (shared and foreign-uninstaller blocks), Sandbox Shared Tool (stays
 installed), Sandbox Orphan (batch uninstaller leaves its key), Sandbox Broken (launch error). Sandbox Notes also has a stand-in Windows service (`SandboxNotesSvc`, a key under the sandbox `Services` key) and
-scheduled task (`\Sandbox Soft\Sandbox Notes Update`, a key under the sandbox `Tasks` key): the real Service Control Manager and Task Scheduler are never touched outside the lab (docs/services.md). "Sandbox System Component" is hidden and has no uninstall
+scheduled task (`\Sandbox Soft\Sandbox Notes Update`, a key under the sandbox `Tasks` key): the real Service Control Manager and Task Scheduler are never touched outside the lab (docs/services.md). Sandbox Notes also has stand-in references (two firewall rules, a ProgID and an Open With entry, two COM classes, an event source) under the sandbox `FirewallRules`, `Classes`, `Clsid32` and `EventLog` keys (docs/references.md). "Sandbox System Component" is hidden and has no uninstall
 command, so it appears only with "Показать скрытые". To walk the hidden flow on Notes, hide it first:
 `reg add "HKCU\Software\uniinstaller-tests\sandbox\Uninstall\SandboxNotes" /v SystemComponent /t REG_DWORD /d 1 /f` (and the same for `Uninstall32`).
 "Sandbox Portable" (folder `users\me\AppData\Local\Programs\Sandbox Portable`, no Uninstall entry; an `unins000.cmd`, a Start Menu link, a Run value, a settings folder and a key name it) is the demo for

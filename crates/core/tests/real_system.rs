@@ -54,6 +54,11 @@ fn real_system_preview_dump() {
                 if !p.other_users.is_empty() {
                     lines.push(format!("{}\tOTHER\t{}\t{}", a.id, p.other_users.len(), p.other_users.iter().map(|u| u.found.len()).sum::<usize>()));
                 }
+                // counts only (docs/references.md): records, files not on disk, keys not checked, records and keys over the caps, a failed read
+                if let Some(r) = &p.references {
+                    let missing = r.found.iter().filter(|x| x.missing).count();
+                    lines.push(format!("{}\tREFS\t{}\t{missing}\t{}\t{}\t{}\t{}", a.id, r.found.len(), r.unchecked.len(), r.dropped, r.dropped_keys, u8::from(r.error.is_some())));
+                }
             }
         }
     }
@@ -152,6 +157,65 @@ fn real_system_profiles() {
     let denied = registry::open(&own_hive, KEY_ALL_ACCESS).unwrap_err();
     assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(denied.to_string(), registry::USERS_READ_ONLY);
+}
+
+/// Read-only: references into program folders (docs/references.md). Counts only (no names, paths or keys): sections, records, programs, distinct
+/// files and missing records per kind, keys not checked, dropped records and keys, failed reads, and the milliseconds of `references::find` per
+/// confirmed folder. Asserts that every record of a confirmed folder lies in it and that no candidate is a key under a reference root.
+/// `cargo test --release -p uni-core --test real_system real_system_references -- --ignored --nocapture` (`UNI_PREVIEW_HIDDEN=1` adds hidden entries).
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_references() {
+    use std::collections::{BTreeMap, HashSet};
+    use uni_core::model::{DirStatus, Target};
+    use uni_core::{paths, references};
+    let env = Env::system().unwrap();
+    let apps = list_apps(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
+    let roots: Vec<_> = [&env.firewall_rules, &env.event_log].into_iter().chain(&env.classes).chain(&env.clsid).cloned().collect();
+    let (mut sections, mut unchecked, mut denied, mut failed, mut ms) = (0, 0, 0, 0, Vec::new());
+    let (mut dropped, mut dropped_keys) = (0u32, 0u32);
+    let mut per: BTreeMap<String, (usize, usize, usize, HashSet<String>)> = BTreeMap::new();
+    for a in &apps {
+        let Ok(p) = ops::preview(&env, &a.id) else { continue };
+        for c in &p.candidates {
+            if let Target::RegKey { key } | Target::RegValue { key, .. } | Target::RegRevert { key, .. } = &c.target {
+                assert!(!roots.iter().any(|r| key.same(r) || key.below(r).is_some()), "a candidate under a reference root");
+            }
+        }
+        let Some(r) = &p.references else { continue };
+        sections += 1;
+        unchecked += r.unchecked.len();
+        denied += r.unchecked.iter().filter(|u| u.denied).count();
+        failed += usize::from(r.error.is_some());
+        dropped += r.dropped;
+        dropped_keys += r.dropped_keys;
+        if let (DirStatus::Confirmed {}, Some(d)) = (&p.install_dir_status, &p.install_dir) {
+            assert!(r.found.iter().all(|x| paths::same_or_inside(&x.path, d)), "a record outside the folder");
+            let t = Instant::now();
+            let _ = references::find(&env, d, true);
+            ms.push(t.elapsed().as_millis());
+        }
+        let mut kinds = HashSet::new();
+        for x in &r.found {
+            let e = per.entry(format!("{:?}", x.kind)).or_default();
+            e.0 += 1;
+            e.2 += usize::from(x.missing);
+            e.3.insert(paths::norm(&x.path));
+            kinds.insert(format!("{:?}", x.kind));
+        }
+        for k in kinds {
+            per.get_mut(&k).unwrap().1 += 1;
+        }
+    }
+    ms.sort_unstable();
+    println!("elevated: {}", uni_core::elevation::is_elevated());
+    println!("{} programs, {sections} with a section, {unchecked} keys not checked ({denied} access denied), {dropped} records and {dropped_keys} keys dropped, {failed} failed reads", apps.len());
+    for (k, (n, progs, missing, files)) in &per {
+        println!("{k}: {n} records, {progs} programs, {} files, {missing} missing", files.len());
+    }
+    if !ms.is_empty() {
+        println!("references::find per folder: median {} ms, max {} ms", ms[ms.len() / 2], ms[ms.len() - 1]);
+    }
 }
 
 /// Read-only: two captures of the real machine (the second streamed through a `Differ`, as `trace::finish` does). Prints the

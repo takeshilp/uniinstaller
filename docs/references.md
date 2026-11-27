@@ -1,0 +1,192 @@
+# References into a program's folder (report only)
+
+## What it is
+A report of what still points into a program's folder from places Windows keeps outside it: firewall rules, file and protocol handlers, COM servers
+and event log sources. It answers "what will keep pointing at nothing after this program is gone". It is shown in the review (the preview and the
+review after the uninstall); the result and history views do not show it. Code: `crates/core/src/references.rs` (the scanner), section K of
+`crates/core/src/scan.rs` (the second thread and the nested-program filter), the GUI card in `ui/app.js`. **Its records are never candidates**:
+nothing in them is selected, removed or restored.
+
+`references::find(env, target, folder) -> References` takes a canonical local path (long names). `folder = true` matches the path itself or anything
+inside it, `folder = false` that one file only. A drive root or a non-local path gives an empty result. It returns plain records and never fails.
+The scan calls it with the confirmed install folder, or with the picked file of a file-only forced removal.
+
+## Places
+| Kind (`RefKind`) | Keys (`Env` field) | Value read | Path taken from it | Label |
+|---|---|---|---|---|
+| `firewall` | `firewall_rules`: HKLM 64 `SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` | every REG_SZ value (one rule string each) | the `App=` field, `%VAR%` expanded | the `Name=` field, else the value name (rule id) |
+| `handler` | `classes`: HKLM 64 `SOFTWARE\Classes`, HKCU 64 `Software\Classes` | default of `<base>\shell\<verb>\command`; `<base>` is every top-level key except `CLSID` and `Wow6432Node`, every child of `Applications` and `SystemFileAssociations`, and `Directory\Background` | the command line's program (`program_of`) | `<base> (<verb>)` |
+| `com` | `clsid`: HKLM 64 and 32 `SOFTWARE\Classes\CLSID`, HKCU 64 and 32 `Software\Classes\CLSID` | default of `<class>\InprocServer32` (a path) and `<class>\LocalServer32` (a command line); a 32-bit root is read as a 32-bit process sees it (`wow32`) | the path, or the command's program | `<class> <class default value>` |
+| `eventSource` | `event_log`: HKLM 64 `SYSTEM\CurrentControlSet\Services\EventLog` | `EventMessageFile`, `CategoryMessageFile`, `ParameterMessageFile` of `<log>\<source>`; every log key except `Security`, `State`, `Parameters` | each `;` item, `%VAR%` expanded | `<log>\<source>` |
+
+Measured value before building (the planner's probe, see "Measurements"): 47 of 64 programs with a confirmed folder had at least one reference in
+these four places (51 with every place looked at).
+
+## Not read, and why
+Counts are references / programs on the owner's machine, 2026-11-27, for the 64 confirmed folders.
+
+| Place | Measured | Why not |
+|---|---|---|
+| AppCompat `Layers` (HKCU, HKLM both views) | 1 entry on the machine, 0 hits | nothing to show |
+| `Compatibility Assistant\Store` | 186 entries, 45 / 33 | a record of programs that ran, the same class as UserAssist, MuiCache and BAM that docs/research.md section 6 rejects |
+| RegisteredApplications | 78 entries (68 without a readable icon), 9 / 4 | indirect: a value naming a `Capabilities` key that usually sits in the vendor key the name rule already finds |
+| IFEO `Debugger`, `FilterFullPath` | 6 entries, 0 | no hit; they belong to stage 5b, as Winlogon does |
+| WINEVT publishers | 2,074, 0 | no hit |
+| TypeLib `win32`/`win64` | 576, 23 / 5 (21 files, 15 missing) | a candidate for a later slice next to COM |
+| COM `CodeBase` | 17, 0 | no hit |
+| Group Policy firewall store (`SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules`) | absent here | managed by policy |
+| The `Security` event log | not readable without rights | see "Rights" |
+
+## Matching
+Lexical, on parsed paths.
+- `hits`: the path is a local absolute path (UNC, device, relative and empty never match) and is the target folder or inside it, or equals the file
+  target. `..` is resolved lexically.
+- Prefilter (`wanted`) before any parsing or disk call: the text is at most 2,048 bytes and `squash(text)` (lowercase, `/` as `\`, runs of `\`
+  collapsed, so a path with doubled backslashes passes) contains the normalised target.
+- `program_of` (command lines): the first token is the quoted text (an unbalanced quote gives nothing) or the text up to the first white space.
+  `rundll32` gives its DLL (quoted, or up to the first `,`). `msiexec` gives the first argument that is a local absolute path; a product code is
+  not a file. Otherwise a quoted program is taken as written; an unquoted one is the longest prefix ending at a space that is a local absolute path
+  of an existing file, else the first such prefix ending in a program extension (the file may be gone), else the whole text.
+- `wow32` (values of a 32-bit CLSID root): `%ProgramFiles%` and `%CommonProgramFiles%` become their `(x86)` forms, then environment variables are
+  expanded, then the Windows `System32` folder becomes `SysWOW64`. Literal paths and bare names stay as written.
+- **The disk is touched only for paths inside the target**, through one probe (`fs::symlink_metadata`) that never follows the last link.
+  Intermediate links in a path inside the target are followed by Windows, as in every other read of the scan (sections A to D). A file is
+  **missing** only when the probe fails with `NotFound`; any other error counts as present.
+- The scan (not the scanner) drops records whose path lies in another listed program's folder strictly inside ours, by `anchors.dirs` and
+  `anchors.derived_dirs`, the folders `Anchors::referenced_in` treats as other programs' (measured: 40 firewall rules of games inside a launcher's
+  folder). Stage 5b keeps every record.
+- 8.3 spellings are not resolved: the probe found 0 hits that needed it.
+
+## Reading
+- **Views and hives.** Classes handlers are read in the 64-bit view only: ProgIDs are shared between the views (measured: the same 709 HKLM
+  commands in both). CLSID is redirected, so both views of HKLM and HKCU are read, and 32-bit values go through `wow32`. Subkeys are opened relative
+  to their parent's handle, so the view is the parent's.
+- **Rights.** Every open is `KEY_READ`. A missing key is empty; any other error lists the key as **not checked**, never as "nothing found". The
+  EventLog keys `Security` (readable by administrators only), `State` and `Parameters` (not logs) are never read, with or without rights, so a
+  preview (always without rights) and a scan with rights read the same places and a normal preview says nothing is unchecked. Registering a source
+  in the security log needs the audit privilege, so third-party sources there are rare. Whether an administrator can read `Security` and `State`
+  was not measured.
+- **Caps.** A match is counted per kind before the disk is touched; past `HARD_CAP` (3,000 per kind) nothing more is probed or kept. After sorting
+  at most `MAX_PER_KIND` (300, measured maximum 144) records per kind are kept; the rest is counted in `dropped`. At most `MAX_UNCHECKED` (20)
+  unreadable keys are kept, the rest counted in `dropped_keys` (keys, not records). Values over 2,048 bytes are skipped. Worst-case JSON is about
+  7 MB, under the helper's 64 MB reply.
+- **Untrusted input.** HKCU values are writable by any same-user process, HKLM ones by administrators; the parser also runs in the elevated
+  helper's scan. Nothing is run, loaded, resolved through COM or `SHLoadIndirectString`, and no icon is extracted: `@dll,-123` names are shown raw.
+  Labels lose control characters and are cut at 200 characters.
+- **Firewall: registry, not `INetFwPolicy2`.** Both list 659 rules, 571 with a program path (PowerShell `HNetCfg.FwPolicy2`: 27 ms to enumerate and
+  17 ms to filter; the registry read takes 2 ms and needs no COM or service). Removal in stage 6 goes through `INetFwPolicy2`.
+- **Cost and the second thread.** The read takes about 0.3 s, mostly the 13,301 COM class keys (opening `<class>\<server>` relative to the root was
+  the fastest of three ways: 114 / 110 ms for the HKLM views). It runs on a second thread started next to the tasks thread and is joined at the end
+  of the scan. No cache. A panic in the thread becomes `References.error` and the scan goes on (a report must never cost the user the review). If
+  the thread cannot start, the read runs on the scan thread. An early return between the spawn and the join (only `msi::Live::read` failing in a
+  scan with a Windows Installer manifest) leaves the thread to finish on its own: it only reads and holds an `Env` clone.
+
+## Data model and downgrade
+`Plan.references: Option<References>` (`serde(default, skip_serializing_if = "Option::is_none")`): `References { found, unchecked, dropped,
+droppedKeys, error? }`, `Reference { kind, key, value, label, path, missing }`, `Unchecked { kind, key, denied, detail }`, `RefKind` as
+`firewall` / `handler` / `com` / `eventSource` / `other`. None, and absent from the JSON, when the scan had no confirmed folder and no picked file.
+No schema bump: older builds ignore the field, and plans with a target now carry it. `RefKind::Other` (`serde(other)`) keeps operations loadable
+when a later build adds kinds. Records are sorted by kind, key, value and path.
+
+## Invariants
+- Never candidates. `ops.rs`, the helper protocol (candidate ids only), plan binding (`created_ms`), apply, restore, the CLI and the batch code did
+  not change, so nothing can reach a record.
+- `tests/references.rs::references_are_never_candidates_and_never_touched`: no candidate is a key under a reference root, ids built from the
+  records are ignored by apply, and the stand-in trees are equal after the scan, the apply and the restore.
+- `tests/scan.rs::dry_run_is_read_only` snapshots the whole sandbox key and folder around previews, so it also covers this read.
+
+## GUI
+The card "Ссылки в системе" follows "Другие пользователи" in the review. It is shown only when something was found, a key was not checked or the
+read failed. Collapsed: a summary of records, distinct files and files not on disk, and the badge "ТОЛЬКО ОТЧЁТ". Expanded: one row per kind and
+file (a program can register 144 ProgIDs for one exe), files that are not on disk first within a kind, a tooltip with up to 20 labels and keys, then
+the notes (nothing found, the read failed, each key not checked, the dropped counts, and that the Security event log is not looked at). It has no
+checkbox and no folder button, every string goes through `esc()`, and the header total, the selection and the bar do not change. The text of a "not
+checked" detail is Windows' own error text, in the system language, shown in parentheses like other users' details.
+
+## Tests
+- Unit tables in `references.rs`: `program_of`, `hits`, `rule_field`, `wow32`, lists, labels and the prefilter; caps and order (counts the probe
+  calls); `disk_is_touched_only_inside_the_target`, whose probe panics on any path outside the target.
+- `tests/references.rs` (sandbox): the seeded records, a file target, a drive root, nested programs, no folder, `Directory\Background` and the
+  skipped logs, never candidates and never touched.
+- Read-only on the real machine: `real_system_references` (counts and ms only); `real_system_preview_dump` adds one line per program with the
+  section, `<id> REFS <found> <missing> <unchecked> <dropped> <droppedKeys> <failed>`.
+- Lab: no scenario in this stage (nothing is removed; real data shapes are proven read-only); stage 6 adds one per type.
+
+## Measurements
+Owner's machine, 2026-11-27, release build, not elevated. Counts only.
+
+### Before building (the planner's throwaway probe)
+100 programs, 47 with InstallLocation, 64 confirmed folders. Preview median 435-468 ms.
+
+| Place | Entries read | Substring upper bound (refs / programs) | Proper matching: refs / programs / files / missing | Read time |
+|---|---|---|---|---|
+| Firewall rules (`App=`) | 659 rules, 571 with a program | 127 / 28 | 86 / 27 / 47 / 4 (40 more excluded as nested programs' rules) | 2 ms |
+| Handlers | 898 commands + 55 under `Applications\*` and `SystemFileAssociations\*` + 5 under `Directory\Background` | 332 / 29 | 327 + 5 + 2 / 29 / 35 / 90; 320 ProgIDs; max 144 records per program, at most 3 files per program | 59 ms |
+| COM `InprocServer32` | 11,886 values | 15 / 6 | 15 / 6 / 14 / 0 | 224 ms for both |
+| COM `LocalServer32` | 417 values | 31 / 9 | 31 / 9 / 11 / 0 | (above) |
+| Event sources | 539 values | 7 / 3 | 7 / 3 / 3 / 0 | 8 ms |
+
+- Hits that needed 8.3 resolution: 0. References only in a non-program argument: 1 (a handler). Hosts (rundll32) among hits: 0.
+- The 90 missing handler records are real: quoted `.exe` paths in 2 programs whose folder exists but whose exe is gone.
+- Of the 9 keys under `EventLog`, `Security` and `State` cannot be read without rights.
+- With the whole reference read on a parallel thread the median of the 64 programs with a folder went from 468 to 497 ms (+29 ms), p90 from 617 to
+  625 ms; the read alone had a median of 309 ms; matching one folder against everything read took at most 3 ms.
+
+### The product (`real_system_references`)
+100 programs, 64 with a section; 0 keys not checked, 0 records and 0 keys dropped, 0 failed reads.
+
+| Kind | records | programs | distinct files | missing |
+|---|---|---|---|---|
+| firewall | 86 | 27 | 47 | 4 |
+| handler | 334 | 30 | 36 | 90 |
+| com | 46 | 12 | 25 | 0 |
+| eventSource | 7 | 3 | 3 | 0 |
+
+`references::find` per confirmed folder: median 328 ms, max 357 ms. The preview dump without its 64 `REFS` lines (473 records, 94 missing) is
+byte-identical to the dump of the build before.
+
+### Preview time and the budget
+`real_system_preview_timing`, all 100 programs, milliseconds. "Planned runs" compare two runs before the change with two runs after it, taken some
+minutes apart. "Alternating" runs the old and the new release binary in turn, back to back (the old one built from a temporary worktree).
+
+| Comparison | median: before -> after | delta | p90: before -> after | delta |
+|---|---|---|---|---|
+| planned runs 1 | 415 -> 477 | +62 | 564 -> 595 | +31 |
+| planned runs 2 | 415 -> 479 | +64 | 581 -> 596 | +15 |
+| alternating 1 | 416 -> 475 | +59 | 575 -> 587 | +12 |
+| alternating 2 | 419 -> 476 | +57 | 580 -> 584 | +4 |
+| alternating 3 | 416 -> 478 | +62 | 567 -> 598 | +31 |
+
+The 100 previews took about 39.3 s in total instead of 36.6 s (about 27 ms per program on average).
+
+**Budget.** The plan set the median at most +60 ms and p90 at most +100 ms over the build before, and expected about +29 ms. The median was over in
+three of the five comparisons, so the work stopped there. **The owner's decision (2026-11-27):** the cost is accepted, because +57 to +64 ms is not
+noticeable and the preview is still twice as fast as before stage 1 (docs/research.md section 9: median 957 ms). **The budget of this stage is now
+median at most +75 ms; p90 stays at +100 ms.** The code was not changed to chase the number.
+
+Why it is more than the planner's +29 ms is not verified. His figure is over the 64 programs with a folder, the timing test takes the median of all
+100, and the read alone (about 0.33 s) is close to a whole preview, so a short preview probably waits for the second thread at the join.
+
+## Next (stage 5b: who references this file)
+- It calls `references::find(env, target, folder)` with a canonicalized target: long names, and the 8.3 and junction spellings of the input are
+  resolved by 5b, not by `find`.
+- It must add bare-name resolution (`shell32.dll` in a server value means System32 or SysWOW64) and a host's own exe (`rundll32.exe`,
+  `msiexec.exe` as targets), if those targets matter.
+- It adds its own places (Run, services, tasks, IFEO, Winlogon, WMI) as new `RefKind` variants.
+- Stage 6 makes one kind removable at a time, firewall first (docs/research.md section 7, row 6); TypeLib next to COM if wanted.
+
+## Shortcuts
+Each is a `// shortcut:` comment in the code.
+1. Report only; removal comes one type at a time in stage 6 (`references.rs`).
+2. Caps: text over 2,048 bytes is skipped; hard cap per kind before the disk, per-kind cap, unchecked cap (`references.rs`).
+3. The `Security` event log is never read (`references.rs`).
+4. Matching is lexical: no 8.3, junction or SUBST resolution (`references.rs`, `hits`).
+5. Hosts: only rundll32 and msiexec; other arguments are not matched; msiexec's unquoted package path is cut at the first space (`references.rs`).
+6. `wow32` redirects only two variables and System32; Sysnative and bare names are not resolved (`references.rs`).
+7. The target is matched as written; stage 5b resolves its input (`references.rs`, `find`).
+8. Firewall: the local store only, raw resource names, `%VAR%` expanded with our environment (`references.rs`).
+9. Handler places not read: DelegateExecute verbs, DefaultIcon, OpenWithProgids, UserChoice, extension keys (`references.rs`).
+10. COM values not read: CodeBase, InprocHandler32, AppID, TypeLib (`references.rs`).
+11. Event sources: classic ones only, no manifest publishers (`references.rs`).
+12. Every scan reads every place again on a second thread; no cache (`scan.rs`).
+13. References into a nested program's folder are dropped after the caps are applied (`scan.rs`).

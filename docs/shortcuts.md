@@ -11,6 +11,7 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
 - Waiting (`native.rs`, `ops.rs`): on timeout or "stop waiting" nothing is killed and scanning is allowed once the entry is gone; a batch queue stops there instead of starting the next uninstaller (`batch.rs`). Upgrade: a job object in the helper.
 - Batch uninstall (`batch.rs`, `app.js`, one comment per item in the code): the numbered list is in docs/batch.md.
 - Other users (`profiles.rs`, `env.rs`, one comment per item): report only; the list is in docs/profiles.md.
+- References (`references.rs`, `scan.rs`, `app.js`, one comment per item): report only; the list is in docs/references.md.
 - Registry backup (`registry.rs`): values, types, subkeys and view only; no ACLs.
 - Other volumes (`scan.rs`, `paths.rs`): leftovers on another drive than the data dir are shown as Blocked.
 - Threaded walk (`paths.rs`): a tree over 500 entries with a read error, more entries than the limit or two uninstaller names is walked again sequentially (that order decides those results); make it order-exact if such trees are common.

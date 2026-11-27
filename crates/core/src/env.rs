@@ -209,6 +209,15 @@ pub struct Env {
     /// The sandbox's stand-in for the Task Scheduler (`sysobj`): a key per task folder and task. `None` on the real system, where
     /// tasks are read and changed through the Task Scheduler API.
     pub tasks: Option<RegPath>,
+    /// Classes roots whose `<key>\shell\<verb>\command` values are read for file and protocol handlers (docs/references.md). The 64-bit view only:
+    /// ProgIDs are shared between the views (measured: the same 709 commands in both).
+    pub classes: Vec<RegPath>,
+    /// CLSID roots read for COM servers. CLSID is redirected, so both views of HKLM and HKCU.
+    pub clsid: Vec<RegPath>,
+    /// The firewall's local rule store: one rule string per value.
+    pub firewall_rules: RegPath,
+    /// `...\Services\EventLog`: a key per log, a key per event source below it.
+    pub event_log: RegPath,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -236,6 +245,10 @@ impl Env {
             profile_list: RegPath::new(Hklm, V64, PROFILE_LIST),
             users: RegPath::new(Hku, V64, ""),
             tasks: None,
+            classes: vec![RegPath::new(Hklm, V64, r"SOFTWARE\Classes"), RegPath::new(Hkcu, V64, r"Software\Classes")],
+            clsid: [both(&[(Hklm, V64), (Hklm, V32)], r"SOFTWARE\Classes\CLSID"), both(&[(Hkcu, V64), (Hkcu, V32)], r"Software\Classes\CLSID")].concat(),
+            firewall_rules: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"),
+            event_log: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\EventLog"),
             data_dir,
             sandbox: false,
             protected: false,
@@ -304,6 +317,10 @@ impl Env {
             profile_list: k("ProfileList", View::V64),
             users: k("Users", View::V64),
             tasks: Some(k("Tasks", View::V64)),
+            classes: vec![k("Classes", View::V64)],
+            clsid: vec![k(r"Classes\CLSID", View::V64), k("Clsid32", View::V32)],
+            firewall_rules: k("FirewallRules", View::V64),
+            event_log: k("EventLog", View::V64),
             data_dir,
             sandbox: true,
             protected: false,

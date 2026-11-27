@@ -14,6 +14,9 @@ use winreg::enums::*;
 /// Two other users of the sandbox (docs/profiles.md): bob is signed in (his hive stand-in exists), carol is not.
 pub const BOB_SID: &str = "S-1-5-21-1000-1000-1000-1101";
 pub const CAROL_SID: &str = "S-1-5-21-1000-1000-1000-1102";
+/// COM classes of Sandbox Notes' stand-in references (docs/references.md): a local server and a 32-bit in-process server whose DLL is not there.
+pub const NOTES_CLSID: &str = "{5A4D1B2C-0000-4000-8000-00000000A001}";
+pub const NOTES_SHELL_CLSID: &str = "{5A4D1B2C-0000-4000-8000-00000000A002}";
 
 pub fn pf(env: &Env) -> PathBuf {
     env.folders.program_files[0].clone()
@@ -215,6 +218,25 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     set_string(&sw, "InstallDir", &nd.to_string_lossy(), false)?;
     let run = registry::create(&hive.child(r"Software\Microsoft\Windows\CurrentVersion\Run"), KEY_ALL_ACCESS)?;
     set_string(&run, "SandboxNotes", &format!("\"{}\" --tray", exe.display()), false)?;
+
+    // 9. References into Sandbox Notes' folder (report only, docs/references.md): firewall rules for the exe and for a file that is not there, a ProgID
+    // and an Open With entry, a COM local server and a 32-bit in-process server whose DLL is not there, an event source; plus rules for Sandbox Suite
+    // and for Shared Tool, whose folder lies inside the suite's (the suite's report must not list it).
+    let fw = registry::create(&env.firewall_rules, KEY_ALL_ACCESS)?;
+    let rule = |app: &Path, name: &str| format!("v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App={}|Name={name}|", app.display());
+    set_string(&fw, "{SANDBOX-NOTES-IN}", &rule(&exe, "Sandbox Notes"), false)?;
+    set_string(&fw, "{SANDBOX-NOTES-OLD}", &rule(&nd.join(r"old\notes.exe"), "Sandbox Notes (old)"), false)?;
+    set_string(&fw, "{SANDBOX-SUITE}", &rule(&sd.join("suite.exe"), "Sandbox Suite"), false)?;
+    set_string(&fw, "{SANDBOX-TOOL}", &rule(&td.join("tool.exe"), "Sandbox Shared Tool"), false)?;
+    let open_with = format!("\"{}\" \"%1\"", exe.display());
+    for k in [r"SandboxNotes.note\shell\open\command", r"Applications\Sandbox Notes.exe\shell\open\command"] {
+        set_string(&registry::create(&env.classes[0].child(k), KEY_ALL_ACCESS)?, "", &open_with, false)?;
+    }
+    set_string(&registry::create(&env.clsid[0].child(NOTES_CLSID), KEY_ALL_ACCESS)?, "", "Sandbox Notes Document", false)?;
+    set_string(&registry::create(&env.clsid[0].child(NOTES_CLSID).child("LocalServer32"), KEY_ALL_ACCESS)?, "", &format!("\"{}\" -Embedding", exe.display()), false)?;
+    set_string(&registry::create(&env.clsid[1].child(NOTES_SHELL_CLSID).child("InprocServer32"), KEY_ALL_ACCESS)?, "", &nd.join("notes-shell.dll").to_string_lossy(), false)?;
+    let src = registry::create(&env.event_log.child(r"Application\Sandbox Notes"), KEY_ALL_ACCESS)?;
+    set_string(&src, "EventMessageFile", &format!(r"{};%SystemRoot%\System32\kernel32.dll", exe.display()), true)?;
     // The folders now exist, so the returned env protects them (`Folders::build` reads UserProfiles).
     Ok(Env::sandbox(&root, tag))
 }

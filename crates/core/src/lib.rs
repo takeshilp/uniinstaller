@@ -13,6 +13,7 @@ pub mod native;
 pub mod ops;
 pub mod paths;
 pub mod profiles;
+pub mod references;
 pub mod scan;
 pub mod registry;
 pub mod rm;

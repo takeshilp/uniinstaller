@@ -1,0 +1,493 @@
+//! References into a program's folder, or to one file, from places Windows keeps outside it (docs/references.md): firewall rules, file and protocol
+//! handlers, COM servers and event log sources. Report only: keys are opened with KEY_READ and nothing is written, run, loaded or resolved; the
+//! records are never candidates. `find` takes a target and returns plain records, so the "who references this file" screen (research stage 5b)
+//! can reuse it unchanged.
+// shortcut: report only; removal comes one type at a time in stage 6 (firewall first, through INetFwPolicy2), each with its blocks, backup, restore
+// and lab scenario.
+use crate::env::Env;
+use crate::model::*;
+use crate::paths::{is_drive_root, is_local_abs, norm, same_or_inside};
+use crate::registry::{self, expand_env, read_string};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use winreg::RegKey;
+use winreg::enums::KEY_READ;
+
+// shortcut: values over MAX_TEXT bytes are skipped; past HARD_CAP matches of a kind nothing more is looked at on disk; at most MAX_PER_KIND records
+// per kind (measured maximum 144) and MAX_UNCHECKED unreadable keys are kept; the rest is only counted. Raise them if a real program needs more.
+pub const MAX_TEXT: usize = 2048;
+pub const MAX_PER_KIND: usize = 300;
+pub const HARD_CAP: usize = 10 * MAX_PER_KIND;
+pub const MAX_UNCHECKED: usize = 20;
+const LABEL_MAX: usize = 200;
+const PROGRAM_EXT: &[&str] = &["exe", "com", "bat", "cmd", "dll", "ocx", "cpl", "scr"];
+const EVENT_VALUES: [&str; 3] = ["EventMessageFile", "CategoryMessageFile", "ParameterMessageFile"];
+/// EventLog keys that are never read: `State` and `Parameters` are not logs; `Security` is readable by administrators only, so a preview (always
+/// without rights) would say "not checked" every time while a scan with rights might read it.
+// shortcut: the Security event log is never read, with or without rights (registering a source there needs the audit privilege); read it in the
+// helper if a program is seen with its own security source.
+const SKIPPED_LOGS: [&str; 3] = ["Security", "State", "Parameters"];
+
+/// The only way `Finder` looks at the disk, never following the last link: Ok(true) for a plain file, Ok(false) for anything else that exists.
+type Probe<'a> = &'a dyn Fn(&Path) -> io::Result<bool>;
+
+/// Whether `p` (registry text, environment already expanded) is the target folder or inside it, or, for a file target, that file.
+// shortcut: matching is lexical: 8.3, junction and SUBST spellings are not resolved (no hit on the owner's machine needed 8.3).
+pub fn hits(p: &Path, target: &Path, folder: bool) -> bool {
+    is_local_abs(p) && if folder { same_or_inside(p, target) } else { norm(p) == norm(target) }
+}
+
+/// Lowercase, `/` as `\`, runs of `\` collapsed: for the cheap filter only.
+fn squash(s: &str) -> String {
+    s.replace('/', "\\").split('\\').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\\").to_lowercase()
+}
+
+/// A field of a firewall rule string (`v2.31|Action=Allow|...|App=C:\x.exe|Name=...|`): the first one with that key, blank values excluded.
+pub fn rule_field<'a>(rule: &'a str, field: &str) -> Option<&'a str> {
+    rule.split('|').find_map(|f| f.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case(field)).map(|(_, v)| v)).filter(|v| !v.trim().is_empty())
+}
+
+/// The file a command line names: for rundll32 its DLL, for msiexec its package, otherwise the program. An unquoted program is the longest
+/// prefix ending at a space that `exists` accepts, else the first one ending in a program extension (the file may be gone), else the whole text.
+// shortcut: only rundll32 and msiexec are understood as hosts and other arguments are not matched (1 handler on the owner's machine names the folder
+// only in an argument); msiexec's unquoted package path is cut at the first space.
+pub fn program_of(cmd: &str, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let s = cmd.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (first, rest) = match s.strip_prefix('"') {
+        Some(r) => {
+            let end = r.find('"')?;
+            (&r[..end], &r[end + 1..])
+        }
+        None => s.split_once(char::is_whitespace).unwrap_or((s, "")),
+    };
+    let name = Path::new(first.trim()).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match name.as_str() {
+        "rundll32.exe" | "rundll32" => {
+            let a = rest.trim();
+            let dll = match a.strip_prefix('"') {
+                Some(r) => &r[..r.find('"')?],
+                None => a.split(',').next().unwrap_or(""),
+            };
+            let dll = dll.trim();
+            return (!dll.is_empty()).then(|| PathBuf::from(dll));
+        }
+        "msiexec.exe" | "msiexec" => {
+            let mut t = rest.trim_start();
+            while !t.is_empty() {
+                let (tok, next) = match t.strip_prefix('"') {
+                    Some(r) => {
+                        let end = r.find('"')?;
+                        (&r[..end], &r[end + 1..])
+                    }
+                    None => t.split_once(char::is_whitespace).unwrap_or((t, "")),
+                };
+                if is_local_abs(Path::new(tok)) {
+                    return Some(PathBuf::from(tok));
+                }
+                t = next.trim_start();
+            }
+            return None;
+        }
+        _ => {}
+    }
+    if s.starts_with('"') {
+        let f = first.trim();
+        return (!f.is_empty()).then(|| PathBuf::from(f));
+    }
+    let mut cuts: Vec<usize> = s.match_indices(' ').map(|(i, _)| i).collect();
+    cuts.push(s.len());
+    let has_ext = |p: &str| Path::new(p).extension().and_then(|e| e.to_str()).is_some_and(|e| PROGRAM_EXT.contains(&e.to_ascii_lowercase().as_str()));
+    let cut = cuts
+        .iter()
+        .rev()
+        .copied()
+        .find(|&c| is_local_abs(Path::new(&s[..c])) && exists(Path::new(&s[..c])))
+        .or_else(|| cuts.iter().copied().find(|&c| has_ext(&s[..c])))
+        .unwrap_or(s.len());
+    Some(PathBuf::from(&s[..cut]))
+}
+
+/// A value of a 32-bit COM root as a 32-bit process sees it: %ProgramFiles% and %CommonProgramFiles% name the x86 folders and the Windows System32
+/// folder is SysWOW64. Then environment variables are expanded.
+// shortcut: only those two variables and System32 are redirected; Sysnative and bare names (`shell32.dll`, found through the DLL search order) are
+// not resolved; resolve bare names for a stage 5b target in System32 or SysWOW64.
+pub fn wow32(raw: &str, windows_dir: &Path) -> String {
+    let mut s = raw.to_string();
+    for (from, to) in [("%programfiles%", "%ProgramFiles(x86)%"), ("%commonprogramfiles%", "%CommonProgramFiles(x86)%")] {
+        while let Some(i) = s.to_ascii_lowercase().find(from) {
+            s.replace_range(i..i + from.len(), to);
+        }
+    }
+    let mut s = expand_env(&s);
+    let win = windows_dir.to_string_lossy().trim_end_matches('\\').to_string();
+    let (from, to) = (format!(r"{}\system32\", win.to_ascii_lowercase()), format!(r"{win}\SysWOW64\"));
+    while let Some(i) = s.to_ascii_lowercase().find(&from) {
+        s.replace_range(i..i + from.len(), &to);
+    }
+    s
+}
+
+/// The items of a `;` list of paths (event message files).
+pub fn list_paths(text: &str) -> Vec<PathBuf> {
+    text.split(';').map(|x| x.trim().trim_matches('"').trim()).filter(|x| !x.is_empty()).map(PathBuf::from).collect()
+}
+
+/// Untrusted registry text for display: control characters dropped, at most LABEL_MAX characters.
+pub fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(LABEL_MAX).collect()
+}
+
+/// Every reference to `target` in the places `env` names: the folder and everything inside it when `folder`, else that one file. `target` must be a
+/// canonical local path (long names, no link in it); a drive root or a non-local path gives nothing. Never fails: a key that cannot be read is
+/// listed in `unchecked`.
+// shortcut: the target is matched as written: its 8.3 or junction spelling, bare names in values and a host's own exe (rundll32.exe, msiexec.exe)
+// are not found; stage 5b canonicalizes its input and must resolve those when a file in System32 is the target.
+pub fn find(env: &Env, target: &Path, folder: bool) -> References {
+    if !is_local_abs(target) || is_drive_root(target) {
+        return References::default();
+    }
+    // Windows follows intermediate links in a path, as in every other read of the scan; the last component is never followed.
+    let probe = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.is_file());
+    let mut f = Finder::new(target, folder, &env.folders.windows_dir, &probe);
+    f.firewall(&env.firewall_rules);
+    for r in &env.classes {
+        f.handlers(r);
+    }
+    for r in &env.clsid {
+        f.com(r);
+    }
+    f.events(&env.event_log);
+    f.finish()
+}
+
+struct Finder<'a> {
+    target: &'a Path,
+    folder: bool,
+    needle: String,
+    windows_dir: &'a Path,
+    probe: Probe<'a>,
+    found: Vec<Reference>,
+    unchecked: Vec<Unchecked>,
+    /// Matches per kind so far, past the hard cap included.
+    matched: BTreeMap<RefKind, usize>,
+    dropped: usize,
+    dropped_keys: usize,
+}
+
+impl<'a> Finder<'a> {
+    fn new(target: &'a Path, folder: bool, windows_dir: &'a Path, probe: Probe<'a>) -> Self {
+        Finder { target, folder, needle: norm(target), windows_dir, probe, found: vec![], unchecked: vec![], matched: BTreeMap::new(), dropped: 0, dropped_keys: 0 }
+    }
+
+    /// A missing key is empty; any other error lists the key as not checked (at most MAX_UNCHECKED, the rest counted).
+    fn opened(&mut self, kind: RefKind, key: impl FnOnce() -> RegPath, r: io::Result<RegKey>) -> Option<RegKey> {
+        match r {
+            Ok(k) => Some(k),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                if self.unchecked.len() < MAX_UNCHECKED {
+                    self.unchecked.push(Unchecked { kind, key: key(), denied: e.kind() == io::ErrorKind::PermissionDenied, detail: e.to_string() });
+                } else {
+                    self.dropped_keys += 1;
+                }
+                None
+            }
+        }
+    }
+
+    fn open(&mut self, kind: RefKind, key: &RegPath) -> Option<RegKey> {
+        self.opened(kind, || key.clone(), registry::open(key, KEY_READ))
+    }
+
+    /// `rel` below an open key; the WOW64 view is the parent's.
+    fn sub(&mut self, kind: RefKind, parent: &RegKey, at: &RegPath, rel: &str) -> Option<RegKey> {
+        self.opened(kind, || at.child(rel), parent.open_subkey_with_flags(rel, KEY_READ))
+    }
+
+    /// The cheap filter before any parsing or disk call: the text names the target and is not over the cap.
+    fn wanted(&self, text: &str) -> bool {
+        text.len() <= MAX_TEXT && squash(text).contains(&self.needle)
+    }
+
+    fn add(&mut self, kind: RefKind, key: RegPath, value: &str, label: &str, path: PathBuf) {
+        if !hits(&path, self.target, self.folder) {
+            return;
+        }
+        let n = self.matched.entry(kind).or_default();
+        *n += 1;
+        if *n > HARD_CAP {
+            self.dropped += 1;
+            return;
+        }
+        let missing = matches!((self.probe)(&path), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        self.found.push(Reference { kind, key, value: value.to_string(), label: clean(label), path, missing });
+    }
+
+    fn command(&mut self, kind: RefKind, key: RegPath, value: &str, label: &str, text: &str) {
+        let (target, folder, probe) = (self.target, self.folder, self.probe);
+        // Only paths inside the target are ever looked at on disk, and never through their last link.
+        if let Some(p) = program_of(text, &|p: &Path| hits(p, target, folder) && probe(p).is_ok_and(|file| file)) {
+            self.add(kind, key, value, label, p);
+        }
+    }
+
+    // shortcut: the firewall's local store only, read as its rule strings (the same 659 rules and 571 program paths INetFwPolicy2 lists on the
+    // owner's machine); the Group Policy, app-isolation and service-hardening stores are not read, `@` resource names are shown raw, and %VAR%
+    // expands with our environment.
+    fn firewall(&mut self, root: &RegPath) {
+        let Some(k) = self.open(RefKind::Firewall, root) else { return };
+        for (id, v) in k.enum_values().flatten() {
+            let Some(rule) = registry::raw_text(&v) else { continue };
+            let Some(app) = rule_field(&rule, "App") else { continue };
+            let app = if app.contains('%') { expand_env(app) } else { app.to_string() };
+            if self.wanted(&app) {
+                let label = rule_field(&rule, "Name").unwrap_or(&id).to_string();
+                self.add(RefKind::Firewall, root.clone(), &id, &label, PathBuf::from(app.trim().trim_matches('"').trim()));
+            }
+        }
+    }
+
+    // shortcut: handlers are `<key>\shell\<verb>\command` of every Classes key plus Applications\*, SystemFileAssociations\* and Directory\Background;
+    // DelegateExecute verbs, DefaultIcon, OpenWithProgids, UserChoice and the extension keys that only name a ProgID are not read.
+    fn handlers(&mut self, root: &RegPath) {
+        let Some(k) = self.open(RefKind::Handler, root) else { return };
+        let mut bases: Vec<String> = vec![];
+        for n in k.enum_keys().flatten().collect::<Vec<_>>() {
+            if n.eq_ignore_ascii_case("CLSID") || n.eq_ignore_ascii_case("Wow6432Node") {
+                continue;
+            }
+            if (n.eq_ignore_ascii_case("Applications") || n.eq_ignore_ascii_case("SystemFileAssociations"))
+                && let Some(sub) = self.sub(RefKind::Handler, &k, root, &n)
+            {
+                bases.extend(sub.enum_keys().flatten().map(|c| format!(r"{n}\{c}")));
+            }
+            bases.push(n);
+        }
+        // The menu of a folder's empty space sits one level deeper than the other verbs.
+        bases.push(r"Directory\Background".to_string());
+        for b in bases {
+            let shell = format!(r"{b}\shell");
+            let Some(sk) = self.sub(RefKind::Handler, &k, root, &shell) else { continue };
+            for verb in sk.enum_keys().flatten().collect::<Vec<_>>() {
+                let rel = format!(r"{shell}\{verb}\command");
+                let Some(ck) = self.sub(RefKind::Handler, &k, root, &rel) else { continue };
+                let Some(cmd) = read_string(&ck, "", true) else { continue };
+                if self.wanted(&cmd) {
+                    self.command(RefKind::Handler, root.child(&rel), "", &format!("{b} ({verb})"), &cmd);
+                }
+            }
+        }
+    }
+
+    // shortcut: COM servers are the default values of InprocServer32 and LocalServer32 only; CodeBase (.NET), InprocHandler32, AppID and TypeLib
+    // paths are not read (TypeLib: 23 references in 5 programs on the owner's machine, 15 to files that are gone).
+    fn com(&mut self, root: &RegPath) {
+        let Some(k) = self.open(RefKind::Com, root) else { return };
+        for n in k.enum_keys().flatten().collect::<Vec<_>>() {
+            for (server, command) in [("InprocServer32", false), ("LocalServer32", true)] {
+                let rel = format!(r"{n}\{server}");
+                let Some(sk) = self.sub(RefKind::Com, &k, root, &rel) else { continue };
+                let Some(raw) = read_string(&sk, "", false) else { continue };
+                let text = if root.view == View::V32 { wow32(&raw, self.windows_dir) } else { expand_env(&raw) };
+                if !self.wanted(&text) {
+                    continue;
+                }
+                let class = k.open_subkey_with_flags(&n, KEY_READ).ok().and_then(|c| read_string(&c, "", false)).unwrap_or_default();
+                let label = format!("{n} {class}");
+                if command {
+                    self.command(RefKind::Com, root.child(&rel), "", label.trim(), &text);
+                } else {
+                    self.add(RefKind::Com, root.child(&rel), "", label.trim(), PathBuf::from(text.trim().trim_matches('"').trim()));
+                }
+            }
+        }
+    }
+
+    // shortcut: event sources are the message files of classic EventLog\<log>\<source> keys; manifest publishers (WINEVT\Publishers, 2,074 on the
+    // owner's machine, none into a program folder) are not read.
+    fn events(&mut self, root: &RegPath) {
+        let Some(k) = self.open(RefKind::EventSource, root) else { return };
+        let logs: Vec<String> = k.enum_keys().flatten().filter(|l| !SKIPPED_LOGS.iter().any(|s| s.eq_ignore_ascii_case(l))).collect();
+        for log in logs {
+            let Some(lk) = self.sub(RefKind::EventSource, &k, root, &log) else { continue };
+            let at = root.child(&log);
+            for src in lk.enum_keys().flatten().collect::<Vec<_>>() {
+                let Some(sk) = self.sub(RefKind::EventSource, &lk, &at, &src) else { continue };
+                for value in EVENT_VALUES {
+                    let Some(text) = read_string(&sk, value, true) else { continue };
+                    if !self.wanted(&text) {
+                        continue;
+                    }
+                    let mut seen: Vec<String> = vec![];
+                    for p in list_paths(&text) {
+                        if !seen.contains(&norm(&p)) {
+                            seen.push(norm(&p));
+                            self.add(RefKind::EventSource, at.child(&src), value, &format!(r"{log}\{src}"), p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) -> References {
+        self.found.sort_by_cached_key(|r| (r.kind, r.key.display().to_lowercase(), r.value.to_lowercase(), norm(&r.path)));
+        let mut per: BTreeMap<RefKind, usize> = BTreeMap::new();
+        let mut dropped = self.dropped;
+        self.found.retain(|r| {
+            let n = per.entry(r.kind).or_default();
+            *n += 1;
+            dropped += usize::from(*n > MAX_PER_KIND);
+            *n <= MAX_PER_KIND
+        });
+        self.unchecked.sort_by_cached_key(|u| (u.kind, u.key.display().to_lowercase()));
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        References { found: self.found, unchecked: self.unchecked, dropped: count(dropped), dropped_keys: count(self.dropped_keys), error: None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::collections::HashSet;
+
+    /// A fake file system for `program_of`: only these files exist; probing a non-local path fails the test.
+    fn fs(files: &[&str]) -> impl Fn(&Path) -> bool {
+        let set: HashSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
+        move |p: &Path| {
+            assert!(is_local_abs(p), "exists() called with a non-local path: {}", p.display());
+            set.contains(&p.to_string_lossy().to_lowercase())
+        }
+    }
+
+    fn prog(cmd: &str, files: &[&str]) -> Option<String> {
+        program_of(cmd, &fs(files)).map(|p| p.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn program_of_table() {
+        let s = |x: &str| Some(x.to_string());
+        assert_eq!(prog(r#""C:\PF\A\a.exe" "%1""#, &[]), s(r"C:\PF\A\a.exe"), "quoted: the file need not exist");
+        assert_eq!(prog(r"C:\Program Files\A B\a.exe %1", &[r"C:\Program Files\A B\a.exe"]), s(r"C:\Program Files\A B\a.exe"), "unquoted, existing");
+        assert_eq!(prog(r"C:\Program Files\A B\a.exe %1", &[]), s(r"C:\Program Files\A B\a.exe"), "unquoted and gone: cut after the extension");
+        assert_eq!(prog(r"C:\Program Files\A\a.exe -x", &[r"C:\Program.exe", r"C:\Program Files\A\a.exe"]), s(r"C:\Program Files\A\a.exe"), "the longest existing prefix");
+        assert_eq!(prog(r"C:\PF\A\tool --x", &[]), s(r"C:\PF\A\tool --x"), "no extension and nothing exists: the whole text");
+        assert_eq!(prog(r#"rundll32.exe "C:\X Y\a.dll",Run %1"#, &[]), s(r"C:\X Y\a.dll"));
+        assert_eq!(prog(r"C:\Windows\System32\rundll32.exe C:\X\a.dll,Run", &[]), s(r"C:\X\a.dll"));
+        assert_eq!(prog(r#""C:\Windows\System32\RUNDLL32.EXE" C:\Program Files\X\a.dll,Run"#, &[]), s(r"C:\Program Files\X\a.dll"), "unquoted DLL up to the comma");
+        assert_eq!(prog("rundll32.exe", &[]), None);
+        assert_eq!(prog(r#"msiexec.exe /i "C:\X Y\a.msi" /qn"#, &[]), s(r"C:\X Y\a.msi"));
+        assert_eq!(prog(r"C:\Windows\System32\msiexec.exe /package C:\X\a.msi", &[]), s(r"C:\X\a.msi"));
+        assert_eq!(prog("msiexec /x {8B1E2B3A-0000-4C4C-9999-ABCDEF012345}", &[]), None, "a product code is not a file");
+        for bad in ["", "   ", "\"", "\"\"", r#""C:\PF\A\a.exe"#, r#"rundll32.exe "C:\x"#, r#"msiexec /i "C:\x"#] {
+            assert_eq!(prog(bad, &[]), None, "{bad:?}");
+        }
+        assert_eq!(prog(r"\\srv\share\a.exe /x", &[]), s(r"\\srv\share\a.exe"), "returned but never probed; hits() refuses it");
+        assert_eq!(prog("a.exe /x", &[]), s("a.exe"), "relative: returned but never probed");
+    }
+
+    #[test]
+    fn hits_table() {
+        let d = Path::new(r"C:\PF\App");
+        let f = |p: &str| hits(Path::new(p), d, true);
+        assert!(f(r"C:\PF\App\a.exe") && f(r"c:/pf/APP/sub/a.dll") && f(r"C:\PF\App") && f(r"C:\\PF\\App\\a.exe"));
+        assert!(!f(r"C:\PF\App2\a.exe"), "a name prefix is not containment");
+        assert!(!f(r"C:\PF\App\..\Other\a.exe"), "dot-dot leaves the folder");
+        assert!(!f(r"\\srv\C$\PF\App\a.exe") && !f(r"PF\App\a.exe") && !f(""), "UNC, relative and empty never match");
+        let file = Path::new(r"C:\PF\App\a.exe");
+        let g = |p: &str| hits(Path::new(p), file, false);
+        assert!(g(r"c:\pf\app\A.EXE"));
+        assert!(!g(r"C:\PF\App\b.exe") && !g(r"C:\PF\App\a.exe.bak") && !g(r"C:\PF\App"), "a file target matches only itself");
+    }
+
+    #[test]
+    fn rule_field_table() {
+        let r = r"v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App=C:\PF\A\a.exe|Name=A rule|";
+        assert_eq!(rule_field(r, "App"), Some(r"C:\PF\A\a.exe"));
+        assert_eq!(rule_field(r, "Name"), Some("A rule"));
+        assert_eq!(rule_field(r"v2.31|app=C:\x.exe|", "App"), Some(r"C:\x.exe"), "any case");
+        assert_eq!(rule_field(r"v2.31|App=C:\a=b\x.exe|", "App"), Some(r"C:\a=b\x.exe"), "an = inside the value");
+        assert_eq!(rule_field(r"v2.31|App=C:\1.exe|App=C:\2.exe|", "App"), Some(r"C:\1.exe"), "the first one");
+        assert_eq!(rule_field(r"v2.31|Application=C:\x.exe|Name=App=C:\y.exe|", "App"), None, "only the App field");
+        for blank in [r"v2.31|App=|", r"v2.31|App=   |", "", "no fields at all"] {
+            assert_eq!(rule_field(blank, "App"), None, "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn wow32_table() {
+        let w = Path::new(r"C:\Windows");
+        let pf86 = std::env::var("ProgramFiles(x86)").unwrap();
+        let cpf86 = std::env::var("CommonProgramFiles(x86)").unwrap();
+        assert_eq!(wow32(r"%ProgramFiles%\A\a.dll", w), format!(r"{pf86}\A\a.dll"));
+        assert_eq!(wow32(r"%programfiles%\A\a.dll", w), format!(r"{pf86}\A\a.dll"), "any case");
+        assert_eq!(wow32(r"%CommonProgramFiles%\A\a.dll", w), format!(r"{cpf86}\A\a.dll"));
+        assert_eq!(wow32(r#""c:\windows\system32\a.exe" -x"#, w), r#""C:\Windows\SysWOW64\a.exe" -x"#);
+        assert_eq!(wow32(r"C:\Windows\System32Extra\a.dll", w), r"C:\Windows\System32Extra\a.dll", "only the System32 folder itself");
+        assert_eq!(wow32(r"C:\Program Files\A\a.dll", w), r"C:\Program Files\A\a.dll", "a literal path is not redirected");
+        assert_eq!(wow32("shell32.dll", w), "shell32.dll");
+    }
+
+    #[test]
+    fn lists_labels_and_the_prefilter() {
+        assert_eq!(list_paths(r#"C:\a.dll; "C:\b c\d.dll" ;;"#), vec![PathBuf::from(r"C:\a.dll"), PathBuf::from(r"C:\b c\d.dll")]);
+        assert!(list_paths("").is_empty() && list_paths(" ; ").is_empty());
+        assert_eq!(clean("a\u{7}b\nc\td"), "abcd");
+        assert_eq!(clean(&"x".repeat(500)).chars().count(), LABEL_MAX);
+        let probe = |_: &Path| -> io::Result<bool> { panic!("the prefilter never looks at the disk") };
+        let f = Finder::new(Path::new(r"C:\PF\App"), true, Path::new(r"C:\Windows"), &probe);
+        assert!(f.wanted(r#""C:\PF\App\a.exe" %1"#) && f.wanted(r"C:\\PF\\App\\a.exe") && f.wanted("c:/pf/app/a.exe"));
+        assert!(!f.wanted(r"C:\PF\Other\a.exe") && !f.wanted(&format!(r"C:\PF\App\{}", "x".repeat(MAX_TEXT))));
+    }
+
+    /// The probe panics on any path outside the target: the parser and the records never touch the disk elsewhere.
+    #[test]
+    fn disk_is_touched_only_inside_the_target() {
+        let target = Path::new(r"C:\Program Files\App");
+        let probe = |p: &Path| -> io::Result<bool> {
+            assert!(hits(p, target, true), "looked at outside the target: {}", p.display());
+            if norm(p) == norm(Path::new(r"C:\Program Files\App\a.exe")) { Ok(true) } else { Err(io::ErrorKind::NotFound.into()) }
+        };
+        let mut f = Finder::new(target, true, Path::new(r"C:\Windows"), &probe);
+        let key = RegPath::new(Hive::Hkcu, View::V64, "K");
+        for cmd in [r"\\srv\share\a.exe /x", r"C:\Other\a.exe", r"C:\Program Files\App\..\..\x.exe", r"C:\Program Files\App\a.exe -x", r#""C:\Program Files\App\gone.exe" %1"#] {
+            f.command(RefKind::Handler, key.clone(), "", cmd, cmd);
+        }
+        for p in [r"\\srv\share\x.dll", r"C:\Other\x.dll", r"C:\Program Files\App\..\..\x.dll", r"C:\Program Files\App\x.dll"] {
+            f.add(RefKind::Com, key.clone(), "", p, PathBuf::from(p));
+        }
+        let got: Vec<(String, bool)> = f.finish().found.iter().map(|x| (x.path.to_string_lossy().to_string(), x.missing)).collect();
+        assert_eq!(got, vec![(r"C:\Program Files\App\a.exe".to_string(), false), (r"C:\Program Files\App\gone.exe".to_string(), true), (r"C:\Program Files\App\x.dll".to_string(), true)]);
+    }
+
+    #[test]
+    fn caps_and_order() {
+        let calls = Cell::new(0usize);
+        let probe = |_: &Path| -> io::Result<bool> {
+            calls.set(calls.get() + 1);
+            Ok(true)
+        };
+        let mut f = Finder::new(Path::new(r"C:\A"), true, Path::new(r"C:\Windows"), &probe);
+        let key = |i: usize| RegPath::new(Hive::Hkcu, View::V64, format!(r"K\{i:05}"));
+        for i in 0..HARD_CAP + 3 {
+            f.add(RefKind::Handler, key(i), "", "x", PathBuf::from(r"C:\A\a.exe"));
+        }
+        f.add(RefKind::Firewall, key(0), "", "x", PathBuf::from(r"C:\A\a.exe"));
+        for i in 0..MAX_UNCHECKED + 2 {
+            f.opened(RefKind::EventSource, || key(i), Err(io::ErrorKind::PermissionDenied.into()));
+        }
+        let r = f.finish();
+        assert_eq!(calls.get(), HARD_CAP + 1, "nothing past the hard cap is looked at on disk");
+        assert_eq!(r.found.len(), MAX_PER_KIND + 1);
+        assert_eq!(r.found[0].kind, RefKind::Firewall, "sorted by kind first, although it came last");
+        assert_eq!(r.found[1].key, key(0), "then by key");
+        assert_eq!(r.dropped as usize, HARD_CAP + 3 - MAX_PER_KIND);
+        assert_eq!((r.unchecked.len(), r.dropped_keys), (MAX_UNCHECKED, 2));
+        assert!(r.unchecked.iter().all(|u| u.denied));
+    }
+}

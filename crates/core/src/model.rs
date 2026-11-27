@@ -337,6 +337,10 @@ pub struct Plan {
     /// for a per-user program, a forced removal or a machine with no other profile, so those plans stay byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_users: Vec<OtherProfile>,
+    /// What still points into the program's folder (or at the picked file of a file-only forced removal) from firewall rules, handlers, COM servers
+    /// and event sources (docs/references.md): report only, never candidates. None, and absent from the JSON, when the scan had neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<References>,
 }
 
 /// One other user's profile as the report sees it (docs/profiles.md). Nothing in it is ever removed, moved or restored.
@@ -377,6 +381,64 @@ pub struct OtherItem {
     pub target: Target,
     pub size: u64,
     pub evidence: Vec<Evidence>,
+}
+
+/// What still points into a program's folder, or at one file, from places Windows keeps elsewhere (docs/references.md). Report only: nothing in it
+/// is ever a candidate, selected, removed or restored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct References {
+    pub found: Vec<Reference>,
+    /// Keys that could not be read (rights or another error): the report says "not checked" for them, never "nothing found".
+    pub unchecked: Vec<Unchecked>,
+    /// Records over the caps (`references::HARD_CAP`, `references::MAX_PER_KIND`), counted only.
+    pub dropped: u32,
+    /// Unreadable keys over `references::MAX_UNCHECKED`, counted only.
+    pub dropped_keys: u32,
+    /// The read itself failed (its thread panicked): nothing is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RefKind {
+    Firewall,
+    Handler,
+    Com,
+    EventSource,
+    /// A kind a later build adds (stage 5b, stage 6): read as this so the operation still loads; never produced here.
+    #[serde(other)]
+    Other,
+}
+
+/// One registry entry that names the target.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reference {
+    pub kind: RefKind,
+    /// The key that holds it: the firewall's rule store, `<key>\shell\<verb>\command`, `CLSID\<class>\InprocServer32` or `LocalServer32`,
+    /// `EventLog\<log>\<source>`.
+    pub key: RegPath,
+    /// The value in `key`: the rule id or the message-file value; empty = the default value.
+    pub value: String,
+    /// What the place calls the entry: raw registry text without control characters, at most 200 characters (resource names are never resolved).
+    pub label: String,
+    /// The referenced file, environment variables expanded.
+    pub path: PathBuf,
+    /// The file is not on disk now (one that cannot be looked at counts as present).
+    pub missing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unchecked {
+    pub kind: RefKind,
+    pub key: RegPath,
+    /// Access denied.
+    pub denied: bool,
+    /// The error text as Windows formats it.
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
