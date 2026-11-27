@@ -62,7 +62,7 @@ The force probe verdicts (Perplexity Refused Service, MPV Ok, 7-Zip Listed, `D:\
 `nsis-machine-svc` (a per-machine NSIS app with a service created by `sc create` and a task by `schtasks /create`) runs with the policy `default+system`: both are found (80 Safe, not preselected, group Services), removed (`ControlService` is skipped because the service is stopped; `DeleteService` and `DeleteTask` through the real APIs), and the restore recreates them with `CreateServiceW` plus the merged key and `RegisterTask`: the task XML hash and the six service values (ImagePath stays `ExpandString`) are equal in the inventory before the apply and after the restore, and the scan and rescan changed nothing. Runs 20261119-180421 (`nsis-machine-svc`, `force-service`) and 20261119-180600 (all 15 scenarios) are PASS; the other 13 scenarios are unchanged apart from the new `systemRemoved` line. Not exercised: stopping a running service, a custom security descriptor, tasks with a stored password.
 
 ## Known shortcuts
-Each is also a `// shortcut:` comment in the code; the list is in `docs/architecture.md`.
+Each is also a `// shortcut:` comment in the code; the list is in `docs/shortcuts.md`.
 1. Detection by reference only; no trace evidence, no name match; an app without a confirmed folder gets none.
 2. Never preselected; the tier comes from uncalibrated weights.
 3. Any dependent blocks; remove the program that owns the dependent first. After a first apply the operation offers no rescan.

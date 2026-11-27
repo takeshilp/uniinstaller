@@ -72,7 +72,7 @@ button only when every item is closable. The modal renders the frozen `closeList
 `nsis-user` (key `close`): a compiled window holder and a bystander; rule 19 in `docs/lab.md`. The console refusal is covered only by the fixture.
 
 ## Shortcuts
-The numbered list (each is a `// shortcut:` comment at the named place) is in `docs/architecture.md`, "Locked files and restarts" (14 items): the probe's side effect, folders never registered, the caps, one RM query per
+The numbered list (each is a `// shortcut:` comment at the named place) is in `docs/shortcuts.md`, "Locked files and restarts" (14 items): the probe's side effect, folders never registered, the caps, one RM query per
 item, services not registered, only window programs closed, no cancel button, the `HolderSlot` equality, no journal for the close, `scanLabel`, uptime-based restart detection, no marker on old operations, no
 boot-time moves, the lab's single holder kind.
 

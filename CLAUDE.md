@@ -24,13 +24,14 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
    Other users' profiles and hives are read only: never load, write or unload another user's hive.
 2. Never print, `cat` or commit the signing key or its password (`~/.tauri/`, outside the repo).
 3. Do not weaken a safety rule, threshold or test to make something pass.
-4. Every known limit gets a comment `// shortcut: <the limit>, <when to upgrade>`; the list is in `docs/architecture.md`.
+4. Every known limit gets a comment `// shortcut: <the limit>, <when to upgrade>`; the list is in `docs/shortcuts.md`.
 5. All UI strings are Russian and live in `ui/strings.js`; code comments and docs are English.
 6. Commit on a `claude/<name>` branch; no push, tag, release or merge into `main` without the owner.
 
 ## Docs
 - `docs/development.md`: setup, commands, sandbox, lab, screenshots, release and key management, manual checks.
-- `docs/architecture.md`: crates, pipeline, data model, storage, statuses, known shortcuts.
+- `docs/architecture.md`: crates, pipeline, data model, storage, statuses.
+- `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment), grouped by area.
 - `docs/safety.md`: hard blocks, shared-with-other-app rules, scoring weights, hidden programs.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
