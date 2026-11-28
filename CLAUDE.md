@@ -13,7 +13,8 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`
 - `npm run tauri dev` (never plain `cargo run`: the window would be blank)
 - Real-machine read-only check: `cargo test -p uni-core --test real_system -- --ignored --nocapture`
-- Lab (real installs in Windows Sandbox, ~5 min per scenario): `powershell -NoProfile -ExecutionPolicy Bypass -File lab/lab.ps1 [-Scenario <name>]`
+- Lab (real installs in Windows Sandbox, ~5 min per scenario): `powershell -NoProfile -ExecutionPolicy Bypass -File lab/lab.ps1 [-Scenario <name>]`.
+  Keep runs to a minimum: none by default; see "When to run the lab" in `docs/lab.md`.
 
 ## Ground rules
 1. Never run uninstall, apply, restore or a traced install against the real system. Destructive flows run only with `UNIINSTALLER_SANDBOX` set

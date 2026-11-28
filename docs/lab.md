@@ -2,6 +2,17 @@
 
 The lab that runs real installers inside Windows Sandbox: the commands, the guard, the host and guest split, snapshots, trace and hidden-entry scenarios.
 
+## When to run the lab
+Keep lab runs to a minimum (owner's rule, 2026-11-28). Prove everything that fixtures can prove with `cargo test`, the fixture sandbox
+(`UNIINSTALLER_SANDBOX`) and the read-only real-system checks. This rule goes into every plan and agent prompt.
+- **Default: no lab.** UI, speed with identical results, report-only features, scoring and parsing covered by fixtures, docs.
+- **Affected scenarios only** (`-Scenario <name>`), when a change touches what only real Windows can prove: the move, restore or folder-removal
+  primitives, administrator rights, the helper or the protected store, applying or restoring services and tasks, evidence read from real installers
+  or real hives, or the lab's own scripts (then the scenarios the edit reaches).
+- **Full run:** once before a release, or when the owner asks. During a stage, only when the change goes through every destructive flow (the
+  move or restore primitives) and a few scenarios cannot cover it; say why in the report.
+- A skipped run is reported as not verified, never as passed.
+
 ## Lab (`crates/lab`, `lab/`)
 The lab runs real installers and the real `uni_core::ops` flow inside Windows Sandbox. Nothing in `crates/core` changed for it.
 - `uni-lab` commands: `check`, `list`, `begin <app>`, `native <op>`, `scan <op>`, `apply <op> default|unblocked [--crash-after-first-move]`,
