@@ -9,6 +9,7 @@ use crate::sysobj;
 use crate::{Error, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
+use winreg::RegValue;
 use winreg::enums::*;
 
 /// Two other users of the sandbox (docs/profiles.md): bob is signed in (his hive stand-in exists), carol is not.
@@ -239,6 +240,72 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     set_string(&src, "EventMessageFile", &format!(r"{};%SystemRoot%\System32\kernel32.dll", exe.display()), true)?;
     // The folders now exist, so the returned env protects them (`Folders::build` reads UserProfiles).
     Ok(Env::sandbox(&root, tag))
+}
+
+/// The folder of the "who references this file" stand-ins (`seed_who`).
+pub fn suspect_dir(env: &Env) -> PathBuf {
+    env.data_dir.parent().expect("sandbox root").join("suspect")
+}
+
+/// Stand-ins for the "who references this file" view (docs/who-references.md): `suspect\agent.exe` is named by a place of every source, and
+/// `suspect\gone.dll` is named but never created. Separate from `seed` on purpose: tests that count what `seed` made (for example the tasks) must
+/// not see these. Refuses a real environment.
+pub fn seed_who(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("who stand-ins exist only in a sandbox".into()));
+    }
+    let dir = suspect_dir(env);
+    let agent = dir.join("agent.exe");
+    let gone = dir.join("gone.dll");
+    write(&agent, b"MZ fake agent")?;
+    let (a, g) = (agent.display().to_string(), gone.display().to_string());
+    let sys = &env.folders.system_dir;
+    let put = |key: &RegPath, name: &str, value: &str, expand: bool| -> Result<()> {
+        set_string(&registry::create(key, KEY_ALL_ACCESS)?, name, value, expand)?;
+        Ok(())
+    };
+    // autostart values
+    put(&env.autoruns[0], "SandboxAgent", &format!("\"{a}\" /min"), false)?;
+    put(&env.autoruns[1], "SandboxAgentOnce", &format!("cmd /c start \"\" {a}"), false)?;
+    put(&env.autoruns[2], "1", &format!("rundll32.exe \"{g}\",Start"), false)?;
+    // the user's Startup folder: a link with arguments and a script
+    let startup = &env.folders.startup[0];
+    fs::create_dir_all(startup)?;
+    shortcuts::create_args(&startup.join("Agent.lnk"), &sys.join("cmd.exe"), &format!("/c \"{a}\""))?;
+    write(&startup.join("agent.vbs"), format!("CreateObject(\"WScript.Shell\").Run \"\"\"{a}\"\"\", 0").as_bytes())?;
+    // a disabled service that names the agent only in its failure command, and a DLL that is not there
+    let svc = registry::create(&env.services.child("SandboxAgentSvc"), KEY_ALL_ACCESS)?;
+    set_dword(&svc, "Type", 0x20)?;
+    set_dword(&svc, "Start", 4)?;
+    set_string(&svc, "ImagePath", r"%SystemRoot%\System32\svchost.exe -k netsvcs", true)?;
+    set_string(&svc, "FailureCommand", &format!("\"{a}\" --recover"), false)?;
+    put(&env.services.child("SandboxAgentSvc").child("Parameters"), "ServiceDll", &g, false)?;
+    // a task whose command is a Base64 PowerShell command
+    let cmd: Vec<u8> = format!("& '{a}' -quiet").encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let action = format!(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -enc {}", crate::who::encode_b64(&cmd));
+    sysobj::sandbox_task(env, r"\Agent\Updater", &[action], 0)?;
+    // Image File Execution Options: a debugger, a key named like the target, a silent-exit monitor
+    put(&env.ifeo[0].child("notepad.exe"), "Debugger", &format!("\"{a}\""), false)?;
+    put(&env.ifeo[0].child("agent.exe"), "Debugger", &sys.join("systray.exe").to_string_lossy(), false)?;
+    put(&env.ifeo[1].child("calc.exe"), "MonitorProcess", &format!("\"{a}\" -m"), false)?;
+    put(&env.winlogon[0], "Userinit", &format!(r"C:\Windows\system32\userinit.exe,{a},"), false)?;
+    put(&env.winlogon[0], "Shell", "explorer.exe", false)?;
+    let ai = registry::create(&env.appinit[0], KEY_ALL_ACCESS)?;
+    set_string(&ai, "AppInit_DLLs", &g, false)?;
+    set_dword(&ai, "LoadAppInit_DLLs", 0)?;
+    put(&env.app_paths_roots[0].child("agentx.exe"), "", &a, false)?;
+    // compatibility settings: value names are paths
+    put(&env.app_compat[0], &a, "~ RUNASADMIN", false)?;
+    let store = registry::create(&env.app_compat[1], KEY_ALL_ACCESS)?;
+    store.set_raw_value(&a, &RegValue { bytes: std::borrow::Cow::Owned(vec![0; 4]), vtype: RegType::REG_BINARY })?;
+    put(&env.firewall_rules, "{SANDBOX-AGENT}", &format!("v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App={a}|Name=Sandbox Agent|"), false)?;
+    // a WMI event consumer stand-in
+    let w = registry::create(&env.wmi.as_ref().expect("sandbox WMI stand-in").child("SandboxAgentConsumer"), KEY_ALL_ACCESS)?;
+    set_string(&w, "Namespace", r"ROOT\subscription", false)?;
+    set_string(&w, "Class", "CommandLineEventConsumer", false)?;
+    set_string(&w, "Name", "SandboxAgentConsumer", false)?;
+    set_string(&w, "CommandLineTemplate", &format!("\"{a}\" /wmi"), false)?;
+    Ok(())
 }
 
 fn installers(env: &Env) -> PathBuf {

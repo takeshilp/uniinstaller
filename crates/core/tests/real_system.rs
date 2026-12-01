@@ -586,3 +586,57 @@ fn real_system_store_env() {
     store::check_parent(&r).unwrap();
     println!("the store would be {} (exists: {})", user_dir.display(), user_dir.exists());
 }
+
+/// "Who references this file" on the real machine (docs/who-references.md), read-only, counts and milliseconds only: no name, path or hash is
+/// printed. Targets: this test binary, `svchost.exe`, the System32 folder, the confirmed folder of the first listed program that has one, `Program Files`
+/// in its 8.3 spelling and a path that is not there. Not elevated unless the shell is.
+/// `cargo test -p uni-core --test real_system real_system_who -- --ignored --nocapture`
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_who() {
+    use std::collections::BTreeMap;
+    use uni_core::model::{DirStatus, WhoNote, WhoSource, WhyUnchecked};
+    use uni_core::paths::is_local_abs;
+    use uni_core::who;
+    let env = Env::system().unwrap();
+    let mut targets: Vec<(&str, String)> = vec![
+        ("test binary", std::env::current_exe().unwrap().display().to_string()),
+        ("svchost.exe", env.folders.system_dir.join("svchost.exe").display().to_string()),
+        ("System32 folder", env.folders.system_dir.display().to_string()),
+    ];
+    if let Some(d) = list_apps(&env, false).unwrap().iter().find_map(|a| {
+        let p = ops::preview(&env, &a.id).ok()?;
+        matches!(p.install_dir_status, DirStatus::Confirmed {}).then_some(p.install_dir).flatten()
+    }) {
+        targets.push(("program folder", d.display().to_string()));
+    }
+    let pf = env.folders.program_files[0].display().to_string();
+    match who::find(&env, &pf).unwrap().spellings.into_iter().find(|s| s.contains('~')) {
+        Some(s) => targets.push(("Program Files, 8.3", s)),
+        None => println!("Program Files has no separate 8.3 spelling: skipped"),
+    }
+    targets.push(("missing path", r"C:\uniinstaller-who-missing\gone.exe".to_string()));
+    for (label, input) in targets {
+        let t = Instant::now();
+        let r = who::find(&env, &input).unwrap();
+        let ms = t.elapsed().as_millis();
+        assert!(is_local_abs(&r.target), "{label}: target is not a local absolute path");
+        let mut hits: BTreeMap<String, usize> = BTreeMap::new();
+        for h in &r.found {
+            *hits.entry(format!("{:?}", h.source)).or_default() += 1;
+        }
+        let mut unchecked: BTreeMap<String, u32> = BTreeMap::new();
+        for u in &r.unchecked {
+            *unchecked.entry(format!("{:?}/{:?}", u.source, u.why)).or_default() += u.count.max(1);
+        }
+        let hash = r.facts.sha256.as_ref().map_or_else(|| format!("skipped {:?}", r.facts.hash_skipped), |_| "present".to_string());
+        println!("{label}: {ms} ms, folder {}, elevated {}, hits {hits:?}, unchecked {unchecked:?}, dropped {}/{}, notes {:?}, hash {hash}", r.folder, r.elevated, r.dropped, r.dropped_unchecked, r.notes);
+        let wmi_unread = r.unchecked.iter().any(|u| u.source == WhoSource::Wmi && u.place.eq_ignore_ascii_case(r"ROOT\subscription") && u.why != WhyUnchecked::Rights);
+        assert!(!wmi_unread, "{label}: WMI ROOT\\subscription was not read");
+        match label {
+            "svchost.exe" => assert!(r.found.iter().any(|h| h.source == WhoSource::Service), "svchost.exe has no Service hit"),
+            "missing path" => assert!(r.notes.contains(&WhoNote::NotOnDisk), "the missing path is not marked"),
+            _ => {}
+        }
+    }
+}

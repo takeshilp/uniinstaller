@@ -183,12 +183,8 @@ median at most +75 ms; p90 stays at +100 ms.** The code was not changed to chase
 Why it is more than the planner's +29 ms is not verified. His figure is over the 64 programs with a folder, the timing test takes the median of all
 100, and the read alone (about 0.33 s) is close to a whole preview, so a short preview probably waits for the second thread at the join.
 
-## Next (stage 5b: who references this file)
-- It calls `references::find(env, target, folder)` with a canonicalized target: long names, and the 8.3 and junction spellings of the input are
-  resolved by 5b, not by `find`.
-- It must add bare-name resolution (`shell32.dll` in a server value means System32 or SysWOW64) and a host's own exe (`rundll32.exe`,
-  `msiexec.exe` as targets), if those targets matter.
-- It adds its own places (Run, services, tasks, IFEO, Winlogon, WMI) as new `RefKind` variants.
+## Next
+- Stage 5b is built: docs/who-references.md. It reuses this scanner through `references::find_no_disk(env, target, folder)` (the same places, no disk access at all, nothing is `missing`) and resolves its input itself (long, 8.3 and SUBST spellings, bare names of files in Windows folders in its own places).
 - Stage 6 makes one kind removable at a time, firewall first (docs/research.md section 7, row 6); TypeLib next to COM if wanted.
 
 ## Shortcuts
@@ -199,7 +195,7 @@ Each is a `// shortcut:` comment in the code.
 4. Matching is lexical: no 8.3, junction or SUBST resolution (`references.rs`, `hits`).
 5. Hosts: only rundll32 and msiexec; other arguments are not matched; msiexec's unquoted package path is cut at the first space (`references.rs`).
 6. `wow32` redirects only two variables and System32; Sysnative and bare names are not resolved (`references.rs`).
-7. The target is matched as written; stage 5b resolves its input (`references.rs`, `find`).
+7. The target is matched as written; 5b resolves its input itself and searches 8.3 and bare-name spellings only in its own places, so here 8.3, bare names and a host's own exe are still not found (`references.rs`, `find`).
 8. Firewall: the local store only, raw resource names, `%VAR%` expanded with our environment (`references.rs`).
 9. Handler places not read: DelegateExecute verbs, DefaultIcon, OpenWithProgids, UserChoice, extension keys (`references.rs`).
 10. COM values not read: CodeBase, InprocHandler32, AppID, TypeLib (`references.rs`).

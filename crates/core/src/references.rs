@@ -39,7 +39,7 @@ pub fn hits(p: &Path, target: &Path, folder: bool) -> bool {
 }
 
 /// Lowercase, `/` as `\`, runs of `\` collapsed: for the cheap filter only.
-fn squash(s: &str) -> String {
+pub(crate) fn squash(s: &str) -> String {
     s.replace('/', "\\").split('\\').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\\").to_lowercase()
 }
 
@@ -144,15 +144,24 @@ pub fn clean(s: &str) -> String {
 /// Every reference to `target` in the places `env` names: the folder and everything inside it when `folder`, else that one file. `target` must be a
 /// canonical local path (long names, no link in it); a drive root or a non-local path gives nothing. Never fails: a key that cannot be read is
 /// listed in `unchecked`.
-// shortcut: the target is matched as written: its 8.3 or junction spelling, bare names in values and a host's own exe (rundll32.exe, msiexec.exe)
-// are not found; stage 5b canonicalizes its input and must resolve those when a file in System32 is the target.
+// shortcut: the target is matched as written; 5b resolves its input itself and searches 8.3 and bare-name spellings only in its own places, so
+// here 8.3, bare names and a host's own exe (rundll32.exe, msiexec.exe) are still not found.
 pub fn find(env: &Env, target: &Path, folder: bool) -> References {
+    // Windows follows intermediate links in a path, as in every other read of the scan; the last component is never followed.
+    find_with(env, target, folder, &|p: &Path| std::fs::symlink_metadata(p).map(|m| m.is_file()))
+}
+
+/// `find` without any disk access (stage 5b: the target may be a hostile folder whose links lead anywhere). Nothing is `missing`; an unquoted
+/// program falls back to the extension rule.
+pub fn find_no_disk(env: &Env, target: &Path, folder: bool) -> References {
+    find_with(env, target, folder, &|_: &Path| Err(io::Error::other("not looked at")))
+}
+
+fn find_with(env: &Env, target: &Path, folder: bool, probe: Probe) -> References {
     if !is_local_abs(target) || is_drive_root(target) {
         return References::default();
     }
-    // Windows follows intermediate links in a path, as in every other read of the scan; the last component is never followed.
-    let probe = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.is_file());
-    let mut f = Finder::new(target, folder, &env.folders.windows_dir, &probe);
+    let mut f = Finder::new(target, folder, &env.folders.windows_dir, probe);
     f.firewall(&env.firewall_rules);
     for r in &env.classes {
         f.handlers(r);

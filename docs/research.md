@@ -156,7 +156,7 @@ it identical except where stated.
 | 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) (done, docs/msi.md) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
 | 4 | **Inno log evidence: skipped after measuring, see section 11** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
 | 5 | **New reference scanners, report only** (firewall, handlers, AppCompat, COM, event sources) | shown in the review, never candidates; real-machine counts | low (report only) |
-| 5b | **"Who references this file", report only** (section 8; added at the owner's request) | fixtures per source; a snapshot proves nothing was changed; the file is never run or loaded | low (read only) |
+| 5b | **"Who references this file", report only** (section 8; added at the owner's request; done without the signature check, docs/who-references.md; the signature is stage 5c) | fixtures per source; a snapshot proves nothing was changed; the file is never run or loaded | low (read only) |
 | 6 | Make them removable one type at a time, firewall first | per type: blocks, backup, restore, lab | high per type |
 
 Conditions for 2b, all required:
@@ -190,6 +190,8 @@ Use case: an antivirus reported a file; the user pastes its path and sees what i
   from the system is untrusted and escaped in the window; no remove, kill or quarantine button in this stage.
 - **Not covered, said in the UI:** injected code, drivers and rootkits, browser extensions, `hosts` and proxy settings, other users, indirect launches
   (a script that builds the path at run time), copies under other names.
+
+Built: docs/who-references.md; the signature check moved to an opt-in stage 5c (owner's decision pending).
 
 ## 9. Stage 1 done: speed, same results (2026-11-26)
 Every step was compared with a worktree of the harness commit, run back to back: the preview dump and the walk digest of

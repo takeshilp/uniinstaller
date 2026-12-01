@@ -23,6 +23,7 @@ pub mod shortcuts;
 pub mod store;
 pub mod sysobj;
 pub mod trace;
+pub mod who;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

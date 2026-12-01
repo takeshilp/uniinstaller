@@ -18,6 +18,14 @@ pub const TEST_KEY_PREFIX: &str = r"Software\uniinstaller-tests";
 pub const APP_IDENTIFIER: &str = "io.github.takeshilp.uniinstaller";
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+const RUN_ONCE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
+const POLICY_RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run";
+const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+const SILENT_EXIT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit";
+const WINLOGON: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+const NT_WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows";
+const APP_COMPAT_LAYERS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+const APP_COMPAT_STORE: &str = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store";
 const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
 const INSTALLER_DATA: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
@@ -31,6 +39,8 @@ pub struct Folders {
     pub app_data: Vec<PathBuf>,
     pub start_menu: Vec<PathBuf>,
     pub desktops: Vec<PathBuf>,
+    /// The Startup folders, user and common: read by `who`.
+    pub startup: Vec<PathBuf>,
     /// Blocked if equal to or an ancestor of the candidate's path (inside is allowed).
     pub protected_roots: Vec<PathBuf>,
     /// Blocked if equal, ancestor or inside.
@@ -63,6 +73,7 @@ impl Folders {
         let app_data = list(&["RoamingAppData", "LocalAppData", "LocalAppDataLow", "ProgramData"]);
         let start_menu = list(&["Programs", "CommonPrograms"]);
         let desktops = list(&["Desktop", "PublicDesktop"]);
+        let startup = list(&["Startup", "CommonStartup"]);
 
         let mut roots = list(&[
             "UserProfiles", "Profile", "Public", "ProgramFiles", "ProgramFilesX86", "ProgramData", "RoamingAppData", "LocalAppData",
@@ -119,6 +130,7 @@ impl Folders {
             app_data,
             start_menu,
             desktops,
+            startup,
             protected_roots: roots,
             protected_trees: trees,
             windows_dir: n["Windows"].clone(),
@@ -194,6 +206,18 @@ pub struct Env {
     /// Preference order: HKLM64, HKLM32, HKCU64, HKCU32.
     pub uninstall_roots: Vec<RegPath>,
     pub run_roots: Vec<RegPath>,
+    /// Run, RunOnce and the policy Run keys: one command per value (read by `who`).
+    pub autoruns: Vec<RegPath>,
+    /// `Image File Execution Options` and `SilentProcessExit`: one key per exe (read by `who`).
+    pub ifeo: Vec<RegPath>,
+    /// The Winlogon key (read by `who`).
+    pub winlogon: Vec<RegPath>,
+    /// The `...\Windows NT\CurrentVersion\Windows` key that holds `AppInit_DLLs` (read by `who`).
+    pub appinit: Vec<RegPath>,
+    /// AppCompatFlags keys whose value names are paths (read by `who`).
+    pub app_compat: Vec<RegPath>,
+    /// The sandbox's stand-in for WMI event consumers (a key per consumer); `None` on the real system, where WMI is queried.
+    pub wmi: Option<RegPath>,
     pub app_paths_roots: Vec<RegPath>,
     pub software_roots: Vec<RegPath>,
     /// `...\Installer\UserData`: Windows Installer's per-user component registrations (read by `force::check`).
@@ -237,6 +261,15 @@ impl Env {
             folders: Folders::system(&data_dir)?,
             uninstall_roots: both(&[(Hklm, V64), (Hklm, V32), (Hkcu, V64), (Hkcu, V32)], UNINSTALL),
             run_roots: both(&[(Hkcu, V64), (Hklm, V64), (Hklm, V32)], RUN),
+            autoruns: [(Hkcu, V64), (Hklm, V64), (Hklm, V32)]
+                .iter()
+                .flat_map(|(h, v)| [RUN, RUN_ONCE, POLICY_RUN].map(|p| RegPath::new(*h, *v, p)))
+                .collect(),
+            ifeo: [both(&[(Hklm, V64), (Hklm, V32)], IFEO), both(&[(Hklm, V64), (Hklm, V32)], SILENT_EXIT)].concat(),
+            winlogon: both(&[(Hklm, V64), (Hklm, V32), (Hkcu, V64)], WINLOGON),
+            appinit: both(&[(Hklm, V64), (Hklm, V32)], NT_WINDOWS),
+            app_compat: [both(&[(Hkcu, V64), (Hklm, V64), (Hklm, V32)], APP_COMPAT_LAYERS), both(&[(Hkcu, V64)], APP_COMPAT_STORE)].concat(),
+            wmi: None,
             app_paths_roots: both(&[(Hklm, V64), (Hklm, V32), (Hkcu, V64)], APP_PATHS),
             software_roots: vec![RegPath::new(Hkcu, V64, "Software"), RegPath::new(Hklm, V64, "SOFTWARE"), RegPath::new(Hklm, V32, "SOFTWARE")],
             installer_data: RegPath::new(Hklm, V64, INSTALLER_DATA),
@@ -309,6 +342,12 @@ impl Env {
             folders,
             uninstall_roots: vec![k("Uninstall", View::V64), k("Uninstall32", View::V32)],
             run_roots: vec![k("Run", View::V64)],
+            autoruns: vec![k("Run", View::V64), k("RunOnce", View::V64), k("PolicyRun", View::V64)],
+            ifeo: vec![k("Ifeo", View::V64), k("SilentProcessExit", View::V64)],
+            winlogon: vec![k("Winlogon", View::V64)],
+            appinit: vec![k("AppInit", View::V64)],
+            app_compat: vec![k("Layers", View::V64), k("CompatStore", View::V64)],
+            wmi: Some(k("Wmi", View::V64)),
             app_paths_roots: vec![k("AppPaths", View::V64)],
             software_roots: vec![k("Software", View::V64)],
             installer_data: k("InstallerUserData", View::V64),

@@ -441,6 +441,147 @@ pub struct Unchecked {
     pub detail: String,
 }
 
+/// "Who references this file" (docs/who-references.md): built on request, never stored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhoReport {
+    /// The input after trimming spaces and quotes.
+    pub input: String,
+    /// The path searched for: long names where the walk could look, the rest as typed; a SUBST drive replaced by where it points.
+    pub target: PathBuf,
+    pub folder: bool,
+    /// Other spellings searched for in 5b's own places (as typed on a SUBST drive, 8.3, the bare file name).
+    pub spellings: Vec<String>,
+    pub notes: Vec<WhoNote>,
+    pub facts: FileFacts,
+    pub found: Vec<WhoHit>,
+    pub unchecked: Vec<WhoUnchecked>,
+    /// Hits over `who::MAX_PER_SOURCE` and stage 5 records over its caps, counted only.
+    pub dropped: u32,
+    /// Unchecked entries over `who::MAX_UNCHECKED`, counted only.
+    pub dropped_unchecked: u32,
+    pub elevated: bool,
+    pub created_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhoNote {
+    NotOnDisk,
+    ThroughLink,
+    IsLink,
+    Cloud,
+    Denied,
+    NoDisk,
+    Subst,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFacts {
+    pub exists: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+    pub hidden: bool,
+    pub system: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash_skipped: Option<HashSkip>,
+    /// Windows' error text for `HashSkip::Error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HashSkip {
+    Folder,
+    Missing,
+    Link,
+    Cloud,
+    NoDisk,
+    Denied,
+    InUse,
+    TooBig,
+    Antivirus,
+    Changed,
+    Error,
+}
+
+/// Display order = declaration order (derive Ord): what runs now, autostart places, registrations, traces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhoSource {
+    #[default]
+    Process,
+    Run,
+    Startup,
+    Service,
+    Task,
+    Wmi,
+    Ifeo,
+    Winlogon,
+    AppInit,
+    AppPaths,
+    Firewall,
+    Handler,
+    Com,
+    EventSource,
+    AppCompat,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhoHit {
+    pub source: WhoSource,
+    /// Registry key (`RegPath::display`, plus ` → <value>` where the value name matters), a `.lnk` or script path, a Startup folder, a task
+    /// path, a WMI namespace, `PID <n>`.
+    pub place: String,
+    /// What a person recognises: value name, service name, IFEO exe, App Paths name, `<Class>.Name="<n>"`, process name; may be empty.
+    pub name: String,
+    /// The text that names the target, environment expanded (the decoded text when `decoded`); control characters dropped, at most
+    /// `who::SHOW_TEXT` characters.
+    pub text: String,
+    pub decoded: bool,
+    /// Matched by the file name alone (bare name of a file in a Windows folder; an IFEO or SilentProcessExit key named like the target).
+    pub by_name: bool,
+    /// The entry is off: task disabled, service Start = 4, AppInit_DLLs with LoadAppInit_DLLs != 1.
+    pub disabled: bool,
+    /// The target itself lies in this Startup folder.
+    pub inside: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhyUnchecked {
+    Denied,
+    Error,
+    /// A text over `who::MAX_TEXT` bytes was not searched.
+    TooLong,
+    /// Without administrator rights Windows hides part of this source (tasks).
+    Rights,
+    /// Searched for the full path only (stage 5 places for a file in a Windows folder: bare names such as `shell32.dll` are not matched there).
+    FullPathOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhoUnchecked {
+    pub source: WhoSource,
+    /// The key, folder, file or namespace; empty when the entry stands for the whole source or for `count` items.
+    pub place: String,
+    pub why: WhyUnchecked,
+    /// Windows' error text (system language), or empty.
+    pub detail: String,
+    /// How many items this entry stands for (processes whose path cannot be read, tasks the scheduler skipped); 0 = one place.
+    pub count: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ItemStatus {

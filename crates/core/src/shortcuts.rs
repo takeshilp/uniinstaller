@@ -83,15 +83,46 @@ pub fn resolve(lnk: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The link's program and arguments as one command line (`"<path>" <args>`, or the arguments alone for a link without a file path), read only:
+/// never `Resolve()`. None when the link cannot be loaded.
+pub fn link_command(lnk: &Path) -> Option<String> {
+    let _com = ComGuard::new();
+    let w = wide(lnk);
+    // SAFETY: as in `resolve`; the buffers outlive the calls.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf = link.cast::<IPersistFile>().ok()?;
+        pf.Load(PCWSTR(w.as_ptr()), STGM(0)).ok()?; // STGM_READ
+        let cut = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+        let mut path = [0u16; 1024];
+        let path = if link.GetPath(&mut path, std::ptr::null_mut::<WIN32_FIND_DATAW>(), 0).is_ok() { cut(&path) } else { String::new() };
+        let mut args = vec![0u16; 32768];
+        let args = if link.GetArguments(&mut args).is_ok() { cut(&args) } else { String::new() };
+        Some(match (path.is_empty(), args.is_empty()) {
+            (true, _) => args,
+            (false, true) => format!("\"{path}\""),
+            (false, false) => format!("\"{path}\" {args}"),
+        })
+    }
+}
+
 /// Creates a link (sandbox and tests only).
 pub fn create(lnk: &Path, target: &Path) -> Result<()> {
+    create_args(lnk, target, "")
+}
+
+/// `create` with arguments (the sandbox stand-ins of `who`).
+pub fn create_args(lnk: &Path, target: &Path, args: &str) -> Result<()> {
     let _com = ComGuard::new();
-    let (l, t) = (wide(lnk), wide(target));
+    let (l, t, a) = (wide(lnk), wide(target), wide(Path::new(args)));
     let dir = wide(target.parent().unwrap_or(Path::new("")));
     // SAFETY: as in `resolve`.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| Error(e.to_string()))?;
         link.SetPath(PCWSTR(t.as_ptr()))?;
+        if !args.is_empty() {
+            link.SetArguments(PCWSTR(a.as_ptr()))?;
+        }
         link.SetWorkingDirectory(PCWSTR(dir.as_ptr()))?;
         link.cast::<IPersistFile>()?.Save(PCWSTR(l.as_ptr()), true)?;
     }
@@ -116,5 +147,17 @@ mod tests {
         assert_eq!(resolve(&lnk).unwrap(), target);
         assert_eq!(list_links(std::slice::from_ref(&root), 4), vec![lnk.clone()]);
         assert!(list_links(std::slice::from_ref(&root), 1).is_empty());
+    }
+
+    #[test]
+    fn link_command_reads_program_and_arguments() {
+        let t = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonical(t.path()).unwrap();
+        let (with, without) = (root.join("a.lnk"), root.join("b.lnk"));
+        create_args(&with, &root.join("p q.exe"), r#"/c "x y" /z"#).unwrap();
+        create(&without, &root.join("p.exe")).unwrap();
+        assert_eq!(link_command(&with).unwrap(), format!(r#""{}" /c "x y" /z"#, root.join("p q.exe").display()));
+        assert_eq!(link_command(&without).unwrap(), format!(r#""{}""#, root.join("p.exe").display()));
+        assert_eq!(link_command(&root.join("missing.lnk")), None);
     }
 }

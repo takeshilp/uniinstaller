@@ -386,6 +386,7 @@ mod tests {
             app_data: vec![p(r"C:\Users\me\AppData\Roaming"), p(r"C:\ProgramData")],
             start_menu: vec![p(r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs"), p(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs")],
             desktops: vec![p(r"C:\Users\me\Desktop")],
+            startup: vec![],
             protected_roots: vec![p(r"C:\Users"), p(r"C:\Users\me"), p(r"C:\Users\Other"), p(r"C:\Program Files"), p(r"C:\Temp"), p(r"C:\ProgramData")],
             protected_trees: vec![
                 p(r"C:\Windows"),
@@ -494,7 +495,7 @@ mod tests {
 
     #[test]
     fn task_block_rules() {
-        let t = |path: &str, other: u32| Task { path: path.into(), actions: vec![r"C:\x\a.exe".into()], other, enabled: true };
+        let t = |path: &str, other: u32| Task { path: path.into(), actions: vec![r"C:\x\a.exe".into()], dirs: vec![], other, enabled: true };
         assert!(task_blocks(&t(r"\Lab Vendor\Update", 0)).is_empty());
         assert!(task_blocks(&t(r"\Microsoft Office\Update", 0)).is_empty(), "compared by component");
         let w = task_blocks(&t(r"\Microsoft\Windows\X", 0));

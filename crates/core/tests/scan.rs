@@ -1,5 +1,5 @@
 mod common;
-use common::Fixture;
+use common::{Fixture, snapshot};
 use std::fs;
 use std::path::{Path, PathBuf};
 use uni_core::model::*;
@@ -195,23 +195,6 @@ fn odd_registry_type_blocks_candidate() {
     assert_eq!(sw[0].ident, Ident::None {});
     check(find_path(&plan, &notes_dir(&f.env).join("resources")), 45, Tier::Review, false);
     assert_eq!(find_key(&plan, |k| k.path.contains("Uninstall")).len(), 2);
-}
-
-fn snapshot(f: &Fixture) -> (Vec<(String, u64)>, RegNode) {
-    let mut files = Vec::new();
-    let mut stack = vec![f.root.clone()];
-    while let Some(d) = stack.pop() {
-        for e in fs::read_dir(&d).unwrap().flatten() {
-            let md = fs::symlink_metadata(e.path()).unwrap();
-            files.push((paths::norm(&e.path()), md.len() ^ paths::mtime_ms(&md)));
-            if md.is_dir() && !paths::is_reparse(&e.path()).unwrap() {
-                stack.push(e.path());
-            }
-        }
-    }
-    files.sort();
-    let key = RegPath::new(Hive::Hkcu, View::V64, format!(r"Software\uniinstaller-tests\{}", f.tag));
-    (files, registry::capture(&key).unwrap())
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Read-only CLI: list, show, plan, history, plus sandbox-seed / sandbox-clean (sandbox only).
+//! Read-only CLI: list, show, plan, history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -18,7 +18,8 @@ fn run() -> Result<(), String> {
     match cmd {
         "sandbox-seed" => {
             let dir = sandbox_dir()?;
-            sandbox::seed(&dir, "sandbox").map_err(|e| e.0)?;
+            let env = sandbox::seed(&dir, "sandbox").map_err(|e| e.0)?;
+            sandbox::seed_who(&env).map_err(|e| e.0)?;
             println!("sandbox seeded at {}", dir.display());
         }
         "sandbox-clean" => {
@@ -58,12 +59,18 @@ fn run() -> Result<(), String> {
             let p = uni_core::ops::preview(&env, id).map_err(|e| e.0)?;
             println!("{}", serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?);
         }
+        "refs" => {
+            let p = args.get(1).ok_or("usage: uni refs <path>")?;
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            let report = uni_core::who::find(&env, p).map_err(|e| e.0)?;
+            println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             let h = uni_core::ops::history(&env).map_err(|e| e.0)?;
             println!("{}", serde_json::to_string_pretty(&h).map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json] [--hidden] | show <id> | plan <id> | history | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!("uni {}\nusage: uni list [--json] [--hidden] | show <id> | plan <id> | refs <path> | history | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }

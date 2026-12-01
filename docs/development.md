@@ -20,6 +20,7 @@ cargo test -p uni-core --test real_system real_system_lock_holders -- --ignored 
 cargo test -p uni-core --test real_system real_system_services_tasks -- --ignored --nocapture   # services and tasks: counts, ms, every candidate (read-only; run it elevated to see the admin-only keys)
 cargo test --release -p uni-core --test real_system real_system_msi_counts -- --ignored --nocapture   # Windows Installer manifests: what they would add, counts and ms only (UNI_PREVIEW_HIDDEN=1 adds hidden entries)
 cargo test --release -p uni-core --test real_system real_system_references -- --ignored --nocapture   # references into program folders: counts and ms only
+cargo test -p uni-core --test real_system real_system_who -- --ignored --nocapture   # who references this file (docs/who-references.md): counts and ms only, read-only
 npm run tauri dev                             # GUI; always through npm, plain `cargo run` gives a blank window
 cargo run -p uni-cli -- list                  # read-only CLI on the real machine; `list --hidden` adds the SystemComponent entries
 # dry run of every program to a file (diff two dumps to see what a rule change does to real data; UNI_PREVIEW_HIDDEN=1 adds hidden entries):

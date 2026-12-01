@@ -224,6 +224,13 @@ pub fn export_op(env: &Env, mut op: Operation) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// `data_dir\reports\who-<createdMs>.json`: the "who references this file" report (docs/who-references.md), written on the user's request only.
+pub fn export_who(env: &Env, r: &WhoReport) -> Result<PathBuf> {
+    let path = env.data_dir.join("reports").join(format!("who-{}.json", r.created_ms));
+    write_json(&path, r).map_err(|e| Error(format!("cannot write the report: {e}")))?;
+    Ok(path)
+}
+
 /// Creates the operation record. The captured `app` is the pre-uninstall anchor snapshot. A hidden entry needs `hidden_ok`, the caller's
 /// proof that the user confirmed it.
 pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
@@ -930,7 +937,7 @@ fn restore_system(env: &Env, t: &Target, backup: &Ident) -> (RestoreStatus, Opti
             sysobj::recreate_service(env, name, node)
         }
         (Target::Task { path }, Ident::Task { xml, actions, enabled }) => {
-            let bs = task_blocks(&sysobj::Task { path: path.clone(), actions: actions.clone(), other: 0, enabled: *enabled });
+            let bs = task_blocks(&sysobj::Task { path: path.clone(), actions: actions.clone(), dirs: vec![], other: 0, enabled: *enabled });
             if !bs.is_empty() {
                 return blocked(bs);
             }

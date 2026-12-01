@@ -321,7 +321,7 @@ fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> FileId {
 }
 
 /// Where the handle really is (a `\\?\` path; compare with `norm`).
-fn final_path(f: &File) -> io::Result<PathBuf> {
+pub(crate) fn final_path(f: &File) -> io::Result<PathBuf> {
     let mut buf = vec![0u16; 1024];
     loop {
         // SAFETY: the buffer is passed with its length; the handle is valid for the lifetime of `f`.

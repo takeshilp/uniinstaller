@@ -48,6 +48,8 @@ pub struct Svc {
 pub struct Task {
     pub path: String,
     pub actions: Vec<String>,
+    /// The working folder of each exec action, parallel to `actions` (empty = none; stand-ins always empty). Read by `who` only.
+    pub dirs: Vec<String>,
     pub other: u32,
     pub enabled: bool,
 }
@@ -250,12 +252,18 @@ pub fn running(env: &Env, name: &str) -> io::Result<bool> {
 
 /// Every task the scheduler lists (hidden ones too). Errors of single tasks and folders are skipped.
 pub fn tasks(env: &Env) -> io::Result<Vec<Task>> {
-    let mut out = match &env.tasks {
-        Some(root) => stand_in_tasks(root)?,
+    tasks_counted(env).map(|(t, _)| t)
+}
+
+/// `tasks` and how many tasks and folders the real reader skipped (a failed `GetTasks`, `get_Item` or `GetFolders`, a definition it could not read);
+/// stand-ins skip none. `who` says "not all tasks were looked at" with it.
+pub fn tasks_counted(env: &Env) -> io::Result<(Vec<Task>, u32)> {
+    let (mut out, skipped) = match &env.tasks {
+        Some(root) => (stand_in_tasks(root)?, 0),
         None => real::tasks().map_err(io_err)?,
     };
     out.sort_by_key(|t| t.path.to_lowercase());
-    Ok(out)
+    Ok((out, skipped))
 }
 
 /// One task and its XML, `None` when it does not exist.
@@ -276,7 +284,7 @@ fn stand_in_key(root: &RegPath, path: &str) -> RegPath {
 fn task_of_key(path: &str, k: &RegKey) -> Option<(Task, String)> {
     let xml = registry::read_string(k, "Xml", false)?;
     let actions = multi(k, "Actions");
-    let task = Task { path: path.to_string(), actions, other: read_dword(k, "Other").unwrap_or(0), enabled: read_dword(k, "Enabled").unwrap_or(1) != 0 };
+    let task = Task { path: path.to_string(), actions, dirs: vec![], other: read_dword(k, "Other").unwrap_or(0), enabled: read_dword(k, "Enabled").unwrap_or(1) != 0 };
     Some((task, xml))
 }
 
@@ -541,7 +549,7 @@ mod real {
             let acts = t.Definition().ok()?.Actions().ok()?;
             let mut n = 0;
             acts.Count(&mut n).ok()?;
-            let (mut actions, mut other) = (Vec::new(), 0);
+            let (mut actions, mut dirs, mut other) = (Vec::new(), Vec::new(), 0);
             for i in 1..=n {
                 let a = acts.get_Item(i).ok()?;
                 let mut kind = TASK_ACTION_TYPE(0);
@@ -554,35 +562,51 @@ mod real {
                 let (mut p, mut args) = (BSTR::new(), BSTR::new());
                 e.Path(&mut p).ok()?;
                 e.Arguments(&mut args).ok()?;
+                // the working folder is read for `who` only: its failure must not drop a task that is listed today
+                let mut wd = BSTR::new();
+                let _ = e.WorkingDirectory(&mut wd);
                 actions.push(expand_env(&format!("{p} {args}")).trim().to_string());
+                dirs.push(expand_env(&wd.to_string()).trim().to_string());
             }
-            Some(Task { path, actions, other, enabled })
+            Some(Task { path, actions, dirs, other, enabled })
         }
     }
 
-    pub fn tasks() -> windows::core::Result<Vec<Task>> {
+    pub fn tasks() -> windows::core::Result<(Vec<Task>, u32)> {
         let _com = ComGuard::new();
         let svc = scheduler()?;
-        let mut out = Vec::new();
+        let (mut out, mut skipped) = (Vec::new(), 0u32);
         // SAFETY: COM calls on live interfaces owned by this thread's apartment.
         unsafe {
             let mut stack = vec![svc.GetFolder(&BSTR::from("\\"))?];
             while let Some(f) = stack.pop() {
-                if let Ok(ts) = f.GetTasks(TASK_ENUM_HIDDEN.0) {
-                    let n = ts.Count().unwrap_or(0);
-                    for i in 1..=n {
-                        if let Some(t) = ts.get_Item(&VARIANT::from(i)).ok().and_then(|t| describe(&t)) {
-                            out.push(t);
+                match f.GetTasks(TASK_ENUM_HIDDEN.0) {
+                    Ok(ts) => {
+                        let n = ts.Count().unwrap_or(0);
+                        for i in 1..=n {
+                            match ts.get_Item(&VARIANT::from(i)).ok().and_then(|t| describe(&t)) {
+                                Some(t) => out.push(t),
+                                None => skipped += 1,
+                            }
                         }
                     }
+                    Err(_) => skipped += 1,
                 }
-                if let Ok(subs) = f.GetFolders(0) {
-                    let n = subs.Count().unwrap_or(0);
-                    stack.extend((1..=n).filter_map(|i| subs.get_Item(&VARIANT::from(i)).ok()));
+                match f.GetFolders(0) {
+                    Ok(subs) => {
+                        let n = subs.Count().unwrap_or(0);
+                        for i in 1..=n {
+                            match subs.get_Item(&VARIANT::from(i)) {
+                                Ok(s) => stack.push(s),
+                                Err(_) => skipped += 1,
+                            }
+                        }
+                    }
+                    Err(_) => skipped += 1,
                 }
             }
         }
-        Ok(out)
+        Ok((out, skipped))
     }
 
     pub fn remove_service(name: &str, key: &RegPath) -> io::Result<bool> {
