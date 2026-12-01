@@ -191,7 +191,7 @@ Use case: an antivirus reported a file; the user pastes its path and sees what i
 - **Not covered, said in the UI:** injected code, drivers and rootkits, browser extensions, `hosts` and proxy settings, other users, indirect launches
   (a script that builds the path at run time), copies under other names.
 
-Built: docs/who-references.md; the signature check moved to an opt-in stage 5c (owner's decision pending).
+Built: docs/who-references.md; the signature check moved to an opt-in stage 5c, which the owner postponed (2026-12-02: not now).
 
 ## 9. Stage 1 done: speed, same results (2026-11-26)
 Every step was compared with a worktree of the harness commit, run back to back: the preview dump and the walk digest of
