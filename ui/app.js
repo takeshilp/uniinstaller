@@ -69,7 +69,7 @@ const state = {
   update: null, updating: false,
   trace: null,
   showHidden: false, hiddenOk: false,
-  force: null,
+  force: null, who: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
@@ -221,8 +221,9 @@ function viewPrograms() {
   const tabs = tabsHtml();
   const traceBtn = `<button class="btn secondary" data-act="trace-open" ${dis()}>${ic('\uE896')} ${S.traceStart}</button>`;
   const forceBtn = `<button class="btn secondary" data-act="force-open" ${dis()}>${ic('\uE74D')} ${S.forceStart}</button>`;
+  const whoBtn = `<button class="btn secondary" data-act="who-open" ${dis()}>${ic('\uE721')} ${S.whoStart}</button>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
-  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${hiddenToggle}${pickBtn()}${forceBtn}${traceBtn}</div>`;
+  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${hiddenToggle}${pickBtn()}${whoBtn}${forceBtn}${traceBtn}</div>`;
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
@@ -460,6 +461,69 @@ views.force = () => {
       <button class="btn secondary" data-act="force-pick-folder" ${dis()}>${S.forcePickFolder}</button></div>
       <div class="muted" style="margin-top:14px">${S.forceListedHint}</div></div></div>`,
     bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-cancel">${S.cancel}</button></div>` };
+};
+
+// "Who references this file" (docs/who-references.md): a report only. No checkbox, no folder button, no action on a hit. Every string of a report
+// goes through vis(): bidi and invisible characters become visible labels, then HTML is escaped. There is no file dialog: it resolves shortcuts itself
+// and loads shell extensions into our process, and the folder may be the suspicious one.
+// shortcut: the window keeps one report (a new search replaces it); compare two exports for a before/after.
+const WHO_SOURCES = ['process', 'run', 'startup', 'service', 'task', 'wmi', 'ifeo', 'winlogon', 'appInit', 'appPaths', 'firewall', 'handler', 'com', 'eventSource', 'appCompat'];
+const vis = (s) => esc(String(s ?? '').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, (c) => `\u27E8U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}\u27E9`));
+
+function whoHit(h) {
+  const pills = [h.byName && ['warn', S.whoPill.byName], h.decoded && ['warn', S.whoPill.decoded], h.disabled && ['muted', S.whoPill.disabled]].filter(Boolean).map(pill).join(' ');
+  return `<div class="child"><span class="grow"><div class="t">${vis(h.inside ? S.whoInside : h.name || lastPart(h.place))}</div><div class="s">${vis(h.place)}</div>`
+    + `${h.text ? `<div class="s mono">${vis(h.text)}</div>` : ''}</span>${pills}</div>`;
+}
+
+function whoFacts(r) {
+  const f = r.facts;
+  const row = (k, v) => `<dt>${k}</dt><dd><span>${v}</span></dd>`;
+  const rows = [row(S.kWhoPath, `<span class="mono">${vis(r.target)}</span>`)];
+  if (r.spellings.length) rows.push(row(S.kWhoSpellings, `<span class="mono">${r.spellings.map(vis).join('<br>')}</span>`));
+  if (!r.folder && f.size != null) rows.push(row(S.kWhoSize, esc(fmtSize(f.size))));
+  if (f.createdMs != null) rows.push(row(S.kWhoCreated, esc(fmtDate(f.createdMs))));
+  if (f.modifiedMs != null) rows.push(row(S.kWhoModified, esc(fmtDate(f.modifiedMs))));
+  const attrs = [f.hidden && S.whoAttr.hidden, f.system && S.whoAttr.system].filter(Boolean);
+  if (attrs.length) rows.push(row(S.kWhoAttrs, esc(attrs.join(', '))));
+  const hash = f.sha256
+    ? `<dt>${S.kWhoHash}</dt><dd><span><input type="text" class="mono" id="whohash" readonly value="${esc(f.sha256)}"></span><button class="btn secondary" data-act="who-copy">${S.whoCopy}</button></dd>`
+    : row(S.kWhoHash, vis(`${S.whoHashSkip[f.hashSkipped] || ''}${f.hashDetail ? ` (${f.hashDetail})` : ''}`));
+  const hashNotes = f.sha256 ? `<div class="faint" style="margin-top:10px;font-size:13px">${S.whoHashLocal}</div><div class="faint" style="font-size:13px">${S.whoHashAv}</div>` : '';
+  const notes = r.notes.map((n) => `<div class="strip info" style="margin:16px 0 0"><span>${esc(S.whoNotes[n] || n)}</span></div>`).join('');
+  return `<div class="card"><h3 style="margin-bottom:16px">${r.folder ? S.whoFolderTitle : S.whoFileTitle}</h3><dl class="kv">${rows.join('')}${hash}</dl>${hashNotes}${notes}
+    <div class="faint" style="margin-top:10px;font-size:13px">${esc(S.whoWhen(fmtDate(r.createdMs)))}</div></div>`;
+}
+
+function whoResult(r) {
+  const hits = (src) => r.found.filter((h) => h.source === src);
+  const withHits = WHO_SOURCES.filter((src) => hits(src).length);
+  const summary = r.found.length ? S.whoSummary(r.found.length, withHits.length) : S.whoNothing;
+  const cards = withHits.map((src) => `<div class="card"><div class="group-head" style="cursor:default"><span class="grow"><h3>${esc(S.whoSource[src])} <span class="muted">${hits(src).length}</span></h3>`
+    + `<div class="desc">${esc(S.whoSourceDesc[src])}</div></span></div><div class="children">${hits(src).map(whoHit).join('')}</div></div>`).join('');
+  const quiet = WHO_SOURCES.filter((src) => !hits(src).length && !r.unchecked.some((u) => u.source === src));
+  const checked = quiet.length ? `<div class="card"><h3>${S.whoCheckedTitle}</h3><div class="muted" style="margin-top:8px">${quiet.map((src) => esc(S.whoSource[src])).join(', ')}</div></div>` : '';
+  const why = (u) => (u.why === 'error' ? `${S.whoError}${u.detail ? ` (${u.detail})` : ''}` : S.whoWhy[u.why] || u.detail);
+  const lines = r.unchecked.map((u) => S.whoUnchecked(S.whoSource[u.source], u.place || (u.count ? S.whoItems(u.source, u.count) : S.whoWhole), why(u)))
+    .concat(r.dropped ? [S.whoDropped(r.dropped)] : [], r.droppedUnchecked ? [S.whoDroppedUnchecked(r.droppedUnchecked)] : []);
+  const unchecked = lines.length ? `<div class="card"><h3>${S.whoUncheckedTitle}</h3><div class="children">${lines.map((t) => `<div class="child"><span class="grow"><div class="s">${vis(t)}</div></span></div>`).join('')}</div></div>` : '';
+  const covered = `<div class="card"><h3>${S.whoNotCoveredTitle}</h3><div class="children">${S.whoNotCovered.map((t) => `<div class="child"><span class="grow"><div class="s">${esc(t)}</div></span></div>`).join('')}</div></div>`;
+  return `${whoFacts(r)}<p class="count" style="margin-top:16px">${esc(summary)}</p>${cards}${checked}${unchecked}${covered}`;
+}
+
+views.who = () => {
+  const w = state.who;
+  const back = `<button class="link back" data-act="home">${ic('\uE72B')} ${S.allPrograms}</button>`;
+  const form = `<div class="card"><label class="field" style="margin-top:0"><span class="lbl">${S.whoPathLabel}</span>
+    <input type="text" id="whopath" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="${esc(S.whoPathPlaceholder)}" value="${esc(w.path)}"></label>
+    <div style="margin-top:16px"><button class="btn primary" data-act="who-find" ${w.busy ? 'disabled' : ''}>${S.whoFind}</button></div>
+    <div class="faint" style="margin-top:10px;font-size:13px">${S.whoPasteNote}</div></div>`;
+  const body = w.busy ? `<div class="card"><div class="center" style="min-height:0;padding:32px 0"><div class="spinner"></div><h3>${S.whoSearching}</h3><div class="muted">${S.whoSearchingSub}</div></div></div>`
+    : w.error ? `<div class="strip danger"><span>${esc(errText(w.error))}</span></div>`
+    : w.report ? whoResult(w.report) : '';
+  const bar = w.report && !w.busy ? `<div></div><div class="acts"><button class="btn secondary" data-act="who-export">${S.whoExport}</button><button class="btn primary" data-act="who-again">${S.whoAgain}</button></div>` : '';
+  return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.whoTitle}</h1><p class="subtitle">${S.whoSub}</p></div><span class="badge call">${S.refsBadge}</span></div>
+    <div class="strip warn"><span>${S.whoNote}</span></div>${form}${body}</div>`, bar };
 };
 
 // The run button needs a name and, when uninstallers were found, an explicit choice (none is preselected).
@@ -1102,6 +1166,34 @@ async function traceDone() {
   loadApps();
 }
 
+// The path is read from the field: UI Automation may set its value without an input event.
+async function whoFind() {
+  const w = state.who;
+  const path = $('#whopath')?.value ?? w.path;
+  set({ who: { ...w, path, busy: true, error: null } });
+  try {
+    const report = await invoke('who_find', { path });
+    set({ who: { ...state.who, path, report, error: null, busy: false } });
+  } catch (e) { set({ who: { ...state.who, path, report: null, error: e, busy: false } }); }
+}
+
+async function whoCopy() {
+  const hash = state.who?.report?.facts?.sha256;
+  if (!hash) return;
+  try {
+    await navigator.clipboard.writeText(hash);
+    set({ toast: { text: S.whoCopied } });
+  } catch {
+    set({ toast: { text: S.whoCopyManual } });
+    const el = $('#whohash');
+    if (el) { el.focus(); el.select(); }
+  }
+}
+
+async function whoExport() {
+  try { const path = await invoke('who_export'); set({ toast: { text: path, path } }); } catch (e) { fail(e); }
+}
+
 async function exportJson() {
   try {
     const path = state.preview ? await invoke('export_plan', { id: state.appId }) : await invoke('export_report', { opId: state.op.id });
@@ -1150,6 +1242,11 @@ const actions = {
   'force-other': () => set({ force: { phase: 'pick' } }),
   'force-open-app': (el) => openCard(el.dataset.id),
   'force-cancel': () => set({ view: 'list', tab: 'programs', force: null }),
+  'who-open': () => set({ view: 'who', who: state.who || { path: '', report: null, error: null, busy: false }, popover: false }),
+  'who-find': () => whoFind(),
+  'who-again': () => whoFind(),
+  'who-copy': () => whoCopy(),
+  'who-export': () => whoExport(),
   'back-card': () => set({ view: 'card', preview: false }),
   confirm: () => set({ modal: 'uninstall', hiddenOk: false }),
   'show-hidden': (el) => { state.showHidden = el.checked; loadApps(); },
@@ -1249,6 +1346,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { state.query = e.target.value; renderList(); }
+  if (e.target.id === 'whopath' && state.who) state.who.path = e.target.value;
   if (e.target.id === 'fname' || e.target.id === 'fpub') {
     state.force[e.target.id === 'fname' ? 'name' : 'publisher'] = e.target.value;
     const run = $('#frun');
@@ -1257,6 +1355,7 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'whopath' && state.who && !state.who.busy) { e.preventDefault(); whoFind(); return; }
   if (e.key !== 'Escape') return;
   if (state.modal) set({ modal: null }); else if (state.popover) set({ popover: false });
 });

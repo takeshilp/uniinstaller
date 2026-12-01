@@ -366,6 +366,16 @@ impl ForceSlot {
     }
 }
 
+/// The last "who references this file" report (docs/who-references.md), kept only for the export; the UI never sends a report back.
+// shortcut: one report is kept, a new search replaces it; compare two exports for a before/after.
+struct WhoSlot(Mutex<Option<WhoReport>>);
+
+impl WhoSlot {
+    fn get(&self) -> MutexGuard<'_, Option<WhoReport>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The last answer of `lock_holders`: the operation id and the holders shown for it. A close needs the PIDs the modal showed to equal it.
 struct HolderSlot(Mutex<Option<(String, Vec<ItemHolders>)>>);
 
@@ -815,6 +825,23 @@ async fn force_check(env: State<'_, Env>, slot: State<'_, ForceSlot>) -> Res<For
     blocking(move || s(force::check(&env, &path))).await
 }
 
+/// Read-only report of what references a pasted path (`who::find`), kept for the export. Runs in this process, never through the helper.
+#[tauri::command]
+async fn who_find(env: State<'_, Env>, slot: State<'_, WhoSlot>, path: String) -> Res<WhoReport> {
+    let env = env.inner().clone();
+    let r = blocking(move || s(uni_core::who::find(&env, &path))).await?;
+    *slot.get() = Some(r.clone());
+    Ok(r)
+}
+
+/// Writes the last report (`ops::export_who`).
+#[tauri::command]
+async fn who_export(env: State<'_, Env>, slot: State<'_, WhoSlot>) -> Res<PathBuf> {
+    let env = env.inner().clone();
+    let report = slot.get().clone().ok_or("search first")?;
+    blocking(move || s(ops::export_who(&env, &report))).await
+}
+
 /// begin_forced, then the uninstaller the user chose (if any); progress goes out as `native-progress` events.
 // Tauri injects each piece of state as its own argument.
 #[allow(clippy::too_many_arguments)]
@@ -972,6 +999,7 @@ fn main() {
         .manage(BatchSlot::default())
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(None)))
+        .manage(WhoSlot(Mutex::new(None)))
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
         .invoke_handler(tauri::generate_handler![
@@ -1005,6 +1033,8 @@ fn main() {
             force_pick,
             force_check,
             force_run,
+            who_find,
+            who_export,
             trace_begin,
             trace_install,
             trace_finish,

@@ -174,6 +174,7 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
 - Batch uninstall in the GUI (sandbox only, ПЕСОЧНИЦА pill): see "Manual walk" in `docs/batch.md`.
 - Other users' leftovers in the GUI (sandbox only, ПЕСОЧНИЦА pill; re-seed first, the seed gained bob and carol): see "GUI" in `docs/profiles.md`.
 - References card in the GUI (sandbox only, ПЕСОЧНИЦА pill): see "Manual walk" in `docs/references.md`.
+- "Кто ссылается на файл" in the GUI (sandbox only, ПЕСОЧНИЦА pill): see "Manual walk" in `docs/who-references.md`.
 - Running screen with a slow uninstaller and "Не ждать дальше".
 - Mark-of-the-Web on an installer (NOT run by the agent: it can pop a security dialog on the desktop). In the sandbox GUI: write
   `Set-Content -LiteralPath "<sandbox>\installers\sandbox-traced-setup.cmd" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"`, trace the

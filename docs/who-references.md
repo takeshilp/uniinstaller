@@ -5,7 +5,7 @@ The user pastes a path (for example from an antivirus report) and gets a report 
 programs, autostart places, services, scheduled tasks, WMI subscriptions, IFEO, Winlogon, AppInit, App Paths, firewall rules, handlers, COM
 servers, event sources and compatibility records. It is **not** a virus check and not a cleaner: nothing is removed, killed, quarantined or
 changed, and "nothing found" never means "clean". Code: `crates/core/src/who.rs` (`who::find`), records in `model.rs` (`WhoReport`), CLI
-`uni refs <path>` (prints the JSON), GUI view "Кто ссылается на файл" (slice 2, see "GUI"). Stage 5's `references::find_no_disk` is reused for the
+`uni refs <path>` (prints the JSON), GUI view "Кто ссылается на файл" (see "GUI"). Stage 5's `references::find_no_disk` is reused for the
 firewall, handler, COM and event-source places (docs/references.md).
 
 Not in this stage: the file's digital signature (stage 5c, below).
@@ -112,6 +112,43 @@ verified or extracted: no `LoadLibrary`, no `SHGetFileInfo`, no icon or version 
   they are not mistaken for file opens). `only_the_target_and_startup_are_looked_at` records the calls of `find` for three targets: every path
   is the target, one of its ancestors, a Startup folder, one of its ancestors or an entry directly in it. `walk_long_short_links_and_denied`
   checks that nothing below a junction is looked at.
+
+## GUI
+The program list has a toolbar button "Кто ссылается на файл" (before "Удалить по пути"). The view (`views.who` in `ui/app.js`) shows: the back link, the
+title with the badge "ТОЛЬКО ОТЧЁТ", a warning strip that is always there ("not a virus check, no references does not mean clean, Uniinstaller changes
+nothing, the hash and the report are sent nowhere"), a card with one text field (a **pasted** path, up to 4,096 characters) and "Найти ссылки", and
+below it either the spinner, a danger strip with the Russian text of a refused input (`S.errors`, keyed by the core's exact text), or the result:
+1. "О файле" / "О папке": the path, the other spellings searched, size, created and modified, hidden/system, the SHA-256 in a read-only field with
+   "Копировать" (the clipboard, else the field is selected and a toast says "нажмите Ctrl+C"), why there is no hash otherwise, one info strip per note,
+   the report time. No signature row (stage 5c).
+2. The summary ("Найдено N ссылок в K местах" or "В проверенных местах ссылок нет. Это не значит, что компьютер чист.").
+3. One card per source with hits, in the order of `WhoSource`: title, count, description, and per hit its name, place and text with the pills
+   "ПО ИМЕНИ", "РАСШИФРОВАНО ИЗ BASE64", "ОТКЛЮЧЕНО". **No checkbox, no folder button, no action of any kind.**
+4. "Проверено, ничего не найдено": the sources with no hit and no unchecked entry. "Проверено не всё": every unchecked entry (the tasks line without
+   rights, processes that could not be inspected, denied keys), then the dropped counts. "Что этот отчёт не видит": the fixed list of what is not covered.
+The bottom bar has "Сохранить отчёт (JSON)" (`who_export`, a toast with the path of `data_dir\reports\who-<ms>.json`) and "Проверить снова".
+Leaving the view and coming back keeps the path and the report. Enter in the field starts the search. UI Automation may set the field without an
+input event, so `who-find` reads the field's value.
+
+**Every string of a report goes through `vis()`**: bidi and invisible characters (U+061C, U+200B-200F, U+202A-202E, U+2066-2069, U+FEFF) become visible
+labels `⟨U+XXXX⟩`, then HTML is escaped. **There is no file dialog**: it resolves shortcuts itself and shows icons, and the folder may be the suspicious
+one. Commands: `who_find(path)` runs `who::find` in this process (never through the helper) and keeps the report in `WhoSlot` for the export only;
+`who_export()` writes it (`Err("search first")` when empty).
+
+**Manual walk** (sandbox only, the title bar shows the ПЕСОЧНИЦА pill; never open this view on the real system, the counts come from
+`real_system_who`): `uni sandbox-clean`, `uni sandbox-seed` (seeds `seed_who` too), `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set.
+1. The program list: the new toolbar button. The empty view: strip, field with the placeholder, button, paste note.
+2. `<sbx>\suspect\agent.exe` through the field and "Найти ссылки": 13 Б, the hash `057bd61b...3b893`, "Найдено 15 ссылок в 10 местах": Run 2, Startup 2,
+   Services 1 (ОТКЛЮЧЕНО), Tasks 1 (РАСШИФРОВАНО ИЗ BASE64, the decoded command is shown), WMI 1, IFEO 3 (one ПО ИМЕНИ), Winlogon 1, App Paths 1, Firewall 1,
+   Compatibility 2; "Проверено, ничего": processes, AppInit, handlers, COM, event sources; "Проверено не всё": the tasks rights line; the not-covered card.
+3. "Копировать": in the dev window the clipboard write was refused (no focus), so the field was selected and the toast said "Хэш выделен: нажмите
+   Ctrl+C". "Сохранить отчёт (JSON)": a toast with the path; the file is in `<sbx>\data\reports\`.
+4. `<sbx>\suspect\gone.dll`: the not-on-disk strip, "файла нет на диске", Run (the policy value `1`), Services, AppInit (ОТКЛЮЧЕНО), "Найдено 3 ссылки".
+   `\\server\share\x.exe` and `C:\`: the Russian refusal strips. The folder `<sbx>\suspect`: "О папке", no hash.
+5. Back to the list and the button again: the last path and report are still there; "Проверить снова" works.
+6. A Run value named `evil<U+202E>gnp.exe<U+200B>` with a command naming the agent, added by hand: the row shows `evil⟨U+202E⟩gnp.exe⟨U+200B⟩`.
+Verified on 2026-12-02 with UI Automation (`ValuePattern`, `InvokePattern`, `ScrollItemPattern`) and `PrintWindow` screenshots: all of the above. Not
+verified: an elevated window, the clipboard write with a focused window (or on another WebView2 version), the toast tooltips.
 
 ## Data model and export
 `WhoReport { input, target, folder, spellings, notes, facts, found, unchecked, dropped, droppedUnchecked, elevated, createdMs }` is built on

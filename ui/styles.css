@@ -200,8 +200,9 @@ input[type=checkbox]:disabled { opacity: .4; cursor: default; }
 /* forced removal: text fields and the uninstaller choice */
 .field { display: block; margin-top: 16px; }
 .field .lbl { display: block; color: var(--muted); font-size: var(--fs-s); margin-bottom: 8px; }
-.field input[type=text] { width: 100%; height: 40px; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--r-btn); color: var(--text); font: inherit; padding: 0 12px; }
+.field input[type=text], .kv dd input[type=text] { width: 100%; height: 40px; background: var(--surface2); border: 1px solid var(--line); border-radius: var(--r-btn); color: var(--text); font: inherit; padding: 0 12px; }
 .field input[type=text]::placeholder { color: var(--faint); }
+.field input.mono, .kv dd input.mono { font-family: var(--font-mono); font-size: var(--fs-s); }
 input[type=radio] { appearance: none; -webkit-appearance: none; width: 20px; height: 20px; flex: none; margin: 0; border-radius: 50%; border: 1.5px solid var(--check-border); background: transparent; cursor: pointer; }
 input[type=radio]:checked { border: 6px solid var(--text); }
 .opt { display: flex; align-items: flex-start; gap: 12px; padding: 8px 0; cursor: pointer; }
