@@ -28,7 +28,7 @@ UNI_PREVIEW_DUMP=<absolute file> cargo test -p uni-core --test real_system real_
 # timing of every dry run and of the walks of the Program Files child folders (counts, ms and a walk digest only; compare runs taken back to back):
 cargo test --release -p uni-core --test real_system real_system_preview_timing -- --ignored --nocapture
 ```
-`uni show <id>` prints the parsed uninstall command, `uni plan <id>` a dry-run plan. Neither changes anything
+`uni show <id>` prints the parsed uninstall command, `uni plan <id>` a dry-run plan, `uni history` the History summaries and `uni history <op>` one operation in full. None changes anything
 (`export_plan` and reports only write JSON under `%LOCALAPPDATA%\uniinstaller-data`).
 
 ## The sandbox (the only place destructive flows may run)

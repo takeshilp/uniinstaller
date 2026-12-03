@@ -433,7 +433,14 @@ pub fn continues_after_reboot(op: &Operation, boot: u64) -> bool {
 /// Operations that were waiting for a restart which has happened since (the banner on the next start).
 pub fn reboot_continuations(env: &Env) -> Result<Vec<Operation>> {
     let boot = boot_ms();
-    Ok(history(env)?.into_iter().filter_map(|h| if let HistoryEntry::Ok { op } = h { Some(*op) } else { None }).filter(|op| continues_after_reboot(op, boot)).collect())
+    Ok(history(env)?
+        .into_iter()
+        .filter_map(|h| match h {
+            HistoryEntry::Ok { op } if op.continue_after_reboot.is_some() => load(env, &op.id).ok(),
+            _ => None,
+        })
+        .filter(|op| continues_after_reboot(op, boot))
+        .collect())
 }
 
 /// Finds leftovers with live preconditions; stores the plan.
@@ -1090,6 +1097,22 @@ pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
 }
 
 /// Newest first. Unreadable manifests are listed as `Broken`, never skipped.
+/// The History row of an operation.
+pub fn summary(op: &Operation) -> OpSummary {
+    OpSummary {
+        id: op.id.clone(),
+        created_ms: op.created_ms,
+        app_name: op.app.display_name.clone(),
+        status: op.status,
+        item_count: op.items.len(),
+        forced: op.forced.is_some(),
+        continue_after_reboot: op.continue_after_reboot,
+        protected: op.protected,
+    }
+}
+
+// shortcut: History reads every manifest in full (5.4 ms for a 3 MB one, well under 0.1 ms for a typical one, measured 2026-12-03) so that an
+// unreadable one is listed as Broken; a light parse is 3x faster but would list some unreadable manifests as normal rows.
 pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
     let mut out: Vec<(u64, HistoryEntry)> = Vec::new();
     let Ok(rd) = fs::read_dir(ops_dir(env)) else { return Ok(vec![]) };
@@ -1100,7 +1123,7 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
         }
         let num: u64 = id[3..].parse().unwrap_or(0);
         match load(env, &id) {
-            Ok(op) => out.push((op.created_ms, HistoryEntry::Ok { op: Box::new(op) })),
+            Ok(op) => out.push((op.created_ms, HistoryEntry::Ok { op: summary(&op) })),
             Err(err) => out.push((num, HistoryEntry::Broken { id, path: manifest_path(env, &e.file_name().to_string_lossy()), error: err.0 })),
         }
     }

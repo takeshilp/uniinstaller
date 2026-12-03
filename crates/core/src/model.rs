@@ -825,10 +825,27 @@ pub enum ForceCheck {
     Refused { code: ForceRefusal, detail: String },
 }
 
+/// One row of History: what the list shows. The whole operation is read when it is opened (`ops::load`; the GUI's `load_op`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpSummary {
+    pub id: String,
+    pub created_ms: u64,
+    pub app_name: String,
+    pub status: OpStatus,
+    pub item_count: usize,
+    pub forced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_after_reboot: Option<u64>,
+    /// Set only by the GUI: the operation lives in the protected store.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protected: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HistoryEntry {
-    Ok { op: Box<Operation> },
+    Ok { op: OpSummary },
     Broken { id: String, path: PathBuf, error: String },
 }
 

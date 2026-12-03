@@ -67,10 +67,13 @@ fn run() -> Result<(), String> {
         }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
-            let h = uni_core::ops::history(&env).map_err(|e| e.0)?;
-            println!("{}", serde_json::to_string_pretty(&h).map_err(|e| e.to_string())?);
+            let json = match args.get(1) {
+                Some(id) => serde_json::to_string_pretty(&uni_core::ops::load(&env, id).map_err(|e| e.0)?),
+                None => serde_json::to_string_pretty(&uni_core::ops::history(&env).map_err(|e| e.0)?),
+            };
+            println!("{}", json.map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json] [--hidden] | show <id> | plan <id> | refs <path> | history | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!("uni {}\nusage: uni list [--json] [--hidden] | show <id> | plan <id> | refs <path> | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }

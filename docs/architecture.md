@@ -18,7 +18,9 @@ The GUI never sends a plan back to Rust (ids and file indices would lose precisi
 ## Storage
 `%LOCALAPPDATA%\uniinstaller-data` (sandbox: `<root>\data`): `operations\op-<ms>\manifest.json` (+ `.tmp`, synced then renamed) and `q\<n>_<name>`
 quarantine payloads; `plans\` and `reports\` exports (registry payloads and a revert's previous data stripped). Op ids match `^op-[0-9]{1,20}$`.
-History is a directory listing; an unreadable manifest is shown as `Broken`.
+History is a list of summaries (`OpSummary`: id, date, program name, status, item count, forced, restart marker). Every manifest is still read in full, so an unreadable one is shown as `Broken`
+(5.4 ms for a 3 MB manifest, well under 0.1 ms for a typical one; a light parse is 3x faster but would list some unreadable manifests as normal rows). The GUI reads one operation in full when it is opened
+(`load_op`, from the store that holds it, no rights needed); the restart banner loads only the operations whose restart marker is set.
 Journal cost (`apply`, 300 candidates, 3,500 Windows Installer paths, a save is the whole pretty-printed manifest with `sync_all` and a rename; measured 2026-12-03, release build):
 two saves per acted item took 2.8 s and 661 MB written (1 in 30 candidates a registry key), one save per acted item (now) 1.3 s and 330 MB; the floor is one fsynced save, 2.7 ms.
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.

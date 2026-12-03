@@ -546,6 +546,53 @@ fn history_lists_newest_first() {
     assert_eq!(ids, [b.id.as_str(), a.id.as_str()]);
 }
 
+/// A History row carries exactly what the full operation says about the fields it shows.
+#[test]
+fn history_summary_matches_the_operation() {
+    let f = Fixture::new();
+    let begun = ops::begin(&f.env, "HKCU64:SandboxSuite", false).unwrap();
+    let mut o = ops::load(&f.env, &begun.id).unwrap();
+    o.continue_after_reboot = Some(1);
+    ops::save(&f.env, &o).unwrap();
+    let applied = uninstalled(&f, NOTES);
+    ops::apply(&f.env, &applied.id, &selectable(&applied)).unwrap();
+    let forced = ops::begin_forced(&f.env, &uni_core::sandbox::portable_dir(&f.env).join("portable.exe"), "Sandbox Portable", None, None).unwrap();
+    let rows: Vec<OpSummary> = ops::history(&f.env).unwrap().into_iter().filter_map(|e| if let HistoryEntry::Ok { op } = e { Some(op) } else { None }).collect();
+    assert_eq!(rows.len(), 3);
+    for s in &rows {
+        let o = ops::load(&f.env, &s.id).unwrap();
+        assert_eq!(s.created_ms, o.created_ms);
+        assert_eq!(s.app_name, o.app.display_name);
+        assert_eq!(s.status, o.status);
+        assert_eq!(s.item_count, o.items.len());
+        assert_eq!(s.forced, o.forced.is_some());
+        assert_eq!(s.continue_after_reboot, o.continue_after_reboot);
+        assert!(!s.protected);
+    }
+    let by = |id: &str| rows.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(by(&begun.id).continue_after_reboot, Some(1));
+    assert!(by(&forced.id).forced);
+    assert!(by(&applied.id).item_count > 0);
+}
+
+/// The restart banner loads only the marked operations, in full, and a broken manifest does not fail it.
+#[test]
+fn reboot_continuations_load_only_marked_operations() {
+    let f = Fixture::new();
+    let a = ops::begin(&f.env, NOTES, false).unwrap();
+    let _b = ops::begin(&f.env, "HKCU64:SandboxSuite", false).unwrap();
+    let mut o = ops::load(&f.env, &a.id).unwrap();
+    o.continue_after_reboot = Some(1);
+    ops::save(&f.env, &o).unwrap();
+    let broken = ops_dir(&f).join("op-5");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("manifest.json"), "{ not json").unwrap();
+    let got = ops::reboot_continuations(&f.env).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id, a.id);
+    assert_eq!(got[0].launch, a.launch, "the whole operation, not a summary");
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn debug_guard_refuses_system_env() {

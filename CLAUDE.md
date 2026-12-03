@@ -5,7 +5,7 @@ Windows uninstaller in Rust: runs a program's own uninstaller, waits for its pro
 Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (`uni`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
 
 ## Layout
-- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history|sandbox-seed|sandbox-clean`.
+- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|sandbox-seed|sandbox-clean`.
 - `src-tauri`: thin Tauri commands plus updater. `ui/`: `index.html`, `styles.css`, `app.js`, `strings.js`.
 - `crates/lab`: `uni-lab`, lab-only driver, never shipped. `lab/`: Windows Sandbox lab (test installers, guest runner, scenarios, host driver).
 

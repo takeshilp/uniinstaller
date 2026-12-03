@@ -258,9 +258,9 @@ function viewHistory() {
       }
       const op = h.op;
       return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
-        <span class="tile letter sm">${letter(op.app.displayName)}</span>
-        <span class="grow"><div class="name">${esc(op.app.displayName)}</div>
-          <div class="muted">${esc(fmtDate(op.createdMs))} · ${S.objects(op.items.length)}</div></span>
+        <span class="tile letter sm">${letter(op.appName)}</span>
+        <span class="grow"><div class="name">${esc(op.appName)}</div>
+          <div class="muted">${esc(fmtDate(op.createdMs))} · ${S.objects(op.itemCount)}</div></span>
         ${op.protected ? pill(['muted', S.protectedPill]) : ''}
         ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
     }).join('');
@@ -1209,6 +1209,7 @@ function toggleGroup(g) {
   render();
 }
 
+let openSeq = 0; // only the latest open of an operation is shown
 const actions = {
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
@@ -1218,9 +1219,12 @@ const actions = {
   home: () => set({ view: 'list', tab: 'programs', popover: false }),
   tab: (el) => { set({ tab: el.dataset.tab, view: 'list' }); if (el.dataset.tab === 'history') loadHistory(); },
   open: (el) => openCard(el.dataset.id),
-  'open-op': (el) => {
-    const h = state.history.find((x) => x.type === 'ok' && x.op.id === el.dataset.id);
-    if (h) { set({ op: h.op, plan: h.op.plan, view: 'result', closeInfo: null }); loadLocks(h.op); }
+  'open-op': async (el) => {
+    const seq = ++openSeq;
+    try {
+      const op = await invoke('load_op', { opId: el.dataset.id });
+      if (seq === openSeq) { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
+    } catch (e) { if (seq === openSeq) fail(e); }
   },
   folder: (el) => invoke('open_in_explorer', { path: el.dataset.path }).catch(() => {}),
   grant: async () => {
@@ -1300,10 +1304,12 @@ const actions = {
   'batch-stop-after': () => { invoke('batch_stop_after').catch(() => {}); state.batch.stopAfter = true; render(); },
   'batch-show': () => { set({ view: 'batch' }); loadHistory(); },
   'batch-home': () => set({ view: 'list', tab: 'programs', batch: null, pick: null }),
-  'batch-open': (el) => {
-    const h = (state.history || []).find((x) => x.type === 'ok' && x.op.id === el.dataset.id);
-    if (!h) { set({ error: S.batchOpMissing }); return; }
-    if (h.op.items.length) { set({ op: h.op, plan: h.op.plan, view: 'result', closeInfo: null }); loadLocks(h.op); } else afterNative(h.op);
+  'batch-open': async (el) => {
+    const seq = ++openSeq;
+    let op;
+    try { op = await invoke('load_op', { opId: el.dataset.id }); } catch { if (seq === openSeq) set({ error: S.batchOpMissing }); return; }
+    if (seq !== openSeq) return;
+    if (op.items.length) { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); } else afterNative(op);
   },
   'batch-continue': async () => {
     const r = state.batch.record;

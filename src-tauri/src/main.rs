@@ -345,7 +345,15 @@ fn history_key(h: &HistoryEntry) -> u64 {
 }
 
 fn marked_history(env: &Env, protected: bool) -> uni_core::Result<Vec<HistoryEntry>> {
-    Ok(ops::history(env)?.into_iter().map(|h| if let HistoryEntry::Ok { op } = h { HistoryEntry::Ok { op: Box::new(mark(*op, protected)) } } else { h }).collect())
+    Ok(ops::history(env)?
+        .into_iter()
+        .map(|mut h| {
+            if let HistoryEntry::Ok { op } = &mut h {
+                op.protected = protected;
+            }
+            h
+        })
+        .collect())
 }
 
 /// The install trace in progress: the installer the user picked and, once begun, the session (the "before" snapshot).
@@ -508,18 +516,26 @@ async fn export_plan(env: State<'_, Env>, id: String) -> Res<PathBuf> {
     .await
 }
 
+/// An operation read from the store that holds it (reading needs no rights), and whether that store is the protected one.
+fn read_op(own: &Env, other: &Other, op_id: &str) -> Res<(Operation, bool)> {
+    match route(own, other, op_id)? {
+        Route::Own => Ok((s(ops::load(own, op_id))?, own.protected)),
+        Route::Other | Route::Helper => Ok((s(ops::load(other.env.as_ref().ok_or("the other store is not available")?, op_id))?, other.protected)),
+    }
+}
+
+/// The whole operation for the result screen (History sends only summaries).
+#[tauri::command]
+async fn load_op(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Operation> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || read_op(&env, &other, &op_id).map(|(o, p)| mark(o, p))).await
+}
+
 /// The report is written into this process's own store; an operation of the other store is read first (reading needs no rights).
 #[tauri::command]
 async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<PathBuf> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
-    blocking(move || match route(&env, &other, &op_id)? {
-        Route::Own => s(ops::export_report(&env, &op_id)),
-        Route::Other | Route::Helper => {
-            let from = other.env.as_ref().ok_or("the other store is not available")?;
-            s(ops::export_op(&env, s(ops::load(from, &op_id))?))
-        }
-    })
-    .await
+    blocking(move || s(ops::export_op(&env, read_op(&env, &other, &op_id)?.0))).await
 }
 
 /// begin + run_native in one blocking call; progress goes out as `native-progress` events.
@@ -1014,6 +1030,7 @@ fn main() {
             preview_plan,
             export_plan,
             export_report,
+            load_op,
             uninstall,
             stop_waiting,
             batch_prepare,
