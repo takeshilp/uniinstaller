@@ -498,15 +498,12 @@ pub fn recreate_task(env: &Env, path: &str, xml: &str, actions: &[String], enabl
 mod real {
     use super::*;
     use crate::shortcuts::ComGuard;
+    use crate::wide;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::System::Services::*;
     use windows::Win32::System::TaskScheduler::*;
     use windows::Win32::System::Variant::VARIANT;
     use windows::core::{BSTR, Interface, PCWSTR};
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
 
     /// RAII for an SCM or service handle.
     struct Sc(SC_HANDLE);

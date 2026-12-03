@@ -5,7 +5,7 @@ use crate::native::{ft, processes};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use crate::wide;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -152,17 +152,13 @@ fn kind_of(t: i32) -> HolderKind {
     }
 }
 
-fn wide(p: &Path) -> Vec<u16> {
-    p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
-}
-
 /// The processes holding any of `files` (at most `MAX_FILES` are asked about) and the reboot-reason bits.
 /// Never pass a folder: `RmGetList` then fails with error 5 and the whole answer is lost (the caller passes `Blocked::files` only).
 // shortcut: folders are never registered, so a folder held as a current folder or by a watcher is reported only as "a folder is open",
 // without a name; upgrade to a handle enumeration in the stage-2 helper.
 pub fn holders(files: &[PathBuf]) -> io::Result<(Vec<Holder>, u32)> {
     let s = Session::start()?;
-    let bufs: Vec<Vec<u16>> = files.iter().take(MAX_FILES).map(|p| wide(p)).collect();
+    let bufs: Vec<Vec<u16>> = files.iter().take(MAX_FILES).map(wide).collect();
     let ptrs: Vec<PCWSTR> = bufs.iter().map(|b| PCWSTR(b.as_ptr())).collect();
     // SAFETY: the wide strings in `bufs` outlive the call.
     let rc = unsafe { RmRegisterResources(s.0, Some(&ptrs), None, None) };

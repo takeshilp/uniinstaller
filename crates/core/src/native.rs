@@ -9,7 +9,7 @@
 use crate::model::{Launch, NativeRun, ProcInfo};
 use crate::now_ms;
 use crate::shortcuts::ComGuard;
-use std::os::windows::ffi::OsStrExt;
+use crate::wide;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -142,10 +142,6 @@ fn add_descendants(t: &mut Vec<Tracked>) -> bool {
 
 fn info<'a>(t: impl Iterator<Item = &'a Tracked>) -> Vec<ProcInfo> {
     t.map(|p| ProcInfo { pid: p.pid, image: p.image.clone(), created: p.created, exit_code: p.exit_code }).collect()
-}
-
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
 pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {

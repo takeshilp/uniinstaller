@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::windows::ffi::OsStrExt;
+use crate::wide;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::CloseHandle;
@@ -66,10 +66,6 @@ fn look(p: &Path) -> &Path {
 fn verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     if s.starts_with(r"\\?\") { p.to_path_buf() } else { PathBuf::from(format!(r"\\?\{s}")) }
-}
-
-fn wide(p: &Path) -> Vec<u16> {
-    p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 /// Untrusted text for display: control characters dropped, at most `SHOW_TEXT` characters (format and bidi characters stay; the GUI makes them visible).

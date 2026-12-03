@@ -5,7 +5,7 @@
 // shortcut: elevating with a different admin account changes %LOCALAPPDATA% and the SID, so that account's history is its own
 // (its own protected store); a helper that works for the original account replaces the restart in slice 1b.
 use crate::{Error, Result};
-use std::os::windows::ffi::OsStrExt;
+use crate::wide;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -168,10 +168,6 @@ impl Drop for Elevated {
         // SAFETY: the handle is ours and closed once.
         let _ = unsafe { CloseHandle(self.0) };
     }
-}
-
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    s.encode_wide().chain(Some(0)).collect()
 }
 
 /// Starts `exe` elevated with a hidden window and returns its process. The one place that asks Windows for administrator rights (UAC, or

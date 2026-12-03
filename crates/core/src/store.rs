@@ -10,7 +10,7 @@ use crate::env::{Env, PROFILE_LIST, known_folder};
 use crate::model::{Hive, RegPath, View};
 use crate::paths::{REPARSE_ATTR, norm};
 use crate::{Error, Result, elevation, registry};
-use std::os::windows::ffi::OsStrExt;
+use crate::wide;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -74,10 +74,6 @@ pub fn expected_aces(sid: Option<&str>) -> Vec<Ace> {
     v.extend(sid.map(|s| ace(s, RX)));
     v.sort();
     v
-}
-
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    s.encode_wide().chain(Some(0)).collect()
 }
 
 /// Owner, protected flag and every ACE of a file system object (the DACL as stored, not as SDDL text prints it).

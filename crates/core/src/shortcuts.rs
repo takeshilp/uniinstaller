@@ -3,7 +3,8 @@ use crate::paths::{REPARSE_ATTR, is_local_abs};
 use crate::{Error, Result};
 use std::ffi::OsString;
 use std::fs;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use crate::wide;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
@@ -32,10 +33,6 @@ impl Drop for ComGuard {
             unsafe { CoUninitialize() };
         }
     }
-}
-
-fn wide(p: &Path) -> Vec<u16> {
-    p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
 
 /// Recursive `.lnk` search; reparse entries are never descended. Depth 4 for the Start Menu, 1 for desktops.

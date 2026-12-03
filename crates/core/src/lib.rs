@@ -69,3 +69,21 @@ impl From<&str> for Error {
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
+
+/// `s` as a NUL-terminated UTF-16 string for a Windows call.
+pub(crate) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wide;
+
+    #[test]
+    fn wide_is_nul_terminated_utf16() {
+        assert_eq!(wide("a\u{e9}"), [0x61, 0xE9, 0]);
+        assert_eq!(wide(std::path::Path::new(r"C:\x")), [0x43, 0x3A, 0x5C, 0x78, 0]);
+        assert_eq!(wide(""), [0]);
+    }
+}

@@ -16,7 +16,7 @@ use crate::{Error, Result, elevation, ops, paths, rm, store};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::windows::ffi::OsStrExt;
+use crate::wide;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::PathBuf;
@@ -274,13 +274,9 @@ pub fn run_main(args: &[String], version: &str) -> i32 {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
-}
-
 /// The one pipe instance, first of its name, local clients only.
 fn create_pipe(pipe: &str, own_sid: &str) -> Result<File> {
-    let (name, sddl) = (wide(&format!(r"\\.\pipe\{pipe}")), wide(&pipe_sddl(own_sid)));
+    let (name, sddl) = (wide(format!(r"\\.\pipe\{pipe}")), wide(pipe_sddl(own_sid)));
     let mut psd = PSECURITY_DESCRIPTOR::default();
     // SAFETY: both buffers are NUL-terminated and outlive the calls; the descriptor is freed on every path; the handle is wrapped in a File
     // right away, which closes it.
