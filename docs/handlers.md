@@ -146,8 +146,7 @@ of the card "Ссылки в системе" says they can be removed in the gro
 
 Verified on 2026-12-03 with UI Automation, posted clicks and `PrintWindow` screenshots (`handlers-*.png`, kept outside the repo): all of the above; the dev
 window was started through WMI (docs/bugs.md "Black window"). Not seen in the window: the two restore conflict texts (the tests cover the strings'
-sources), a blocked handler row, the group in the history view. Known wording gap: the card "Ссылки в системе" still says "Uniinstaller их не удаляет и не меняет";
-the shells are removed through the group, not the card, and the card's own rows stay report only.
+sources), a blocked handler row, the group in the history view. The card text "Ссылки в системе" was corrected to say that nothing is removed in the card and that dangling shells are offered in the group "Связи с файлами" (2f7dbec).
 
 ## Tests
 - `safety.rs`: `handler_shapes`, `data_group_never_preselected`.
