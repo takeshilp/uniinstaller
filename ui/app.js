@@ -133,7 +133,9 @@ const lockFound = (i) => { const l = lockOf(i.candidateId); return !!l && (l.fil
 const uniqueHolders = (items) => { const seen = new Set(); return items.flatMap((l) => l.holders).filter((h) => !seen.has(h.pid) && seen.add(h.pid)); };
 const holderName = (h) => h.name || h.image;
 // core stores these English texts in manifests, so the UI translates them by exact text (unknown texts show as they are)
-const detailText = (d) => (d && (S.statusDetail[d] || (d.startsWith('launch: ') ? S.statusDetailLaunch + d.slice(8) : d))) || '';
+// `Code: detail` and `blocked: Code: detail` (ops::first_block) show the block in Russian; the English detail stays in the report
+const blockedText = (d) => { const m = /^(?:blocked: )?([A-Z][A-Za-z]+): /.exec(d); const k = m && m[1][0].toLowerCase() + m[1].slice(1); return k && S.blockCode[k] ? S.blocked(S.blockCode[k]) : ''; };
+const detailText = (d) => (d && (S.statusDetail[d] || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + d.slice(8) : d))) || '';
 const lockLines = (i) => {
   if (i.target.type === 'service') return i.status === 'locked' ? [S.serviceLocked] : [];
   const l = lockOf(i.candidateId);
@@ -311,7 +313,7 @@ views.card = () => {
   const sub = [a.publisher, a.displayVersion, a.installDate].filter(Boolean).map(esc).join(' · ');
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn()
     ? `<div class="strip warn"><span>${S.perMachineWarn}</span>${grantBtn()}</div>` : '';
-  const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(d.launchError)}</span></div>` : '';
+  const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(reasonText(d.launchError))}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? `<div class="strip info"><span>${esc(S.traceOnCard(fmtDate(d.trace.createdMs)))}</span></div>`
       : `<div class="strip warn"><span>${esc(S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}</span></div>`) : '';
@@ -378,7 +380,7 @@ views.trace = () => {
     const n = t.run || {};
     const failed = !!n.launchError;
     const title = failed ? S.traceNotStarted : n.exitCode ? S.traceExit(n.exitCode) : S.traceInstalled;
-    const detail = failed ? `<div class="card mono muted pre" style="margin-top:12px">${esc(n.launchError)}</div>` : '';
+    const detail = failed ? `<div class="card mono muted pre" style="margin-top:12px">${esc(reasonText(n.launchError))}</div>` : '';
     const warn = !failed && (n.stoppedByUser || n.timedOut) ? `<div class="strip warn"><span>${S.traceMayRun}</span></div>` : '';
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="trace-cancel">${S.traceCancel}</button>
       ${failed ? '' : `<button class="btn primary" data-act="trace-done">${S.traceDone}</button>`}</div>`;
@@ -418,14 +420,14 @@ views.trace = () => {
 // ---------- forced removal ("remove by path") ----------
 views.force = () => {
   const f = state.force;
-  const back = `<button class="link back" data-act="force-cancel">${ic('')} ${S.allPrograms}</button>`;
+  const back = `<button class="link back" data-act="force-cancel">${ic('')} ${S.allPrograms}</button>`;
   if (f.phase === 'checking') {
     return { html: `<div class="center"><div class="spinner"></div><h1 class="display">${S.forceChecking}</h1><p class="subtitle">${S.forceCheckingSub}</p></div>`, bar: '' };
   }
   if (f.phase === 'refused') {
     const c = f.check;
     return { html: `<div class="col">${back}<div class="strip danger"><span>${esc(S.forceRefused[c.code] || c.code)}</span></div>
-      <div class="card mono muted pre">${esc(c.detail)}</div></div>`,
+      <p class="count">${S.forceRefusedDetail}</p><div class="card mono muted pre">${esc(c.detail)}</div></div>`,
       bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-other">${S.forceOther}</button>
         <button class="btn primary" data-act="force-cancel">${S.toPrograms}</button></div>` };
   }
@@ -523,7 +525,7 @@ function whoResult(r) {
 
 views.who = () => {
   const w = state.who;
-  const back = `<button class="link back" data-act="home">${ic('\uE72B')} ${S.allPrograms}</button>`;
+  const back = `<button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button>`;
   const form = `<div class="card"><label class="field" style="margin-top:0"><span class="lbl">${S.whoPathLabel}</span>
     <input type="text" id="whopath" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="${esc(S.whoPathPlaceholder)}" value="${esc(w.path)}"></label>
     <div style="margin-top:16px"><button class="btn primary" data-act="who-find" ${w.busy ? 'disabled' : ''}>${S.whoFind}</button></div>
@@ -593,7 +595,7 @@ function reviewGroupCard(g) {
   const allSafe = cands.filter((c) => c.blocks.length === 0).every((c) => c.tier === 'safe') && cands.some((c) => c.blocks.length === 0);
   const open = state.expanded.has(g);
   const [title, desc] = S.groups[g];
-  const size = cands.reduce((s, c) => s + c.size, 0);
+  const size = cands.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
   const checked = toggleable.length && nSel === toggleable.length;
   const indet = nSel > 0 && nSel < toggleable.length;
   const head = `<div class="group-head" data-act="expand" data-group="${g}">
@@ -616,7 +618,7 @@ function childRow(c) {
   const tip = c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`).join('\n');
   const why = c.tier === 'weak' ? S.weakMatch : `${best ? evText(best.code) : ''} · ${S.score(c.score)}`;
   const blocked = c.blocks.length
-    ? `<div class="bl">${esc(S.blocked(c.blocks.map((b) => `${S.blockCode[b.code] || b.code}${b.detail ? ` (${b.detail})` : ''}`).join('; ')))}</div>` : '';
+    ? `<div class="bl" title="${esc(c.blocks.map((b) => b.detail).filter(Boolean).join('; '))}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}</div>` : '';
   const folder = c.target.type === 'path'
     ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" title="${S.showInFolder}">${ic('')}</button>` : '';
   const was = c.target.type === 'regRevert' ? `<div class="s">${esc(S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)))}</div>` : '';
@@ -727,7 +729,7 @@ views.review = () => {
   }
   const head = `<div class="head"><div><p class="eyebrow">${esc(eyebrow)}</p>
     <div class="big">${fmtSize(total)}<small>${S.leftovers}</small></div>
-    <p class="subtitle">${S.reviewSub}</p></div>
+    <p class="subtitle">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
   const body = (plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
@@ -775,9 +777,9 @@ views.result = () => {
     ${nRest || purgeLeft(op) ? `<button class="btn secondary" data-act="purge-ask" ${dis()}>${purgeLeft(op) ? S.purgeFinish : S.purgeBackup}</button>` : ''}
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.toPrograms}</button>`}</div>`;
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
-  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE72B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
+  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
-    <p class="subtitle">${esc(S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
+    <p class="subtitle">${esc(['restored', 'partiallyRestored'].includes(op.status) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.restore).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     <button class="link" data-act="export-report">${S.exportReport}</button></div>
     ${purgeStrip(op)}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
   return { html, bar };
@@ -1382,7 +1384,8 @@ document.addEventListener('click', (e) => {
   if (fn) fn(el, e);
 });
 document.addEventListener('click', (e) => {
-  if (state.popover && !e.target.closest('#popover') && !e.target.closest('[data-act="settings"]')) set({ popover: false });
+  // the path is taken at dispatch: a button inside the popover may be gone after its own re-render
+  if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || n.dataset?.act === 'settings')) set({ popover: false });
 });
 
 document.addEventListener('input', (e) => {
