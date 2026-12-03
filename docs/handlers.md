@@ -131,6 +131,24 @@ restore it there. `Plan.references` is unchanged.
 - Trace: it does not capture Classes (docs/tracing.md), so no trace candidate lies under Classes.
 - Windows Installer manifest rule: paths only. Other users: `HKU` is never a Classes root.
 
+## GUI
+`ui/app.js`, `ui/strings.js`. The group `handlers` ("Связи с файлами", icon `\uE7AC`) sits between "Службы и задачи" and "Настройки и данные" in the review
+and the result (`GROUPS`); it has no rights strip (variant H needs no rights). `candName` shows the base of a `...\Classes\<base>\shell` key
+(`SandboxNotes.note`, `Applications\Sandbox Notes.exe`) instead of the last component `shell`. When the plan holds a `handlers` candidate, the first note
+of the card "Ссылки в системе" says they can be removed in the group. `statusDetail` translates the two restore conflicts.
+
+**Manual walk** (sandbox only, the title bar shows the ПЕСОЧНИЦА pill): `sandbox-clean`, `sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set.
+1. Sandbox Notes -> "Запустить деинсталлятор" -> "Запустить". The review shows "Связи с файлами" with "2 объекта", "Надёжно", unticked; expanded, two
+   unticked rows (`Applications\Sandbox Notes.exe`, `SandboxNotes.note`) with their keys and "балл 80". The card "Ссылки в системе", expanded, starts with the note.
+2. Tick the group -> "Удалить выбранное": both are "Убрано" in the result under "Связи с файлами" ("Убрано 6 из 6"); `reg query /s` of the sandbox `Classes` key
+   has no `shell` key.
+3. "Восстановить всё": both "Восстановлено"; `reg query /s` of the sandbox `Classes` key is identical (29 lines) to the one before the uninstall.
+
+Verified on 2026-12-03 with UI Automation, posted clicks and `PrintWindow` screenshots (`handlers-*.png`, kept outside the repo): all of the above; the dev
+window was started through WMI (docs/bugs.md "Black window"). Not seen in the window: the two restore conflict texts (the tests cover the strings'
+sources), a blocked handler row, the group in the history view. Known wording gap: the card "Ссылки в системе" still says "Uniinstaller их не удаляет и не меняет";
+the shells are removed through the group, not the card, and the card's own rows stay report only.
+
 ## Tests
 - `safety.rs`: `handler_shapes`, `data_group_never_preselected`.
 - `tests/handlers.rs` (sandbox, HKCU test keys): `dangling_shells_are_offered`, `rule_one_sees_a_present_file`, `mixed_shell_is_blocked`,

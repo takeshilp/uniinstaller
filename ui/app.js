@@ -53,7 +53,7 @@ function loadIcons() {
   }
 }
 const pill = ([kind, text]) => `<span class="pill ${kind}">${esc(text)}</span>`;
-const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'data', 'revert'];
+const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'revert'];
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 const regDisplay = (k) => `${k.hive.toUpperCase()}\\${k.path} (${k.view})`;
 
@@ -100,7 +100,7 @@ const sysLines = (t, ident) => {
   const acts = ident?.actions || [];
   return { name: lastPart(t.path), where: S.taskWhere(t.path, acts[0] || ''), state: ident?.actions ? S.taskState(ident.enabled, acts.length) : '' };
 };
-const candName = (c) => isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? lastPart(c.target.key.path) : c.target.name || S.regDefault;
+const candName = (c) => isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || S.regDefault;
 const candWhere = (c) => isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
 // A registry value for people: text, list, number, else the first bytes in hex. Untrusted: callers pass the result through esc().
 const fmtVal = (v) => {
@@ -682,6 +682,7 @@ function referencesCard(plan) {
       <div class="s">${esc(what)}</div>${g.missing ? `<div class="s">${esc(S.refMissing)}</div>` : ''}</span></div>`;
   };
   const notes = [
+    ...(plan.candidates.some((c) => c.group === 'handlers') ? [S.refHandlersOffered] : []),
     ...(r.error ? [S.refFailed] : r.found.length ? [] : [S.refNothing]),
     ...r.unchecked.map((u) => S.refUnchecked(regDisplay(u.key), u.denied ? S.refNoAccess : u.detail)),
     ...(r.dropped ? [S.refDropped(r.dropped)] : []),

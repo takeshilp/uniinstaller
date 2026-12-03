@@ -117,6 +117,10 @@ Verified pitfalls and fixed bugs. Entry template: symptom, cause, fix, how it wa
   the same build started from the Start menu worked, and 0.1.0/0.1.1 rendered normally inside Windows Sandbox.
 - Fix: none in code. Start the installed app from the Start menu (or ask the owner to); for dev runs use `npm run tauri dev`.
 - Verified: 2026-11-18, the owner started 0.1.1 from the Start menu and the UI rendered; the elevation check ran in that instance.
+- Dev runs from an agent (2026-12-03): `npm run tauri dev` started with `Start-Process` showed the same black window (a crash dump 3 s after start, no
+  `msedgewebview2` of the app). The same command started through WMI rendered normally and answered UI Automation (the process is not a child of the agent shell):
+  `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'cmd.exe /c "set UNIINSTALLER_SANDBOX=<dir>&& set PATH=<cargo>;<nodejs>;%PATH%&& cd /d <repo>&& npm run tauri dev > <log> 2>&1"' }`.
+  Stop it with `taskkill /PID <cmd pid> /T /F`, then `sandbox-clean`.
 
 ## Opening the traced program froze the GUI (install tracing screen)
 - Symptom: after "Журнал установки сохранён" the button "Открыть программу" did nothing and every later click was dead.

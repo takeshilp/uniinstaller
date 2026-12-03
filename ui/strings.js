@@ -111,6 +111,8 @@ export const S = {
     'blocked: a link or another folder was put in place of the destination folder; nothing was moved': 'заблокировано: на месте папки назначения теперь ссылка или другая папка; ничего не перемещено',
     'blocked: quarantine path is outside this operation': 'заблокировано: путь в карантине не принадлежит этой операции',
     'blocked: the backup is of another service': 'заблокировано: копия относится к другой службе',
+    'the file type has other commands now; left untouched': 'у этого типа файлов теперь другие команды; не тронуто',
+    'the file type was removed; not recreated': 'этот тип файлов удалён; заново не создан',
     'the key has other contents now; existing values were kept': 'в разделе теперь другое содержимое; имеющиеся значения сохранены',
     'the value exists with different data': 'значение уже есть, но с другими данными',
     'the value or its key no longer exists; not recreated': 'значения или его раздела больше нет; заново не создано',
@@ -160,6 +162,7 @@ export const S = {
     shortcuts: ['Ярлыки', 'Ярлыки в меню «Пуск» и на рабочем столе, которые вели в программу.'],
     registry: ['Записи реестра', 'Автозапуск, пути запуска и запись об установке.'],
     services: ['Службы и задачи', 'Службы Windows и задачи планировщика, которые запускали программу. Не отмечены: работающая служба будет остановлена. Восстановленные службы и задачи не запускаются.'],
+    handlers: ['Связи с файлами', 'Команды «Открыть» и пункты меню, которые запускали файл программы, а файла уже нет. Не отмечены: после удаления Windows спросит, чем открывать такие файлы.'],
     data: ['Настройки и данные', 'Папки и ключи с настройками. Там могут быть ваши данные, поэтому они не отмечены.'],
     revert: ['Прежние значения', 'Установщик направил эти значения на свою папку, а до установки в них было другое. Можно вернуть прежние, текущие сохранятся в истории операции.'],
   },
@@ -458,6 +461,7 @@ export const S = {
 };
 // The icon of the Windows services and tasks group (a Segoe Fluent glyph, added here so the line above stays untouched).
 S.groupIcon.services = '\uE916';
+S.groupIcon.handlers = '\uE7AC';
 
 // other users (docs/profiles.md)
 Object.assign(S, {
@@ -493,6 +497,7 @@ Object.assign(S, {
   refCount: (n) => `${n} ${plural(n, ['запись', 'записи', 'записей'])}`,
   refMore: (n) => `и ещё ${n}`,
   refMissing: 'Файла нет на диске: запись указывает на несуществующий файл.',
+  refHandlersOffered: 'Обработчики, которые ведут к удалённому файлу программы, можно удалить в группе «Связи с файлами».',
   refNothing: 'В проверенных местах ссылок на программу нет.',
   refFailed: 'Ссылки прочитать не удалось.',
   refUnchecked: (where, why) => `Не проверено: ${where} (${why}).`,
