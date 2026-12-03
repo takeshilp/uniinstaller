@@ -179,5 +179,5 @@ elevated, had Administrators enabled or had integrity 12288 or more (checked off
 
 ## Not done
 No Program Files copy of the helper and no per-machine install (the trust root stays the per-user exe), no install traces in helper operations, no adoption of operations made without rights, no NSIS hook that removes
-the store, no RedirectionGuard (stage 2b in docs/research.md), no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are
+the store, no RedirectionGuard (stage 2b in docs/research.md, not built: owner's decision), no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are
 not exercised by the lab (the guest has UAC off); they are the owner's manual checks above.
