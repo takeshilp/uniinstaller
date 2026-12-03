@@ -5,7 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -751,20 +751,24 @@ async fn history(env: State<'_, Env>, other: State<'_, Other>) -> Res<Vec<Histor
     .await
 }
 
-#[tauri::command]
-fn open_in_explorer(path: String) -> Res<()> {
-    let p = PathBuf::from(&path);
-    // Trust boundary: the string goes into a raw command line.
-    if path.contains('"') || path.chars().any(|c| (c as u32) < 0x20) || !paths::is_local_abs(&p) {
+/// The raw command line for `explorer.exe`. Trust boundary: the path comes from the registry or the disk and goes into a raw command line
+/// (Explorer starts what it is given), so a quote, a control character or a path that is not local is refused. Trailing backslashes are
+/// dropped, so one never stands right before the closing quote.
+fn explorer_arg(path: &str, exists: bool) -> Res<String> {
+    if path.contains('"') || path.chars().any(|c| (c as u32) < 0x20) || !paths::is_local_abs(Path::new(path)) {
         return Err("invalid path".into());
     }
-    let mut cmd = std::process::Command::new("explorer.exe");
-    if p.exists() {
-        cmd.raw_arg(format!("/select,\"{path}\""));
-    } else {
-        cmd.raw_arg(format!("\"{}\"", p.parent().map(|x| x.display().to_string()).unwrap_or(path.clone())));
-    }
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    let trimmed = path.trim_end_matches('\\');
+    let path = if trimmed.len() > 2 { trimmed } else { path };
+    // Only a drive root still ends with a backslash: it has no space, so it goes unquoted.
+    let quote = |s: &str| if s.ends_with('\\') { s.to_string() } else { format!(r#""{s}""#) };
+    Ok(if exists { format!("/select,{}", quote(path)) } else { quote(&Path::new(path).parent().map_or(path.to_string(), |x| x.display().to_string())) })
+}
+
+#[tauri::command]
+fn open_in_explorer(path: String) -> Res<()> {
+    let arg = explorer_arg(&path, Path::new(&path).exists())?;
+    std::process::Command::new("explorer.exe").raw_arg(arg).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Asks for the installer to trace. Runs on a worker thread (the dialog blocks); the path stays here, so the UI never sends one back.
@@ -1123,6 +1127,22 @@ mod tests {
         let broken = |id: &str| HistoryEntry::Broken { id: id.into(), path: PathBuf::new(), error: String::new() };
         assert_eq!(history_key(&broken("op-1700")), 1700);
         assert_eq!(history_key(&broken("x")), 0);
+    }
+
+    /// What reaches Explorer's raw command line: only a local path, with no quote and no control character, never ending in a backslash.
+    #[test]
+    fn explorer_arg_table() {
+        assert_eq!(explorer_arg(r"C:\App\a.exe", true).unwrap(), r#"/select,"C:\App\a.exe""#);
+        assert_eq!(explorer_arg(r"C:\App\gone.exe", false).unwrap(), r#""C:\App""#);
+        assert_eq!(explorer_arg(r"C:\App\", true).unwrap(), r#"/select,"C:\App""#, "no backslash before the closing quote");
+        assert_eq!(explorer_arg(r"C:\App\\", false).unwrap(), r"C:\", "a drive root goes unquoted");
+        assert_eq!(explorer_arg(r"C:\", true).unwrap(), r"/select,C:\");
+        assert_eq!(explorer_arg(r"C:\Program Files\App", true).unwrap(), r#"/select,"C:\Program Files\App""#);
+        let control = |c: u8| format!(r"C:\a{}b", char::from(c));
+        let bad = [r#"C:\a" C:\evil.exe ""#.to_string(), control(10), control(1), r"\\srv\share\x".into(), r"x\y".into(), r"\x".into(), String::new(), "C:x".into()];
+        for b in &bad {
+            assert!(explorer_arg(b, true).is_err() && explorer_arg(b, false).is_err(), "refused: {b:?}");
+        }
     }
 
     /// The core protects the WebView2 profile folder named after the Tauri identifier; keep both equal.
