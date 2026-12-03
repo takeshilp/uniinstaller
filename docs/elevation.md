@@ -51,7 +51,7 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   helper exits; so does closing the window. There is no idle timeout. `start_mode(debug, sandbox, elevated)` is a pure decision (`start_mode_table`): elevated -> unavailable (`elevated`), debug and no
   sandbox -> unavailable (`debug`), sandbox -> spawn, otherwise elevate.
 - **What runs where.** In the helper (elevated): begin and forced begin (so the record is protected from the start), recording the native result, scan (it reads admin-only service `Security` keys), apply,
-  holders and close-retry (it sees elevated holders), remind, restore. In the GUI: list, describe, preview, export, tracing, history (both stores) and **the native uninstaller**, unelevated (Windows
+  holders and close-retry (it sees elevated holders), remind, restore, purge (docs/backups.md). In the GUI: list, describe, preview, export, tracing, history (both stores) and **the native uninstaller**, unelevated (Windows
   prompts itself if its manifest needs admin): `UninstallString` comes from the registry and HKCU entries are user-writable, so running it in the helper would let any same-user process run its own program
   elevated. The GUI runs the launch the helper recorded (`ops::run_launch`), then reports the result (`Native` -> `ops::record_native`). If the connection is lost meanwhile, `pending` keeps the run and the
   next grant sends it first.
@@ -63,8 +63,8 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   for closing. The client checks the server too: it opens at `SECURITY_IDENTIFICATION` and `GetNamedPipeServerProcessId` must equal the pid it started. A request before `Hello`, a wrong nonce or version, a
   second `Hello`, a garbled or oversized frame or an unknown request ends the session; a logic error (`Reply::Error`) keeps it. Without a valid `Hello` the helper exits with `NO_CLIENT` after 60 s.
   The helper accepts one connection and exits when it ends.
-- **Protocol.** 10 requests: `Hello`, `Begin{appId, hiddenOk}`, `BeginForced{picked, name, publisher, uninstaller}`, `Native{opId, run}`, `Scan`, `Apply{opId, planMs, ids}`, `Holders`, `CloseRetry{opId, pids}`,
-  `Remind{opId, on}`, `Restore`. Ids plus one picked path (`force::check` re-checks it inside the helper). `deny_unknown_fields`: no path, key, command, quarantine path or backup can ride along. `Apply` is bound to
+- **Protocol.** 11 requests: `Hello`, `Begin{appId, hiddenOk}`, `BeginForced{picked, name, publisher, uninstaller}`, `Native{opId, run}`, `Scan`, `Apply{opId, planMs, ids}`, `Holders`, `CloseRetry{opId, pids}`,
+  `Remind{opId, on}`, `Restore`, `Purge{opId}`. Ids plus one picked path (`force::check` re-checks it inside the helper). `deny_unknown_fields`: no path, key, command, quarantine path or backup can ride along. `Apply` is bound to
   the shown plan (above). `CloseRetry` needs the `Holders` answer this session gave (`ops::confirmed_holders`: the PIDs confirmed must equal the PIDs shown). `Begin` refuses the program the client lives in.
   The helper reads only the protected store: an id of the user store gives `Reply::Error`. Replies: `Hello`, `Op`, `Holders`, `Closed`, `Error`.
 - **Exit codes.** 0 ok, 1 error, 2 refused (bad arguments, or a debug build without `--sandbox`, or not elevated), 3 other account, 4 protected folder bad, 5 no client, 6 environment variables overridden.
@@ -77,8 +77,9 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   system and every hard block is recomputed at apply); untrusted text rendered elevated (no WebView, dialog, Explorer launch or updater runs elevated); other users (pipe DACL, per-SID folders, remote
   clients and other sessions refused); low-integrity and AppContainer code; pipe squatting and spoofed servers (first instance, server pid, identification QoS). It does **not** defend against active
   same-user malware on an Admin Approval Mode account (UAC is not a boundary, on this machine elevation is silent, such code can elevate itself, replace the per-user exe or read the nonce from the GUI's
-  memory). A hijacked connection can: start operations for listed programs, report a fake native result, scan, move into quarantine (restorably) or back up and delete any candidate the helper's own scan
-  offered without a hard block, stop and delete non-Windows services and tasks that reference a gone program's folder (backed up), delete the user's own file-type command shells whose every command runs a gone file of the program (backed up), close window programs that hold an operation's locked files, restore.
+  memory). A hijacked connection can: start operations for listed programs, report a fake native result, scan, move into quarantine or back up and delete any candidate the helper's own scan
+  offered without a hard block (including what `BeginForced` and `force::check` accepted) and then, with `Purge`, delete those backups, so whatever that scan offered can be
+  removed for good, stop and delete non-Windows services and tasks that reference a gone program's folder (backed up), delete the user's own file-type command shells whose every command runs a gone file of the program (backed up), close window programs that hold an operation's locked files, restore, delete the backup of an operation of the protected store (`ops::purge`: only that operation's own `q` folder, found by its id).
   It cannot run any program elevated, write chosen data, create services or tasks, read other users' stores or touch the user store.
 - HKCU and the user profile shape what the elevated scan sees (Uninstall entries, Shell Folders, `%VAR%`), as they do today; hard blocks still apply. An elevated scan reads HKCU too, so HKCU text can only add blocks to a handler shell or choose the program folder it is judged against (docs/handlers.md). A known folder that a same-user `User Shell Folders` write redirects into another user's profile is now `ProtectedPath` (that profile is a protected tree), so the elevated apply cannot remove it. `HKCU\Environment` overrides of system variables make the
   helper refuse (`ENVIRONMENT`, text `helperEnv`).

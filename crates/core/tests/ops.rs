@@ -568,11 +568,15 @@ fn history_summary_matches_the_operation() {
         assert_eq!(s.forced, o.forced.is_some());
         assert_eq!(s.continue_after_reboot, o.continue_after_reboot);
         assert!(!s.protected);
+        assert_eq!(s.backup_bytes, ops::backup_bytes(&o));
+        assert_eq!(s.has_backup, ops::has_backup(&o));
+        assert_eq!(s.backup_deleted, o.backup_deleted);
     }
     let by = |id: &str| rows.iter().find(|s| s.id == id).unwrap();
     assert_eq!(by(&begun.id).continue_after_reboot, Some(1));
     assert!(by(&forced.id).forced);
     assert!(by(&applied.id).item_count > 0);
+    assert!(by(&applied.id).backup_bytes > 0, "the applied operation holds a backup");
 }
 
 /// The restart banner loads only the marked operations, in full, and a broken manifest does not fail it.
@@ -603,6 +607,8 @@ fn debug_guard_refuses_system_env() {
     let e = ops::apply(&env, "op-1", &[]).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::restore(&env, "op-1").unwrap_err();
+    assert!(e.0.contains("sandbox"), "{e}");
+    let e = ops::purge(&env, "op-1").unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::run_native(&env, "op-1", &opts()).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
@@ -822,12 +828,17 @@ fn stage1_manifest_loads_and_restores() {
     assert!(op.app.hidden.is_none(), "the old format has no hidden mark");
     assert!(op.forced.is_none(), "the old format has no forced mark");
     assert!(op.continue_after_reboot.is_none(), "the old format has no restart marker");
+    assert!(op.backup_deleted.is_none() && op.items.iter().all(|i| i.size.is_none()), "the old format has no backup mark and no sizes");
     assert!(matches!(&ops::history(&f.env).unwrap()[0], HistoryEntry::Ok { op } if op.id == "op-1"));
     let restored = ops::restore(&f.env, "op-1").unwrap();
     assert_eq!(restored.status, OpStatus::Restored, "{:#?}", restored.items.iter().map(|i| (&i.candidate_id, i.restore, &i.restore_detail)).collect::<Vec<_>>());
     assert_eq!(fs::read(notes_dir(&f.env).join("config.ini")).unwrap(), b"[x]\n");
     let bytes: Vec<u8> = run_item["regBackup"]["val"]["data"].as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect();
     assert_eq!(registry::read_value(&run, "SandboxNotes").unwrap().data, bytes, "the Run value is exactly the backed-up one");
+    // an old record can have its backup deleted too, and is then closed
+    let purged = ops::purge(&f.env, "op-1").unwrap();
+    assert!(!ops::has_backup(&purged));
+    assert_eq!(ops::restore(&f.env, "op-1").unwrap_err().0, ops::PURGED);
 }
 
 #[test]

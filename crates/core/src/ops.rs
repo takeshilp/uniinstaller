@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
-// shortcut: OP_LOCK is per process, so two app instances could still race; add a lock file when a second
-// instance or a CLI apply exists.
+// shortcut: OP_LOCK is per process, so two app instances could still race (a second instance's purge could delete a payload the first one just
+// moved); add a lock file when a second instance or a CLI apply exists.
 static OP_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn lock() -> MutexGuard<'static, ()> {
@@ -76,8 +76,6 @@ pub fn exists(env: &Env, op_id: &str) -> bool {
 }
 
 // shortcut: manifests store registry backups in clear text; encrypt with DPAPI if settings keys with tokens become common.
-// shortcut: quarantine, manifests, plans and reports are never purged; add a "delete backup" action and a retention
-// policy before 1.0.
 // shortcut: operations made without administrator rights live in the user-writable store, and an elevated process treats them as read-only, so
 // the admin-only items of an operation made by 0.3.x's elevated GUI (its backups sit in that store) can be restored only by copying from its
 // `q` folder by hand; remove this note after 1.0.
@@ -181,6 +179,14 @@ fn strip_target(t: &mut Target) {
     }
 }
 
+/// Registry data out of a plan: identity payloads and a revert's previous value (exports and a deleted backup).
+fn strip_plan(p: &mut Plan) {
+    for c in &mut p.candidates {
+        c.ident = strip_payloads(&c.ident);
+        strip_target(&mut c.target);
+    }
+}
+
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d)?;
@@ -192,10 +198,7 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
 /// `data_dir\plans\<app>-<ms>.json`, registry payloads stripped.
 pub fn export_plan(env: &Env, plan: &Plan) -> Result<PathBuf> {
     let mut p = plan.clone();
-    for c in &mut p.candidates {
-        c.ident = strip_payloads(&c.ident);
-        strip_target(&mut c.target);
-    }
+    strip_plan(&mut p);
     let path = env.data_dir.join("plans").join(format!("{}-{}.json", safe_file_name(&plan.app_id), now_ms()));
     write_json(&path, &p).map_err(|e| Error(format!("cannot write the plan: {e}")))?;
     Ok(path)
@@ -215,10 +218,7 @@ pub fn export_op(env: &Env, mut op: Operation) -> Result<PathBuf> {
         strip_target(&mut i.target);
     }
     if let Some(p) = &mut op.plan {
-        for c in &mut p.candidates {
-            c.ident = strip_payloads(&c.ident);
-            strip_target(&mut c.target);
-        }
+        strip_plan(p);
     }
     let path = env.data_dir.join("reports").join(format!("{}.json", safe_file_name(&op_id)));
     write_json(&path, &op).map_err(|e| Error(format!("cannot write the report: {e}")))?;
@@ -285,6 +285,8 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         continue_after_reboot: None,
         msi,
         protected: false,
+        backup_deleted: None,
+        backup_bytes: 0,
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -449,6 +451,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     valid_op_id(op_id)?;
     let _g = lock();
     let mut op = load(env, op_id)?;
+    not_purged(&op)?;
     forced_in_scope(env, &op)?;
     let native = op.native.clone();
     match &native {
@@ -585,6 +588,7 @@ fn quarantine_slot(qdir: &Path, items: &[ItemRecord], mut n: usize, name: &str) 
 /// `apply` for a caller that already holds `OP_LOCK`.
 fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u64>) -> Result<Operation> {
     let mut op = load(env, op_id)?;
+    not_purged(&op)?;
     forced_in_scope(env, &op)?;
     let plan = op.plan.clone().ok_or_else(|| Error("no plan: search for leftovers first".into()))?;
     if seen.is_some_and(|ms| plan.created_ms != ms) {
@@ -621,6 +625,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             status: ItemStatus::InProgress,
             detail: None,
             quarantine: None,
+            size: None,
             reg_backup: None,
             restore: None,
             restore_detail: None,
@@ -668,6 +673,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 fs::create_dir_all(&qdir)?;
                 let name = path.file_name().map(|n| safe_file_name(&n.to_string_lossy())).unwrap_or_default();
                 rec.quarantine = Some(quarantine_slot(&qdir, &op.items, op.items.len(), &name));
+                rec.size = Some(c.size);
             }
             Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } => rec.reg_backup = Some(c.ident.clone()),
         }
@@ -828,6 +834,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
     valid_op_id(op_id)?;
     let _g = lock();
     let op = load(env, op_id)?;
+    not_purged(&op)?;
     forced_in_scope(env, &op)?;
     if matches!(op.status, OpStatus::Restored | OpStatus::PartiallyRestored) {
         return Err(Error("this operation was restored".into()));
@@ -861,6 +868,7 @@ pub fn remind_after_reboot(env: &Env, op_id: &str, on: bool) -> Result<Operation
     valid_op_id(op_id)?;
     let _g = lock();
     let mut op = load(env, op_id)?;
+    not_purged(&op)?;
     if on {
         if matches!(op.status, OpStatus::Restored | OpStatus::PartiallyRestored) {
             return Err(Error("this operation was restored".into()));
@@ -888,11 +896,83 @@ fn restore_block(env: &Env, path: &Path, group: Group, install_dir: Option<&Path
     (!hit.is_empty()).then(|| format!("blocked: {}", first_block(&hit)))
 }
 
+pub const PURGE_NOTHING: &str = "this operation has no backup to delete";
+pub const PURGED: &str = "the backup of this operation was deleted";
+pub const BACKUP_ALIASED: &str = "the backup folder is not where it should be; nothing was deleted";
+pub const PURGE_DENIED: &str = "access to part of the backup is denied; delete the operation's q folder by hand, then finish the deletion";
+/// Prefix of the error when the backup folder could not be deleted completely for another reason (the OS error follows).
+pub const PURGE_FAILED: &str = "cannot delete the backup: ";
+
+/// Whether the record still lists a quarantine payload or a registry, service or task backup.
+pub fn has_backup(op: &Operation) -> bool {
+    op.items.iter().any(|i| i.quarantine.is_some() || i.reg_backup.is_some())
+}
+
+/// What the payloads still listed take: their scan sizes (no disk access), for items moved into quarantine and not restored.
+// shortcut: a record written before `ItemRecord.size` falls back to the current plan's size (0 after a rescan replaced the plan), and a
+// payload changed in quarantine or partly merged back by a restore is counted whole; walk `q` if exact numbers matter.
+pub fn backup_bytes(op: &Operation) -> u64 {
+    let planned = |id: &str| op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == id)).map_or(0, |c| c.size);
+    op.items.iter().filter(|i| i.quarantine.is_some() && i.restore != Some(RestoreStatus::Restored)).map(|i| i.size.unwrap_or_else(|| planned(&i.candidate_id))).sum()
+}
+
+/// A purged operation (backup deleted, or being deleted) takes no further step.
+fn not_purged(op: &Operation) -> Result<()> {
+    if op.backup_deleted.is_some() { Err(Error(PURGED.into())) } else { Ok(()) }
+}
+
+/// Deletes the operation's backup (docs/backups.md) and keeps its record, marked `backup_deleted`. Only this operation's own `q` folder is
+/// deleted, found by the id: a quarantine path in the manifest (user-writable in the user store) is never used. Journal first: the mark is
+/// saved before anything is deleted, so an interrupted purge shows as unfinished and running it again finishes it.
+// shortcut: `q` is checked through its handle, then removed by path with std's `remove_dir_all` (no link below it is followed, measured with
+// rustc 1.100.0); a folder swapped above `q` in between is not caught (only same-user code can do that in the user store, only
+// administrators in the protected store); upgrade: delete relative to the checked handle.
+// shortcut: no automatic retention: backups go only by this per-operation action; manifests, plans, reports, batch records and trace
+// journals are never purged; add an age or size policy before 1.0.
+// shortcut: the record keeps the Windows Installer list and the plan's paths (evidence, not backup); drop them if records get large.
+// shortcut: a Broken operation cannot be purged (its manifest cannot be read); its folder is deleted by hand.
+pub fn purge(env: &Env, op_id: &str) -> Result<Operation> {
+    guard(env)?;
+    valid_op_id(op_id)?;
+    let _g = lock();
+    let mut op = load(env, op_id)?;
+    let q = op_dir(env, op_id).join("q");
+    let on_disk = fs::symlink_metadata(&q).is_ok();
+    if !has_backup(&op) && !on_disk {
+        return Err(Error(PURGE_NOTHING.into()));
+    }
+    if on_disk && !paths::is_plain_dir_at(&q) {
+        return Err(Error(BACKUP_ALIASED.into()));
+    }
+    if op.backup_deleted.is_none() {
+        recover_in_progress(env, &mut op);
+        op.backup_deleted = Some(now_ms());
+        op.continue_after_reboot = None;
+        (op.status, op.status_detail) = overall_status(&op);
+        save(env, &op)?;
+    }
+    if on_disk {
+        fs::remove_dir_all(&q).map_err(|e| Error(if e.raw_os_error() == Some(5) { PURGE_DENIED.into() } else { format!("{PURGE_FAILED}{e}") }))?;
+    }
+    for i in &mut op.items {
+        i.quarantine = None;
+        i.reg_backup = None;
+        strip_target(&mut i.target);
+    }
+    if let Some(p) = &mut op.plan {
+        strip_plan(p);
+    }
+    op.empty_dirs_removed.clear();
+    save(env, &op)?; // no status recompute: Restored and PartiallyRestored depend on the fields just cleared
+    Ok(op)
+}
+
 pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock();
     let mut op = load(env, op_id)?;
+    not_purged(&op)?;
     let install_dir: Option<PathBuf> = op.plan.as_ref().filter(|p| matches!(p.install_dir_status, DirStatus::Confirmed {})).and_then(|p| p.install_dir.clone());
     let q_root = op_dir(env, op_id).join("q");
     let group_of = |op: &Operation, id: &str, path: &Path| -> Group {
@@ -1108,6 +1188,9 @@ pub fn summary(op: &Operation) -> OpSummary {
         forced: op.forced.is_some(),
         continue_after_reboot: op.continue_after_reboot,
         protected: op.protected,
+        backup_bytes: backup_bytes(op),
+        has_backup: has_backup(op),
+        backup_deleted: op.backup_deleted,
     }
 }
 
@@ -1150,6 +1233,7 @@ mod tests {
             status,
             detail: None,
             quarantine: None,
+            size: None,
             reg_backup: None,
             restore: None,
             restore_detail: None,
@@ -1165,6 +1249,8 @@ mod tests {
             continue_after_reboot: None,
             msi: None,
             protected: false,
+            backup_deleted: None,
+            backup_bytes: 0,
         }
     }
 
@@ -1388,6 +1474,18 @@ mod tests {
         assert_eq!(quarantine_slot(q, &items, 2, "a"), q.join("3_a"), "a record names 2_a although it is not on disk");
         fs::write(q.join("3_a"), b"x").unwrap();
         assert_eq!(quarantine_slot(q, &items, 2, "a"), q.join("4_a"), "3_a is on disk");
+    }
+
+    #[test]
+    fn purge_waits_for_the_operation_lock() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(t.path(), "purge_wait");
+        let g = lock();
+        let h = std::thread::spawn(move || purge(&env, "op-1"));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!h.is_finished(), "a purge never runs while an apply or a restore holds the lock");
+        drop(g);
+        assert!(h.join().unwrap().is_err(), "no manifest: it read nothing before it had the lock");
     }
 
     #[test]

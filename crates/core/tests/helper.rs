@@ -133,6 +133,27 @@ fn flow_through_the_pipe() {
     assert_eq!(served.client.unwrap().pid, std::process::id());
 }
 
+/// A purge through the pipe: the protected store's own backup goes, the record stays, and nothing else of the operation moves again.
+#[test]
+fn purge_through_the_pipe() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = uninstalled(&f, &mut c);
+    let scanned = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
+    let plan_ms = scanned.plan.as_ref().unwrap().created_ms;
+    op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms, ids: selectable(&scanned) }));
+    let q = f.root.join("pstore").join("operations").join(&op.id).join("q");
+    assert!(q.is_dir());
+    let purged = op_of(call(&mut c, Request::Purge { op_id: op.id.clone() }));
+    assert!(purged.backup_deleted.is_some() && !ops::has_backup(&purged));
+    assert!(!q.exists(), "the quarantine of the protected store is gone");
+    assert_eq!(error_of(call(&mut c, Request::Restore { op_id: op.id.clone() })), ops::PURGED);
+    assert_eq!(error_of(call(&mut c, Request::Purge { op_id: op.id.clone() })), ops::PURGE_NOTHING);
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
 #[test]
 fn helper_never_reads_the_user_store() {
     let f = Fixture::new();
@@ -141,6 +162,7 @@ fn helper_never_reads_the_user_store() {
     let mut c = connect(&s);
     for req in [
         Request::Restore { op_id: own.id.clone() },
+        Request::Purge { op_id: own.id.clone() },
         Request::Scan { op_id: own.id.clone() },
         Request::Remind { op_id: own.id.clone(), on: true },
         Request::Holders { op_id: own.id.clone() },

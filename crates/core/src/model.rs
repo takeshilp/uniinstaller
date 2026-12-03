@@ -616,6 +616,9 @@ pub struct ItemRecord {
     pub status: ItemStatus,
     pub detail: Option<String>,
     pub quarantine: Option<PathBuf>,
+    /// The scan size of the payload moved to `quarantine` (what deleting the backup frees). Absent on other items and in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// A registry, service or task backup.
     pub reg_backup: Option<Ident>,
     pub restore: Option<RestoreStatus>,
@@ -673,14 +676,26 @@ pub struct Operation {
     /// whose uninstaller is msiexec; absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msi: Option<MsiManifest>,
+    /// When the user deleted this operation's backup (`ops::purge`). Saved before anything is deleted: the quarantine payloads, the registry,
+    /// service and task backups and the registry data of the plan are then gone or going, and the operation takes no further step, restore
+    /// included. Absent otherwise, so other manifests stay byte-identical and older builds ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_deleted: Option<u64>,
     /// Set only by the GUI after loading: the operation lives in the protected store (docs/elevation.md). Never read from a manifest,
     /// absent when false, so manifests stay byte-identical and there is no schema bump.
     #[serde(default, skip_deserializing, skip_serializing_if = "is_false")]
     pub protected: bool,
+    /// Set only by the GUI after loading (`ops::backup_bytes`), like `protected`: never read from or written to a manifest.
+    #[serde(default, skip_deserializing, skip_serializing_if = "is_zero")]
+    pub backup_bytes: u64,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A process that has a file of a locked item open, as the Restart Manager reports it. Transient: never stored in a manifest.
@@ -840,6 +855,12 @@ pub struct OpSummary {
     /// Set only by the GUI: the operation lives in the protected store.
     #[serde(default, skip_serializing_if = "is_false")]
     pub protected: bool,
+    /// What the payloads still listed take (`ops::backup_bytes`).
+    pub backup_bytes: u64,
+    /// The record still lists a quarantine payload or a registry, service or task backup.
+    pub has_backup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_deleted: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

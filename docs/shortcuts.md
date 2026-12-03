@@ -23,11 +23,12 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
 - Shared apps without a folder (`scan.rs`): an app with no InstallLocation whose uninstaller and icon do not share a folder is not seen by the reference rule; a stale entry of an older version of the same product blocks the target's version-free settings (fail closed).
 - Settings key case (`safety.rs`): `key_holding` compares with `RegPath::same` (ASCII case) and `below` (Unicode case), so non-ASCII names that differ only in case are not seen as equal; compare lowercased paths if one shows up.
 - Install-dir leftovers are never preselected unless a trusted trace journal confirms them (`safety.rs`).
-- Retention (`ops.rs`): quarantine, manifests, plans and reports are never purged.
+- Retention (`ops.rs`, docs/backups.md): backups are deleted only per operation by the user ("Удалить резервную копию"); manifests, plans, reports, batch records and trace journals are never purged; add an age or size policy before 1.0.
+- Backups (`ops.rs`, docs/backups.md): size from the scan; q checked by handle then removed by path; a purged record keeps the Windows Installer list; Broken operations are purged by hand.
 - Locked files (`rm.rs`, `ops.rs`): who holds them and a confirmed close-and-retry are in docs/locked.md; its shortcut list is below.
 - Scoring (`safety.rs`): weights and the DOC_EXT / DATA_DIR_NAMES lists are not calibrated.
 - Reboot (`ops.rs`): "rebooted since" comes from uptime, see "Locked files and restarts" below.
-- Concurrency (`ops.rs`): `OP_LOCK` is per process.
+- Concurrency (`ops.rs`): `OP_LOCK` is per process; a second instance's purge could delete a payload the first one just moved.
 - History (`ops.rs`): every manifest is read in full so that unreadable ones are listed as Broken; a light parse if History gets slow.
 - Journal size (`ops.rs`): every save rewrites the whole manifest, plan and Windows Installer list included; keep the static plan in its own file if large applies get slow.
 - Windows Installer evidence (`msi.rs`, `scan.rs`, `ops.rs`, one comment per item in the code): the list is in docs/msi.md; MSI apps with an empty InstallLocation are covered only through it.

@@ -23,6 +23,7 @@ History is a list of summaries (`OpSummary`: id, date, program name, status, ite
 (`load_op`, from the store that holds it, no rights needed); the restart banner loads only the operations whose restart marker is set.
 Journal cost (`apply`, 300 candidates, 3,500 Windows Installer paths, a save is the whole pretty-printed manifest with `sync_all` and a rename; measured 2026-12-03, release build):
 two saves per acted item took 2.8 s and 661 MB written (1 in 30 candidates a registry key), one save per acted item (now) 1.3 s and 330 MB; the floor is one fsynced save, 2.7 ms.
+The quarantine folder `q` is deleted only by a purge (docs/backups.md).
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
 `uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.
@@ -45,6 +46,7 @@ byte-identical, there is no schema bump and no new `OpStatus` (0.2.0 and the hid
 Downgrade: 0.2.0 lists a forced operation as a normal one and can restore it, but a rescan there treats the folder as corroborated (the found uninstaller sits in it)
 and preselects shortcuts and Run values; do not rescan forced operations in an older version.
 `Operation.msi` (`MsiManifest`) and `EvidenceCode::MsiComponent`: docs/msi.md.
+`Operation.backup_deleted` (`Option<u64>`, JSON `backupDeleted`) marks an operation whose backup was deleted (`ops::purge`, docs/backups.md) and `ItemRecord.size` (`Option<u64>`) is the scan size of a quarantined payload; both are additive (`serde(default, skip_serializing_if)`), no schema bump, older builds ignore them. `Operation.backup_bytes` is transient: the GUI sets it after loading, like `protected`, and it is never stored.
 `Operation.continue_after_reboot` (`Option<u64>`, `serde(default, skip_serializing_if = "Option::is_none")`, JSON `continueAfterReboot`): when the operation started waiting for a restart. `run_native`
 sets it when the uninstaller asked for one (`PendingReboot` with no items); "Повторить после перезагрузки" sets it on an operation with a `Locked` or `AccessDenied` item. Normal manifests stay byte-identical, there is
 no schema bump, older builds ignore it. The transient `Holder`, `HolderKind`, `HolderBlock`, `ItemHolders` and `Closed` are answers of `ops::lock_holders` and `ops::close_and_retry`; they are never stored (docs/locked.md).

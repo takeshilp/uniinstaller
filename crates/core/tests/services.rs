@@ -397,6 +397,7 @@ fn interrupted_service_item_recovers() {
         status: ItemStatus::InProgress,
         detail: None,
         quarantine: None,
+        size: None,
         reg_backup: Some(c.ident.clone()),
         restore: None,
         restore_detail: None,

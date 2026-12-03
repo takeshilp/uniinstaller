@@ -378,12 +378,19 @@ pub fn move_checked(src: &Path, id: FileId, dst: &Path) -> io::Result<bool> {
 /// Deletes the empty folder `d` through a handle, only when that handle is `d` itself: not a link, not reached through a swapped folder. False when
 /// it is not empty (the delete is refused), is something else now, or cannot be deleted.
 pub fn remove_empty_dir(d: &Path) -> bool {
-    let Ok(f) = open_object(d) else { return false };
-    let plain_dir = info(&f).is_ok_and(|i| i.dwFileAttributes & 0x10 != 0 && i.dwFileAttributes & REPARSE_ATTR == 0);
-    if !plain_dir || !final_path(&f).is_ok_and(|p| norm(&p) == norm(d)) {
-        return false;
-    }
-    delete_on_close(&f)
+    open_plain_dir(d).is_some_and(|f| delete_on_close(&f))
+}
+
+/// `d` itself as a plain folder: not a link, and not reached through a link or a swapped folder above it (its handle's final path is `d`).
+fn open_plain_dir(d: &Path) -> Option<File> {
+    let f = open_object(d).ok()?;
+    let plain = info(&f).is_ok_and(|i| i.dwFileAttributes & 0x10 != 0 && i.dwFileAttributes & REPARSE_ATTR == 0);
+    (plain && final_path(&f).is_ok_and(|p| norm(&p) == norm(d))).then_some(f)
+}
+
+/// A plain folder at exactly this path (see `open_plain_dir`).
+pub(crate) fn is_plain_dir_at(d: &Path) -> bool {
+    open_plain_dir(d).is_some()
 }
 
 /// POSIX delete, as `RemoveDirectoryW` does: the name is gone at once even while another program holds the folder with delete sharing, so its

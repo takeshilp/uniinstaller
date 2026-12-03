@@ -1,0 +1,75 @@
+# Backups: deleting an operation's backup
+
+## What a backup is
+Everything an operation needs to put its changes back: the quarantine folder `q\<n>_<name>` of the operation (payloads moved by `apply`), each item's
+`reg_backup` (registry key, value, service or task backup), a revert's kept previous value, and the registry data inside the plan. A backup is
+removed only by the user, per operation (`ops::purge`); there is no age or size policy (shortcut in docs/shortcuts.md).
+
+## The size
+`ItemRecord.size` (additive, `serde(default, skip_serializing_if)`) is the scan size of the payload, written with the journal record of a path
+item. `ops::backup_bytes(op)` sums it over items whose payload is still listed (`quarantine` set, `restore != Restored`), with no disk access, so
+History can show a number per row (`OpSummary.backup_bytes`). The result screen and the dialog get it through the transient
+`Operation.backup_bytes` that only the GUI's `mark()` sets (never stored, never in a report). Limits (`// shortcut:` in `backup_bytes`): a record
+written by an older build has no size and falls back to the current plan's candidate size (0 after a rescan replaced the plan); a payload changed
+in quarantine or partly merged back by a restore is counted whole. A walk of `q` was rejected: History needs a number per row.
+
+## Deleting it (`ops::purge`)
+- **Keeps the record.** New stored field `Operation.backup_deleted: Option<u64>` (JSON `backupDeleted`, absent otherwise: normal manifests stay
+  byte-identical, no schema bump). Kept: ids, paths, evidence, statuses, sizes, the native run, the Windows Installer list. Deleted: the `q`
+  folder, every `quarantine` and `reg_backup`, a revert's kept data, the registry data of the plan (`strip_plan`), `empty_dirs_removed`.
+- **Which operations.** Any whose record lists a backup (`has_backup`) or whose `q` exists. Refused: nothing to delete (`PURGE_NOTHING`), a `q` that is
+  not a plain folder at exactly its own place (`BACKUP_ALIASED`), and the usual `guard` (debug builds: sandbox only; elevated: protected store only).
+  It takes `OP_LOCK` with the blocking `lock()`, so it never interleaves with an apply or restore of this process. Interrupted items (`InProgress`)
+  are closed first with `recover_in_progress` (an action that did not happen has nothing in `q`). Partially restored, locked or access-denied items
+  do not block it; the restart reminder is cleared.
+- **Never a path from the manifest.** The deletion root is `op_dir(env, id)\q`, computed from the validated id. Quarantine paths in items are only
+  cleared. Before anything changes, `paths::is_plain_dir_at(q)` opens `q` as itself (`OPEN_REPARSE_POINT`): it must be a directory without a reparse
+  tag whose handle's final path equals that path, so a junction at `q`, at the operation folder or above, an 8.3 alias or a file named `q` is
+  refused. Then `std::fs::remove_dir_all(q)`.
+- **Order (journal first).** (1) checks; (2) if not marked yet: `recover_in_progress`, set `backup_deleted`, clear `continue_after_reboot`,
+  recompute the status, **save**; (3) `remove_dir_all(q)`; (4) clear the fields, **save** (no status recompute: `Restored` and `PartiallyRestored`
+  depend on the fields just cleared).
+- **States.** Normal (`backup_deleted` None); **unfinished** (`backup_deleted` Some and the record still lists a backup: a crash, or a delete error
+  between (2) and (4)), left only by running `purge` again, which does not mark twice; **deleted** (marked and nothing listed). Restore is refused as
+  soon as the mark is saved: a half-deleted folder would come back as "Restored". Error 5 (an ACL) gives `PURGE_DENIED`: delete the operation's `q`
+  folder by hand (as administrator for an operation made with rights) and finish; finishing with `q` gone only clears the fields. Other errors (32: a
+  held file) give `PURGE_FAILED` plus the OS text: close the program and finish.
+- **A marked operation is closed.** `scan_leftovers`, `apply` and `apply_seen`, `close_and_retry`, `remind_after_reboot` (on and off) and `restore`
+  refuse with `PURGED`.
+- **Protected store.** `Request::Purge { op_id }` -> `ops::purge` on the protected store (ids only, `deny_unknown_fields`, `PROTO` stays 1: the variant
+  is additive and the GUI refuses a helper of another version). An elevated GUI purging a user-store operation is refused by `guard`. Threat model:
+  docs/elevation.md (`Apply` then `Purge` removes for good whatever the helper's scan offered without a hard block).
+
+## What the std probe showed (rustc 1.100.0, 2026-12-03)
+`std::fs::remove_dir_all` deletes read-only files, a read-only folder and hidden+system files; a junction directly in the root or two levels down in
+a payload folder is deleted as a link and its target is untouched; a root that is itself a junction is deleted as a link; a hard link in the tree to
+an outside read-only file is removed while the outside file keeps its content and its attributes (0x21 before and after: std uses the
+ignore-read-only disposition and does not clear the attribute); a file held open without delete sharing stops it with os error 32 after other
+entries were deleted; one held with delete sharing does not. A file symbolic link could not be created without the privilege (not probed). Documented
+behaviour: it does not follow symbolic links or junctions and resists swaps during the walk (the CVE-2022-21658 fix, Rust 1.58.1;
+https://doc.rust-lang.org/std/fs/fn.remove_dir_all.html). This matters most in the protected store: payload folders keep their original ACL and may be
+writable by the user (shortcut "payload ACL" in docs/shortcuts.md), the classic setting for an elevated arbitrary delete. No ACL is ever changed.
+
+## Compatibility
+Both new stored fields are additive. An older build lists a purged operation with nothing to restore and ignores the mark, so do not continue an
+operation whose purge did not finish in an older build.
+
+## Tests
+`tests/backups.rs` (each its own fixture): the record and the History row survive and the size survives a rescan; a tampered manifest path, a junction
+in `q` and one two levels down in a payload, hard links to an outside read-only file and a file symlink (skipped when the account lacks the privilege)
+never reach anything outside the operation folder; an aliased `q` or operation folder is refused and changes nothing; a held file leaves the unfinished
+state and finishing works; a crash after the journal and a `q` deleted by hand are finished; an `InProgress` item is closed first; the restart reminder
+is cleared. `ops.rs` unit test `purge_waits_for_the_operation_lock`; `tests/helper.rs` `purge_through_the_pipe` and the user-store refusal;
+`tests/ops.rs` the debug guard, the 0.1.1 manifest and the History row fields. Proven by breaking the code: deleting the manifest's paths, a
+junction-following delete and removing the alias check each fail the matching test.
+
+## GUI
+Filled in with the GUI slice.
+
+## Lab
+Filled in with the lab slice.
+
+## Deferred
+An automatic retention policy (age or size), deleting a whole record, purging a Broken operation (its manifest cannot be read: delete the folder by
+hand), purging several operations at once, exact on-disk sizes, cleaning `plans\`, `reports\`, batch records and trace journals, dropping the Windows
+Installer list of a purged record, a purge through the real pipe in the lab.
