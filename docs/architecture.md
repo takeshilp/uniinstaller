@@ -9,7 +9,9 @@ walk, move/restore), `safety` (protected paths, registry shapes, tiers), `regist
 ## Pipeline
 `describe` parses the uninstall command; `begin` records the pre-uninstall snapshot; `run_native` runs the vendor uninstaller and waits for
 the whole process tree (`ShellExecuteExW` plus Toolhelp polling; nothing is ever killed); `scan_leftovers` (live preconditions: entry not
-present, reboot done) builds the plan; `apply` revalidates every item right before acting, journals it, moves files into quarantine by handle (checked by file id) or
+present, reboot done) builds the plan; `apply` revalidates every item right before acting, journals it (the manifest is saved before each action; a failed, changed or deferred outcome at once;
+successes and refusals ride on the next save, which `recover_in_progress` makes safe after a crash; every outcome once after the loop and once at the end; a
+quarantine slot named by any record is never reused), moves files into quarantine by handle (checked by file id) or
 deletes registry items after a structured backup; `restore` puts everything back without overwriting.
 The GUI never sends a plan back to Rust (ids and file indices would lose precision in JS); it sends candidate ids.
 
@@ -17,6 +19,8 @@ The GUI never sends a plan back to Rust (ids and file indices would lose precisi
 `%LOCALAPPDATA%\uniinstaller-data` (sandbox: `<root>\data`): `operations\op-<ms>\manifest.json` (+ `.tmp`, synced then renamed) and `q\<n>_<name>`
 quarantine payloads; `plans\` and `reports\` exports (registry payloads and a revert's previous data stripped). Op ids match `^op-[0-9]{1,20}$`.
 History is a directory listing; an unreadable manifest is shown as `Broken`.
+Journal cost (`apply`, 300 candidates, 3,500 Windows Installer paths, a save is the whole pretty-printed manifest with `sync_all` and a rename; measured 2026-12-03, release build):
+two saves per acted item took 2.8 s and 661 MB written (1 in 30 candidates a registry key), one save per acted item (now) 1.3 s and 330 MB; the floor is one fsynced save, 2.7 ms.
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
 `uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.

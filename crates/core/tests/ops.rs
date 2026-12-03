@@ -125,6 +125,7 @@ fn revalidation_skips_changed_file() {
     assert_eq!(fs::read(&ini).unwrap(), b"a completely different file", "untouched");
     assert_eq!(applied.status, OpStatus::PartiallyCompleted);
     assert_eq!(item(&applied, "resources").status, ItemStatus::Removed);
+    assert_eq!(serde_json::to_value(ops::load(&f.env, &op.id).unwrap()).unwrap(), serde_json::to_value(&applied).unwrap(), "every record, refused ones included, reaches the disk");
 }
 
 #[test]
@@ -263,6 +264,30 @@ fn interrupted_apply_is_restorable() {
     assert_eq!(restored.status, OpStatus::Restored, "{:#?}", restored.items.iter().map(|i| (&i.candidate_id, i.restore, &i.restore_detail)).collect::<Vec<_>>());
     assert_eq!(item(&restored, "resources").restore_detail.as_deref(), Some("was not moved"));
     assert_eq!(before.0, tree(&f).0);
+}
+
+/// A plain success rides on the next save: an apply that dies after the registry, service and task actions leaves their records
+/// `InProgress` (the journal was saved first) and the next apply closes them without acting twice.
+#[test]
+fn apply_that_dies_midway_is_finished_by_the_next_one() {
+    let f = Fixture::new();
+    let op = uninstalled(&f, NOTES);
+    let before = tree(&f);
+    let q = ops_dir(&f).join(&op.id).join("q");
+    fs::write(&q, b"in the way").unwrap(); // the first path item cannot create its quarantine folder: apply returns an error
+    assert!(ops::apply(&f.env, &op.id, &selectable(&op)).is_err());
+    let mid = ops::load(&f.env, &op.id).unwrap();
+    let journalled: Vec<_> = mid.items.iter().filter(|i| i.reg_backup.is_some()).collect();
+    assert!(!journalled.is_empty(), "the registry, service and task items were journalled and acted on");
+    assert!(journalled.iter().all(|i| matches!(i.status, ItemStatus::InProgress | ItemStatus::Removed)), "{journalled:#?}");
+    fs::remove_file(&q).unwrap();
+    let done = ops::apply(&f.env, &op.id, &selectable(&op)).unwrap();
+    assert!(done.items.iter().all(|i| i.status == ItemStatus::Removed), "{:#?}", done.items);
+    assert_eq!(done.status, OpStatus::Completed, "{:?}", done.status_detail);
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    assert_eq!(restored.status, OpStatus::Restored);
+    let after = tree(&f);
+    assert_eq!((before.0, before.1), (after.0, after.1));
 }
 
 #[test]

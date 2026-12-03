@@ -28,6 +28,7 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
 - Scoring (`safety.rs`): weights and the DOC_EXT / DATA_DIR_NAMES lists are not calibrated.
 - Reboot (`ops.rs`): "rebooted since" comes from uptime, see "Locked files and restarts" below.
 - Concurrency (`ops.rs`): `OP_LOCK` is per process.
+- Journal size (`ops.rs`): every save rewrites the whole manifest, plan and Windows Installer list included; keep the static plan in its own file if large applies get slow.
 - Windows Installer evidence (`msi.rs`, `scan.rs`, `ops.rs`, one comment per item in the code): the list is in docs/msi.md; MSI apps with an empty InstallLocation are covered only through it.
 - Icons (`icon.rs`): MSI `ProductIcon` is not read (5 of 16 visible MSI entries without DisplayIcon) and monochrome icons get the letter.
 - Icon cache (`main.rs`): it lasts the session, an updated program shows its old icon until restart.

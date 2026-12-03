@@ -563,6 +563,18 @@ pub fn apply_seen(env: &Env, op_id: &str, plan_ms: u64, candidate_ids: &[String]
     apply_locked(env, op_id, candidate_ids, Some(plan_ms))
 }
 
+/// The first free `q\<n>_<name>` from `n` on: not on disk and not named by any record (a stuck record keeps its slot, so a payload found
+/// there by `recover_in_progress` is always that record's).
+fn quarantine_slot(qdir: &Path, items: &[ItemRecord], mut n: usize, name: &str) -> PathBuf {
+    loop {
+        let dst = qdir.join(format!("{n}_{name}"));
+        if !dst.exists() && !items.iter().any(|i| i.quarantine.as_deref() == Some(dst.as_path())) {
+            return dst;
+        }
+        n += 1;
+    }
+}
+
 /// `apply` for a caller that already holds `OP_LOCK`.
 fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u64>) -> Result<Operation> {
     let mut op = load(env, op_id)?;
@@ -637,21 +649,18 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         };
         if rec.status != ItemStatus::InProgress {
             op.items[idx] = rec;
-            save(env, &op)?;
             continue;
         }
-        // Journal first: the record (with the quarantine path or registry backup) is saved before anything is touched.
+        // Journal first: the record (with the quarantine path or registry backup) is saved before anything is touched. A failed, changed or
+        // deferred outcome is saved at once; a plain success and the records of refused items ride on the next save, and
+        // `recover_in_progress` closes a success whose outcome was not saved yet.
+        // shortcut: every save rewrites the whole manifest, plan and Windows Installer list included (about 4.5 ms and 1.2 MB per save with
+        // 300 candidates and 3,500 component paths, measured 2026-12-03); keep the static plan in its own file if large applies get slow.
         match &c.target {
             Target::Path { path, .. } => {
                 fs::create_dir_all(&qdir)?;
                 let name = path.file_name().map(|n| safe_file_name(&n.to_string_lossy())).unwrap_or_default();
-                let mut n = op.items.len();
-                let mut dst = qdir.join(format!("{n}_{name}"));
-                while dst.exists() {
-                    n += 1;
-                    dst = qdir.join(format!("{n}_{name}"));
-                }
-                rec.quarantine = Some(dst);
+                rec.quarantine = Some(quarantine_slot(&qdir, &op.items, op.items.len(), &name));
             }
             Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } => rec.reg_backup = Some(c.ident.clone()),
         }
@@ -699,10 +708,15 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 }
             }
         }
+        let settled = matches!(rec.status, ItemStatus::Removed | ItemStatus::Reverted) && !deferred;
         rec.at_ms = now_ms();
         op.items[idx] = rec;
-        save(env, &op)?;
+        // A plain success rides on the next save (`recover_in_progress` closes it after a crash); any other outcome cannot be reconstructed.
+        if !settled {
+            save(env, &op)?;
+        }
     }
+    save(env, &op)?; // every outcome on disk before the slower verify
 
     // Remove folders that became empty, bottom-up, never above a zone root or a protected root.
     for p in &moved {
@@ -1339,6 +1353,18 @@ mod tests {
         assert_eq!(safe_file_name("HKLM64:{AB}*?"), "HKLM64__AB___");
         assert_eq!(safe_file_name(&"x".repeat(200)).len(), 80);
         assert_eq!(safe_file_name(r"..\evil/name"), ".._evil_name");
+    }
+
+    #[test]
+    fn quarantine_slot_skips_named_paths() {
+        let t = tempfile::tempdir().unwrap();
+        let q = t.path();
+        let named = |p: PathBuf| ItemRecord { quarantine: Some(p), ..item(ItemStatus::InProgress) };
+        let items = vec![named(q.join("2_a")), item(ItemStatus::Removed)];
+        assert_eq!(quarantine_slot(q, &[], 2, "a"), q.join("2_a"), "nothing on disk, no record");
+        assert_eq!(quarantine_slot(q, &items, 2, "a"), q.join("3_a"), "a record names 2_a although it is not on disk");
+        fs::write(q.join("3_a"), b"x").unwrap();
+        assert_eq!(quarantine_slot(q, &items, 2, "a"), q.join("4_a"), "3_a is on disk");
     }
 
     #[test]
