@@ -67,7 +67,10 @@ junction-following delete and removing the alias check each fail the matching te
 Filled in with the GUI slice.
 
 ## Lab
-Filled in with the lab slice.
+One affected scenario, `force-portable` (rule 24, docs/lab.md): after its restore a second forced operation of the same path is applied (4 payloads moved into the
+guest's protected store) and purged with `uni-lab purge`, the same `ops::purge` the helper dispatches. Run 20261203-215548: PASS, 7 leftovers found, 0 false
+deletions, restore ok, `q` removed, `backupDeleted` set, nothing listed, the system outside the protected store unchanged between `s6` and `s7`. Not proven there: the
+pipe (covered by `tests/helper.rs`), an Administrators-only payload ACL, Defender or another program holding a file during the delete.
 
 ## Deferred
 An automatic retention policy (age or size), deleting a whole record, purging a Broken operation (its manifest cannot be read: delete the folder by

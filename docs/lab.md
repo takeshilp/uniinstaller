@@ -16,7 +16,7 @@ Keep lab runs to a minimum (owner's rule, 2026-11-28). Prove everything that fix
 ## Lab (`crates/lab`, `lab/`)
 The lab runs real installers and the real `uni_core::ops` flow inside Windows Sandbox. Nothing in `crates/core` changed for it.
 - `uni-lab` commands: `check`, `list`, `begin <app>`, `native <op>`, `scan <op>`, `apply <op> default|unblocked [--crash-after-first-move]`,
-  `holders <op>`, `close-retry <op>`, `restore <op>`, `show <op>`. Exit codes: 2 = refused by the guard, 99 = the deliberate kill of `--crash-after-first-move`, 1 = error.
+  `holders <op>`, `close-retry <op>`, `restore <op>`, `purge <op>`, `show <op>`. Exit codes: 2 = refused by the guard, 99 = the deliberate kill of `--crash-after-first-move`, 1 = error.
   `apply` policies: `default` is the product's preselection; `default+reverts` and `default+system` add every unblocked revert or every unblocked service and task
   (the groups the product never preselects); `unblocked` ticks every candidate without a hard block and without
   `UserDataLikely`, like a user who ticks everything the product does not warn about.
@@ -99,4 +99,9 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   2 leftovers found of 2, 0 false deletions, restore ok, `msiEvidence` 1. `msi-bare-x86`: `Lab Msi Bare` under Program Files (x86) now offered at
   Review 50 and removed (4 found of 5, before 3; the gap is gone; the missed one is the tray Run value). Every other row and every Candidates and
   Applied items table equals the full run 20261126-205830, apart from the added `msiEvidence` line.
+- Purge (`force-portable`, scenario key `purge`, rule 24, docs/backups.md): after the restore (`s5`), `run.ps1` begins a second forced operation of the same path (after a restore `force::check` accepts it again: a
+  per-user drop has no uninstaller and no Uninstall entry), scans, applies (`q2-list.txt`: the payloads moved into the protected store, `s6`), runs `uni-lab purge <op>` (the `ops::purge` the helper dispatches, on the guest's
+  real protected store; the pipe itself is covered by `tests/helper.rs`) and writes `purge.json` (`qExists`) and `s7`. Rule 24: ERROR when `purge.json`, `q2-list.txt`, `s6` or `s7` is missing or the second apply moved
+  nothing; FAIL when the purge exits non-zero (its stderr is quoted), `q` is still there, `op-purge.json` has no `backupDeleted` or still lists a `quarantine` or `regBackup`, or `s6` and `s7` differ (the purge changed
+  something outside the protected store). Metric `purge`. Run 2026-12-03: 20261203-215548 (`force-portable` only): PASS, 7 leftovers found, 0 false deletions, restore ok, purge: 4 payloads, q removed, outside unchanged.
 - Lab shortcuts: see the list below (the ones marked "lab").

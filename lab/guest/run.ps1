@@ -249,6 +249,21 @@ try {
         } elseif ((Lab 'op-restore.json' @('restore', $op)) -ne 0) { throw 'restore failed' }
         Save-Inventory $out 's5' $T; Step 's5'
         if ($sc.otherUsers) { Save-OtherUsers 's5' }
+        if ($sc.purge) {
+            # Deleting a backup (docs/backups.md) needs payloads in quarantine: the restore above put them back, so a second forced operation of the
+            # same path removes them again (force scenarios only: a per-user drop has no uninstaller and no Uninstall entry, force::check accepts it again).
+            if (-not $sc.force) { throw 'purge needs a force scenario' }
+            if ((Lab 'op-begin2.json' $fargs) -ne 0) { throw 'second begin failed' }
+            $op2 = (Read-Json 'op-begin2.json').id
+            $q2 = "$env:ProgramData\uniinstaller\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\operations\$op2\q"
+            if ((Lab 'op-scan2.json' @('scan', $op2)) -ne 0) { throw 'second scan failed' }
+            if ((Lab 'op-apply2.json' @('apply', $op2, $sc.select)) -ne 0) { throw 'second apply failed' }
+            @(Get-ChildItem $q2 -Name -ErrorAction SilentlyContinue) | Set-Content "$out\q2-list.txt"
+            Save-Inventory $out 's6' $T; Step 's6'
+            $null = Lab 'op-purge.json' @('purge', $op2)
+            [ordered]@{ qExists = (Test-Path -LiteralPath $q2) } | ConvertTo-Json | Set-Content "$out\purge.json" -Encoding UTF8
+            Save-Inventory $out 's7' $T; Step 's7'
+        }
     }
     $done.ok = $true
 } catch {

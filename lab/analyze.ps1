@@ -120,6 +120,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $expect['op-scan.json'] = 0; $expect['op-apply.json'] = 0; $expect['op-rescan.json'] = 0; $expect['op-restore.json'] = 0
         if ($sc.close) { $expect['op-holders.json'] = 0; $expect['op-close.json'] = 0 }
         if ($sc.crash) { $expect['op-apply-crash.json'] = 99; $expect['op-after-crash.json'] = 0 }
+        if ($sc.purge) { $expect['op-begin2.json'] = 0; $expect['op-scan2.json'] = 0; $expect['op-apply2.json'] = 0 }   # op-purge.json is judged by rule 24
     }
     if ($sc.trace) { $expect['trace.json'] = 0 }
     if ($codes.'op-begin.json' -eq 2) { Add-Reason 'ERROR' 'op-begin exited 2: the guard refused in the guest' }
@@ -132,7 +133,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     # Snapshots.
     $invErr = New-Object System.Collections.Generic.List[string]
     $snap = @{}
-    foreach ($n in 's0', 's1', 'st', 's2', 's3', 's4a', 's4', 's4r', 's5') { $snap[$n] = Load-Tsv (& $f "$n.tsv") $invErr }
+    foreach ($n in 's0', 's1', 'st', 's2', 's3', 's4a', 's4', 's4r', 's5', 's6', 's7') { $snap[$n] = Load-Tsv (& $f "$n.tsv") $invErr }
     $res.inventoryErrors = @($invErr | Select-Object -Unique | Select-Object -First 50)
     $need = if ($broken) { @('s0', 's1', 's5') } else { @('s0', 's1', 's2', 's3', 's4', 's4r', 's5') }
     if ($sc.trace) { $need += 'st' }
@@ -517,6 +518,31 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         }
     }
 
+    # Rule 24 (purge scenarios, docs/backups.md): after the restore, a second forced operation of the same path was applied and its backup deleted
+    # (uni-lab purge, the ops::purge the helper dispatches, on the guest's protected store). ERROR when the step left no measurement (purge.json, the
+    # list of the second quarantine, s6 or s7 missing, or nothing was moved into quarantine). FAIL when the purge failed, the quarantine folder is still
+    # there, the record lacks the mark or still lists a backup, or anything outside the protected store changed between s6 and s7.
+    if ($sc.purge) {
+        $pg = if (Test-Path (& $f 'purge.json')) { Read-Json (& $f 'purge.json') } else { $null }
+        $q2 = if (Test-Path (& $f 'q2-list.txt')) { @(Get-Content -LiteralPath (& $f 'q2-list.txt') | Where-Object { $_ }) } else { $null }
+        if (-not $pg) { Add-Reason 'ERROR' 'purge.json is missing' }
+        if ($null -eq $q2) { Add-Reason 'ERROR' 'q2-list.txt is missing' } elseif (-not $q2.Count) { Add-Reason 'ERROR' 'the second apply moved nothing into quarantine: the purge step measured nothing' }
+        if ($null -eq $snap['s6'] -or $null -eq $snap['s7']) { Add-Reason 'ERROR' 'snapshot s6 or s7 is missing' }
+        if ($pg -and $null -ne $q2 -and $q2.Count -and $null -ne $snap['s6'] -and $null -ne $snap['s7']) {
+            $pc = $codes.'op-purge.json'
+            $pe = if (Test-Path (& $f 'op-purge.json.err')) { (Get-Content -LiteralPath (& $f 'op-purge.json.err') -Raw -Encoding UTF8) } else { '' }
+            $po = $null
+            try { $po = Read-Json (& $f 'op-purge.json') } catch { $po = $null }
+            if ($pc -ne 0) { Add-Reason 'FAIL' "the purge exited with code ${pc}: $($pe.Trim())" }
+            if ($pg.qExists) { Add-Reason 'FAIL' 'the quarantine folder is still there after the purge' }
+            if (-not $po -or -not $po.backupDeleted) { Add-Reason 'FAIL' 'op-purge.json has no backupDeleted mark' }
+            elseif (@($po.items | Where-Object { $_.quarantine -or $_.regBackup }).Count) { Add-Reason 'FAIL' 'the purged record still lists a quarantine path or a registry backup' }
+            $c67 = Compare-Maps $snap['s6'] $snap['s7']
+            if (-not $c67.Equal) { Add-Reason 'FAIL' "the purge changed something outside the protected store ($($c67.Count) differences): $(($c67.Diffs | Select-Object -First 5) -join '; ')" }
+            $res['purge'] = "payloads $($q2.Count), q removed $(-not $pg.qExists), outside unchanged $($c67.Equal)"
+        }
+    }
+
     # Rule 13: known gaps (never part of the verdict).
     foreach ($id in $s5.Keys) { if ((& $classOf $id) -eq 'gap') { $gaps.Add("left behind: $id") } }
     if ($res.installDirStatus -eq 'notSet' -and $op.app.windowsInstaller -and -not $res['msiEvidence']) { $gaps.Add('MSI with empty InstallLocation') }
@@ -548,7 +574,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }
