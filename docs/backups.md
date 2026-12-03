@@ -3,7 +3,8 @@
 ## What a backup is
 Everything an operation needs to put its changes back: the quarantine folder `q\<n>_<name>` of the operation (payloads moved by `apply`), each item's
 `reg_backup` (registry key, value, service or task backup), a revert's kept previous value, and the registry data inside the plan. A backup is
-removed only by the user, per operation (`ops::purge`); there is no age or size policy (shortcut in docs/shortcuts.md).
+removed by the user, per operation (`ops::purge`), or by the start-up sweep after 90 days (section "Retention" below); there is no size policy
+(shortcut in docs/shortcuts.md).
 
 ## The size
 `ItemRecord.size` (additive, `serde(default, skip_serializing_if)`) is the scan size of the payload, written with the journal record of a path
@@ -39,6 +40,55 @@ in quarantine or partly merged back by a restore is counted whole. A walk of `q`
 - **Protected store.** `Request::Purge { op_id }` -> `ops::purge` on the protected store (ids only, `deny_unknown_fields`, `PROTO` stays 1: the variant
   is additive and the GUI refuses a helper of another version). An elevated GUI purging a user-store operation is refused by `guard`. Threat model:
   docs/elevation.md (`Apply` then `Purge` removes for good whatever the helper's scan offered without a hard block).
+
+## Retention (automatic deletion after 90 days)
+Owner's decision 2026-12-04: backups older than 90 days are deleted automatically, irreversibly, without a question. There is no off switch
+(not asked for; see "Deferred"). Built on the purge body: `purge` is `guard` + `valid_op_id` + `lock()` + `load` + `purge_loaded`, and the sweep
+calls `purge_loaded` for each due operation, so every purge guarantee above holds (journal first, `q` found by id, alias check, unfinished state).
+- **When.** `ops::retention(env, now)` runs once per app start: the UI's `init` calls the Tauri command `retention_run`, which runs on a blocking
+  thread, so the window never waits. Not on opening History, not after operations, no timer: a window left open for days is swept at the next
+  start. `now` is injected (tests use no real clock).
+- **Other instances.** `retention_run` first calls `native::other_instance_running()` and does nothing while another process with this exe's image
+  name runs (a second window, the helper of another window, a window started as administrator), or when the Toolhelp snapshot does not list our own
+  pid (when in doubt, delete nothing). `OP_LOCK` is per process, so this closes the main cross-process race; the pure rule is
+  `native::other_instance(procs, own_pid, own_exe)`. A second instance started during the sweep (seconds) still races (shortcut).
+- **Age.** Measured from the last change of the record: the latest of the manifest's write time (every `ops::save` writes `.tmp` and renames it, so
+  it moves with each save, a restore included), `created_ms` and every `ItemRecord.at_ms`. Due only when `now` is strictly more than 90 days
+  (`RETENTION_MS`) after it; a time in the future never makes an operation due and nothing overflows. A record with `created_ms` before
+  2026-11-01 UTC (`CLOCK_FLOOR_MS`, earlier than any record of this program) was written with a wrong clock and is never due. History shows the
+  creation date, so a backup may go later than "date + 90 days", never earlier. An unreadable write time means skip (fail closed).
+- **Eligible** (`retention_due`, pure): something can still be restored (an item with `quarantine` or `reg_backup` whose `restore` is not
+  `Restored`), not `Running`, no restart reminder (`continue_after_reboot`), no `InProgress` item (crash-resumable), unchanged for 90 days. That
+  covers Completed, CompletedWithWarnings, PartiallyCompleted, Failed with a backup (Locked, AccessDenied, Failed, Changed and Blocked items were never
+  moved into `q`, they do not block) and PartiallyRestored. Plus any **unfinished** purge (marked, still listing a backup), whatever its age.
+  **Never:** a fully restored operation, nothing listed (AwaitingReview, an empty Failed), already purged, Broken manifests, anything while another
+  process of the exe runs. Batch records, plans, reports and trace journals are never touched; a batch never applies, so its operations age like any
+  other.
+- **Per operation, under the lock.** Ids are read from the operations folder (the `history` filter), then for each: `lock()`, `load`, the manifest's
+  write time, `retention_due`, and if due the summary row is taken (before the purge, so `backupBytes` is what is freed) and `purge_loaded` runs. The lock
+  is held for one operation at a time, so an apply or restore in this process waits for at most one purge, and the decision is made on the record as it
+  is under the lock (a restore that finished a moment earlier has rewritten the manifest, so the operation is no longer due).
+- **Result.** `Retained { purged, failed }` (`OpSummary` rows, transient, never stored). `failed` holds the operations whose purge returned an error: a
+  held file or an ACL leaves the unfinished state (restore is already refused, History shows "удаление копии не закончено") and the next start retries
+  and finishes it; `BACKUP_ALIASED` deletes nothing and is reported each start. A kill mid-way leaves an unfinished purge that the next start finishes.
+  A second sweep finds nothing. Whether a deletion was automatic is not stored.
+- **Protected store (option A).** The sweep touches the process's own store only (`guard`): an elevated GUI sweeps the protected store at its start (and
+  only when no other process of the exe, for example a helper restoring from that store, runs) and never the user store; a GUI without rights skips
+  protected operations and never starts the helper. They are swept the next time the GUI runs elevated alone, or deleted by hand. The helper protocol
+  is unchanged. An elevated GUI whose protected store failed to open keeps the user store and is refused by `guard`.
+- **First start after the update.** Every backup already past the limit goes at once, and the banner lists them. Release text: say that old backups
+  are deleted at the first start after the update.
+- **GUI.** After the sweep, when it deleted or failed anything, an info banner (lowest priority, below the batch banner): "Удалены резервные копии
+  операций, которые не менялись больше 90 дней: <up to three program names> и ещё N (освобождено около <size>). Восстановить их больше нельзя." and, when
+  some failed, a second sentence with their count; buttons "История" and "OK". History rows already show "копия удалена" and the result screen the
+  "Резервная копия удалена" strip; an open History list or result screen is reloaded when the sweep touched it.
+- **Tests.** `ops.rs`: `retention_due_table` (the boundary, future times, overflow, the clock floor, each in-flight state, restored and partly
+  restored, purged and unfinished) and `retention_decides_under_the_lock`; `native.rs`: `other_instance_table`; `tests/backups.rs`:
+  `retention_deletes_only_due_backups` (a Broken folder next to due ones, a junction in a due `q`, byte-identical untouched manifests),
+  `retention_is_idempotent_and_finishes_a_kill`, `retention_retries_a_held_file`; `tests/ops.rs` the debug guard. Proven by breaking the code: `>=`
+  instead of `>` fails the table, dropping the lock fails the lock test, dropping the own-pid check fails `other_instance_table`.
+- **Lab.** Not run, not needed: no new primitive (the sweep calls the purge body that the lab already ran on a real protected store), the helper is
+  unchanged, the rest is decision logic covered by fixtures.
 
 ## What the std probe showed (rustc 1.100.0, 2026-12-03)
 `std::fs::remove_dir_all` deletes read-only files, a read-only folder and hidden+system files; a junction directly in the root or two levels down in
@@ -87,6 +137,8 @@ deletions, restore ok, `q` removed, `backupDeleted` set, nothing listed, the sys
 pipe (covered by `tests/helper.rs`), an Administrators-only payload ACL, Defender or another program holding a file during the delete.
 
 ## Deferred
-An automatic retention policy (age or size), deleting a whole record, purging a Broken operation (its manifest cannot be read: delete the folder by
+A size policy, a grace period with a notice before the deletion, an off switch (one marker honoured when set in either store, the setter behind
+`store_guard`, shown in the settings popover), retention through the helper (the protected store without an elevated GUI), a timer while the app stays
+open, marking a deletion as automatic in the record, deleting a whole record, purging a Broken operation (its manifest cannot be read: delete the folder by
 hand), purging several operations at once, exact on-disk sizes, cleaning `plans\`, `reports\`, batch records and trace journals, dropping the Windows
 Installer list of a purged record, a purge through the real pipe in the lab.

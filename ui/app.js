@@ -73,6 +73,7 @@ const state = {
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
+  retention: null,
 };
 
 function set(patch) { Object.assign(state, patch); render(); }
@@ -883,6 +884,13 @@ function renderBanner() {
     const n = state.batchInterrupted[0].items.filter((i) => !i.opId && !i.skipped).length;
     b.innerHTML = `<div class="strip info"><span>${esc(S.batchBanner(n))}</span><span><button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button>
       <button class="link" data-act="batch-int-close" style="margin-left:10px">${S.batchClose}</button></span></div>`;
+  } else if (state.retention) {
+    const { purged, failed } = state.retention;
+    const bytes = purged.reduce((n, s) => n + s.backupBytes, 0);
+    const text = [purged.length && S.retentionBanner(purged.slice(0, 3).map((s) => s.appName), purged.length - 3 > 0 ? purged.length - 3 : 0, bytes ? fmtSize(bytes) : ''),
+      failed.length && S.retentionFailed(failed.length)].filter(Boolean).join(' ');
+    b.innerHTML = `<div class="strip info"><span>${esc(text)}</span><span><button class="btn secondary" data-act="tab" data-tab="history">${S.tabHistory}</button>
+      <button class="link" data-act="retention-ok" style="margin-left:10px">OK</button></span></div>`;
   } else b.innerHTML = '';
 }
 
@@ -1327,6 +1335,7 @@ const actions = {
   restore: () => runOp('restore', { opId: state.op.id }),
   retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }),
   'dismiss-error': () => set({ error: null }),
+  'retention-ok': () => set({ retention: null }),
   'check-update': () => checkUpdate(true),
   'update-later': () => set({ update: null }),
   'update-install': () => installUpdate(),
@@ -1433,4 +1442,15 @@ appWindow.onResized?.(async () => {
   checkUpdate(false);
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});
   invoke('batch_interrupted').then((b) => set({ batchInterrupted: b })).catch(() => {});
+  // the sweep of backups unchanged for 90 days: a background call, so the window never waits for it (docs/backups.md "Retention")
+  invoke('retention_run').then((r) => {
+    if (!r.purged.length && !r.failed.length) return;
+    set({ retention: r });
+    if (state.view === 'list' && state.tab === 'history') loadHistory();
+    // the open result screen shows a purged operation the way the purge action leaves it
+    const id = state.view === 'result' ? state.op?.id : null;
+    if (id && [...r.purged, ...r.failed].some((s) => s.id === id)) {
+      invoke('load_op', { opId: id }).then((op) => { if (state.op?.id === id) { set({ op, plan: op.plan }); loadLocks(op); } }).catch(() => {});
+    }
+  }).catch(() => {});
 })();

@@ -863,6 +863,16 @@ pub struct OpSummary {
     pub backup_deleted: Option<u64>,
 }
 
+/// What `ops::retention` did, for the start-up notice; never stored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Retained {
+    /// Rows taken before the deletion, so `backup_bytes` is what was freed.
+    pub purged: Vec<OpSummary>,
+    /// Deletion started but not finished (a held file, access denied, an aliased folder): retried at the next start.
+    pub failed: Vec<OpSummary>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HistoryEntry {

@@ -927,15 +927,21 @@ fn not_purged(op: &Operation) -> Result<()> {
 // shortcut: `q` is checked through its handle, then removed by path with std's `remove_dir_all` (no link below it is followed, measured with
 // rustc 1.100.0); a folder swapped above `q` in between is not caught (only same-user code can do that in the user store, only
 // administrators in the protected store); upgrade: delete relative to the checked handle.
-// shortcut: no automatic retention: backups go only by this per-operation action; manifests, plans, reports, batch records and trace
-// journals are never purged; add an age or size policy before 1.0.
+// shortcut: only quarantine payloads and backups are deleted (by hand or after 90 days); manifests, plans, reports, batch records and trace
+// journals are never purged; add a size policy if disks fill up.
 // shortcut: the record keeps the Windows Installer list and the plan's paths (evidence, not backup); drop them if records get large.
 // shortcut: a Broken operation cannot be purged (its manifest cannot be read); its folder is deleted by hand.
 pub fn purge(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock();
-    let mut op = load(env, op_id)?;
+    let op = load(env, op_id)?;
+    purge_loaded(env, op_id, op)
+}
+
+/// The body of `purge` after the load. The caller holds `lock()` (a std `Mutex` is not reentrant: never call `lock()` here) and has run
+/// `guard` and `valid_op_id`.
+fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> {
     let q = op_dir(env, op_id).join("q");
     let on_disk = fs::symlink_metadata(&q).is_ok();
     if !has_backup(&op) && !on_disk {
@@ -965,6 +971,64 @@ pub fn purge(env: &Env, op_id: &str) -> Result<Operation> {
     op.empty_dirs_removed.clear();
     save(env, &op)?; // no status recompute: Restored and PartiallyRestored depend on the fields just cleared
     Ok(op)
+}
+
+/// Backups of operations unchanged for this long are deleted at start-up (`retention`, docs/backups.md).
+pub const RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+/// 2026-11-01 UTC. The first commit of this program is later, so a record dated before this was written with a wrong clock (a reset
+/// clock gives 2000 or 1970) and must never look very old.
+const CLOCK_FLOOR_MS: u64 = 1_793_491_200_000;
+
+/// Whether the sweep deletes this operation's backup now. `written_ms` is the manifest's last write time. Pure: no clock, no disk.
+// shortcut: age comes from the system clock: a clock that was behind when the record was saved, or is ahead now, deletes early by that
+// difference (records dated before 2026-11-01 and any future time never count); upgrade: a grace period with a notice, or a second time
+// source.
+pub(crate) fn retention_due(op: &Operation, written_ms: u64, now: u64) -> bool {
+    if op.backup_deleted.is_some() {
+        // an unfinished deletion (marked, still listing a backup) is finished whatever its age; a finished one is never touched again
+        return has_backup(op);
+    }
+    let restorable = op.items.iter().any(|i| (i.quarantine.is_some() || i.reg_backup.is_some()) && i.restore != Some(RestoreStatus::Restored));
+    let in_flight = op.status == OpStatus::Running || op.continue_after_reboot.is_some() || op.items.iter().any(|i| i.status == ItemStatus::InProgress);
+    if !restorable || in_flight || op.created_ms < CLOCK_FLOOR_MS {
+        return false;
+    }
+    let last = op.items.iter().map(|i| i.at_ms).fold(written_ms.max(op.created_ms), u64::max);
+    last.checked_add(RETENTION_MS).is_some_and(|due| now > due)
+}
+
+/// Deletes the backups of operations that did not change for `RETENTION_MS` (docs/backups.md), one operation at a time under `lock()`, with
+/// the body of `purge`. `now` is injected. The GUI calls this once per start, and only while no other process of the exe runs.
+// shortcut: the sweep runs on this process's own store only: backups made with rights are deleted only in a GUI started as administrator;
+// upgrade: a sweep request through the helper after a grant.
+pub fn retention(env: &Env, now: u64) -> Result<Retained> {
+    guard(env)?;
+    let mut out = Retained::default();
+    let Ok(rd) = fs::read_dir(ops_dir(env)) else { return Ok(out) };
+    let mut ids: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|id| valid_op_id(id).is_ok()).collect();
+    ids.sort();
+    for id in ids {
+        let _g = lock();
+        let Ok(op) = load(env, &id) else { continue }; // Broken: History lists it
+        // fail closed: no readable write time, no deletion
+        let Some(written) = fs::metadata(manifest_path(env, &id))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+        else {
+            continue;
+        };
+        if !retention_due(&op, written, now) {
+            continue;
+        }
+        let row = summary(&op); // before the purge: `backup_bytes` is what is freed
+        match purge_loaded(env, &id, op) {
+            Ok(_) => out.purged.push(row),
+            Err(_) => out.failed.push(row),
+        }
+    }
+    Ok(out)
 }
 
 pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
@@ -1486,6 +1550,105 @@ mod tests {
         assert!(!h.is_finished(), "a purge never runs while an apply or a restore holds the lock");
         drop(g);
         assert!(h.join().unwrap().is_err(), "no manifest: it read nothing before it had the lock");
+    }
+
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+
+    /// A finished operation with one quarantined payload, dated well after the clock floor.
+    fn due_op() -> Operation {
+        let mut q = item(ItemStatus::Removed);
+        q.quarantine = Some(PathBuf::from(r"C:\q\1_a"));
+        let mut o = op(Some(run()), Some(EntryState::Gone), vec![q]);
+        o.created_ms = CLOCK_FLOOR_MS;
+        o.status = OpStatus::Completed;
+        o
+    }
+
+    #[test]
+    fn retention_due_table() {
+        let t = CLOCK_FLOOR_MS + DAY; // the manifest's write time
+        let now = t + RETENTION_MS + 1;
+        let due = |o: &Operation, written: u64, now: u64| retention_due(o, written, now);
+        let o = due_op();
+        assert!(due(&o, t, now), "90 days and 1 ms");
+        assert!(!due(&o, t, t + RETENTION_MS), "exactly 90 days is not older than 90 days");
+        assert!(!due(&o, now + DAY, now), "written in the future");
+        assert!(!due(&o, u64::MAX, now), "no overflow");
+        let mut x = due_op();
+        x.items[0].at_ms = now + DAY;
+        assert!(!due(&x, t, now), "an item time in the future");
+        x.items[0].at_ms = now - DAY;
+        assert!(!due(&x, t, now), "an item changed a day ago");
+        let mut x = due_op();
+        x.created_ms = 946_684_800_000; // 2000-01-01: a reset clock
+        assert!(!due(&x, t, now), "dated before the clock floor");
+        let mut x = due_op();
+        x.status = OpStatus::Running;
+        assert!(!due(&x, t, now));
+        let mut x = due_op();
+        x.continue_after_reboot = Some(t);
+        assert!(!due(&x, t, now));
+        let mut x = due_op();
+        x.items.push(item(ItemStatus::InProgress));
+        assert!(!due(&x, t, now));
+        // problem items next to a quarantined one never made it into `q`: still due
+        for st in [ItemStatus::Locked, ItemStatus::AccessDenied, ItemStatus::Failed, ItemStatus::Changed, ItemStatus::Blocked] {
+            let mut x = due_op();
+            x.items.push(item(st));
+            assert!(due(&x, t, now), "{st:?}");
+        }
+        // restored
+        let mut x = due_op();
+        x.items[0].restore = Some(RestoreStatus::Restored);
+        assert!(!due(&x, t, now), "all restored: nothing left");
+        x.items.push({
+            let mut c = item(ItemStatus::Removed);
+            c.quarantine = Some(PathBuf::from(r"C:\q\2_b"));
+            c.restore = Some(RestoreStatus::Conflict);
+            c
+        });
+        assert!(due(&x, t, now), "PartiallyRestored: the conflicting payload is left");
+        let mut x = due_op();
+        x.items[0].quarantine = None;
+        assert!(!due(&x, t, now), "nothing to restore");
+        // a registry backup alone counts
+        x.items[0].reg_backup = Some(Ident::None {});
+        assert!(due(&x, t, now));
+        // purged and unfinished
+        let mut x = due_op();
+        x.backup_deleted = Some(1);
+        assert!(due(&x, now, now), "unfinished: finished whatever its age");
+        x.items[0].quarantine = None;
+        assert!(!due(&x, t, now), "finished: never touched again");
+    }
+
+    #[test]
+    fn retention_decides_under_the_lock() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(t.path(), "retention_lock");
+        let mut o = due_op();
+        o.id = "op-1".into();
+        let q = op_dir(&env, "op-1").join("q");
+        o.items[0].quarantine = Some(q.join("1_a"));
+        save(&env, &o).unwrap();
+        fs::create_dir_all(&q).unwrap();
+        fs::write(q.join("1_a"), b"x").unwrap();
+        let manifest = manifest_path(&env, "op-1");
+        let set_time = |ms: u64| {
+            let f = fs::OpenOptions::new().write(true).open(&manifest).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)).unwrap();
+        };
+        let t0 = CLOCK_FLOOR_MS + DAY;
+        set_time(t0);
+        let now = t0 + RETENTION_MS + 1;
+        let g = lock();
+        let h = std::thread::spawn(move || retention(&env, now));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!h.is_finished(), "the sweep never decides while an apply or a restore holds the lock");
+        set_time(now - DAY); // a restore that finished just now rewrote the manifest
+        drop(g);
+        assert_eq!(h.join().unwrap().unwrap(), Retained::default(), "decided on the record as it is under the lock");
+        assert!(q.join("1_a").exists());
     }
 
     #[test]

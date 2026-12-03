@@ -647,6 +647,9 @@ Object.assign(S, {
   backupSize: (s) => `копия ${s}`,
   backupDeletedShort: 'копия удалена',
   purgeUnfinishedShort: 'удаление копии не закончено',
+  // the start-up sweep (docs/backups.md "Retention")
+  retentionBanner: (names, more, size) => `Удалены резервные копии операций, которые не менялись больше 90 дней: ${names.join(', ')}${more ? ` и ещё ${more}` : ''}${size ? ` (освобождено около ${size})` : ''}. Восстановить их больше нельзя.`,
+  retentionFailed: (n) => `Копии ${n} ${plural(n, ['операции', 'операций', 'операций'])} удалить до конца не удалось: откройте их в Истории, повторим при следующем запуске.`,
 });
 Object.assign(S.errors, {
   'this operation has no backup to delete': 'У этой операции нет резервной копии.',

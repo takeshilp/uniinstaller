@@ -23,7 +23,7 @@ History is a list of summaries (`OpSummary`: id, date, program name, status, ite
 (`load_op`, from the store that holds it, no rights needed); the restart banner loads only the operations whose restart marker is set.
 Journal cost (`apply`, 300 candidates, 3,500 Windows Installer paths, a save is the whole pretty-printed manifest with `sync_all` and a rename; measured 2026-12-03, release build):
 two saves per acted item took 2.8 s and 661 MB written (1 in 30 candidates a registry key), one save per acted item (now) 1.3 s and 330 MB; the floor is one fsynced save, 2.7 ms.
-The quarantine folder `q` is deleted only by a purge (docs/backups.md).
+The quarantine folder `q` is deleted by a purge, by hand or by the start-up sweep after 90 days (docs/backups.md). `Retained` (what the sweep did, for the start-up notice) is transient, never stored.
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
 `uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.

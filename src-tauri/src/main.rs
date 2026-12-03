@@ -542,6 +542,20 @@ async fn purge_backup(app: AppHandle, env: State<'_, Env>, other: State<'_, Othe
     }
 }
 
+/// The start-up sweep (docs/backups.md "Retention"): deletes backups of operations unchanged for 90 days in this process's own store only,
+/// never through the helper, and nothing at all while another process of this exe runs (a second window, a helper).
+#[tauri::command]
+async fn retention_run(env: State<'_, Env>) -> Res<Retained> {
+    let env = env.inner().clone();
+    blocking(move || {
+        if uni_core::native::other_instance_running() {
+            return Ok(Retained::default());
+        }
+        s(ops::retention(&env, uni_core::now_ms()))
+    })
+    .await
+}
+
 /// The report is written into this process's own store; an operation of the other store is read first (reading needs no rights).
 #[tauri::command]
 async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<PathBuf> {
@@ -1043,6 +1057,7 @@ fn main() {
             export_report,
             load_op,
             purge_backup,
+            retention_run,
             uninstall,
             stop_waiting,
             batch_prepare,

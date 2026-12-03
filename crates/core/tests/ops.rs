@@ -610,6 +610,9 @@ fn debug_guard_refuses_system_env() {
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::purge(&env, "op-1").unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
+    // now = 0 on purpose: even a broken guard would find nothing old on the real system
+    let e = ops::retention(&env, 0).unwrap_err();
+    assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::run_native(&env, "op-1", &opts()).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::close_and_retry(&env, "op-1", &[]).unwrap_err();

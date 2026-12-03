@@ -254,3 +254,145 @@ fn purge_clears_the_restart_reminder() {
     assert!(done.continue_after_reboot.is_none());
     assert!(ops::reboot_continuations(&f.env).unwrap().is_empty());
 }
+
+// ---- start-up retention (ops::retention) ----
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+fn set_written(f: &Fixture, id: &str, ms: u64) {
+    let p = f.env.data_dir.join("operations").join(id).join("manifest.json");
+    let file = fs::OpenOptions::new().write(true).open(p).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(ms)).unwrap();
+}
+
+/// A copy of `base` under a new id with its own `q` (a copy of the base one), saved with `mutate` applied; its manifest time is `written`.
+fn clone_op(f: &Fixture, base: &Operation, n: u32, written: u64, mutate: impl FnOnce(&mut Operation)) -> Operation {
+    let mut o = base.clone();
+    o.id = format!("op-{n}");
+    let q = op_dir(f, &o).join("q");
+    let old_q = q_dir(f, base);
+    for i in o.items.iter_mut() {
+        if let Some(p) = &i.quarantine {
+            i.quarantine = Some(q.join(p.strip_prefix(&old_q).unwrap()));
+        }
+    }
+    copy_tree(&old_q, &q);
+    mutate(&mut o);
+    ops::save(&f.env, &o).unwrap();
+    set_written(f, &o.id, written);
+    o
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let t = to.join(e.file_name());
+        if e.path().is_dir() { copy_tree(&e.path(), &t) } else { fs::copy(e.path(), t).unwrap(); }
+    }
+}
+
+fn ids(v: &[OpSummary]) -> Vec<String> {
+    let mut x: Vec<String> = v.iter().map(|s| s.id.clone()).collect();
+    x.sort();
+    x
+}
+
+#[test]
+fn retention_deletes_only_due_backups() {
+    let f = Fixture::new();
+    let base = applied(&f);
+    let t0 = uni_core::now_ms();
+    let now = t0 + ops::RETENTION_MS + 1;
+    let base_bytes = ops::backup_bytes(&base);
+    assert!(base_bytes > 0);
+    // op-1 (the base) is due; the others are made from it
+    set_written(&f, &base.id, t0);
+    let due2 = clone_op(&f, &base, 2, t0, |o| {
+        // a Locked item next to the quarantined ones: never moved into q, still due
+        let mut l = o.items[0].clone();
+        l.status = ItemStatus::Locked;
+        l.quarantine = None;
+        o.items.push(l);
+    });
+    let recent = clone_op(&f, &base, 3, now - DAY, |_| {});
+    let reminder = clone_op(&f, &base, 4, t0, |o| o.continue_after_reboot = Some(t0));
+    let in_flight = clone_op(&f, &base, 5, t0, |o| o.items[0].status = ItemStatus::InProgress);
+    let restored = clone_op(&f, &base, 6, t0, |o| {
+        for i in o.items.iter_mut() {
+            i.restore = Some(RestoreStatus::Restored);
+        }
+    });
+    let recent_item = clone_op(&f, &base, 7, t0, |o| o.items[0].at_ms = now - DAY);
+    // a broken operation next to the due ones: skipped, its q untouched
+    let broken = f.env.data_dir.join("operations").join("op-9");
+    fs::create_dir_all(broken.join("q")).unwrap();
+    fs::write(broken.join("q").join("keep.txt"), "keep").unwrap();
+    fs::write(broken.join("manifest.json"), "{ not json").unwrap();
+    // a junction in a due q to an outside folder: the outside file survives
+    let out = f.second_dir().join("outside");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("sentinel.txt"), "keep").unwrap();
+    paths::make_junction(&q_dir(&f, &due2).join("zz_link"), &out).unwrap();
+
+    let untouched = [&recent, &reminder, &in_flight, &restored, &recent_item];
+    let before: Vec<String> = untouched.iter().map(|o| manifest_text(&f, o)).collect();
+    let broken_before = fs::read_to_string(broken.join("manifest.json")).unwrap();
+
+    let r = ops::retention(&f.env, now).unwrap();
+    assert_eq!(ids(&r.purged), vec![base.id.clone(), due2.id.clone()]);
+    assert!(r.failed.is_empty(), "{:?}", r.failed);
+    assert!(r.purged.iter().all(|s| s.backup_bytes > 0 && s.has_backup && s.backup_deleted.is_none()), "rows are taken before the purge: {:?}", r.purged);
+    assert_eq!(r.purged.iter().find(|s| s.id == base.id).unwrap().backup_bytes, base_bytes);
+    for o in [&base, &due2] {
+        let d = ops::load(&f.env, &o.id).unwrap();
+        assert_cleared(&d);
+        assert!(!q_dir(&f, o).exists());
+        assert_eq!(row(&f, o).item_count, d.items.len(), "the record and its History row survive");
+    }
+    assert_eq!(fs::read_to_string(out.join("sentinel.txt")).unwrap(), "keep");
+    for (o, text) in untouched.iter().zip(&before) {
+        assert_eq!(&manifest_text(&f, o), text, "{} is byte-identical", o.id);
+        assert!(q_dir(&f, o).is_dir(), "{} keeps its q", o.id);
+    }
+    assert_eq!(fs::read_to_string(broken.join("manifest.json")).unwrap(), broken_before);
+    assert_eq!(fs::read_to_string(broken.join("q").join("keep.txt")).unwrap(), "keep");
+}
+
+#[test]
+fn retention_is_idempotent_and_finishes_a_kill() {
+    let f = Fixture::new();
+    let base = applied(&f);
+    let t0 = uni_core::now_ms();
+    let now = t0 + ops::RETENTION_MS + 1;
+    set_written(&f, &base.id, t0);
+    let killed = clone_op(&f, &base, 2, now, |o| o.backup_deleted = Some(1)); // marked, still listing, age 0
+    assert_eq!(ids(&ops::retention(&f.env, now).unwrap().purged), vec![base.id.clone(), killed.id.clone()]);
+    assert_cleared(&ops::load(&f.env, &killed.id).unwrap());
+    assert!(!q_dir(&f, &killed).exists());
+    let texts = [manifest_text(&f, &base), manifest_text(&f, &killed)];
+    assert_eq!(ops::retention(&f.env, now).unwrap(), Retained::default(), "a second sweep finds nothing");
+    assert_eq!([manifest_text(&f, &base), manifest_text(&f, &killed)], texts);
+}
+
+#[test]
+fn retention_retries_a_held_file() {
+    let f = Fixture::new();
+    let op = applied(&f);
+    let t0 = uni_core::now_ms();
+    let now = t0 + ops::RETENTION_MS + 1;
+    set_written(&f, &op.id, t0);
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(quarantine_of(&op, "config.ini")).unwrap();
+    let r = ops::retention(&f.env, now).unwrap();
+    assert_eq!(ids(&r.failed), vec![op.id.clone()]);
+    assert!(r.purged.is_empty());
+    let mid = ops::load(&f.env, &op.id).unwrap();
+    assert!(mid.backup_deleted.is_some() && ops::has_backup(&mid), "unfinished");
+    assert_closed(&f, &op);
+    drop(held);
+    // the unfinished deletion is finished whatever its age
+    let r = ops::retention(&f.env, t0).unwrap();
+    assert_eq!(ids(&r.purged), vec![op.id.clone()]);
+    assert!(r.failed.is_empty());
+    assert!(!q_dir(&f, &op).exists());
+    assert_cleared(&ops::load(&f.env, &op.id).unwrap());
+}

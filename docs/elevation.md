@@ -51,7 +51,7 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   helper exits; so does closing the window. There is no idle timeout. `start_mode(debug, sandbox, elevated)` is a pure decision (`start_mode_table`): elevated -> unavailable (`elevated`), debug and no
   sandbox -> unavailable (`debug`), sandbox -> spawn, otherwise elevate.
 - **What runs where.** In the helper (elevated): begin and forced begin (so the record is protected from the start), recording the native result, scan (it reads admin-only service `Security` keys), apply,
-  holders and close-retry (it sees elevated holders), remind, restore, purge (docs/backups.md). In the GUI: list, describe, preview, export, tracing, history (both stores) and **the native uninstaller**, unelevated (Windows
+  holders and close-retry (it sees elevated holders), remind, restore, purge (docs/backups.md). An elevated GUI also deletes the protected store's backups older than 90 days at its start, unless another process of the exe runs (docs/backups.md "Retention"); the helper is not involved. In the GUI: list, describe, preview, export, tracing, history (both stores) and **the native uninstaller**, unelevated (Windows
   prompts itself if its manifest needs admin): `UninstallString` comes from the registry and HKCU entries are user-writable, so running it in the helper would let any same-user process run its own program
   elevated. The GUI runs the launch the helper recorded (`ops::run_launch`), then reports the result (`Native` -> `ops::record_native`). If the connection is lost meanwhile, `pending` keeps the run and the
   next grant sends it first.
