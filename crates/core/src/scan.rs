@@ -466,7 +466,7 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
             blocks.push(block(BlockCode::SharedWithOtherApp, format!("contains its own uninstaller {}", rel.display())));
         }
         let user_data = w.user_data || DATA_DIR_NAMES.contains(&name.as_str());
-        Eval { blocks, ident: Ident::Dir { id, print: w.print() }, size: w.bytes, user_data }
+        Eval { blocks, ident: Ident::Dir { id, print: w.print() }, size: w.file_bytes, user_data }
     } else {
         let user_data = has_doc_ext(&name);
         Eval { blocks, ident: Ident::File { id, size: md.len(), mtime: paths::mtime_ms(&md) }, size: md.len(), user_data }

@@ -229,7 +229,7 @@ fn look_one(env: &Env, sid: &str, dir: PathBuf, l: &Look) -> OtherProfile {
                     evidence.push(ev(EvidenceCode::UserDataLikely, W_USER_DATA, "looks like documents, saves or other user data"));
                 }
                 let target = Target::Path { path: d, kind: PathKind::Dir };
-                out.found.push(OtherItem { id: target_key(&target), target, size: w.bytes, evidence });
+                out.found.push(OtherItem { id: target_key(&target), target, size: w.file_bytes, evidence });
             }
         }
     }

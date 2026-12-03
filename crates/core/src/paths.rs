@@ -135,7 +135,10 @@ pub fn mtime_ms(md: &fs::Metadata) -> u64 {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Walk {
     pub files: u64,
+    /// Every entry's length, folder index sizes included; part of the fingerprint, so plans made by older builds still compare equal.
     pub bytes: u64,
+    /// Every entry but folders: the size shown to the user.
+    pub file_bytes: u64,
     pub newest_mtime: u64,
     pub user_data: bool,
     /// First 10 files named like an uninstaller (`unins*.exe`), in the sequential walk's order.
@@ -206,6 +209,9 @@ fn walk_seq(dir: &Path, limit: u64) -> io::Result<Walk> {
 /// One entry's share of a walk after it was counted; true for a folder to descend. A reparse entry adds its size and time only.
 fn count_entry(w: &mut Walk, entry: &fs::DirEntry, md: &fs::Metadata) -> bool {
     w.bytes += md.len();
+    if !md.is_dir() {
+        w.file_bytes += md.len();
+    }
     w.newest_mtime = w.newest_mtime.max(mtime_ms(md));
     if md.file_attributes() & REPARSE_ATTR != 0 {
         return false;
@@ -257,6 +263,7 @@ fn walk_par(dir: &Path, limit: u64, threads: usize) -> Option<Walk> {
         for (w, subs) in parts {
             total.files += w.files;
             total.bytes += w.bytes;
+            total.file_bytes += w.file_bytes;
             total.newest_mtime = total.newest_mtime.max(w.newest_mtime);
             total.user_data |= w.user_data;
             total.uninstallers.extend(w.uninstallers);
@@ -569,6 +576,7 @@ mod tests {
         assert!(w.user_data);
         assert_eq!(w.uninstallers.len(), 1);
         assert_eq!(w.files, 4); // a.exe, unins000.exe, Saves, link
+        assert_eq!(w.file_bytes, 3); // a.exe only: folders' index sizes are not shown as size
         assert!(!w.truncated);
         assert!(walk(&r.join("app"), 2).unwrap().truncated);
     }
