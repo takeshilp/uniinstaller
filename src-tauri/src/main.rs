@@ -333,6 +333,7 @@ fn initial_helper_state(own: &Env) -> HelperState {
 /// `protected` is never stored: the GUI sets it from the store the operation was read from.
 fn mark(mut op: Operation, protected: bool) -> Operation {
     op.protected = protected;
+    op.backup_bytes = ops::backup_bytes(&op);
     op
 }
 
@@ -529,6 +530,16 @@ fn read_op(own: &Env, other: &Other, op_id: &str) -> Res<(Operation, bool)> {
 async fn load_op(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Operation> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
     blocking(move || read_op(&env, &other, &op_id).map(|(o, p)| mark(o, p))).await
+}
+
+/// Deletes the operation's backup after the user confirmed it (docs/backups.md); one made with rights goes through the helper.
+#[tauri::command]
+async fn purge_backup(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::purge(&env, &op_id)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Purge { op_id })).await,
+    }
 }
 
 /// The report is written into this process's own store; an operation of the other store is read first (reading needs no rights).
@@ -1031,6 +1042,7 @@ fn main() {
             export_plan,
             export_report,
             load_op,
+            purge_backup,
             uninstall,
             stop_waiting,
             batch_prepare,

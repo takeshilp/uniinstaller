@@ -153,6 +153,11 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   disabled until it or "Не запускать" is chosen; run, review (forced strip, nothing ticked), tick the groups (Weak rows need their own tick), "Удалить выбранное", the result
   with the ПРИНУДИТЕЛЬНО pill, "Восстановить всё". Also: the folder dialog on the same folder, `pf\Sandbox Soft\Shared Tool` (Listed folder, "Открыть программу" opens its card),
   Sandbox Notes' `resources` (Listed inside, no open button), `pf` and the sandbox root (refused). Verified on 2026-11-19, see `docs/bugs.md`. UI Automation names of buttons with an icon glyph start with the glyph: match by suffix.
+- Deleting an operation's backup in the GUI (sandbox only, ПЕСОЧНИЦА pill; docs/backups.md): Sandbox Notes -> uninstall -> "Удалить выбранное" -> the result bar shows "Удалить резервную копию" ->
+  the dialog (size, "Отменить удаление копии нельзя", Cancel focused; Escape cancels) -> confirm: the info strip, no restore button, History row "копия удалена", `<root>\data\operations\<op>\q` gone and
+  `manifest.json` still there. The unfinished state: before confirming, hold a payload (`[IO.File]::Open(<q>\3_Sandbox_Notes.lnk,'Open','Read','Read')` from a PowerShell you started; kill it afterwards): the
+  Russian error banner, the warning strip with "Открыть папку", "Завершить удаление копии", no "Восстановить всё". A fully restored operation (Sandbox Suite) shows no purge button. Verified on 2026-12-03 with
+  UI Automation and window screenshots; the purge through the helper was not walked in the GUI (docs/backups.md).
 - Program icons (read-only, real list in `npm run tauri dev` without `UNIINSTALLER_SANDBOX`; sandbox mode shows letters only): verified on 2026-11-19 with UI Automation and window screenshots: 94 visible programs
   (75 with an icon), 282 with the hidden ones (103); hidden entries without DisplayIcon keep the letter, the 7-Zip card shows the 48 px icon, Discord and rustup keep the letter (no icon resources).
 - Services and tasks in the GUI (sandbox only, ПЕСОЧНИЦА pill): `sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set, Sandbox Notes -> "Предпросмотр остатков" (the group "Службы и задачи"

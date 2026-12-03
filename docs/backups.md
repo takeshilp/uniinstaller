@@ -64,7 +64,21 @@ is cleared. `ops.rs` unit test `purge_waits_for_the_operation_lock`; `tests/help
 junction-following delete and removing the alias check each fail the matching test.
 
 ## GUI
-Filled in with the GUI slice.
+- The button "Удалить резервную копию" sits on the result screen (History rows are themselves buttons). It shows while something can still be restored (`restorable(op)`)
+  or a purge is unfinished (then it reads "Завершить удаление копии"); a fully restored operation shows none. Both labels open the same confirmation dialog:
+  the size (`Operation.backup_bytes`, set only by `mark()` in `src-tauri`), "cannot be undone", Cancel focused (button and Escape cancel). `purge_backup` runs
+  `ops::purge` here or through the helper (`Request::Purge`) for an operation of the protected store; an elevated GUI purging a user-store operation gets the
+  `ELEVATED_USER_STORE` refusal, and a GUI without rights gets the "grant rights" error for a protected one (the same routing as restore).
+- After a purge the screen shows an info strip ("Резервная копия удалена ..."), no restore, retry or search buttons (`restorable`, `retryable` and `scanLabel` are empty
+  for a marked operation, `loadLocks` and the locks strip are skipped), and "К списку программ". An unfinished purge shows a warning strip with the manual way out
+  and an "Открыть папку" button for the operation's folder (`opFolder`: the window knows its own store only), and the error banner of the failed call stays
+  (the screen is read again with `load_op`); the banner is cleared when a later purge starts.
+- History rows show "копия N КБ", "копия удалена" or "удаление копии не закончено" next to the date and the count (`OpSummary.backupBytes`, `hasBackup`, `backupDeleted`).
+- Verified 2026-12-03 in the sandbox GUI (ПЕСОЧНИЦА pill, UI Automation, window screenshots) at 1180x800 and 900x640: the bar with three buttons, the dialog, cancel
+  by button and Escape, an unfinished purge (a payload held open from a PowerShell I started: os error 32, Russian banner, warning strip, no restore button), finishing
+  it after releasing the file (`q` gone, `manifest.json` still there, banner cleared), the History row, a fully restored operation without the button, two quick
+  clicks on two History rows (the second operation is shown). Not verified: the purge through the helper and the "grant rights" error (granting rights, even the
+  sandbox's non-elevated child, was refused for the agent that ran this walk; the pipe is covered by `tests/helper.rs`).
 
 ## Lab
 One affected scenario, `force-portable` (rule 24, docs/lab.md): after its restore a second forced operation of the same path is applied (4 payloads moved into the

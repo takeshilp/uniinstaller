@@ -77,7 +77,7 @@ const state = {
 
 function set(patch) { Object.assign(state, patch); render(); }
 // core errors are English texts; the ones that have a Russian text in S.errors show it, unknown ones show as they are
-const errText = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s); };
+const errText = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
 const fail = (e) => set({ error: errText(e), busy: false, loading: null });
 
 // ---------- helpers on plans and operations ----------
@@ -123,8 +123,9 @@ const groupable = (c) => c.blocks.length === 0 && (c.tier === 'safe' || c.tier =
 const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === g);
 const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && c.blocks.length === 0);
 const initialSelection = (plan) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0).map((c) => c.id));
-const restorable = (op) => op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored');
-const retryable = (op) => op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status));
+const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
+const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status)));
+const purgeLeft = (op) => !!op.backupDeleted && op.items.some((i) => i.quarantine || i.regBackup); // a purge that did not finish
 // Locked files: `state.locks` is {opId, loading} | {opId, items} | {opId, error}; the holders come from the core, never from here.
 const lockedPath = (i) => i.target.type === 'path' && ['locked', 'accessDenied'].includes(i.status);
 const lockOf = (id) => (state.locks?.opId === state.op?.id ? (state.locks.items || []).find((l) => l.candidateId === id) : null);
@@ -198,10 +199,18 @@ const locksStrip = (op) => {
   }
   if (op.continueAfterReboot) {
     out.push(strip('info', state.info.bootMs > op.continueAfterReboot ? S.afterRebootStrip : S.retryAfterRebootSet, `<button class="link" data-act="remind-off">${S.retryAfterRebootOff}</button>`));
-  } else if (op.items.some((i) => ['locked', 'accessDenied'].includes(i.status)) && !['restored', 'partiallyRestored'].includes(op.status)) {
+  } else if (op.items.some((i) => ['locked', 'accessDenied'].includes(i.status)) && !['restored', 'partiallyRestored'].includes(op.status) && !op.backupDeleted) {
     out.push(strip('info', S.rebootHint, `<button class="btn secondary" data-act="remind-on" ${dis()}>${S.retryAfterReboot}</button>`));
   }
   return out.join('');
+};
+// The operation's folder when this window knows its store (an elevated window does not know where the user store is).
+const opFolder = (op) => { const base = op.protected ? state.info.protectedDir : state.info.protected ? null : state.info.dataDir; return base ? `${base}\\operations\\${op.id}` : null; };
+const purgeStrip = (op) => {
+  if (!op.backupDeleted) return '';
+  if (!purgeLeft(op)) return strip('info', S.purgedStrip(fmtDate(op.backupDeleted)));
+  const dir = opFolder(op);
+  return strip('warn', S.purgeUnfinished, dir ? `<button class="btn secondary" data-act="folder" data-path="${esc(dir)}">${S.openFolder}</button>` : '');
 };
 const itemGroup = (op, i) => {
   const c = op.plan?.candidates.find((x) => x.id === i.candidateId);
@@ -242,6 +251,7 @@ function tabsHtml() {
     <button class="${state.tab === 'history' ? 'on' : ''}" data-act="tab" data-tab="history">${S.tabHistory}</button></div>`;
 }
 
+const backupNote = (s) => (s.backupDeleted ? (s.hasBackup ? S.purgeUnfinishedShort : S.backupDeletedShort) : s.backupBytes ? S.backupSize(fmtSize(s.backupBytes)) : '');
 function viewHistory() {
   const head = `<div class="head"><div><h1 class="display">${S.historyTitle}</h1><p class="subtitle">${S.historySub}</p></div>${tabsHtml()}</div>`;
   let body;
@@ -260,7 +270,7 @@ function viewHistory() {
       return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
         <span class="tile letter sm">${letter(op.appName)}</span>
         <span class="grow"><div class="name">${esc(op.appName)}</div>
-          <div class="muted">${esc(fmtDate(op.createdMs))} · ${S.objects(op.itemCount)}</div></span>
+          <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op)].filter(Boolean).join(' · '))}</div></span>
         ${op.protected ? pill(['muted', S.protectedPill]) : ''}
         ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
     }).join('');
@@ -758,17 +768,18 @@ views.result = () => {
     return r ? `<div class="card"><h3 style="margin-bottom:6px">${esc(S.groups[g][0])}</h3>${r}</div>` : '';
   }).join('');
   const nRest = restorable(op).length, nRetry = retryable(op).length;
-  const scanLabel = ['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed');
+  const scanLabel = !op.backupDeleted && (['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
   const bar = `<div><div class="lbl">${S.canRestore(nRest)}</div></div>
     <div class="acts">${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
+    ${nRest || purgeLeft(op) ? `<button class="btn secondary" data-act="purge-ask" ${dis()}>${purgeLeft(op) ? S.purgeFinish : S.purgeBackup}</button>` : ''}
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.toPrograms}</button>`}</div>`;
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
   const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE72B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     <button class="link" data-act="export-report">${S.exportReport}</button></div>
-    ${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
+    ${purgeStrip(op)}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
   return { html, bar };
 };
 
@@ -820,6 +831,15 @@ function renderModal() {
       <div class="muted">${S.confirmCloseNote}</div>
       <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
       <button class="btn primary" data-act="modal-close-go">${S.closeGo}</button></div></div></div>`;
+    $('#mcancel').focus();
+    return;
+  }
+  if (state.modal === 'purge') {
+    m.innerHTML = `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
+      <h2 id="mt">${esc(S.purgeTitle)}</h2>
+      <div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>
+      <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
+      <button class="btn primary" data-act="modal-purge-go">${S.purgeGo}</button></div></div></div>`;
     $('#mcancel').focus();
     return;
   }
@@ -1100,7 +1120,7 @@ let locksSeq = 0;
 const otherStore = (op) => (op.protected ? !state.info.elevated && !helperOn() : state.info.elevated && !state.info.sandbox);
 function loadLocks(op) {
   const seq = ++locksSeq;
-  if (!op || ['restored', 'partiallyRestored'].includes(op.status) || !op.items.some(lockedPath) || otherStore(op)) { set({ locks: null }); return; }
+  if (!op || op.backupDeleted || ['restored', 'partiallyRestored'].includes(op.status) || !op.items.some(lockedPath) || otherStore(op)) { set({ locks: null }); return; }
   set({ locks: { opId: op.id, loading: true } });
   const keep = () => seq === locksSeq && state.op?.id === op.id;
   invoke('lock_holders', { opId: op.id }).then(
@@ -1276,6 +1296,20 @@ const actions = {
   'modal-revert-go': () => { set({ modal: null }); applySelected(); },
   'close-ask': () => set({ modal: 'close', closeList: uniqueHolders(state.locks.items) }),
   'modal-close-go': () => closeRetry(),
+  'purge-ask': () => set({ modal: 'purge' }),
+  // A failed purge leaves the operation marked: read it again so the unfinished state shows, and keep the error.
+  'modal-purge-go': async () => {
+    const opId = state.op.id;
+    set({ modal: null, busy: true, error: null });
+    try {
+      const op = await invoke('purge_backup', { opId });
+      set({ op, plan: op.plan, view: 'result', busy: false, closeInfo: null }); loadLocks(op);
+    } catch (e) {
+      const error = errText(e);
+      try { const op = await invoke('load_op', { opId }); set({ op, plan: op.plan, view: 'result', busy: false, error }); loadLocks(op); }
+      catch { set({ busy: false, error }); }
+    }
+  },
   'remind-on': () => remind(true),
   'remind-off': () => remind(false),
   'continue-later': () => set({ contHidden: true }),
