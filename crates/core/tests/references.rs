@@ -1,11 +1,13 @@
-//! References into a program's folder (docs/references.md): report only. The sandbox seeds them for Sandbox Notes, plus rules for Sandbox Suite and
-//! for Shared Tool inside the suite's folder; nothing in the stand-ins is ever a candidate or touched by apply and restore.
+//! References into a program's folder (docs/references.md). The sandbox seeds them for Sandbox Notes, plus rules for Sandbox Suite and for Shared
+//! Tool inside the suite's folder. The records are never candidates; the only thing offered under a reference root is a handler's dangling `shell`
+//! key (docs/handlers.md), and nothing else in the stand-ins is touched by apply and restore.
 mod common;
 use common::Fixture;
 use std::path::Path;
 use std::time::Duration;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
+use uni_core::safety::handler_base;
 use uni_core::sandbox::*;
 use uni_core::{ops, references, registry};
 use winreg::enums::KEY_ALL_ACCESS;
@@ -105,10 +107,17 @@ fn folder_background_menu_and_skipped_logs() {
     assert_eq!(r.found.len(), 8);
 }
 
+/// The stand-ins that are never candidates: the firewall rules, the 32-bit CLSID root and the event log (`classes[0]` is judged on its own).
+fn untouchable(f: &Fixture) -> Vec<RegNode> {
+    [&f.env.firewall_rules, &f.env.clsid[1], &f.env.event_log].into_iter().map(|k| registry::capture(k).unwrap()).collect()
+}
+
+/// Only the dangling handler shells (docs/handlers.md) are candidates under a reference root; everything else the records name is never touched.
 #[test]
-fn references_are_never_candidates_and_never_touched() {
+fn only_dangling_handler_shells_become_candidates() {
     let f = Fixture::new();
     let before = stand_ins(&f);
+    let keep = untouchable(&f);
     let op = ops::begin(&f.env, NOTES, false).unwrap();
     let op = ops::run_native(&f.env, &op.id, &opts()).unwrap();
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
@@ -117,11 +126,18 @@ fn references_are_never_candidates_and_never_touched() {
     assert_eq!(r.found.len(), 7);
     assert!(r.found.iter().all(|x| x.missing), "the uninstaller deleted the exe: {:#?}", r.found);
     let roots: Vec<&RegPath> = [&f.env.firewall_rules, &f.env.event_log].into_iter().chain(&f.env.classes).chain(&f.env.clsid).collect();
+    let mut shells = vec![];
     for c in &plan.candidates {
         if let Target::RegKey { key } | Target::RegValue { key, .. } | Target::RegRevert { key, .. } = &c.target {
-            assert!(!roots.iter().any(|r| key.same(r) || key.below(r).is_some()), "{key:?}");
+            if !roots.iter().any(|r| key.same(r) || key.below(r).is_some()) {
+                continue;
+            }
+            assert!(c.group == Group::Handlers && !c.selected && matches!(&c.target, Target::RegKey { key } if handler_base(&f.env, key).is_some()), "{c:?}");
+            shells.push(c.id.clone());
         }
     }
+    let classes = f.env.classes[0].path.to_lowercase();
+    assert_eq!(shells, [format!(r"key:hkcu64:{classes}\applications\sandbox notes.exe\shell"), format!(r"key:hkcu64:{classes}\sandboxnotes.note\shell")]);
     assert_eq!(stand_ins(&f), before, "after the scan");
     // Ids built from the references are not candidates, so apply ignores them.
     let fake: Vec<String> = r.found.iter().flat_map(|x| [ops::target_key(&Target::RegKey { key: x.key.clone() }), ops::target_key(&Target::RegValue { key: x.key.clone(), name: x.value.clone() })]).collect();
@@ -129,7 +145,11 @@ fn references_are_never_candidates_and_never_touched() {
     ids.extend(fake.iter().cloned());
     let applied = ops::apply(&f.env, &op.id, &ids).unwrap();
     assert!(!applied.items.is_empty() && applied.items.iter().all(|i| !fake.contains(&i.candidate_id)));
-    assert_eq!(stand_ins(&f), before, "after apply");
+    for id in &shells {
+        assert_eq!(applied.items.iter().find(|i| &i.candidate_id == id).map(|i| i.status), Some(ItemStatus::Removed), "{id}");
+    }
+    assert_eq!(untouchable(&f), keep, "after apply");
     ops::restore(&f.env, &op.id).unwrap();
+    assert_eq!(untouchable(&f), keep, "after restore");
     assert_eq!(stand_ins(&f), before, "after restore");
 }

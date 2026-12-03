@@ -43,6 +43,7 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `docs/services.md`: Windows services and scheduled tasks as leftovers: detection, blocks, apply, restore, measurements.
 - `docs/profiles.md`: other users' leftovers (report only): what is read, access states, never loading a hive, invariants, next steps, shortcuts.
 - `docs/references.md`: references into a program's folder from firewall rules, handlers, COM servers and event sources: report only, what is read, matching, measurements, shortcuts.
+- `docs/handlers.md`: removable file-type command shells (stage 6): value, unit, rules, apply, restore, rights, measurements, shortcuts.
 - `docs/who-references.md`: "who references this file" (report only): input and path resolution, the places read, matching, file facts, threat model, GUI, measurements, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
 - `docs/research.md`: research on speed and detection (2026-11): measurements, junction protection, installer file lists, rejected ideas, staged plan.

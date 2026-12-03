@@ -5,7 +5,8 @@ A report of what still points into a program's folder from places Windows keeps 
 and event log sources. It answers "what will keep pointing at nothing after this program is gone". It is shown in the review (the preview and the
 review after the uninstall); the result and history views do not show it. Code: `crates/core/src/references.rs` (the scanner), section K of
 `crates/core/src/scan.rs` (the second thread and the nested-program filter), the GUI card in `ui/app.js`. **Its records are never candidates**:
-nothing in them is selected, removed or restored.
+nothing in them is selected, removed or restored. Stage 6 offers one thing next to them: a handler's whole `shell` key, when every command in it runs a file
+of the program that is gone (docs/handlers.md).
 
 `references::find(env, target, folder) -> References` takes a canonical local path (long names). `folder = true` matches the path itself or anything
 inside it, `folder = false` that one file only. A drive root or a non-local path gives an empty result. It returns plain records and never fails.
@@ -89,10 +90,12 @@ No schema bump: older builds ignore the field, and plans with a target now carry
 when a later build adds kinds. Records are sorted by kind, key, value and path.
 
 ## Invariants
-- Never candidates. `ops.rs`, the helper protocol (candidate ids only), plan binding (`created_ms`), apply, restore, the CLI and the batch code did
-  not change, so nothing can reach a record.
-- `tests/references.rs::references_are_never_candidates_and_never_touched`: no candidate is a key under a reference root, ids built from the
-  records are ignored by apply, and the stand-in trees are equal after the scan, the apply and the restore.
+- The records are never candidates and nothing can reach one: the helper protocol (candidate ids only) and plan binding (`created_ms`) did not change,
+  and the only candidate under a reference root is a dangling handler `shell` key seeded by `scan.rs` K2 and judged by `references::shell_problem`
+  (docs/handlers.md).
+- `tests/references.rs::only_dangling_handler_shells_become_candidates`: every candidate under a reference root is a `Handlers` `RegKey` accepted by
+  `safety::handler_base` and there are exactly the two seeded shells; ids built from the records (`<verb>\command` keys and values) are ignored by apply;
+  the firewall, CLSID-32 and EventLog stand-ins are equal after the scan, the apply and the restore, and `classes[0]` after the scan and the restore.
 - `tests/scan.rs::dry_run_is_read_only` snapshots the whole sandbox key and folder around previews, so it also covers this read.
 
 ## GUI
@@ -110,9 +113,10 @@ real-system tests): `sandbox-clean`, `sandbox-seed`, `npm run tauri dev` with `U
 2. Expanded: 6 rows (firewall `notes.exe` with "Файла нет на диске…" first, then `Sandbox Notes.exe`; handlers `Sandbox Notes.exe` "2 записи";
    COM `notes-shell.dll` with "Файла нет на диске…" first, then `Sandbox Notes.exe`; event sources `Sandbox Notes.exe`), then the Security note;
    no checkbox in the card.
-3. "Запустить деинсталлятор": the review card says "нет на диске: 3" -> "Удалить выбранное" -> "Восстановить всё". `reg query /s` of the
-   sandbox `FirewallRules`, `Classes`, `Clsid32` and `EventLog` keys is identical before the uninstall, after it, after the apply and after the
-   restore.
+3. "Запустить деинсталлятор": the review card says "нет на диске: 3" -> "Удалить выбранное" -> "Восстановить всё". The default selection is
+   unchanged: the new group "Связи с файлами" (the two dangling handler shells, docs/handlers.md) is not ticked, so the apply leaves them. `reg query /s` of the
+   sandbox `FirewallRules`, `Clsid32` and `EventLog` keys is identical before the uninstall, after it, after the apply and after the restore, and so is
+   `Classes` (with the group ticked it differs after the apply by the two `shell` keys, and is identical again after the restore).
 4. Sandbox Suite preview: one firewall row (`suite.exe`), no Shared Tool row. Sandbox Broken: no card.
 
 Verified on 2026-11-27 with UI Automation, posted clicks and `PrintWindow` screenshots: all of the above; the header total (3,8 КБ) equals the
@@ -123,10 +127,11 @@ for a key not checked, a failed read, nothing found and the dropped counts (the 
 - Unit tables in `references.rs`: `program_of`, `hits`, `rule_field`, `wow32`, lists, labels and the prefilter; caps and order (counts the probe
   calls); `disk_is_touched_only_inside_the_target`, whose probe panics on any path outside the target.
 - `tests/references.rs` (sandbox): the seeded records, a file target, a drive root, nested programs, no folder, `Directory\Background` and the
-  skipped logs, never candidates and never touched.
+  skipped logs, and `only_dangling_handler_shells_become_candidates`.
 - Read-only on the real machine: `real_system_references` (counts and ms only); `real_system_preview_dump` adds one line per program with the
   section, `<id> REFS <found> <missing> <unchecked> <dropped> <droppedKeys> <failed>`.
-- Lab: no scenario in this stage (nothing is removed; real data shapes are proven read-only); stage 6 adds one per type.
+- Lab: no scenario in this stage (nothing is removed; real data shapes are proven read-only); stage 6 may add one per type (the handler shells of
+  HKCU need none, docs/handlers.md).
 
 ## Measurements
 Owner's machine, 2026-11-27, release build, not elevated. Counts only.
@@ -185,11 +190,13 @@ Why it is more than the planner's +29 ms is not verified. His figure is over the
 
 ## Next
 - Stage 5b is built: docs/who-references.md. It reuses this scanner through `references::find_no_disk(env, target, folder)` (the same places, no disk access at all, nothing is `missing`) and resolves its input itself (long, 8.3 and SUBST spellings, bare names of files in Windows folders in its own places).
-- Stage 6 makes one kind removable at a time, firewall first (docs/research.md section 7, row 6); TypeLib next to COM if wanted.
+- Stage 6 makes one kind removable at a time (docs/research.md section 7, row 6). Done: HKCU handler shells (docs/handlers.md). Next: HKLM shells, then
+  the firewall; TypeLib next to COM if wanted.
 
 ## Shortcuts
 Each is a `// shortcut:` comment in the code.
-1. Report only; removal comes one type at a time in stage 6 (`references.rs`).
+1. Only handler shells are removable (docs/handlers.md); firewall rules, COM servers and event sources stay report only; the firewall comes next once a lab
+   run shows whether the service picks up a removed rule and how to remove one rule by id (`references.rs`).
 2. Caps: text over 2,048 bytes is skipped; hard cap per kind before the disk, per-kind cap, unchecked cap (`references.rs`).
 3. The `Security` event log is never read (`references.rs`).
 4. Matching is lexical: no 8.3, junction or SUBST resolution (`references.rs`, `hits`).

@@ -79,8 +79,17 @@ fn sandbox_notes_plan() {
     assert_eq!(task.group, Group::Services);
     assert!(task.blocks.is_empty() && matches!(task.ident, Ident::Task { .. }), "{:?}", task.blocks);
 
-    // Nothing else: 5 children (the exe is gone), 2 lnk, Run, App Paths, 2 own keys, AppData dir, Software key, the service, the task.
-    assert_eq!(plan.candidates.len(), 15, "{:#?}", plan.candidates.iter().map(|c| &c.id).collect::<Vec<_>>());
+    // The two file-type command shells that ran the gone exe (docs/handlers.md): 80 (corroborated, target missing), never preselected.
+    let classes = &f.env.classes[0].path.to_lowercase();
+    let handlers: Vec<_> = plan.candidates.iter().filter(|c| c.group == Group::Handlers).collect();
+    assert_eq!(handlers.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), [format!(r"key:hkcu64:{classes}\applications\sandbox notes.exe\shell"), format!(r"key:hkcu64:{classes}\sandboxnotes.note\shell")]);
+    for c in handlers {
+        check(c, 80, Tier::Safe, false);
+        assert!(c.blocks.is_empty() && matches!(c.ident, Ident::Key { .. }), "{:?}", c.blocks);
+    }
+
+    // Nothing else: 5 children (the exe is gone), 2 lnk, Run, App Paths, 2 own keys, AppData dir, Software key, the service, the task, 2 handler shells.
+    assert_eq!(plan.candidates.len(), 17, "{:#?}", plan.candidates.iter().map(|c| &c.id).collect::<Vec<_>>());
     assert!(plan.candidates.iter().all(|c| !path_of(c).is_some_and(|p| p.ends_with("keep.txt"))), "outside keep.txt is not listed");
     assert!(plan.candidates.iter().all(|c| !path_of(c).is_some_and(|p| paths::is_inside(p, &documents(&f.env)))));
     assert!(!plan.candidates.iter().any(|c| matches!(&c.target, Target::RegValue { name, .. } if name == "SandboxSuite")), "another app's Run value");

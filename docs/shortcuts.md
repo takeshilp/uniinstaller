@@ -11,7 +11,8 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
 - Waiting (`native.rs`, `ops.rs`): on timeout or "stop waiting" nothing is killed and scanning is allowed once the entry is gone; a batch queue stops there instead of starting the next uninstaller (`batch.rs`). Upgrade: a job object in the helper.
 - Batch uninstall (`batch.rs`, `app.js`, one comment per item in the code): the numbered list is in docs/batch.md.
 - Other users (`profiles.rs`, `env.rs`, one comment per item): report only; the list is in docs/profiles.md.
-- References (`references.rs`, `scan.rs`, `app.js`, one comment per item): report only; the list is in docs/references.md.
+- References (`references.rs`, `scan.rs`, `app.js`, one comment per item): report only, except the handler shells below; the list is in docs/references.md.
+- Handler shells (docs/handlers.md, one comment per item in `references.rs`, `safety.rs`, `scan.rs`, `ops.rs`): only handler shells are removable; only HKCU; shared Windows bases, SystemFileAssociations, `Directory\Background` and extension keys are no shape; a shell with another program's verb or other commands in the other root is blocked whole; only dangling commands are offered (a rescan offers the rest, a file-only forced target gets none); an existing shell of a removed item is left untouched at restore; compare then delete by name; the Explorer notification is not verified.
 - Who references this file (`who.rs`, `app.js`, one comment per item): report only; the list is in docs/who-references.md.
 - Registry backup (`registry.rs`): values, types, subkeys and view only; no ACLs.
 - Other volumes (`scan.rs`, `paths.rs`): leftovers on another drive than the data dir are shown as Blocked.

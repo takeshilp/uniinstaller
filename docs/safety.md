@@ -11,7 +11,11 @@ OneDrive, every other plain folder in UserProfiles (other users' profiles and De
 Checked against `env.folders` and the real system folders; if the real folders cannot be resolved every path is `Unverifiable`.
 
 Registry: a key exactly one level below an Uninstall or App Paths root; a value directly inside a Run key (never the key);
-a key one or two levels below a software root whose first component is not Microsoft, Classes, Policies, Wow6432Node, Clients, RegisteredApplications.
+a key one or two levels below a software root whose first component is not Microsoft, Classes, Policies, Wow6432Node, Clients, RegisteredApplications;
+the `shell` key of a file type under an HKCU Classes root in the 64-bit view (`safety::handler_base`): `<root>\<ProgID or protocol>\shell` or
+`<root>\Applications\<name>\shell`. Extension keys (`.ext`), `SystemFileAssociations`, `Directory\Background`, the shared Windows bases (`*`, `Directory`,
+`Folder`, `Drive`, `AllFilesystemObjects`, `DesktopBackground`, `Unknown`), `CLSID`, `Wow6432Node`, HKLM roots and the 32-bit view are no shape and keep
+their block. The shell has its own rules, see below and docs/handlers.md.
 A revert (`RegRevert`, writes a recorded value back) is allowed only for: a named value directly in a Run key; the default value of a key exactly one
 level below an App Paths root; any value in a key at any depth below a software root whose first component is not reserved. Everything else (Uninstall
 entries, Classes, Services, Microsoft, Policies, outside every root) is `ProtectedRegistry`; an unknown value type is `Unverifiable`.
@@ -19,7 +23,8 @@ entries, Classes, Services, Microsoft, Policies, outside every root) is `Protect
 Hard blocks (never overridable, recomputed at apply): ProtectedPath, OutsideAllowedZone, NonCanonicalPath (parent is not canonical:
 8.3 names, trailing dot or space, junctions, SUBST), SharedWithOtherApp, AppStillInstalled, ProtectedRegistry, TooLarge (over 200000 files or
 5000 registry nodes), Unverifiable (any failure while computing identity: fail closed), OtherVolume (backups live on the data dir's volume),
-Unsupported (a driver, a per-user service, an unknown service type, a task with an action other than a program: report only).
+Unsupported (a driver, a per-user service, an unknown service type, a task with an action other than a program, a file-type menu entry that runs through
+a COM handler or a submenu, a command with extra values such as a Windows Installer descriptor: report only).
 Windows services and scheduled tasks have their own rules (a program that belongs to Windows, `\Microsoft` tasks, dependents, places of other programs):
 see docs/services.md.
 
@@ -41,6 +46,9 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
   equals or points into another app's install or derived folder. An app whose folder contains ours (a host and its plugin) claims
   nothing, a drive root or protected root is never counted as an app's folder here, and the target's own Uninstall entry is exempt
   (a launcher's uninstaller may live in another app's folder).
+- A handler shell (`references::shell_problem`, docs/handlers.md) is blocked when any verb runs a file outside the program's folder or no file, when the
+  same file type has other commands in another Classes root (`SharedWithOtherApp`), or when a verb's file still exists (`AppStillInstalled`), and, like
+  every registry key, when any text value of the tree points into another app's install or derived folder.
 - For an operation with a Windows Installer manifest (scan and apply, not previews): a path at or above a component registration of another
   product, of another user's installation or of any permanent component, or a SharedDLLs entry, or a file in the folder of such a component, is
   SharedWithOtherApp; one at or above a registration Windows Installer still keeps for the program itself is AppStillInstalled (docs/msi.md).
@@ -51,7 +59,7 @@ TargetMissing +15, OwnUninstallEntry +60, ExactAnchor +60, ExactName +20, Publis
 Trace evidence (a trusted journal only, see docs/tracing.md): TraceCreated +100 (`W_TRACE_CREATED`) when the candidate is the confirmed install folder,
 holds it or lies inside it, or also has positive heuristic evidence; +50 (`W_TRACE_FAR`) otherwise; TraceModified +50 (`W_TRACE_MODIFIED`) on reverts.
 MsiComponent (docs/msi.md) only tops up: to 50 (`W_MSI`) for a registered file or a component folder named like the program, to 35 (`W_MSI_FOLDER`) for any other component folder, never above the other evidence; it never makes a candidate Safe.
-Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert or Services group and without
+Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert, Services or Handlers group and without
 `UserDataLikely` (`default_selected`), so install-dir children (at most 45 without a trace) are never preselected. Expected values are asserted in
 `tests/scan.rs` and `tests/trace.rs`. The weights are calibrations, not measurements.
 

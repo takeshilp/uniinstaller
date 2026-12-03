@@ -297,6 +297,12 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
         Target::Path { path, .. } => eval_path(ctx, group, path),
         Target::RegKey { key } => {
             let mut blocks = registry_blocks(ctx.env, target);
+            if handler_base(ctx.env, key).is_some() {
+                match ctx.install_dir {
+                    Some(d) => blocks.extend(crate::references::shell_problem(ctx.env, key, d)),
+                    None => blocks.push(block(BlockCode::OutsideAllowedZone, "no confirmed program folder")),
+                }
+            }
             if ctx.app.sources.iter().any(|s| s.same(key))
                 && let Some(l) = ctx.launch
                 && l.exe.exists()
@@ -967,45 +973,43 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
 
     let live = msi.map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
-    let candidates = raw
-        .into_iter()
-        .map(|r| {
-            let e = evaluate(&ctx, r.group, &r.target);
-            let mut evidence = r.evidence;
-            if e.user_data {
-                evidence.push(ev(EvidenceCode::UserDataLikely, W_USER_DATA, "looks like documents, saves or other user data"));
+    let make = |r: Raw| -> Candidate {
+        let e = evaluate(&ctx, r.group, &r.target);
+        let mut evidence = r.evidence;
+        if e.user_data {
+            evidence.push(ev(EvidenceCode::UserDataLikely, W_USER_DATA, "looks like documents, saves or other user data"));
+        }
+        top_up_msi(&mut evidence);
+        // Trace-only evidence away from the program's folder is Review, never preselected (a background writer looks the same).
+        let heuristic = evidence.iter().any(|x| x.points > 0 && x.code != EvidenceCode::TraceCreated);
+        let is_near = matches!(&r.target, Target::Path { path, .. } if near_dir(confirmed.as_deref(), path));
+        if !heuristic && !is_near {
+            for x in evidence.iter_mut().filter(|x| x.code == EvidenceCode::TraceCreated) {
+                x.points = W_TRACE_FAR;
+                x.detail.push_str(" (away from the program's folder)");
             }
-            top_up_msi(&mut evidence);
-            // Trace-only evidence away from the program's folder is Review, never preselected (a background writer looks the same).
-            let heuristic = evidence.iter().any(|x| x.points > 0 && x.code != EvidenceCode::TraceCreated);
-            let is_near = matches!(&r.target, Target::Path { path, .. } if near_dir(confirmed.as_deref(), path));
-            if !heuristic && !is_near {
-                for x in evidence.iter_mut().filter(|x| x.code == EvidenceCode::TraceCreated) {
-                    x.points = W_TRACE_FAR;
-                    x.detail.push_str(" (away from the program's folder)");
-                }
-            }
-            let score: i32 = evidence.iter().map(|x| x.points).sum();
-            let tier = tier(score, !e.blocks.is_empty());
-            Candidate {
-                id: target_key(&r.target),
-                group: r.group,
-                target: r.target,
-                size: e.size,
-                evidence,
-                blocks: e.blocks,
-                score,
-                tier,
-                selected: forced.is_none() && default_selected(tier, r.group, e.user_data),
-                ident: e.ident,
-            }
-        })
-        .collect();
+        }
+        let score: i32 = evidence.iter().map(|x| x.points).sum();
+        let tier = tier(score, !e.blocks.is_empty());
+        Candidate {
+            id: target_key(&r.target),
+            group: r.group,
+            target: r.target,
+            size: e.size,
+            evidence,
+            blocks: e.blocks,
+            score,
+            tier,
+            selected: forced.is_none() && default_selected(tier, r.group, e.user_data),
+            ident: e.ident,
+        }
+    };
+    let mut candidates: Vec<Candidate> = raw.into_iter().map(&make).collect();
 
     // I. Other users' profiles (docs/profiles.md): reported, never candidates.
     let other_users = if forced.is_none() && crate::profiles::machine_wide(env.sandbox, app) { crate::profiles::look(env, app, confirmed.as_deref(), others) } else { vec![] };
 
-    // K. References (docs/references.md): reported, never candidates. A failed read is reported, not raised: a report must never cost the user the
+    // K. References (docs/references.md): reported; K2 offers dangling handler shells. A failed read is reported, not raised: a report must never cost the user the
     // review. A record inside another listed program's folder nested in ours is that program's, by the folders `Anchors::referenced_in` uses
     // (measured: 40 firewall rules of games inside a launcher's folder).
     // shortcut: references into a nested program's folder are dropped after the caps are applied.
@@ -1020,6 +1024,27 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         }
         r
     });
+
+    // K2. The command shell of a file type whose every command runs a file of the program that is gone (docs/handlers.md): seeded by the
+    // handler records the uninstall left dangling, judged by `evaluate` like every candidate, never preselected (group Handlers).
+    // shortcut: only dangling commands are offered: a verb whose file still exists (a leftover this apply removes) is offered by a rescan
+    // only, and a file-only forced target (no confirmed folder) gets none; seeds come from the capped, nested-filtered records.
+    if confirmed.is_some()
+        && let Some(r) = &references
+    {
+        let mut shells: Vec<Raw> = vec![];
+        for x in r.found.iter().filter(|x| x.kind == RefKind::Handler && x.missing) {
+            let Some(key) = handler_shell(env, &x.key) else { continue };
+            let target = Target::RegKey { key };
+            if shells.iter().any(|s| target_key(&s.target) == target_key(&target)) {
+                continue;
+            }
+            let evidence = refers(format!("a file-type command runs {}", x.path.display()), true);
+            shells.push(Raw { group: Group::Handlers, target, evidence });
+        }
+        shells.sort_by_key(|s| display_key(&s.target));
+        candidates.extend(shells.into_iter().map(&make));
+    }
 
     Ok(Plan {
         schema: SCHEMA,

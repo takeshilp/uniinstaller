@@ -8,7 +8,7 @@ use crate::native::{RunOptions, alive, run_uninstaller};
 use crate::paths::{self, io_status, is_canonical, is_inside, norm, restore_path};
 use crate::registry;
 use crate::rm;
-use crate::safety::{Anchors, path_blocks, program_protected, real_folders, registry_blocks, service_blocks, task_blocks, zone_root_of};
+use crate::safety::{Anchors, handler_base, path_blocks, program_protected, real_folders, registry_blocks, service_blocks, task_blocks, zone_root_of};
 use crate::scan::{Ctx, anchors_of, data_volume, evaluate};
 use crate::sysobj;
 use crate::trace;
@@ -17,6 +17,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 // shortcut: OP_LOCK is per process, so two app instances could still race; add a lock file when a second
 // instance or a CLI apply exists.
@@ -669,6 +670,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             },
             Target::Service { name } => sysobj::remove_service(env, name).map(|d| deferred = d),
             Target::Task { path } => sysobj::delete_task(env, path),
+            // shortcut: a key is compared, then deleted by name: a value or subkey added in between goes without a backup; delete through the
+            // compared handle if one shows up.
             Target::RegKey { key } => registry::delete_key(key),
             Target::RegValue { key, name } => registry::delete_value(key, name),
             Target::RegRevert { key, name, previous } => registry::write_value(key, &RegVal { name: name.clone(), ..previous.clone() }),
@@ -731,9 +734,21 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     if let Some(n) = &op.native {
         op.entry_after = Some(entry_state(&op.app, &op.launch, n.exit_code, &env.folders.windows_dir));
     }
+    assoc_changed(env, &op);
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
     Ok(op)
+}
+
+/// Tells Explorer that file associations changed, once per apply or restore of an operation that holds a handler shell. Never in the sandbox:
+/// the notification reaches the real desktop.
+// shortcut: Explorer is told once per call; that it needs this to drop a cached menu is not verified; the sandbox never calls it (it reaches the
+// real desktop).
+fn assoc_changed(env: &Env, op: &Operation) {
+    if !env.sandbox && op.items.iter().any(|i| matches!(&i.target, Target::RegKey { key } if handler_base(env, key).is_some())) {
+        // SAFETY: both item pointers are None, as the SHCNE_ASSOCCHANGED event with SHCNF_IDLIST requires.
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    }
 }
 
 /// The path items that are still `Locked` or `AccessDenied`.
@@ -902,6 +917,10 @@ pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
                 Some(backup) => {
                     if !registry_blocks(env, t).is_empty() {
                         Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))))
+                    } else if let Target::RegKey { key } = t
+                        && handler_base(env, key).is_some()
+                    {
+                        Some(restore_handler(&item, key, backup))
                     } else {
                         Some(restore_registry(t, backup))
                     }
@@ -914,6 +933,7 @@ pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
         }
     }
     op.continue_after_reboot = None;
+    assoc_changed(env, &op);
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
     Ok(op)
@@ -945,6 +965,30 @@ fn restore_system(env: &Env, t: &Target, backup: &Ident) -> (RestoreStatus, Opti
         }
         _ => (RestoreStatus::Failed, Some("backup does not match the target".into())),
     }
+}
+
+const HANDLER_GONE: &str = "the file type was removed; not recreated";
+const HANDLER_EXISTS: &str = "the file type has other commands now; left untouched";
+
+/// Restore of a handler shell (docs/handlers.md). The file type's own key is never recreated (restore creates nothing apply did not delete).
+/// A shell that exists next to an item that was `Removed` is compared and never written to; any other item (a delete that failed or was cut
+/// halfway, `RegDeleteTree` is not atomic) is merged by `restore_registry`, which puts the missing verbs back and never overwrites.
+// shortcut: an existing shell of a removed item is left untouched even when it only lacks some backed-up commands (a reinstall made it again).
+fn restore_handler(item: &ItemRecord, key: &RegPath, backup: &Ident) -> (RestoreStatus, Option<String>) {
+    let parent = RegPath::new(key.hive, key.view, key.path.rsplit_once('\\').map_or("", |(p, _)| p));
+    if !registry::exists(&parent) {
+        return (RestoreStatus::Conflict, Some(HANDLER_GONE.into()));
+    }
+    if let (ItemStatus::Removed, Ident::Key { node }) = (item.status, backup)
+        && registry::exists(key)
+    {
+        return match registry::capture(key) {
+            Ok(now) if &now == node => (RestoreStatus::Restored, None),
+            Ok(_) => (RestoreStatus::Conflict, Some(HANDLER_EXISTS.into())),
+            Err(e) => (RestoreStatus::Failed, Some(e.to_string())),
+        };
+    }
+    restore_registry(&Target::RegKey { key: key.clone() }, backup)
 }
 
 fn restore_registry(t: &Target, backup: &Ident) -> (RestoreStatus, Option<String>) {

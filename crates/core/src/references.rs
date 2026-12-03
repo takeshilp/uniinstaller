@@ -1,14 +1,15 @@
 //! References into a program's folder, or to one file, from places Windows keeps outside it (docs/references.md): firewall rules, file and protocol
-//! handlers, COM servers and event log sources. Report only: keys are opened with KEY_READ and nothing is written, run, loaded or resolved; the
-//! records are never candidates. `find` takes a target and returns plain records, so the "who references this file" screen (research stage 5b)
-//! can reuse it unchanged.
-// shortcut: report only; removal comes one type at a time in stage 6 (firewall first, through INetFwPolicy2), each with its blocks, backup, restore
-// and lab scenario.
+//! handlers, COM servers and event log sources. The records themselves are never candidates: keys are opened with KEY_READ and nothing is written,
+//! run, loaded or resolved. `shell_problem` lets the scan offer a handler's whole `shell` key (docs/handlers.md); it only reads too. `find` takes a
+//! target and returns plain records, so the "who references this file" screen (research stage 5b) can reuse it unchanged.
+// shortcut: only handler shells are removable (docs/handlers.md); firewall rules, COM servers and event sources stay report only; the firewall
+// comes next once a lab run shows whether the service picks up a removed rule and how to remove one rule by id.
 use crate::env::Env;
 use crate::model::*;
 use crate::paths::{is_drive_root, is_local_abs, norm, same_or_inside};
 use crate::registry::{self, expand_env, read_string};
 use std::collections::BTreeMap;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use winreg::RegKey;
@@ -155,6 +156,79 @@ pub fn find(env: &Env, target: &Path, folder: bool) -> References {
 /// program falls back to the extension rule.
 pub fn find_no_disk(env: &Env, target: &Path, folder: bool) -> References {
     find_with(env, target, folder, &|_: &Path| Err(io::Error::other("not looked at")))
+}
+
+/// Verbs a menu entry can run without a plain `command` line: a COM handler or a submenu.
+const COM_VERB_VALUES: [&str; 4] = ["SubCommands", "ExtendedSubCommandsKey", "ExplorerCommandHandler", "DelegateExecute"];
+
+fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
+    Block { code, detail: detail.into() }
+}
+
+/// Why the `shell` key of a file type (`safety::handler_base` accepts it) may not be removed whole, if it may not (docs/handlers.md, rules 1 and 2).
+/// Rule 1: it has a verb, and every verb is one plain command line of a file inside `dir` that is gone. Rule 2: the same file type in every other
+/// Classes root has no verb or passes rule 1 too. Read only: keys are opened with KEY_READ, nothing is run, loaded or resolved, and the disk is
+/// probed only for paths inside `dir`, never through the last link.
+pub fn shell_problem(env: &Env, shell: &RegPath, dir: &Path) -> Option<Block> {
+    let Some((i, base)) = crate::safety::handler_base(env, shell) else { return Some(blk(BlockCode::Unsupported, "not a file type's command shell")) };
+    if let Some(b) = verbs_problem(shell, dir, false) {
+        return Some(b);
+    }
+    let rel = format!(r"{base}\shell");
+    env.classes.iter().enumerate().filter(|(j, _)| *j != i).find_map(|(_, other)| {
+        verbs_problem(&other.child(&rel), dir, true).map(|b| match b.code {
+            BlockCode::Unverifiable => b,
+            _ => blk(BlockCode::SharedWithOtherApp, format!("the same file type has other commands in {}: {}", other.display(), b.detail)),
+        })
+    })
+}
+
+/// Rule 1 for one `shell` key. `absent_ok`: a missing key or one without a verb is fine (the other Classes roots). A read error is `Unverifiable`.
+fn verbs_problem(key: &RegPath, dir: &Path, absent_ok: bool) -> Option<Block> {
+    verbs_check(key, dir, absent_ok).unwrap_or_else(|e| Some(blk(BlockCode::Unverifiable, format!("cannot read {}: {e}", key.display()))))
+}
+
+fn verbs_check(key: &RegPath, dir: &Path, absent_ok: bool) -> io::Result<Option<Block>> {
+    let sk = match registry::open(key, KEY_READ) {
+        Ok(k) => k,
+        Err(e) if absent_ok && e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let subkeys = |k: &RegKey| k.enum_keys().collect::<io::Result<Vec<String>>>();
+    let value_names = |k: &RegKey| k.enum_values().map(|r| r.map(|(n, _)| n)).collect::<io::Result<Vec<String>>>();
+    let mut verbs = subkeys(&sk)?;
+    if verbs.is_empty() {
+        return Ok((!absent_ok).then(|| blk(BlockCode::Unsupported, "no command left")));
+    }
+    verbs.sort_by_key(|v| v.to_lowercase());
+    for verb in verbs {
+        let vk = sk.open_subkey_with_flags(&verb, KEY_READ)?;
+        let subs = subkeys(&vk)?;
+        if value_names(&vk)?.iter().any(|n| COM_VERB_VALUES.iter().any(|c| c.eq_ignore_ascii_case(n))) || subs.iter().any(|s| !s.eq_ignore_ascii_case("command")) {
+            return Ok(Some(blk(BlockCode::Unsupported, "a menu entry runs through a COM handler or a submenu")));
+        }
+        if subs.is_empty() {
+            return Ok(Some(blk(BlockCode::Unsupported, "a menu entry has no command line")));
+        }
+        let ck = vk.open_subkey_with_flags("command", KEY_READ)?;
+        if !subkeys(&ck)?.is_empty() || value_names(&ck)?.iter().any(|n| !n.is_empty()) {
+            return Ok(Some(blk(BlockCode::Unsupported, "a command with extra values (a Windows Installer descriptor or a COM handler)")));
+        }
+        let Some(cmd) = read_string(&ck, "", true).filter(|c| !c.trim().is_empty()) else {
+            return Ok(Some(blk(BlockCode::Unsupported, "a menu entry has no command line")));
+        };
+        // The program test is the one `Finder::command` uses; only paths inside `dir` are probed, never through their last link.
+        let found = |p: &Path| hits(p, dir, true) && fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+        let Some(p) = program_of(&cmd, &found) else { return Ok(Some(blk(BlockCode::SharedWithOtherApp, "a command runs no file"))) };
+        let shown = clean(&p.to_string_lossy());
+        if !hits(&p, dir, true) {
+            return Ok(Some(blk(BlockCode::SharedWithOtherApp, format!("a command runs {shown} outside the program's folder"))));
+        }
+        if !matches!(fs::symlink_metadata(&p), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            return Ok(Some(blk(BlockCode::AppStillInstalled, format!("a command runs {shown} of the program, which is still there"))));
+        }
+    }
+    Ok(None)
 }
 
 fn find_with(env: &Env, target: &Path, folder: bool, probe: Probe) -> References {

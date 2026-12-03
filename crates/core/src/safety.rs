@@ -58,12 +58,46 @@ pub fn tier(score: i32, has_blocks: bool) -> Tier {
     }
 }
 
-/// The settings and user-data group, previous-value reverts, services and tasks, and anything that looks like user data are never
-/// preselected: stopping and deleting a system object has effects beyond files, and nothing is traced for it (spec 7, stage 3).
+/// The settings and user-data group, previous-value reverts, services and tasks, file-type command shells, and anything that looks like
+/// user data are never preselected: stopping and deleting a system object has effects beyond files, and nothing is traced for it
+/// (spec 7, stage 3); a removed shell makes Windows ask how to open the file type (docs/handlers.md).
 // shortcut: install-dir leftovers are never preselected unless a trace journal confirms them (they score at most Review otherwise),
 // the user ticks them.
 pub fn default_selected(tier: Tier, group: Group, user_data: bool) -> bool {
-    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services) && !user_data
+    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers) && !user_data
+}
+
+/// Top-level Classes keys that are no file type: never the base of a handler shell.
+const NOT_BASES: [&str; 4] = ["clsid", "wow6432node", "applications", "systemfileassociations"];
+/// Windows' own shared bases: their shells hold Windows verbs (`Directory\shell` = `none`), never a shape.
+const SHARED_BASES: [&str; 7] = ["*", "directory", "folder", "drive", "allfilesystemobjects", "desktopbackground", "unknown"];
+
+/// The one registry shape of a handler shell (docs/handlers.md): `<Classes root>\<base>\shell`, where `<base>` is one name (a ProgID or a
+/// protocol, not an extension, not a shared Windows base) or `Applications\<name>`. Returns the index of the root in `env.classes` and the
+/// lower-case base. Only the 64-bit view qualifies, because `env.classes` lists only that one.
+// shortcut: only HKCU shells (variant H); HKLM shells stay report only until the elevated path and the lab scenario nsis-machine-svc prove them
+// (docs/handlers.md, variant F).
+// shortcut: shared Windows bases, SystemFileAssociations, Directory\Background and extension keys are no shape (0 dangling measured, their shells
+// hold Windows verbs); add per-verb candidates there if a measurement shows dangling ones.
+pub fn handler_base(env: &Env, key: &RegPath) -> Option<(usize, String)> {
+    let (i, c) = env.classes.iter().enumerate().filter(|(_, r)| r.hive == Hive::Hkcu).find_map(|(i, r)| key.below(r).map(|c| (i, c)))?;
+    if c.iter().any(String::is_empty) {
+        return None;
+    }
+    let ok = match c.as_slice() {
+        [b, s] => s == "shell" && !b.starts_with('.') && !NOT_BASES.contains(&b.as_str()) && !SHARED_BASES.contains(&b.as_str()),
+        [a, _, s] => a == "applications" && s == "shell",
+        _ => false,
+    };
+    ok.then(|| (i, c[..c.len() - 1].join("\\")))
+}
+
+/// The shell of a handler's `...\<verb>\command` key: the key minus its last two components, when `handler_base` accepts it.
+pub fn handler_shell(env: &Env, command_key: &RegPath) -> Option<RegPath> {
+    let (rest, last) = command_key.path.rsplit_once('\\')?;
+    let (shell, _verb) = rest.rsplit_once('\\')?;
+    let shell = RegPath::new(command_key.hive, command_key.view, shell);
+    (last.eq_ignore_ascii_case("command") && handler_base(env, &shell).is_some()).then_some(shell)
 }
 
 /// Folders of the real system, canonicalized, computed once. An `Err` makes every path `Unverifiable`.
@@ -231,6 +265,11 @@ pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
         // their Services keys stay `ProtectedRegistry` below, and nothing routes these targets here.
         Target::Path { .. } | Target::Service { .. } | Target::Task { .. } => block(BlockCode::OutsideAllowedZone, "not a registry target"),
         Target::RegKey { key } => {
+            // The command shell of a file type: its own rules (`references::shell_problem`) run in `scan::evaluate`; every other key under
+            // Classes keeps the blocks below.
+            if handler_base(env, key).is_some() {
+                return vec![];
+            }
             for r in env.uninstall_roots.iter().chain(&env.app_paths_roots) {
                 if let Some(c) = key.below(r) {
                     return if c.len() == 1 { vec![] } else { block(BlockCode::ProtectedRegistry, "must be exactly one level below Uninstall or App Paths") };
@@ -472,6 +511,9 @@ mod tests {
         // Windows services and scheduled tasks are never preselected, whatever their tier.
         assert!(!default_selected(Tier::Safe, Group::Services, false));
         assert!(!default_selected(Tier::Review, Group::Services, false));
+        // So are file-type command shells.
+        assert!(!default_selected(Tier::Safe, Group::Handlers, false));
+        assert!(!default_selected(Tier::Review, Group::Handlers, false));
     }
 
     fn svc(kind: u32) -> Svc {
@@ -639,6 +681,80 @@ mod tests {
         assert_eq!(code(rev(outside, "Mode")), BlockCode::ProtectedRegistry, "outside every root");
         let weird = Target::RegRevert { key: run.clone(), name: "App".into(), previous: sz("App", 99) };
         assert_eq!(code(weird), BlockCode::Unverifiable, "an unknown value type");
+    }
+
+    /// The one shape of a handler shell (docs/handlers.md, variant H: HKCU only), in the sandbox root and in a clone with the real Classes roots.
+    /// Blocked shapes keep the code they had before the shape existed: `ProtectedRegistry` on the real roots, `OutsideAllowedZone` in the sandbox.
+    #[test]
+    fn handler_shapes() {
+        let t = tempfile::tempdir().unwrap();
+        let sandbox = Env::sandbox(t.path(), "shape3");
+        let mut real = sandbox.clone();
+        let (hklm, hkcu) = (RegPath::new(Hive::Hklm, View::V64, r"SOFTWARE\Classes"), RegPath::new(Hive::Hkcu, View::V64, r"Software\Classes"));
+        real.classes = vec![hklm.clone(), hkcu.clone()];
+        real.software_roots = vec![RegPath::new(Hive::Hkcu, View::V64, "Software"), RegPath::new(Hive::Hklm, View::V64, "SOFTWARE"), RegPath::new(Hive::Hklm, View::V32, "SOFTWARE")];
+        let key = |k: RegPath| Target::RegKey { key: k };
+        let codes = |env: &Env, root: &RegPath, rel: &str| registry_blocks(env, &key(root.child(rel))).iter().map(|b| b.code).collect::<Vec<_>>();
+        let revert = |root: &RegPath| Target::RegRevert { key: root.child(r"Foo.Doc\shell"), name: "x".into(), previous: RegVal { name: "x".into(), kind: 1, data: vec![] } };
+        for (env, root, blocked) in [(&sandbox, &sandbox.classes[0], BlockCode::OutsideAllowedZone), (&real, &hkcu, BlockCode::ProtectedRegistry)] {
+            for ok in [r"Foo.Doc\shell", r"FOO.doc\SHELL", r"zoommtg\shell", r"Applications\a.exe\shell", r"APPLICATIONS\A.EXE\Shell"] {
+                assert!(codes(env, root, ok).is_empty(), "{ok}");
+            }
+            for bad in [
+                r"*\shell",
+                r"Directory\shell",
+                r"Directory\Background\shell",
+                r"Folder\shell",
+                r"Drive\shell",
+                r"AllFilesystemObjects\shell",
+                r"DesktopBackground\shell",
+                r"Unknown\shell",
+                r".txt\shell",
+                r"SystemFileAssociations\.txt\shell",
+                r"Applications\shell",
+                r"SystemFileAssociations\shell",
+                r"CLSID\shell",
+                r"Wow6432Node\shell",
+                "Foo.Doc",
+                r"Foo.Doc\shell\open",
+                r"Foo\Bar\shell",
+                r"Applications\a.exe",
+            ] {
+                // the code is the one the key had before the shape existed
+                assert_eq!(codes(env, root, bad).first(), Some(&blocked), "{bad}");
+            }
+            // an empty component, the Classes root itself
+            let empty = RegPath::new(root.hive, root.view, format!(r"{}\\shell", root.path));
+            assert!(!registry_blocks(env, &key(empty.clone())).is_empty());
+            assert!(handler_base(env, &empty).is_none());
+            assert!(!registry_blocks(env, &key(root.clone())).is_empty());
+            assert!(handler_base(env, root).is_none());
+            // values and reverts under a shell stay blocked
+            assert!(!registry_blocks(env, &Target::RegValue { key: root.child(r"Foo.Doc\shell"), name: "x".into() }).is_empty());
+            assert_eq!(registry_blocks(env, &revert(root))[0].code, BlockCode::ProtectedRegistry);
+        }
+        // exact codes on both root kinds: a key that is no shape keeps what it had
+        assert_eq!(codes(&real, &hkcu, r"Foo.Doc\shell\open")[0], BlockCode::ProtectedRegistry);
+        assert_eq!(codes(&real, &hkcu, "Foo.Doc")[0], BlockCode::ProtectedRegistry);
+        assert_eq!(codes(&real, &hkcu, r"Directory\shell")[0], BlockCode::ProtectedRegistry);
+        assert_eq!(codes(&sandbox, &sandbox.classes[0], r"Directory\shell")[0], BlockCode::OutsideAllowedZone);
+        assert_eq!(codes(&sandbox, &sandbox.classes[0], r".txt\shell")[0], BlockCode::OutsideAllowedZone);
+        // HKLM shells and the 32-bit view are no shape in variant H
+        assert_eq!(codes(&real, &hklm, r"Foo.Doc\shell")[0], BlockCode::ProtectedRegistry);
+        let v32 = RegPath::new(Hive::Hklm, View::V32, r"SOFTWARE\Classes\Foo.Doc\shell");
+        assert_eq!(registry_blocks(&real, &key(v32.clone()))[0].code, BlockCode::ProtectedRegistry);
+        assert!(handler_base(&real, &v32).is_none());
+        assert!(handler_base(&real, &RegPath::new(Hive::Hkcu, View::V32, r"Software\Classes\Foo.Doc\shell")).is_none(), "the other view is no shape");
+        assert_eq!(handler_base(&real, &hkcu.child(r"Applications\a.exe\shell")), Some((1, r"applications\a.exe".to_string())));
+        assert_eq!(handler_base(&sandbox, &sandbox.classes[0].child(r"Foo.Doc\shell")), Some((0, "foo.doc".to_string())));
+        let shell = |p: &str| handler_shell(&real, &hkcu.child(p)).map(|k| k.path);
+        assert_eq!(shell(r"Foo.Doc\shell\open\command"), Some(r"Software\Classes\Foo.Doc\shell".to_string()));
+        assert_eq!(shell(r"Applications\a.exe\shell\edit\command"), Some(r"Software\Classes\Applications\a.exe\shell".to_string()));
+        assert_eq!(shell(r"CLSID\{1}\LocalServer32"), None);
+        assert_eq!(shell(r"Foo.Doc\shell\open\Command\x"), None);
+        assert_eq!(shell(r"Directory\Background\shell\x\command"), None);
+        assert_eq!(shell(r"Directory\shell\x\command"), None);
+        assert_eq!(shell(r"Foo.Doc\shell\command"), None, "no verb: the shell would be Foo.Doc");
     }
 
     #[test]

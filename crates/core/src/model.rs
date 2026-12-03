@@ -164,6 +164,9 @@ pub enum Group {
     Revert,
     /// Windows services and scheduled tasks that run the program, never preselected. Appended last: it sorts after every other group.
     Services,
+    /// The command shell of a file type whose every command runs a file of the program that is gone (docs/handlers.md); never preselected.
+    /// Appended last: it sorts after every other group.
+    Handlers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
