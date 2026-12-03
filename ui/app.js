@@ -764,7 +764,7 @@ views.result = () => {
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.toPrograms}</button>`}</div>`;
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
-  const html = `<div class="col"><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
+  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE72B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     <button class="link" data-act="export-report">${S.exportReport}</button></div>
