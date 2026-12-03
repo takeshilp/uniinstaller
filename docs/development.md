@@ -114,8 +114,10 @@ Real-system screenshots: list, card, confirmation modal (opened and cancelled) a
 
 ## Release
 1. Bump `version` in `src-tauri/Cargo.toml` (and `tauri.conf.json`), commit.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` runs the tests, builds a signed NSIS installer and
-   publishes the release plus `latest.json`. The app checks `releases/latest/download/latest.json`.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` runs `cargo audit` and the tests, builds a signed NSIS installer
+   and publishes the release plus `latest.json`. The app checks `releases/latest/download/latest.json`. A known vulnerability in `Cargo.lock`
+   fails the release: run `cargo audit` locally before tagging (`cargo install cargo-audit --locked` once) and fix it with a precise
+   `cargo update -p <crate>`. Warnings (unmaintained, unsound, yanked) do not fail it.
 3. Local signed build check (never run the release exe against the real system for testing):
 ```bash
 TAURI_SIGNING_PRIVATE_KEY="$(cat "$HOME/.tauri/uniinstaller.key")" \

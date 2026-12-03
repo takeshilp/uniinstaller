@@ -18,6 +18,10 @@ jobs:
         with: { node-version: 24, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # From crates.io, not a third-party action: this job holds the signing key. A known vulnerability fails the release;
+      # unmaintained or unsound warnings only print.
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
       - run: npm ci
       - run: cargo test --workspace --locked
       - uses: tauri-apps/tauri-action@v1

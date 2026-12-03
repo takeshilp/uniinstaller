@@ -172,7 +172,9 @@ Conditions for 2b, all required:
   the restore. Restart Manager calls run in-process (paths are canonical there). A guarded preview dump needs `--exact`. That the policy can never be
   turned off again is unverified.
 
-Separately and small: count file bytes only in sizes; add `cargo audit` to the release workflow.
+Separately and small (both done 2026-12-04): count file bytes only in sizes (the shown size only; the fingerprint keeps folder index sizes, so
+plans made by older builds still compare equal); add `cargo audit` to the release workflow (the first run found `cookie` 0.18.2 and `url` 2.5.8,
+both updated by patch versions).
 
 ## 8. Stage 5b: who references this file (report only)
 Use case: an antivirus reported a file; the user pastes its path and sees what in the system points at it, before and after the antivirus cleans it.
