@@ -1,0 +1,38 @@
+# Roadmap
+
+## Goal (owner, 2026-12-04)
+Uniinstaller should work better than 99% of the uninstallers out there. It is for the owner and friends, built because other programs'
+interfaces and features disappointed them. From now on there are no compromises:
+- a feature gets as much work as it needs;
+- every possibility is considered;
+- everything rejected or deferred earlier comes back.
+
+Two things still decide:
+- **Safety.** The ground rules in CLAUDE.md stay absolute.
+- **Quality.** An idea that makes results worse, such as one that adds false positives, is rejected for that reason and the reason is
+  written down. Cost and low measured value no longer decide anything.
+
+Every item goes through the `dev` cycle (planner, critic, coder). Each item runs every lab scenario it needs, and only those (docs/lab.md).
+
+## Order
+| # | Item | Source | State |
+|---|---|---|---|
+| 1 | **Stage 6 variant F:** dangling HKLM file-type command shells become removable (elevated apply, protected store) | docs/handlers.md "Next" | in progress (branch `claude/handlers-hklm`) |
+| 2 | **Interface overhaul** with the desktop UI skills (`ux-heuristics` scored audit of every screen, then a design language from `desktop-utility-design` and `winui-design`): Windows 11 feel (Segoe UI Variable, Fluent icons, Mica), keyboard-first lists and dialogs, High Contrast (`forced-colors`), reduced motion, window state kept across restarts, undo instead of confirmation where it is safe | owner, 2026-12-04 | next |
+| 3 | **Competitor gap study:** Revo Uninstaller Pro, Bulk Crap Uninstaller, Geek, IObit, HiBit, Wise. Feature by feature, what they do that we don't (Store/MSIX apps, winget/Steam/Scoop/Chocolatey sources, uninstall by window, startup entries, browser extensions...). Each gap becomes a row here | owner's goal | planned |
+| 4 | **Backups:** an on/off switch and a period for automatic deletion (both stores, written through `store_guard`), the total backup size and old operations shown in History | docs/backups.md "Retention", Skipped | planned |
+| 5 | **Honest restore:** "restore all" must not show Failed for an item that ended AccessDenied (nothing was removed). Decide whether restoring a value whose key is gone recreates the key or reports a conflict | the HKLM plan; the 2026-12-03 audit | planned |
+| 6 | **5c:** Authenticode signature of the file in "who references this file" (no network revocation check) | docs/research.md section 8 | planned |
+| 7 | **Stage 4:** Inno Setup uninstall logs as evidence (own parser of an untrusted file; hostile-input tests; lab Inno scenario) | docs/research.md section 11 | planned |
+| 8 | **Firewall rules** into a removed program's folder become removable (backup, restore, lab) | docs/references.md, docs/handlers.md | planned |
+| 9 | **2b:** RedirectionGuard in the helper and `uni-lab`, with every condition listed in docs/research.md section 7 | docs/research.md 2b | planned |
+| 10 | **A2:** signed-out users' hives read with `offreg.dll` in a restricted child process (low integrity, memory-limited job, timeout, crash marker) | docs/profiles.md "A2: abandoned" | planned |
+| 11 | **Profiles B:** removing other users' leftovers (prerequisites listed in docs/profiles.md) | docs/profiles.md | planned |
+| 12 | **Speed:** start the scheduled-tasks read before `anchors_of`; `anchors_of` per program on threads; a per-request snapshot where many previews run | docs/research.md section 9 | planned |
+| 13 | **Rejected ideas, looked at again:** Everything SDK as an optional fast name search; usage traces (UserAssist, MuiCache, BAM) as an opt-in clean-up; `winapp2.ini` rules (licence first); fuzzy name matching only as unchecked low-confidence findings with their evidence; `jwalk` (measure again) | docs/research.md section 6 | planned |
+| 14 | **Known shortcuts:** every `// shortcut:` in docs/shortcuts.md triaged and upgraded where possible | docs/shortcuts.md | planned |
+| 15 | **Not checked yet:** Windows 10, cold-cache timings, what MSI tables add over key paths, the rest of the "Not checked" list | docs/research.md "Not checked" | planned |
+| 16 | **Release 0.4.0:** after the owner's manual checks (UAC grant path, the OneDrive operation) and the owner's word | docs/development.md | waiting for the owner |
+
+Done before this list: the stages in docs/research.md sections 9 and 10, MSI evidence, references, who-references, HKCU handler shells, batch
+uninstall, retention of backups (90 days, at start-up).

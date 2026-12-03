@@ -145,6 +145,8 @@ Re-measured with the product's anchor rules and parsed paths: docs/references.md
 | vendor "leftover count" benchmarks | the two found contradict each other and come from a competing vendor's blog |
 
 ## 7. Plan, in order of value for risk
+Since 2026-12-04 the stages skipped or not built here (2b, 4, 5c, the next kinds of stage 6) are back on the list: see docs/roadmap.md.
+
 Each stage is a separate branch with its own planner run; the preview dump (`real_system_preview_dump`) is the safety net: stages 1 and 2 must leave
 it identical except where stated.
 

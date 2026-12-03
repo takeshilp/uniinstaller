@@ -48,7 +48,7 @@ restored, loaded or written. Core: `crates/core/src/profiles.rs`; GUI: the "Др
 The code never calls `RegLoadKey`, `RegLoadAppKey` or `RegUnLoadKey`; the check is `grep -rnE "RegLoadKey|RegLoadAppKey|RegUnLoadKey|RegUnloadKey" crates src-tauri`,
 which must print nothing.
 
-### A2: abandoned (2026-11-26, owner's decision)
+### A2: abandoned (2026-11-26, owner's decision; back on the list since 2026-12-04, docs/roadmap.md item 10)
 - **Measured in the lab guest** (build 26100, runs 20261126-000810 and 20261126-145938, a signed-out second account): `RegLoadAppKey(KEY_READ,
   REG_PROCESS_APPKEY)` on a byte-exact copy of a real `NTUSER.DAT` fails with 1009 (`ERROR_BADDB`), with and without its zero-length logs. The base
   block was healthy (equal sequence numbers, version 1.5, checksum correct). The likely cause, confirmed only by exclusion, is the application-hive rule

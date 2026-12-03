@@ -47,5 +47,6 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `docs/backups.md`: deleting an operation's backup, by hand and automatically after 90 days: what goes, the checks, the order and states, the helper request, retention, GUI, lab, shortcuts.
 - `docs/who-references.md`: "who references this file" (report only): input and path resolution, the places read, matching, file facts, threat model, GUI, measurements, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
+- `docs/roadmap.md`: the owner's goal (no compromises, 2026-12-04) and every planned item in order, rejected and deferred ones included.
 - `docs/research.md`: research on speed and detection (2026-11): measurements, junction protection, installer file lists, rejected ideas, staged plan.
 - `docs/bugs.md`: verified pitfalls and fixed bugs.
