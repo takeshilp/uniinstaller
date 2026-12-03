@@ -162,23 +162,31 @@ impl Anchors {
     // a folder followed by arguments without a trailing backslash (`C:\PF\Plugin /S`) and unexpanded REG_MULTI_SZ items are missed
     // too; resolve each path-like token and keep the raw InstallLocation if a lab run or a user report shows one slipping through.
     pub fn referenced_in(&self, f: &Folders, text: &str, own_dir: Option<&Path>) -> Option<String> {
+        points_into(&self.theirs(f, own_dir), text)
+    }
+
+    /// The other apps' folders as `referenced_in` matches them: (folder, `folder\` needle). Build it once and call `points_into` per text.
+    pub fn theirs(&self, f: &Folders, own_dir: Option<&Path>) -> Vec<(PathBuf, String)> {
         // As in `covering`: an app whose dir holds ours (a host and its plugin) does not claim what we reference.
-        let theirs: Vec<(&PathBuf, String)> = self
-            .dirs
+        self.dirs
             .iter()
             .chain(&self.derived_dirs)
             .filter(|d| !own_dir.is_some_and(|o| same_or_inside(o, d)) && !is_drive_root(d) && !f.protected_roots.iter().any(|r| same_or_inside(r, d)))
-            .map(|d| (d, format!("{}\\", norm(d).trim_end_matches('\\'))))
-            .collect();
-        let low = text.replace('/', "\\").to_lowercase();
-        low.split(['\n', ';']).find_map(|part| {
-            let bare = Path::new(part.trim().trim_matches('"'));
-            theirs
-                .iter()
-                .find(|(d, needle)| same_or_inside(bare, d) || part.contains(needle.as_str()))
-                .map(|(d, _)| format!("points into another app's install dir {}", d.display()))
-        })
+            .map(|d| (d.clone(), format!("{}\\", norm(d).trim_end_matches('\\'))))
+            .collect()
     }
+}
+
+/// The matching half of `Anchors::referenced_in`: why `text` points into one of the folders of `theirs`, if it does.
+pub fn points_into(theirs: &[(PathBuf, String)], text: &str) -> Option<String> {
+    let low = text.replace('/', "\\").to_lowercase();
+    low.split(['\n', ';']).find_map(|part| {
+        let bare = Path::new(part.trim().trim_matches('"'));
+        theirs
+            .iter()
+            .find(|(d, needle)| same_or_inside(bare, d) || part.contains(needle.as_str()))
+            .map(|(d, _)| format!("points into another app's install dir {}", d.display()))
+    })
 }
 
 /// Whether registry text (one path per line or `;` item) equals or points into `dir`. Used to attribute a changed value to a program.

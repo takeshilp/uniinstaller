@@ -576,7 +576,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     let live = op.msi.as_ref().map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
     let (app, launch) = (op.app.clone(), op.launch.clone());
-    let ctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref() };
+    let ctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
     recover_in_progress(env, &mut op);
 
     let mut chosen: Vec<&Candidate> = Vec::new();

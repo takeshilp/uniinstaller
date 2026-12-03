@@ -255,6 +255,14 @@ pub struct Ctx<'a> {
     pub data_volume: std::result::Result<u32, String>,
     /// The Windows Installer rule of an operation with a manifest (docs/msi.md); None for previews and other operations.
     pub msi: Option<&'a crate::msi::Live>,
+    /// Other apps' folders as `referenced_in` matches them, built on first use: anchors, folders and install dir are fixed per context.
+    pub theirs: std::cell::OnceCell<Vec<(PathBuf, String)>>,
+}
+
+impl Ctx<'_> {
+    fn theirs(&self) -> &[(PathBuf, String)] {
+        self.theirs.get_or_init(|| self.anchors.theirs(&self.env.folders, self.install_dir))
+    }
 }
 
 pub struct Eval {
@@ -394,7 +402,7 @@ fn eval_task(ctx: &Ctx, path: &str) -> Eval {
     };
     let mut blocks = system_refs(ctx, &t.actions.join("\n"));
     blocks.extend(task_blocks(&t));
-    if let Some(why) = t.actions.iter().find_map(|a| ctx.anchors.referenced_in(&ctx.env.folders, a, ctx.install_dir)) {
+    if let Some(why) = t.actions.iter().find_map(|a| points_into(ctx.theirs(), a)) {
         blocks.push(block(BlockCode::SharedWithOtherApp, why));
     }
     Eval { blocks, ident: Ident::Task { xml, actions: t.actions, enabled: t.enabled }, size: 0, user_data: false }
@@ -489,7 +497,7 @@ fn display_key(t: &Target) -> String {
 
 /// Why a registry value's text points into another app's install dir, if it does.
 fn value_refers(ctx: &Ctx, v: &RegVal) -> Option<String> {
-    registry::val_text(v).and_then(|s| ctx.anchors.referenced_in(&ctx.env.folders, &s, ctx.install_dir)).map(|why| format!("value '{}' {why}", v.name))
+    registry::val_text(v).and_then(|s| points_into(ctx.theirs(), &s)).map(|why| format!("value '{}' {why}", v.name))
 }
 
 /// The same for every value of a captured key tree.
@@ -958,7 +966,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     raw.dedup_by(|a, b| target_key(&a.target) == target_key(&b.target));
 
     let live = msi.map(|m| crate::msi::Live::read(env, m)).transpose()?;
-    let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref() };
+    let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
     let candidates = raw
         .into_iter()
         .map(|r| {
