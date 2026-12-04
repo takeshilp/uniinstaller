@@ -148,7 +148,7 @@ elevated, had Administrators enabled or had integrity 12288 or more (checked off
 ## Manual checks by the owner (release build, nothing destructive)
 1. (1b) "Выдать права администратора" in the popover: no prompt appears on this machine. Task Manager shows a second `uniinstaller.exe --helper ...` running elevated; the pill says
    ПРАВА АДМИНИСТРАТОРА. "Вернуть обычные права" ends that process, and so does closing the window.
-2. (1b) Start the app, press "Выдать права", uninstall a small per-machine program (not Uniinstaller): its operation shows "С ПРАВАМИ" in History. Then `icacls C:\ProgramData\uniinstaller` and
+2. (1b) Start the app, press "Выдать права", uninstall a small per-machine program (not Uniinstaller): its operation shows "АДМИНИСТРАТОР" in History. Then `icacls C:\ProgramData\uniinstaller` and
    `icacls C:\ProgramData\uniinstaller\<SID>`: SY F, BA F, OWNER RIGHTS RX, and your SID RX only on `<SID>`.
 3. The popover shows the protected folder ("Защищённая папка").
 4. History lists the OneDrive operation with the strip that says it was made without rights; "Восстановить всё" there is refused with the Russian error.

@@ -133,7 +133,7 @@ Verified on 2026-11-25:
   (a first version showed the live ИДЁТ pill there and was fixed); "Продолжить с оставшимися": a confirmation with Suite; after that the record is
   closed and the next start shows no banner; "Закрыть" on the banner closes a record too.
 - E. Helper (a non-elevated sandbox child): a batch of Notes and Suite; both operations are in `<root>\pstore\operations`, the record in
-  `<root>\data\batches`, History shows both with "С ПРАВАМИ"; Notes reviewed from the summary and applied through the helper (Готово, 4 of 4).
+  `<root>\data\batches`, History shows both with "АДМИНИСТРАТОР"; Notes reviewed from the summary and applied through the helper (Готово, 4 of 4).
 - F. Notes hidden (`SystemComponent=1`, both views): the confirmation shows the hidden pill and the checkbox; "Запустить деинсталляторы" is disabled
   until it is ticked; then both ran (ЖДЁТ ПРОВЕРКИ).
 - Not done: the optional read-only look at the real system's selection and confirmation screens. A `tauri dev` start now and then gives a blank

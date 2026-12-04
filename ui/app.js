@@ -122,7 +122,7 @@ const state = {
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
   selected: new Set(), expanded: new Set(),
-  busy: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
+  busy: false, menu: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
   update: null, updating: false,
   trace: null,
@@ -235,8 +235,12 @@ const lockLines = (i) => {
 };
 // shown only when the wait is longer than 200 ms (CSS), so a quick answer does not flash a bar
 const loadingBlock = (text) => `<div class="loading" role="status"><p class="count">${esc(text)}</p><div class="bar"></div></div>`;
-const moreBlock = (raw) => (raw ? `<details class="more"><summary>${S.more}</summary><div class="mono muted pre">${esc(raw)}</div></details>` : '');
-const strip = (kind, text, btn = '', raw = '') => `<div class="strip ${kind}"><span>${esc(text)}${moreBlock(raw)}</span>${btn}</div>`;
+const moreBlock = (raw, mono = true) => (raw ? `<details class="more"><summary>${S.more}</summary><div class="${mono ? 'mono ' : ''}muted pre">${esc(raw)}</div></details>` : '');
+// A text is one sentence; a pair [sentence, detail] keeps the detail behind "Подробнее". `raw` is a technical text (monospace).
+const strip = (kind, text, btn = '', raw = '') => {
+  const [t, more] = Array.isArray(text) ? text : [text, ''];
+  return `<div class="strip ${kind}"><span>${esc(t)}${more ? moreBlock(more, false) : moreBlock(raw)}</span>${btn}</div>`;
+};
 // A store that could not be opened: with administrator rights nothing is removed or restored (docs/elevation.md).
 const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(state.info.storeError)) : '');
 // Rights strips of the review and the result. `op` is null in a preview. The sandbox never elevates, so it shows none.
@@ -317,19 +321,19 @@ views.list = () => (state.tab === 'history' ? viewHistory() : viewPrograms());
 
 function viewPrograms() {
   const tabs = tabsHtml();
-  const traceBtn = `<button class="btn secondary" data-act="trace-open" ${dis()}>${ic('\uE896')} ${S.traceStart}</button>`;
-  const forceBtn = `<button class="btn secondary" data-act="force-open" ${dis()}>${ic('\uE74D')} ${S.forceStart}</button>`;
-  const whoBtn = `<button class="btn secondary" data-act="who-open" ${dis()}>${ic('\uE721')} ${S.whoStart}</button>`;
+  const item = (act, glyph, label) => `<button role="menuitem" class="menuitem" data-act="${act}">${ic(glyph)} ${label}</button>`;
+  const moreBtn = `<div class="menuwrap"><button class="btn secondary" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
+    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE896', S.traceStart)}</div>` : ''}</div>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
-  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${hiddenToggle}${pickBtn()}${whoBtn}${forceBtn}${traceBtn}</div>`;
+  const searchHtml = state.apps && !state.appsError ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>` : '';
+  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${hiddenToggle}${pickBtn()}${moreBtn}</div>`;
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
   } else if (!state.apps) {
     body = loadingBlock(S.loadingRegistry);
   } else {
-    body = `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>
-      <p class="count" id="count" role="status"></p>${sortHead()}<div id="list" data-rove="button[data-act=open], input[data-act=pick]" data-before="#q"></div>`;
+    body = `<p class="count" id="count" role="status"></p>${sortHead()}<div id="list" data-rove="button[data-act=open], input[data-act=pick]" data-before="#q"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${pickHint()}${body}</div>`, bar: pickBar() };
 }
@@ -353,7 +357,7 @@ const backupNote = (s) => (s.backupDeleted ? (s.hasBackup ? S.purgeUnfinishedSho
 function viewHistory() {
   const head = `<div class="head"><div><h1 class="display">${S.historyTitle}</h1><p class="subtitle">${S.historySub}</p></div>${tabsHtml()}</div>`;
   let body;
-  if (state.historyError) body = `<div class="strip danger"><span>${esc(state.historyError)}</span></div>`;
+  if (state.historyError) body = `${strip('danger', state.historyError)}`;
   else if (!state.history) body = loadingBlock(S.loadingHistory);
   else if (!state.history.length) body = `<div class="card muted">${S.historyEmpty}</div>`;
   else {
@@ -440,29 +444,31 @@ views.card = () => {
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
   const sub = [a.publisher, a.displayVersion, a.installDate && longYmd(a.installDate)].filter(Boolean).map(esc).join(' · ');
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn()
-    ? `<div class="strip warn"><span>${S.perMachineWarn}</span>${grantBtn()}</div>` : '';
+    ? `${strip('warn', S.perMachineWarn, grantBtn())}` : '';
   const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
-    ? (d.trace.trusted ? `<div class="strip info"><span>${esc(S.traceOnCard(fmtDate(d.trace.createdMs)))}</span></div>`
-      : `<div class="strip warn"><span>${esc(S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}</span></div>`) : '';
-  const hid = a.hidden ? `<div class="strip warn"><span>${esc(S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden))}</span></div>` : '';
+    ? (d.trace.trusted ? `${strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))}`
+      : `${strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}`) : '';
+  const hid = a.hidden ? `${strip('warn', S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden))}` : '';
   const html = `<div class="col">${back}
     <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
       ${appTile(a, 'lg')}
       <div><h1 class="display">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
     ${hid}${warn}${err}${tr}
     <div class="card"><h3 style="margin-bottom:16px">${S.details}</h3><dl class="kv">
+      ${row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
+      ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
+      ${row(S.kSize, a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : S.unknown)}
+      </dl>
+      <details class="more"><summary>${S.techDetails}</summary><dl class="kv" style="margin-top:8px">
       ${row(S.kId, esc(a.id), true)}
       ${a.productCode ? row(S.kProduct, esc(a.productCode), true) : ''}
       ${row(S.kSources, a.sources.map((s) => esc(regDisplay(s))).join('<br>'), true)}
-      ${row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${row(S.kIcon, a.displayIcon ? esc(a.displayIcon) : S.unknown, !!a.displayIcon)}
       ${row(S.kUninstall, a.uninstallString ? esc(a.uninstallString) : S.unknown, !!a.uninstallString)}
       ${d.launch ? row(S.kWillRun, esc([d.launch.exe, d.launch.args].filter(Boolean).join(' ')), true) : ''}
       ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}
-      ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
-      ${row(S.kSize, a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : S.unknown)}
-    </dl></div></div>`;
+      </dl></details></div></div>`;
   const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : '—'}</div></div>
     <div class="acts"><button class="btn secondary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
     <button class="btn primary" data-act="confirm" ${dis()} ${d.launchError ? 'disabled' : ''}>${S.runUninstaller}</button></div>`;
@@ -515,7 +521,7 @@ views.trace = () => {
     const failed = !!n.launchError;
     const title = failed ? S.traceNotStarted : n.exitCode ? S.traceExit(n.exitCode) : S.traceInstalled;
     const detail = failed ? `<div class="card mono muted pre" style="margin-top:12px">${esc(reasonText(n.launchError))}</div>` : '';
-    const warn = !failed && (n.stoppedByUser || n.timedOut) ? `<div class="strip warn"><span>${S.traceMayRun}</span></div>` : '';
+    const warn = !failed && (n.stoppedByUser || n.timedOut) ? `${strip('warn', S.traceMayRun)}` : '';
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="trace-cancel">${S.traceCancel}</button>
       ${failed ? '' : `<button class="btn primary" data-act="trace-done">${S.traceDone}</button>`}</div>`;
     return { html: `<div class="col"><div class="center" style="align-items:flex-start;text-align:left">${warn}
@@ -524,9 +530,9 @@ views.trace = () => {
   if (t.phase === 'done') {
     const sm = t.summary;
     const link = sm.link;
-    const strip = link.type === 'linked' ? `<div class="strip info"><span>${esc(S.traceLinked(link.app.displayName))}</span></div>`
-      : link.type === 'severalPrograms' ? `<div class="strip warn"><span>${esc(S.traceSeveral(link.names.join(', ')))}</span></div>`
-      : `<div class="strip warn"><span>${S.traceNoProgram}</span></div>`;
+    const strip = link.type === 'linked' ? `${strip('info', S.traceLinked(link.app.displayName))}`
+      : link.type === 'severalPrograms' ? `${strip('warn', S.traceSeveral(link.names.join(', ')))}`
+      : `${strip('warn', S.traceNoProgram)}`;
     const row = (k, v) => `<dt>${k}</dt><dd><span>${esc(v)}</span></dd>`;
     const secs = ((sm.beforeMs + sm.afterMs) / 1000).toFixed(1);
     const counts = `<div class="card"><h3 style="margin-bottom:16px">${S.traceCounts}</h3><dl class="kv">
@@ -537,14 +543,14 @@ views.trace = () => {
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="home">${S.toPrograms}</button>
       ${link.type === 'linked' ? `<button class="btn primary" data-act="trace-open-app" data-id="${esc(link.app.id)}">${S.traceOpenApp}</button>` : ''}</div>`;
     return { html: `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head"><div><h1 class="display">${S.traceSaved}</h1></div></div>
-      ${strip}${counts}${lists}<div class="strip warn"><span>${S.traceAttribution}</span></div></div>`, bar };
+      ${strip}${counts}${lists}${strip('warn', S.traceAttribution)}</div>`, bar };
   }
   // pick
   const file = t.picked ? `<span class="mono">${esc(t.picked)}</span>` : `<span class="muted">${S.traceNoFile}</span>`;
   const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="trace-cancel">${S.cancel}</button>
     <button class="btn primary" data-act="trace-begin" ${t.picked && !state.busy ? '' : 'disabled'}>${S.traceBegin}</button></div>`;
   return { html: `<div class="col"><button class="link back" data-act="trace-cancel">${ic('\uE76B')} ${S.allPrograms}</button><div class="head"><div><h1 class="display">${S.traceTitle}</h1><p class="subtitle">${S.traceSub}</p></div></div>
-    <div class="strip warn"><span>${S.traceNoise}</span></div>
+    ${strip('warn', S.traceNoise)}
     <div class="card"><h3 style="margin-bottom:8px">${S.traceScopeTitle}</h3>${S.traceScope.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}
       <div class="faint" style="margin-top:8px">${S.traceNotScope}</div></div>
     <div class="card row"><span class="grow"><div class="muted" style="margin-bottom:4px">${S.traceFile}</div>${file}</span>
@@ -561,7 +567,7 @@ views.force = () => {
   if (f.phase === 'refused') {
     const c = f.check;
     return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceRefusedTitle}</h1></div></div>
-      <div class="strip danger"><span>${esc(S.forceRefused[c.code] || c.code)}</span></div>
+      ${strip('danger', S.forceRefused[c.code] || c.code)}
       <p class="count">${S.forceRefusedDetail}</p><div class="card mono muted pre">${esc(c.detail)}</div></div>`,
       bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-cancel">${S.toPrograms}</button>
         <button class="btn primary" data-act="force-other">${S.forceOther}</button></div>` };
@@ -569,7 +575,7 @@ views.force = () => {
   if (f.phase === 'listed') {
     const c = f.check;
     const open = c.how !== 'inside' ? `<button class="btn primary" data-act="force-open-app" data-id="${esc(c.app.id)}">${S.forceOpenApp}</button>` : '';
-    return { html: `<div class="col">${back}<div class="strip info"><span>${esc(S.forceListed[c.how](c.app.displayName))}</span></div></div>`,
+    return { html: `<div class="col">${back}${strip('info', S.forceListed[c.how](c.app.displayName))}</div>`,
       bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-other">${S.forceOther}</button>${open}</div>` };
   }
   if (f.phase === 'confirm') {
@@ -579,8 +585,8 @@ views.force = () => {
     const where = fd.forced.folder
       ? `<dt>${S.kFolder}</dt><dd><span class="mono">${esc(fd.forced.folder)}</span><button class="iconbtn" data-act="folder" data-path="${esc(fd.forced.folder)}" title="${S.showInFolder}">${ic('')}</button></dd>`
       : row(S.kFileOnly, esc(fd.forced.picked), true);
-    const strips = (fd.otherVolume ? `<div class="strip warn"><span>${S.forceOtherVolume}</span></div>` : '')
-      + (fd.outsideZones ? `<div class="strip warn"><span>${S.forceOutsideZones}</span></div>` : '');
+    const strips = (fd.otherVolume ? `${strip('warn', S.forceOtherVolume)}` : '')
+      + (fd.outsideZones ? `${strip('warn', S.forceOutsideZones)}` : '');
     const noUn = !fd.uninstallers.length;
     const radios = noUn ? `<div class="muted">${S.forceUnMissing}</div>`
       : fd.uninstallers.map((u, i) => `<label class="opt"><input type="radio" name="fun" data-act="force-un" data-i="${i}" ${f.un === i ? 'checked' : ''}>
@@ -591,7 +597,7 @@ views.force = () => {
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="force-cancel">${S.cancel}</button>
       <button class="btn primary" id="frun" data-act="force-go" ${forceReady() && !state.busy ? '' : 'disabled'}>${label}</button></div>`;
     return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceTitle}</h1></div></div>
-      <div class="strip warn"><span>${S.forceNote}</span></div>${strips}
+      ${strip('warn', S.forceNote)}${strips}
       <div class="card"><h3 style="margin-bottom:16px">${S.forcePicked}</h3><dl class="kv">${where}${info ? row(S.kProductInfo, esc(info)) : ''}</dl>
         ${fd.forced.folder ? '' : `<div class="muted" style="margin-top:10px">${S.kFileOnlyNote}</div>`}</div>
       <div class="card"><h3>${S.forceNameTitle}</h3>
@@ -602,8 +608,8 @@ views.force = () => {
   }
   // pick
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceTitle}</h1><p class="subtitle">${S.forceSub}</p></div></div>
-    <div class="strip warn"><span>${S.forceNote}</span></div>
-    ${f.hint ? `<div class="strip info"><span>${esc(S.forceHint(f.hint))}</span></div>` : ''}
+    ${strip('warn', S.forceNote)}
+    ${f.hint ? `${strip('info', S.forceHint(f.hint))}` : ''}
     <div class="card"><div style="display:flex;gap:12px;flex-wrap:wrap">
       <button class="btn secondary" data-act="force-pick-file" ${dis()}>${S.forcePickFile}</button>
       <button class="btn secondary" data-act="force-pick-folder" ${dis()}>${S.forcePickFolder}</button></div>
@@ -671,7 +677,7 @@ views.who = () => {
     : w.report ? whoResult(w.report) : '';
   const bar = w.report && !w.busy ? `<div></div><div class="acts"><button class="btn primary" data-act="who-export">${S.whoExport}</button></div>` : '';
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.whoTitle}</h1><p class="subtitle">${S.whoSub}</p></div><span class="badge call">${S.refsBadge}</span></div>
-    <div class="strip warn"><span>${S.whoNote}</span></div>${form}${body}</div>`, bar };
+    ${strip('warn', S.whoNote)}${form}${body}</div>`, bar };
 };
 
 // The run button needs a name and, when uninstallers were found, an explicit choice (none is preselected).
@@ -754,8 +760,8 @@ function reviewGroupCard(g) {
 
 function childRow(c) {
   const best = [...c.evidence].sort((a, b) => b.points - a.points)[0];
-  const tip = c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`).join('\n');
-  const why = c.tier === 'weak' ? S.weakMatch : `${best ? evText(best.code) : ''} · ${S.score(c.score)}`;
+  const tip = [...c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`), S.score(c.score)].join('\n');
+  const why = c.tier === 'weak' ? S.weakMatch : best ? evText(best.code) : '';
   const blocked = c.blocks.length
     ? `<div class="bl" title="${esc(c.blocks.map((b) => b.detail).filter(Boolean).join('; '))}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}</div>` : '';
   const folder = c.target.type === 'path'
@@ -848,27 +854,27 @@ views.review = () => {
   const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
   const eyebrow = state.preview ? S.previewEyebrow : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
   const strips = [];
-  if (plan.stillRunning?.length) strips.push(`<div class="strip warn"><span>${esc(S.stillRunning(plan.stillRunning.join(', ')))}</span></div>`);
-  if (plan.installDirStatus.type === 'rejected') strips.push(`<div class="strip warn"><span>${esc(S.dirRejected(plan.installDirStatus.reason))}</span></div>`);
+  if (plan.stillRunning?.length) strips.push(`${strip('warn', S.stillRunning(plan.stillRunning.join(', ')))}`);
+  if (plan.installDirStatus.type === 'rejected') strips.push(`${strip('warn', S.dirRejected(plan.installDirStatus.reason))}`);
   const msiN = !state.preview && op?.msi ? op.msi.paths.length : 0;
-  if (plan.installDirStatus.type === 'notSet') strips.push(`<div class="strip warn"><span>${esc(op?.forced ? S.forceFileOnly(op.forced.picked) : msiN ? S.dirNotSetMsi : S.dirNotSet)}</span></div>`);
+  if (plan.installDirStatus.type === 'notSet') strips.push(`${strip('warn', op?.forced ? S.forceFileOnly(op.forced.picked) : msiN ? S.dirNotSetMsi : S.dirNotSet)}`);
   if (op?.forced) {
-    strips.push(`<div class="strip info"><span>${S.forceReviewNote}</span></div>`);
-    if (!op.forced.searchNames.length) strips.push(`<div class="strip warn"><span>${esc(S.forceNoNameSearch(op.app.displayName))}</span></div>`);
+    strips.push(`${strip('info', S.forceReviewNote)}`);
+    if (!op.forced.searchNames.length) strips.push(`${strip('warn', S.forceNoNameSearch(op.app.displayName))}`);
   }
   strips.push(...rightsStrips(op, plan.candidates.some((c) => needsRights(c.target))));
   const tu = plan.trace;
   if (tu) {
     const when = fmtDate(tu.createdMs);
     if (tu.trusted) {
-      strips.push(`<div class="strip info"><span>${esc(S.traceUsed(when))}${tu.reported ? ` ${esc(S.traceReported(tu.reported))}` : ''}</span></div>`);
+      { const [u0, u1] = S.traceUsed(when); strips.push(strip('info', [u0, tu.reported ? `${u1} ${S.traceReported(tu.reported)}` : u1])); }
     } else {
-      strips.push(`<div class="strip warn"><span>${esc(S.traceNotUsed(when, S.distrust[tu.distrust] || tu.distrust))}</span></div>`);
+      strips.push(`${strip('warn', S.traceNotUsed(when, S.distrust[tu.distrust] || tu.distrust))}`);
     }
   }
   const head = `<div class="head"><div><p class="eyebrow">${esc(eyebrow)}</p>
     <h1 class="big">${fmtSize(total)}<small>${S.leftovers}</small></h1>
-    <p class="subtitle">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
+    <p class="subtitle hideshort">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
   const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle]">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
@@ -892,11 +898,11 @@ views.result = () => {
   const verify = op.verify;
   const vLines = verify
     ? [verify.appStillListed ? S.verifyListed : S.verifyGone, verify.reappeared.length ? S.verifyReappeared(verify.reappeared.length) : S.verifyClean].slice(op.forced ? 1 : 0) : [];
-  const forcedStrip = op.forced ? `<div class="strip info"><span>${esc(op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped)}</span></div>` : '';
+  const forcedStrip = op.forced ? `${strip('info', op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped)}` : '';
   const verCard = vLines.length ? `<div class="card"><h3 style="margin-bottom:8px">${S.verification}</h3>${vLines.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}</div>` : '';
   const denied = op.items.some((i) => i.status === 'accessDenied' && i.target.type === 'path' && !lockFound(i)) && !state.info.elevated && !op.protected
-    ? `<div class="strip warn"><span>${S.deniedStrip}</span></div>` : '';
-  const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? `<div class="strip info"><span>${S.systemRestoredNote}</span></div>` : '';
+    ? `${strip('warn', S.deniedStrip)}` : '';
+  const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? `${strip('info', S.systemRestoredNote)}` : '';
   const rowsFor = (g) => op.items.filter((i) => itemGroup(op, i) === g).map((i) => {
     const p = i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
     const name = candName({ target: i.target, ident: i.regBackup });
@@ -962,11 +968,11 @@ const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '' 
 function modalHtml() {
   if (state.modal === 'system') {
     const n = selectedCands().filter((c) => isSystem(c.target)).length;
-    return dialogHtml({ title: esc(S.confirmSystemTitle(n)), body: `<div class="muted">${S.confirmSystemNote}</div>`, goAct: 'modal-system-go', goLabel: S.proceed });
+    return dialogHtml({ title: esc(S.confirmSystemTitle(n)), body: `<div class="muted">${S.confirmSystemNote}</div>`, goAct: 'modal-system-go', goLabel: S.proceedSystem });
   }
   if (state.modal === 'revert') {
     const n = selectedCands().filter(isRevert).length;
-    return dialogHtml({ title: esc(S.confirmRevertTitle(n)), body: `<div class="muted">${S.confirmRevertNote}</div>`, goAct: 'modal-revert-go', goLabel: S.proceed });
+    return dialogHtml({ title: esc(S.confirmRevertTitle(n)), body: `<div class="muted">${S.confirmRevertNote}</div>`, goAct: 'modal-revert-go', goLabel: S.proceedRevert });
   }
   if (state.modal === 'close') {
     const hs = state.closeList || [];
@@ -1034,35 +1040,34 @@ function renderToast() {
 }
 
 let announcedBanner = '';
+// Banners stack (at most 3, in priority order); each has its own dismiss, so nothing hides behind another.
+const bannerStrip = (text, acts = '', raw = '') => `<div class="strip info"><span>${esc(text)}${moreBlock(raw)}</span>${acts ? `<span class="stripact">${acts}</span>` : ''}</div>`;
 function renderBanner() {
   const b = $('#banner');
-  let html = '';
-  if (state.error) {
-    html = `<div class="strip danger"><span>${S.error}: ${esc(state.error)}${moreBlock(rawOf(state.error))}</span><button class="btn secondary" data-act="dismiss-error">OK</button></div>`;
-  } else if (state.updating) {
-    html = `<div class="strip info"><span>${S.updating}</span></div>`;
-  } else if (state.update) {
+  const list = [];
+  if (state.error) list.push(`<div class="strip danger"><span>${S.error}: ${esc(state.error)}${moreBlock(rawOf(state.error))}</span><span class="stripact"><button class="btn secondary" data-act="dismiss-error">${S.close}</button></span></div>`);
+  if (state.updating) list.push(bannerStrip(S.updating));
+  else if (state.update) {
     const off = state.busy || state.op?.status === 'running' ? 'disabled' : '';
-    html = `<div class="strip info"><span>${esc(S.updateAvailable(state.update))}</span><span><button class="btn secondary" data-act="update-install" ${off}>${S.updateNow}</button>
-      <button class="link" data-act="update-later" style="margin-left:10px">${S.later}</button></span></div>`;
-  } else if (state.continuations.length && !state.contHidden) {
-    const c = state.continuations;
-    html = `<div class="strip info"><span>${esc(S.rebootBanner(c[0].app.displayName, c.length - 1))}</span><span><button class="btn secondary" data-act="continue-op" ${dis()}>${S.continueOp}</button>
-      <button class="link" data-act="continue-later" style="margin-left:10px">${S.later}</button><button class="link" data-act="continue-off" style="margin-left:10px">${S.retryAfterRebootOff}</button></span></div>`;
-  } else if (state.batchInterrupted.length && state.batch?.phase !== 'running' && !(state.view === 'batch' && state.batch?.record?.id === state.batchInterrupted[0].id)) {
-    const n = state.batchInterrupted[0].items.filter((i) => !i.opId && !i.skipped).length;
-    html = `<div class="strip info"><span>${esc(S.batchBanner(n))}</span><span><button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button>
-      <button class="link" data-act="batch-int-close" style="margin-left:10px">${S.batchClose}</button></span></div>`;
-  } else if (state.retention) {
-    const { purged, failed } = state.retention;
-    const bytes = purged.reduce((n, s) => n + s.backupBytes, 0);
-    const text = [purged.length && S.retentionBanner(purged.slice(0, 3).map((s) => s.appName), purged.length - 3 > 0 ? purged.length - 3 : 0, bytes ? fmtSize(bytes) : ''),
-      failed.length && S.retentionFailed(failed.length)].filter(Boolean).join(' ');
-    html = `<div class="strip info"><span>${esc(text)}</span><span><button class="btn secondary" data-act="tab" data-tab="history">${S.tabHistory}</button>
-      <button class="link" data-act="retention-ok" style="margin-left:10px">OK</button></span></div>`;
+    list.push(bannerStrip(S.updateAvailable(state.update), `<button class="btn secondary" data-act="update-install" ${off}>${S.updateNow}</button><button class="link" data-act="update-later">${S.later}</button>`));
   }
-  setHtml(b, html);
-  const text = b.querySelector('.strip > span')?.textContent || '';
+  if (state.continuations.length && !state.contHidden) {
+    const c = state.continuations;
+    list.push(bannerStrip(S.rebootBanner(c[0].app.displayName, c.length - 1), `<button class="btn secondary" data-act="continue-op" ${dis()}>${S.continueOp}</button><button class="link" data-act="continue-later">${S.later}</button><button class="link" data-act="continue-off">${S.retryAfterRebootOff}</button>`));
+  }
+  if (state.batchInterrupted.length && state.batch?.phase !== 'running' && !(state.view === 'batch' && state.batch?.record?.id === state.batchInterrupted[0].id)) {
+    const n = state.batchInterrupted[0].items.filter((i) => !i.opId && !i.skipped).length;
+    list.push(bannerStrip(S.batchBanner(n), `<button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button><button class="link" data-act="batch-int-close">${S.batchClose}</button>`));
+  }
+  if (state.retention) {
+    const { purged, failed } = state.retention;
+    const bytes = purged.reduce((n, x) => n + x.backupBytes, 0);
+    const text = [purged.length && S.retentionBanner(purged.slice(0, 3).map((x) => x.appName), purged.length - 3 > 0 ? purged.length - 3 : 0, bytes ? fmtSize(bytes) : ''),
+      failed.length && S.retentionFailed(failed.length)].filter(Boolean).join(' ');
+    list.push(bannerStrip(text, `<button class="btn secondary" data-act="tab" data-tab="history">${S.tabHistory}</button><button class="link" data-act="retention-ok">${S.close}</button>`));
+  }
+  setHtml(b, list.slice(0, 3).join(''));
+  const text = [...b.querySelectorAll('.strip > span:first-child')].map((x) => x.textContent).join(' ');
   if (text !== announcedBanner) { announcedBanner = text; announce(text, !!state.error); }
 }
 
@@ -1558,6 +1563,7 @@ const actions = {
   'update-later': () => set({ update: null }),
   'update-install': () => installUpdate(),
   'pick-start': () => set({ pick: new Set() }),
+  'more-menu': () => { set({ menu: !state.menu }); (state.menu ? $('#toolsmenu .menuitem') : $('#moremenu'))?.focus(); },
   'pick-cancel': () => set({ pick: null }),
   pick: (el) => { if (el.checked) state.pick.add(el.dataset.id); else state.pick.delete(el.dataset.id); render(); },
   'batch-prepare': () => batchPrepare([...state.pick]),
@@ -1608,11 +1614,13 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
   const fn = actions[el.dataset.act];
+  if (state.menu && el.dataset.act !== 'more-menu') state.menu = false;
   if (fn) fn(el, e);
 });
 document.addEventListener('click', (e) => {
   // the path is taken at dispatch: a button inside the popover may be gone after its own re-render
   if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || n.dataset?.act === 'settings')) set({ popover: false });
+  if (state.menu && !e.composedPath().some((n) => n.id === 'toolsmenu' || n.dataset?.act === 'more-menu')) set({ menu: false });
 });
 
 document.addEventListener('input', (e) => {
@@ -1688,6 +1696,7 @@ function goBack() {
 
 function escapeKey(e) {
   if (state.modal) return set({ modal: null });
+  if (state.menu) { set({ menu: false }); return $('#moremenu')?.focus(); }
   if (state.popover) return set({ popover: false });
   const box = searchBox();
   if (box?.value) return setSearch(box, '');

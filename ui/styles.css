@@ -90,14 +90,17 @@ h1.display { font: 600 var(--fs-xl)/1.2 var(--font-display); margin: 0; letter-s
 .head > .donemark { margin-top: 12px; }
 /* actions of the program list: the filter on the left, the buttons on the right */
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
-.toolbar .check { margin-right: auto; }
+.toolbar .check { white-space: nowrap; }
+.toolbar .search { flex: 1 1 220px; min-width: 180px; margin: 0; }
+.toolbar .btn { flex: none; }
+@media (max-height: 760px) { .hideshort { display: none; } #main { padding-top: 16px; } .head { margin-bottom: 16px; } }
 .link { color: var(--muted); min-height: 32px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; border-radius: var(--r-sm); }
 .link:hover { color: var(--text); }
 .back { margin-bottom: 16px; }
 
 /* card */
 .card { background: var(--surface); border: 1px solid var(--stroke); border-radius: var(--r-md); padding: 16px 20px; margin-bottom: 8px; }
-.card.row { padding: 6px 16px; min-height: 52px; display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; }
+.card.row { margin-bottom: 4px; padding: 4px 16px; min-height: 46px; display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; }
 button.card.row:hover { background: var(--surface2); }
 /* one width for the row buttons, so the pills before them line up */
 .card.row > .btn { min-width: 184px; justify-content: center; }
@@ -107,7 +110,7 @@ label.card.row:hover { background: var(--surface2); }
 .tile { width: 40px; height: 40px; border-radius: var(--r-md); background: var(--surface2); display: grid; place-items: center; flex: none; font-size: 20px; color: var(--accent); }
 .tile.warn { color: var(--warn); }
 .tile.letter { color: var(--text); font: 600 var(--fs-l) var(--font-ui); }
-.tile.sm { width: 36px; height: 36px; font-size: 16px; }
+.tile.sm { width: 32px; height: 32px; font-size: 16px; }
 .tile.sm.letter { font-size: var(--fs-m); }
 .tile.lg { width: 64px; height: 64px; font-size: 24px; }
 .tile .appicon { width: 24px; height: 24px; }
@@ -187,6 +190,13 @@ input[type=checkbox]:disabled { opacity: .4; }
 .strip { border: 1px solid var(--stroke); border-left-width: 3px; border-radius: var(--r-md); padding: 10px 16px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; }
 .strip::before { font-family: var(--font-icon); font-size: 16px; line-height: 1; flex: none; }
 .strip > span:first-of-type { flex: 1; min-width: 0; }
+.strip > .btn, .strip > .stripact { flex: none; white-space: nowrap; }
+.stripact { display: flex; align-items: center; gap: 12px; }
+.menuwrap { position: relative; }
+.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 220px; padding: 4px; background: var(--surface2); border: 1px solid var(--stroke-strong); border-radius: var(--r-md); box-shadow: var(--shadow); animation: pop var(--t-fast) ease-out; }
+.menuitem { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: inherit; text-align: left; }
+.menuitem:hover { background: var(--hover); }
+.menuitem .ic { color: var(--muted); }
 .more { margin-top: 6px; }
 .more summary { color: var(--muted); font-size: var(--fs-s); cursor: pointer; width: fit-content; }
 .more[open] summary { margin-bottom: 6px; }
