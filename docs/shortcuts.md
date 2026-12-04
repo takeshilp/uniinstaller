@@ -97,6 +97,7 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
   16. Shortcuts are resolved by the file dialog only; core accepts an `.exe` or a folder.
   17. The clean-exit gate sees only the launcher's exit code (an NSIS uninstaller copies itself and the launcher exits 0).
   18. Lab, `force-*`: the 1-to-5 comparison of an `expect_force` scenario skips folders the inventory could not read; the real data shapes of the SCM and Windows Installer checks are proven by `force-service` and `force-msi-bare` only for one product each.
+  19. `app.js` `outcome-force`: the removal-by-path screen shows the install folder from the uninstall entry only as a hint; the core picks the path through its own file dialog, so it cannot be prefilled. Upgrade: a core command that takes a path.
 - Services and tasks (`sysobj.rs`, `scan.rs`, `ops.rs`, one comment per item in the code, details in docs/services.md):
   1. Detection is by reference only (image, `ServiceDll` or an exec action into the confirmed folder or picked file): no trace evidence (services and tasks are not captured), no name match, and an app without a confirmed folder gets none. Add a trace capture of service names and task paths when the budget allows.
   2. Never preselected (`default_selected`); the tier comes from the uncalibrated weights (65 Review, 80 Safe when the program is gone). Revisit with lab statistics.

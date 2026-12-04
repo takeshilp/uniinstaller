@@ -203,6 +203,7 @@ key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `m
   Sizes in columns use `tabular-nums`. Spacing is a multiple of 4.
 - **Motion:** functional only, 83 ms fades (`--t-fast`), no press scale, no shimmer. A wait longer than 200 ms shows an indeterminate bar with what is loading
   (`loadingBlock`, the delay is CSS). Under `prefers-reduced-motion` the fades stay, movement stops.
+- **Waiting and next steps:** every wait names the program (`Ждём деинсталлятор «…»`, `Ищем остатки «…»`); a step the core does alone (apply, restore, retry) is the screen `working` (`runOp(cmd, args, kind)`: title, program and item count, an indeterminate bar, no Back; an error returns to the previous screen). After an uninstaller that did not start or did not remove the program, the outcome offers the next steps (removal by path with the install folder as a hint, leftover preview, back to the list); the exit code is shown only when it is not 0.
 - **Forced colors** (Windows contrast themes): the last block of `styles.css` maps every token to a system colour, so meaning rests on borders, icons and shape: strips keep their
   icon and a thick edge (danger thicker), pills and badges get a border, the selected tab and the primary button are `Highlight` with `HighlightText`, checkboxes are native.
   Chromium paints a Canvas plate behind text on a non-Canvas system colour, which hides `HighlightText`: those two elements use `forced-color-adjust: none` with their own pair.

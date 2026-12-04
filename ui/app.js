@@ -121,7 +121,7 @@ const state = {
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
   selected: new Set(), expanded: new Set(),
-  busy: false, loading: null, elapsed: 0, procs: [],
+  busy: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
   update: null, updating: false,
   trace: null,
@@ -453,7 +453,13 @@ views.card = () => {
 
 views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.loading)}</h1></div>`, bar: '' });
 
-views.running = () => runningView(S.waitingTitle, S.waitingSub);
+views.running = () => runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub);
+
+// A step the core does by itself (apply, restore, retry): what is happening and to which program. The core reports no progress, so the bar is indeterminate.
+views.working = () => {
+  const w = state.working;
+  return { html: `<div class="center" role="status"><h1 class="display">${esc(w.title)}</h1><p class="subtitle">${esc(w.sub)}</p><div class="bar" style="width:min(420px,100%)"></div></div>`, bar: '' };
+};
 
 function runningView(title, subtitle, stopLabel = S.stopWaiting, stopNote = S.stopNote, extra = '') {
   const list = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
@@ -512,14 +518,14 @@ views.trace = () => {
       + listCard(S.tModifiedFiles, sm.modifiedFiles) + listCard(S.tDeleted, sm.deleted);
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="home">${S.toPrograms}</button>
       ${link.type === 'linked' ? `<button class="btn primary" data-act="trace-open-app" data-id="${esc(link.app.id)}">${S.traceOpenApp}</button>` : ''}</div>`;
-    return { html: `<div class="col"><div class="head"><div><h1 class="display">${S.traceSaved}</h1></div></div>
+    return { html: `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head"><div><h1 class="display">${S.traceSaved}</h1></div></div>
       ${strip}${counts}${lists}<div class="strip warn"><span>${S.traceAttribution}</span></div></div>`, bar };
   }
   // pick
   const file = t.picked ? `<span class="mono">${esc(t.picked)}</span>` : `<span class="muted">${S.traceNoFile}</span>`;
   const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="trace-cancel">${S.cancel}</button>
     <button class="btn primary" data-act="trace-begin" ${t.picked && !state.busy ? '' : 'disabled'}>${S.traceBegin}</button></div>`;
-  return { html: `<div class="col"><div class="head"><div><h1 class="display">${S.traceTitle}</h1><p class="subtitle">${S.traceSub}</p></div></div>
+  return { html: `<div class="col"><button class="link back" data-act="trace-cancel">${ic('\uE76B')} ${S.allPrograms}</button><div class="head"><div><h1 class="display">${S.traceTitle}</h1><p class="subtitle">${S.traceSub}</p></div></div>
     <div class="strip warn"><span>${S.traceNoise}</span></div>
     <div class="card"><h3 style="margin-bottom:8px">${S.traceScopeTitle}</h3>${S.traceScope.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}
       <div class="faint" style="margin-top:8px">${S.traceNotScope}</div></div>
@@ -536,10 +542,11 @@ views.force = () => {
   }
   if (f.phase === 'refused') {
     const c = f.check;
-    return { html: `<div class="col">${back}<div class="strip danger"><span>${esc(S.forceRefused[c.code] || c.code)}</span></div>
+    return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceRefusedTitle}</h1></div></div>
+      <div class="strip danger"><span>${esc(S.forceRefused[c.code] || c.code)}</span></div>
       <p class="count">${S.forceRefusedDetail}</p><div class="card mono muted pre">${esc(c.detail)}</div></div>`,
-      bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-other">${S.forceOther}</button>
-        <button class="btn primary" data-act="force-cancel">${S.toPrograms}</button></div>` };
+      bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-cancel">${S.toPrograms}</button>
+        <button class="btn primary" data-act="force-other">${S.forceOther}</button></div>` };
   }
   if (f.phase === 'listed') {
     const c = f.check;
@@ -578,6 +585,7 @@ views.force = () => {
   // pick
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceTitle}</h1><p class="subtitle">${S.forceSub}</p></div></div>
     <div class="strip warn"><span>${S.forceNote}</span></div>
+    ${f.hint ? `<div class="strip info"><span>${esc(S.forceHint(f.hint))}</span></div>` : ''}
     <div class="card"><div style="display:flex;gap:12px;flex-wrap:wrap">
       <button class="btn secondary" data-act="force-pick-file" ${dis()}>${S.forcePickFile}</button>
       <button class="btn secondary" data-act="force-pick-folder" ${dis()}>${S.forcePickFolder}</button></div>
@@ -672,7 +680,7 @@ async function forceRun() {
   const f = state.force, fd = f.check.found;
   const uninstaller = f.un !== null && f.un >= 0 ? fd.uninstallers[f.un] : null;
   if (uninstaller) {
-    set({ view: 'running', busy: true, elapsed: 0, procs: [] });
+    set({ view: 'running', busy: true, elapsed: 0, procs: [], runName: f.name.trim() });
     timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   } else set({ view: 'loading', loading: S.forceStarting, busy: true });
   let op;
@@ -683,16 +691,18 @@ async function forceRun() {
   await afterNative(op);
 }
 
+// What can be done next after an uninstaller that did not finish the job: the actions are named by the case (afterNative), not guessed here.
+const outcomeBtn = { scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
 views.outcome = () => {
-  const o = state.outcome;
+  const o = state.outcome, name = state.op?.app?.displayName;
+  const btns = (o.next || ['home']).map((k, i) => `<button class="btn ${i === 0 ? 'primary' : 'secondary'}" data-act="${outcomeBtn[k][0]}" ${k === 'home' ? '' : dis()}>${S[outcomeBtn[k][1]]}</button>`).join('');
   return {
     html: `<div class="col"><div class="center" style="align-items:flex-start;text-align:left">
+      ${name ? `<p class="eyebrow">${esc(name)}</p>` : ''}
       <h1 class="display">${esc(o.title)}</h1>
       ${o.sub ? `<p class="subtitle">${esc(o.sub)}</p>` : ''}
       ${o.detail ? `<div class="card mono muted pre" style="margin-top:12px">${esc(o.detail)}</div>` : ''}
-      <div style="margin-top:16px;display:flex;gap:12px">
-        ${o.canScan ? `<button class="btn secondary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : ''}
-        <button class="btn primary" data-act="home">${S.toPrograms}</button></div></div></div>`,
+      <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap">${btns}</div></div></div>`,
     bar: '',
   };
 };
@@ -1246,7 +1256,7 @@ async function openCard(id) {
 }
 
 async function doPreview() {
-  set({ view: 'loading', loading: S.previewLeftovers + '…', busy: true });
+  set({ view: 'loading', loading: S.previewLoading(state.details?.app.displayName || state.op?.app.displayName || ''), busy: true });
   try {
     const plan = await invoke('preview_plan', { id: state.appId });
     set({ view: 'review', plan, preview: true, op: null, busy: false, loading: null, selected: initialSelection(plan), expanded: new Set() });
@@ -1255,7 +1265,7 @@ async function doPreview() {
 
 let timer;
 async function startUninstall() {
-  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [] });
+  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let op;
   try { op = await invoke('uninstall', { id: state.appId, hiddenOk: state.hiddenOk }); } catch (e) { clearInterval(timer); set({ view: 'card', busy: false, error: errText(e) }); return; }
@@ -1270,18 +1280,20 @@ async function afterNative(op) {
   // A forced removal's uninstaller was found by path: go on to the leftovers by itself only after a clean exit (spec 3.2).
   const forcedDoubt = !!op.forced && !!op.native && (n.exitCode !== 0 || n.timedOut || n.stoppedByUser);
   if (op.status === 'awaitingReview' && !forcedDoubt) return scanOp(op.id);
-  const o = { canScan: false, detail: [n.exitCode != null ? S.exitCode(n.exitCode) : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n') };
-  if (n.launchError) o.title = S.outNotStarted;
+  // an exit code of 0 is not news; the failure texts stay as they are
+  const o = { next: ['home'], detail: [n.exitCode ? S.exitCode(n.exitCode) : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n') };
+  const broken = !op.forced; // the program is still installed: a leftover preview and a removal by path are the ways on
+  if (n.launchError) { o.title = S.outNotStarted; o.sub = S.outNotStartedSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else if (op.status === 'pendingReboot') { o.title = S.outReboot; o.sub = S.outRebootSub; }
-  else if (forcedDoubt) { o.title = n.timedOut ? S.outTimeout : n.stoppedByUser ? S.outRunning : S.forceUnFailed(n.exitCode); o.sub = S.forceUnFailedSub; o.canScan = true; }
-  else if (op.status === 'running') { o.title = n.timedOut ? S.outTimeout : S.outRunning; o.canScan = true; }
-  else if (op.status === 'failed') o.title = S.outStillInstalled;
+  else if (forcedDoubt) { o.title = n.timedOut ? S.outTimeout : n.stoppedByUser ? S.outRunning : S.forceUnFailed(n.exitCode); o.sub = S.forceUnFailedSub; o.next = ['scan', 'home']; }
+  else if (op.status === 'running') { o.title = n.timedOut ? S.outTimeout : S.outRunning; o.next = ['scan', 'home']; }
+  else if (op.status === 'failed') { o.title = S.outStillInstalled; o.sub = S.outStillInstalledSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else o.title = S.opStatus[op.status] || op.status;
   set({ view: 'outcome', outcome: o, op, busy: false });
 }
 
 async function scanOp(opId) {
-  set({ view: 'loading', loading: S.loadingRegistry, busy: true });
+  set({ view: 'loading', loading: S.scanLoading(state.op?.app.displayName || ''), busy: true });
   try {
     const op = await invoke('scan_leftovers', { opId });
     set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan, op), expanded: new Set() });
@@ -1290,13 +1302,15 @@ async function scanOp(opId) {
   }
 }
 
-async function runOp(cmd, args) {
-  set({ busy: true });
+async function runOp(cmd, args, kind) {
+  const prev = state.view, name = state.op.app.displayName;
+  const n = kind === 'restore' ? restorable(state.op).length : args.ids.length;
+  set({ busy: true, view: 'working', working: { title: S.workTitle[kind], sub: S.workSub(name, n) } });
   try {
     const op = await invoke(cmd, args);
-    set({ op, view: 'result', busy: false, closeInfo: null });
+    set({ op, view: 'result', busy: false, closeInfo: null, working: null });
     loadLocks(op);
-  } catch (e) { fail(e); }
+  } catch (e) { set({ view: prev, busy: false, working: null, error: errText(e) }); }
 }
 
 // Who holds the files of the locked items. An answer (or an error) that is not the latest request, or is for another operation, is dropped.
@@ -1333,7 +1347,7 @@ async function remind(on) {
   try { set({ op: await invoke('remind_after_reboot', { opId: state.op.id, on }) }); } catch (e) { fail(e); }
 }
 
-function applySelected() { return runOp('apply', { opId: state.op.id, ids: selectedCands().map((c) => c.id), planMs: state.op.plan.createdMs }); }
+function applySelected() { return runOp('apply', { opId: state.op.id, ids: selectedCands().map((c) => c.id), planMs: state.op.plan.createdMs }, 'apply'); }
 
 async function traceOpen() {
   invoke('trace_cancel').catch(() => {});
@@ -1458,7 +1472,10 @@ const actions = {
   'who-again': () => whoFind(),
   'who-copy': () => whoCopy(),
   'who-export': () => whoExport(),
-  'back-card': () => set({ view: 'card', preview: false }),
+  'back-card': () => (state.details?.app.id === state.appId ? set({ view: 'card', preview: false }) : openCard(state.appId)),
+  'outcome-preview': () => { state.appId = state.op.app.id; doPreview(); },
+  // shortcut: the install folder is only shown as a hint on the removal-by-path screen; the core picks the path through its own dialog, so it cannot be prefilled, upgrade: a command that takes a path
+  'outcome-force': () => set({ view: 'force', force: { phase: 'pick', hint: state.op.app.installLocation || null }, popover: false }),
   confirm: () => set({ modal: 'uninstall', hiddenOk: false }),
   'show-hidden': (el) => { state.showHidden = el.checked; loadApps(); },
   'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = !el.checked; },
@@ -1508,8 +1525,8 @@ const actions = {
     if (op.status === 'pendingReboot' && !op.items.length) { set({ continuations: rest, op }); scanOp(op.id); }
     else { set({ continuations: rest, op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
   },
-  restore: () => runOp('restore', { opId: state.op.id }),
-  retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }),
+  restore: () => runOp('restore', { opId: state.op.id }, 'restore'),
+  retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }, 'retry'),
   sort: (el) => {
     const key = el.dataset.key;
     const dir = state.sort.key === key ? (state.sort.dir === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc';
@@ -1639,7 +1656,7 @@ const setSearch = (box, v) => { box.value = v; box.dispatchEvent(new Event('inpu
 // One step back: what the "back" link of the screen does. Screens that are waiting for something or hold unsaved work do not go back by key.
 function goBack() {
   const v = state.view;
-  if (state.busy || ['list', 'loading', 'running'].includes(v)) return false;
+  if (state.busy || ['list', 'loading', 'running', 'working'].includes(v)) return false;
   if (v === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return false;
   if (v === 'force' && state.force?.phase === 'checking') return false;
   if (v === 'batch' && state.batch?.phase === 'running') return false;
