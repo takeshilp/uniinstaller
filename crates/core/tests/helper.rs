@@ -162,6 +162,7 @@ fn helper_never_reads_the_user_store() {
     let mut c = connect(&s);
     for req in [
         Request::Restore { op_id: own.id.clone() },
+        Request::RestoreItems { op_id: own.id.clone(), items: vec![SeenItem { id: "x".into(), at_ms: 1 }] },
         Request::Purge { op_id: own.id.clone() },
         Request::Scan { op_id: own.id.clone() },
         Request::Remind { op_id: own.id.clone(), on: true },
@@ -351,6 +352,47 @@ fn close_retry_needs_holders_first() {
     let op = uninstalled(&f, &mut c);
     let e = error_of(call(&mut c, Request::CloseRetry { op_id: op.id.clone(), pids: vec![] }));
     assert!(e.contains("look at the programs"), "{e}");
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+fn applied_through_the_pipe(f: &Fixture, c: &mut Client) -> Operation {
+    let op = uninstalled(f, c);
+    let scanned = op_of(call(c, Request::Scan { op_id: op.id.clone() }));
+    let plan_ms = scanned.plan.as_ref().unwrap().created_ms;
+    op_of(call(c, Request::Apply { op_id: op.id.clone(), plan_ms, ids: selectable(&scanned) }))
+}
+
+fn seen(op: &Operation, suffix: &str) -> SeenItem {
+    let i = op.items.iter().find(|i| i.candidate_id.ends_with(suffix)).unwrap();
+    SeenItem { id: i.candidate_id.clone(), at_ms: i.at_ms }
+}
+
+/// One item back through the pipe, then the rest with the unbound restore; a stale record and a busy operation are normal errors and the
+/// session goes on.
+#[test]
+fn restore_items_through_the_pipe() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = applied_through_the_pipe(&f, &mut c);
+    let ini = seen(&op, "config.ini");
+    // a stale record: refused, nothing moves, the session continues
+    let stale = SeenItem { at_ms: ini.at_ms + 1, ..ini.clone() };
+    assert_eq!(error_of(call(&mut c, Request::RestoreItems { op_id: op.id.clone(), items: vec![stale] })), ops::RESTORE_CHANGED);
+    // another window holds the operation: busy, and the session continues
+    let lock = f.root.join("pstore").join("operations").join(&op.id).join("lock");
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(&lock).unwrap()
+    };
+    assert_eq!(error_of(call(&mut c, Request::RestoreItems { op_id: op.id.clone(), items: vec![ini.clone()] })), ops::OP_BUSY);
+    drop(held);
+    let mixed = op_of(call(&mut c, Request::RestoreItems { op_id: op.id.clone(), items: vec![ini] }));
+    assert_eq!((mixed.status, mixed.status_detail.as_deref()), (OpStatus::PartiallyRestored, Some(ops::SOME_RESTORED)));
+    let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
+    assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);
+    assert_eq!(error_of(call(&mut c, Request::RestoreItems { op_id: op.id.clone(), items: vec![] })), ops::RESTORE_NONE);
     drop(c);
     s.thread.join().unwrap().unwrap();
 }

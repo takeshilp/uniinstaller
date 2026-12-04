@@ -11,7 +11,7 @@
 // on the same store; `ops::lock_op`'s per-operation file lock serialises their changes to one operation.
 // shortcut: the helper has no idle timeout: it ends when the GUI drops the connection or exits, or 60 s after start without a valid Hello.
 use crate::env::Env;
-use crate::model::{Closed, ItemHolders, NativeRun, Operation};
+use crate::model::{Closed, ItemHolders, NativeRun, Operation, SeenItem};
 use crate::{Error, Result, elevation, ops, paths, rm, store};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -66,6 +66,9 @@ pub enum Request {
     CloseRetry { op_id: String, pids: Vec<u32> },
     Remind { op_id: String, on: bool },
     Restore { op_id: String },
+    /// Restores the chosen items of an operation, each bound to the record the user saw (`ops::restore_items`): ids and the record's `atMs`,
+    /// nothing else.
+    RestoreItems { op_id: String, items: Vec<SeenItem> },
     Purge { op_id: String },
 }
 
@@ -383,6 +386,7 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         }
         Request::Remind { op_id, on } => op_reply(ops::remind_after_reboot(env, &op_id, on)),
         Request::Restore { op_id } => op_reply(ops::restore(env, &op_id)),
+        Request::RestoreItems { op_id, items } => op_reply(ops::restore_items(env, &op_id, &items)),
         Request::Purge { op_id } => op_reply(ops::purge(env, &op_id)),
     };
     r.unwrap_or_else(|e| Reply::Error { message: e.0 })
@@ -499,9 +503,17 @@ mod tests {
             r#"{"type":"scan","opId":"op-1","path":"C:\\x"}"#,
             r#"{"type":"purge","opId":"op-1","path":"C:\\x"}"#,
             r#"{"type":"hello","proto":1,"nonce":"x","extra":1}"#,
+            r#"{"type":"restoreItems","opId":"op-1","items":[],"path":"C:\\x"}"#,
+            r#"{"type":"restoreItems","opId":"op-1","items":[{"id":"a","atMs":5,"path":"C:\\x"}]}"#,
+            r#"{"type":"restoreItems","opId":"op-1","items":[{"id":"a"}]}"#,
+            r#"{"type":"restoreItems","opId":"op-1"}"#,
         ] {
             assert!(parse_request(body.as_bytes()).is_err(), "{body}");
         }
+        assert_eq!(
+            parse_request(br#"{"type":"restoreItems","opId":"op-1","items":[{"id":"a","atMs":5}]}"#).unwrap(),
+            Request::RestoreItems { op_id: "op-1".into(), items: vec![SeenItem { id: "a".into(), at_ms: 5 }] }
+        );
         assert_eq!(parse_request(br#"{"type":"purge","opId":"op-1"}"#).unwrap(), Request::Purge { op_id: "op-1".into() });
         assert_eq!(parse_request(br#"{"type":"apply","opId":"op-1","planMs":5,"ids":["a"]}"#).unwrap(), Request::Apply { op_id: "op-1".into(), plan_ms: 5, ids: vec!["a".into()] });
         let native = Request::Native { op_id: "op-2".into(), run: NativeRun { exit_code: Some(0), started_ms: 1, ..Default::default() } };

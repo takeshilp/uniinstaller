@@ -775,13 +775,33 @@ async fn reboot_continuations(env: State<'_, Env>, other: State<'_, Other>) -> R
     .await
 }
 
+/// Restores the items the user chose, each bound to the record it was shown with (the GUI never sends an unbound restore: "restore all" is
+/// every restorable item, chosen).
 #[tauri::command]
-async fn restore(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+async fn restore(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, items: Vec<SeenItem>) -> Res<Operation> {
     let helper = helper.inner().clone();
     match dest(&env, &other, &op_id)? {
-        Dest::Local(env, protected) => blocking(move || s(ops::restore(&env, &op_id)).map(|o| mark(o, protected))).await,
-        Dest::Helper => blocking(move || helper.op(&app, &Request::Restore { op_id })).await,
+        Dest::Local(env, protected) => blocking(move || s(ops::restore_items(&env, &op_id, &items)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::RestoreItems { op_id, items })).await,
     }
+}
+
+/// What restoring the chosen items drags along (the dialog's list). Read only: it reads the store that holds the operation and whether the
+/// folders and keys exist now, needs no rights and never goes through the helper; `restore` checks the same again where it writes.
+#[tauri::command]
+async fn restore_links(env: State<'_, Env>, other: State<'_, Other>, op_id: String, ids: Vec<String>) -> Res<RestoreLinks> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || {
+        // The `Env` of the store that holds the operation (the user store, the protected store's reader, or the sandbox's `pstore`), never `own`
+        // by assumption.
+        let store = match route(&env, &other, &op_id)? {
+            Route::Own => &env,
+            Route::Other | Route::Helper => other.env.as_ref().ok_or("the other store is not available")?,
+        };
+        let op = s(ops::load(store, &op_id))?;
+        Ok(ops::restore_links(store, &op, &ids))
+    })
+    .await
 }
 
 /// Both stores, newest first; an operation of the protected store carries `protected`.
@@ -1092,6 +1112,7 @@ fn main() {
             remind_after_reboot,
             reboot_continuations,
             restore,
+            restore_links,
             history,
             open_in_explorer,
             helper_state,

@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 use uni_core::env::{Env, SANDBOX_VAR};
-use uni_core::model::{EvidenceCode, ForceCheck, Group, Plan};
+use uni_core::model::{EvidenceCode, ForceCheck, Group, Plan, SeenItem};
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
 use uni_core::{elevation, force, inventory, ops, paths, store, trace};
@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -211,13 +211,23 @@ fn helper_serve(pipe: &str, nonce: &str) -> Result<i32, String> {
 /// `lowtoken` (the property the owner's machine needs: a medium client talking to a high-integrity helper). It records that token's `elevated`,
 /// `adminEnabled` and `integrity`, whether it connected (`hello` is the helper's version), then asks the helper to restore `op`. Never calls
 /// `lab_env` or `store::open`. Writes `helper-client.json` and `op-restore.json` after it has reverted to the process token.
-fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &str) -> Result<i32, String> {
+/// With `kinds` (target types such as `service,task`) it first restores just those items, bound to the records in `<out-dir>\op-apply.json`
+/// (the guest's copy of the apply result: the client cannot read the protected store), and writes the answer as `op-restore-items.json`.
+fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &str, kinds: Option<&str>) -> Result<i32, String> {
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
     ops::valid_op_id(op).map_err(|e| e.0)?;
     let server_pid: u32 = server_pid.parse().map_err(|_| "the server pid is not a number".to_string())?;
     let own = lowtoken::own()?;
     let mut v = serde_json::json!({ "user": token_user() });
     let (mut error, mut restored): (Option<String>, Option<uni_core::model::Operation>) = (None, None);
+    let mut by_item: Option<uni_core::model::Operation> = None;
+    let chosen = match kinds {
+        Some(k) => {
+            let text = std::fs::read_to_string(std::path::Path::new(out_dir).join("op-apply.json")).map_err(|e| format!("op-apply.json: {e}"))?;
+            Some(items_of_kinds(&text, k)?)
+        }
+        None => None,
+    };
     match lowtoken::restricted(own.0, 8192) {
         Err(e) => error = Some(e),
         Ok(tok) => {
@@ -232,11 +242,21 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                         Err(e) => error = Some(format!("connect: {}", e.0)),
                         Ok(mut c) => {
                             v["hello"] = c.version.clone().into();
-                            match c.call(&Request::Restore { op_id: op.into() }) {
-                                Ok(Reply::Op { op }) => restored = Some(*op),
-                                Ok(Reply::Error { message }) => error = Some(format!("restore: {message}")),
-                                Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
-                                Err(e) => error = Some(format!("call: {e}")),
+                            if let Some(items) = chosen {
+                                match c.call(&Request::RestoreItems { op_id: op.into(), items }) {
+                                    Ok(Reply::Op { op }) => by_item = Some(*op),
+                                    Ok(Reply::Error { message }) => error = Some(format!("restore items: {message}")),
+                                    Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
+                                    Err(e) => error = Some(format!("call: {e}")),
+                                }
+                            }
+                            if error.is_none() {
+                                match c.call(&Request::Restore { op_id: op.into() }) {
+                                    Ok(Reply::Op { op }) => restored = Some(*op),
+                                    Ok(Reply::Error { message }) => error = Some(format!("restore: {message}")),
+                                    Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
+                                    Err(e) => error = Some(format!("call: {e}")),
+                                }
                             }
                         }
                     }
@@ -247,6 +267,9 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     }
     v["error"] = error.clone().into();
     let out = std::path::Path::new(out_dir);
+    if let Some(op) = &by_item {
+        std::fs::write(out.join("op-restore-items.json"), pretty(op)?).map_err(|e| e.to_string())?;
+    }
     if let Some(op) = &restored {
         std::fs::write(out.join("op-restore.json"), pretty(op)?).map_err(|e| e.to_string())?;
     }
@@ -310,6 +333,21 @@ fn crash_after_first_move(env: &Env, op_id: &str) {
     });
 }
 
+/// The items of an operation (its JSON as `uni-lab apply` printed it) whose target type is one of `kinds` (comma separated: `service,task`), as
+/// the user would have seen them: id and `atMs`. Only items that list a backup; none at all is an error (the scenario would prove nothing).
+fn items_of_kinds(op_json: &str, kinds: &str) -> Result<Vec<SeenItem>, String> {
+    let v: serde_json::Value = serde_json::from_str(op_json).map_err(|e| e.to_string())?;
+    let kinds: Vec<&str> = kinds.split(',').map(str::trim).collect();
+    let items: Vec<SeenItem> = v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["target"]["type"].as_str().is_some_and(|t| kinds.contains(&t)) && !i["regBackup"].is_null())
+        .filter_map(|i| Some(SeenItem { id: i["candidateId"].as_str()?.to_string(), at_ms: i["atMs"].as_u64()? }))
+        .collect();
+    if items.is_empty() { Err(format!("no item of type {kinds:?} with a backup in the operation")) } else { Ok(items) }
+}
+
 fn pretty(v: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string_pretty(v).map_err(|e| e.to_string())
 }
@@ -335,7 +373,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         return match cmd {
             "store-probe" => store_probe(arg(1)?, arg(2)?),
             "helper-serve" => helper_serve(arg(1)?, arg(2)?),
-            _ => helper_client(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?),
+            _ => helper_client(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?, args.get(6).map(String::as_str)),
         };
     }
     let env = match lab_env() {
@@ -390,6 +428,15 @@ fn run(args: &[String]) -> Result<i32, String> {
             pretty(&ops::close_and_retry(&env, id, &confirmed).map_err(core)?)
         }
         "restore" => pretty(&ops::restore(&env, arg(1)?).map_err(core)?),
+        // The records' `at_ms` come from the manifest: the lab is the caller that saw them.
+        "restore-items" => {
+            let op = ops::load(&env, arg(1)?).map_err(core)?;
+            let items = args[2..]
+                .iter()
+                .map(|id| op.items.iter().find(|i| &i.candidate_id == id).map(|i| SeenItem { id: id.clone(), at_ms: i.at_ms }).ok_or_else(|| format!("no item {id}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            pretty(&ops::restore_items(&env, &op.id, &items).map_err(core)?)
+        }
         "purge" => pretty(&ops::purge(&env, arg(1)?).map_err(core)?),
         "show" => pretty(&ops::load(&env, arg(1)?).map_err(core)?),
         _ => Err(USAGE.to_string()),
@@ -416,6 +463,20 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(LAB_MARKER), b"").unwrap();
         d
+    }
+
+    #[test]
+    fn items_of_kinds_picks_services_and_tasks_with_their_records() {
+        let op = r#"{"items":[
+            {"candidateId":"service:s","target":{"type":"service","name":"S"},"regBackup":{"type":"service"},"atMs":11},
+            {"candidateId":"task:\\t","target":{"type":"task","path":"\\t"},"regBackup":{"type":"task"},"atMs":12},
+            {"candidateId":"key:k","target":{"type":"regKey"},"regBackup":{"type":"key"},"atMs":13},
+            {"candidateId":"service:none","target":{"type":"service","name":"N"},"regBackup":null,"atMs":14}]}"#;
+        let got = items_of_kinds(op, "service, task").unwrap();
+        assert_eq!(got, vec![SeenItem { id: "service:s".into(), at_ms: 11 }, SeenItem { id: "task:\\t".into(), at_ms: 12 }]);
+        assert_eq!(items_of_kinds(op, "regKey").unwrap().len(), 1);
+        assert!(items_of_kinds(op, "path").is_err(), "no such item: the scenario would prove nothing");
+        assert!(items_of_kinds("not json", "service").is_err());
     }
 
     #[test]
