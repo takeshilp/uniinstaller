@@ -1087,7 +1087,7 @@ pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
                     {
                         Some(restore_handler(&item, key, backup))
                     } else {
-                        Some(restore_registry(t, backup))
+                        Some(restore_registry(t, backup, item.status))
                     }
                 }
             },
@@ -1153,23 +1153,39 @@ fn restore_handler(item: &ItemRecord, key: &RegPath, backup: &Ident) -> (Restore
             Err(e) => (RestoreStatus::Failed, Some(e.to_string())),
         };
     }
-    restore_registry(&Target::RegKey { key: key.clone() }, backup)
+    restore_registry(&Target::RegKey { key: key.clone() }, backup, item.status)
 }
 
-fn restore_registry(t: &Target, backup: &Ident) -> (RestoreStatus, Option<String>) {
+/// Shown when a restore found the item as it was backed up although apply did not remove it (a delete that ended `AccessDenied`, `Failed`...).
+pub const NOT_REMOVED: &str = "was not removed";
+
+/// Restore of a registry key or value, comparing before writing (docs/architecture.md): an item that is already as it was backed up is `Restored`
+/// with no write, and with the detail `NOT_REMOVED` when `status` says apply did not remove it. A key that exists with other or partial contents
+/// is merged (never overwritten) and compared again; a value is written only into an existing key, and only when it is absent.
+// shortcut: a key whose parent is gone is recreated with its parents (`registry::restore_node`); only handler shells and Run values refuse to
+// recreate what apply did not delete; extend the refusal to every key if a user report shows a parent coming back.
+fn restore_registry(t: &Target, backup: &Ident, status: ItemStatus) -> (RestoreStatus, Option<String>) {
     let fail = |e: std::io::Error| (RestoreStatus::Failed, Some(e.to_string()));
+    let unchanged = || (RestoreStatus::Restored, (status != ItemStatus::Removed).then(|| NOT_REMOVED.to_string()));
     match (t, backup) {
-        (Target::RegKey { key }, Ident::Key { node }) => match registry::restore_node(key, node) {
-            Err(e) => fail(e),
-            Ok(()) => match registry::capture(key) {
-                Ok(now) if &now == node => (RestoreStatus::Restored, None),
-                Ok(_) => (RestoreStatus::Conflict, Some("the key has other contents now; existing values were kept".into())),
+        (Target::RegKey { key }, Ident::Key { node }) => {
+            if registry::exists(key) && registry::capture(key).is_ok_and(|now| &now == node) {
+                return unchanged();
+            }
+            match registry::restore_node(key, node) {
                 Err(e) => fail(e),
-            },
-        },
+                Ok(()) => match registry::capture(key) {
+                    Ok(now) if &now == node => (RestoreStatus::Restored, None),
+                    Ok(_) => (RestoreStatus::Conflict, Some("the key has other contents now; existing values were kept".into())),
+                    Err(e) => fail(e),
+                },
+            }
+        }
         (Target::RegValue { key, .. }, Ident::Value { val }) => match registry::restore_value(key, val) {
-            Ok(RestoreStatus::Conflict) => (RestoreStatus::Conflict, Some("the value exists with different data".into())),
-            Ok(s) => (s, None),
+            Ok(registry::ValueRestore::Written) => (RestoreStatus::Restored, None),
+            Ok(registry::ValueRestore::Equal) => unchanged(),
+            Ok(registry::ValueRestore::Differs) => (RestoreStatus::Conflict, Some("the value exists with different data".into())),
+            Ok(registry::ValueRestore::KeyGone) => (RestoreStatus::Conflict, Some("the key no longer exists; not recreated".into())),
             Err(e) => fail(e),
         },
         (Target::RegRevert { key, name, previous }, Ident::Value { val }) => match registry::read_value(key, name) {

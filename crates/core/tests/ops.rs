@@ -943,3 +943,123 @@ fn rescan_after_changed_item_then_apply_and_restore() {
     assert_eq!(restored.status, OpStatus::Restored);
     assert_eq!(fs::read(&ini).unwrap(), b"a completely different file");
 }
+
+// ---------- honest restore (docs/architecture.md): compare before writing ----------
+
+/// Applies everything selectable, then returns the stored operation.
+fn applied(f: &Fixture) -> Operation {
+    let op = uninstalled(f, NOTES);
+    ops::apply(&f.env, &op.id, &selectable(&op)).unwrap()
+}
+
+fn first_item(op: &Operation, f: impl Fn(&Target) -> bool) -> &ItemRecord {
+    op.items.iter().find(|i| f(&i.target) && i.reg_backup.is_some()).expect("an item of that kind with a backup")
+}
+
+fn set_status(f: &Fixture, op: &Operation, id: &str, status: ItemStatus) {
+    let mut o = ops::load(&f.env, &op.id).unwrap();
+    o.items.iter_mut().find(|i| i.candidate_id == id).unwrap().status = status;
+    ops::save(&f.env, &o).unwrap();
+}
+
+/// Sets the DACL of a test key to `D:P(...)` SDDL text (the owner keeps WRITE_DAC through its allow ACE).
+fn set_dacl(key: &RegPath, sddl: &str) {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    use windows::Win32::System::Registry::{HKEY, RegSetKeySecurity};
+    let k = registry::open(key, 0x0004_0000 /* WRITE_DAC */).unwrap();
+    let w: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+    let mut psd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `w` is NUL-terminated; the descriptor is freed after the call; the handle stays open because `k` lives to the end.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(windows::core::PCWSTR(w.as_ptr()), SDDL_REVISION_1, &mut psd, None).unwrap();
+        let r = RegSetKeySecurity(HKEY(k.raw_handle() as *mut _), DACL_SECURITY_INFORMATION, psd);
+        let _ = LocalFree(Some(HLOCAL(psd.0)));
+        assert_eq!(r.0, 0, "RegSetKeySecurity");
+    }
+}
+
+/// Denies the current user creating subkeys, setting values and deleting on `key` while it exists; lifts it again on drop.
+struct DenyWrite<'a>(&'a RegPath, String);
+
+impl<'a> DenyWrite<'a> {
+    fn new(key: &'a RegPath) -> Self {
+        let sid = uni_core::elevation::user_sid().unwrap();
+        set_dacl(key, &format!("D:P(D;;0x10006;;;{sid})(A;;KA;;;{sid})"));
+        DenyWrite(key, sid)
+    }
+}
+
+impl Drop for DenyWrite<'_> {
+    fn drop(&mut self) {
+        set_dacl(self.0, &format!("D:P(A;;KA;;;{})", self.1));
+    }
+}
+
+#[test]
+fn restore_of_an_item_that_was_never_removed_is_not_a_failure() {
+    let f = Fixture::new();
+    let op = applied(&f);
+    let it = first_item(&op, |t| matches!(t, Target::RegKey { .. })).clone();
+    let (Target::RegKey { key }, Some(Ident::Key { node })) = (it.target.clone(), it.reg_backup.clone()) else { unreachable!() };
+    // the key is back, as it was, and the item says apply could not delete it
+    registry::restore_node(&key, &node).unwrap();
+    set_status(&f, &op, &it.candidate_id, ItemStatus::AccessDenied);
+    let deny = DenyWrite::new(&key);
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    drop(deny);
+    let r = item_of(&restored, &it.candidate_id);
+    assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Restored), Some(ops::NOT_REMOVED)), "{r:?}");
+    assert_eq!(registry::capture(&key).unwrap(), node, "nothing was written");
+    assert_eq!(restored.status, OpStatus::Restored, "{:?} {:?}", restored.status_detail, restored.items.iter().map(|i| (&i.candidate_id, i.restore)).collect::<Vec<_>>());
+}
+
+fn item_of<'a>(op: &'a Operation, id: &str) -> &'a ItemRecord {
+    op.items.iter().find(|i| i.candidate_id == id).unwrap_or_else(|| panic!("no item {id}"))
+}
+
+#[test]
+fn restore_merges_a_partial_key() {
+    for status in [ItemStatus::Failed, ItemStatus::AccessDenied] {
+        let f = Fixture::new();
+        let op = applied(&f);
+        let it = first_item(&op, |t| matches!(t, Target::RegKey { .. })).clone();
+        let (Target::RegKey { key }, Some(Ident::Key { node })) = (it.target.clone(), it.reg_backup.clone()) else { unreachable!() };
+        registry::create(&key, winreg::enums::KEY_ALL_ACCESS).unwrap(); // back, empty: a partial `RegDeleteTree`
+        set_status(&f, &op, &it.candidate_id, status);
+        let restored = ops::restore(&f.env, &op.id).unwrap();
+        let r = item_of(&restored, &it.candidate_id);
+        assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Restored), None), "{status:?}: {r:?}");
+        assert_eq!(registry::capture(&key).unwrap(), node);
+    }
+}
+
+#[test]
+fn restore_of_a_run_value() {
+    let f = Fixture::new();
+    let op = applied(&f);
+    let it = first_item(&op, |t| matches!(t, Target::RegValue { .. })).clone();
+    let (Target::RegValue { key, .. }, Some(Ident::Value { val })) = (it.target.clone(), it.reg_backup.clone()) else { unreachable!() };
+    assert_eq!(registry::restore_value(&key, &val).unwrap(), registry::ValueRestore::Written);
+    // put back by someone, the item removed: equal, no detail
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    let r = item_of(&restored, &it.candidate_id);
+    assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Restored), None), "{r:?}");
+    // the same value, but apply says it could not delete it: restored with the honest detail
+    set_status(&f, &op, &it.candidate_id, ItemStatus::AccessDenied);
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    let r = item_of(&restored, &it.candidate_id);
+    assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Restored), Some(ops::NOT_REMOVED)), "{r:?}");
+    // the Run key is gone: a conflict, and the key is not created
+    registry::delete_key(&key).unwrap();
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    let r = item_of(&restored, &it.candidate_id);
+    assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Conflict), Some("the key no longer exists; not recreated")), "{r:?}");
+    assert!(!registry::exists(&key), "restore never creates the Run key");
+    // a different value is kept
+    registry::set_string(&registry::create(&key, winreg::enums::KEY_ALL_ACCESS).unwrap(), &val.name, "other", false).unwrap();
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    let r = item_of(&restored, &it.candidate_id);
+    assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Conflict), Some("the value exists with different data")), "{r:?}");
+}

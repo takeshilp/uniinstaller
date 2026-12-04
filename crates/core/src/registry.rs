@@ -276,17 +276,36 @@ pub fn same_data(a: &RegVal, b: &RegVal) -> bool {
     a.kind == b.kind && a.data == b.data
 }
 
-/// Sets the value only if absent; if present, equal -> Restored, different -> Conflict.
-pub fn restore_value(p: &RegPath, val: &RegVal) -> io::Result<RestoreStatus> {
+/// What `restore_value` found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueRestore {
+    /// The value was absent and is written again.
+    Written,
+    /// The value is there with the backed-up kind and data; nothing was written.
+    Equal,
+    /// The value is there with other data; kept.
+    Differs,
+    /// Its key is gone: apply deletes values, never their key, so the key is not recreated.
+    KeyGone,
+}
+
+/// Sets the value only if it is absent from an existing key (apply deletes a value, never its key, so a key that is gone is not recreated);
+/// a value that is present is never written: equal or different.
+pub fn restore_value(p: &RegPath, val: &RegVal) -> io::Result<ValueRestore> {
     let Some(t) = to_regtype(val.kind) else { return Err(io::Error::other("unknown value type in backup")) };
-    let k = create(p, KEY_ALL_ACCESS)?;
+    guard_users(p, KEY_ALL_ACCESS)?;
+    let k = match open(p, KEY_READ) {
+        Ok(k) => k,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ValueRestore::KeyGone),
+        Err(e) => return Err(e),
+    };
     match k.get_raw_value(&val.name) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            k.set_raw_value(&val.name, &RegValue { bytes: Cow::Borrowed(&val.data), vtype: t })?;
-            Ok(RestoreStatus::Restored)
+            open(p, KEY_SET_VALUE)?.set_raw_value(&val.name, &RegValue { bytes: Cow::Borrowed(&val.data), vtype: t })?;
+            Ok(ValueRestore::Written)
         }
         Err(e) => Err(e),
-        Ok(cur) => Ok(if cur.vtype as u32 == val.kind && cur.bytes.as_ref() == val.data.as_slice() { RestoreStatus::Restored } else { RestoreStatus::Conflict }),
+        Ok(cur) => Ok(if cur.vtype as u32 == val.kind && cur.bytes.as_ref() == val.data.as_slice() { ValueRestore::Equal } else { ValueRestore::Differs }),
     }
 }
 
@@ -333,11 +352,15 @@ mod tests {
         // single value ops
         let v = read_value(&p, "dw").unwrap();
         delete_value(&p, "dw").unwrap();
-        assert_eq!(restore_value(&p, &v).unwrap(), RestoreStatus::Restored);
-        assert_eq!(restore_value(&p, &v).unwrap(), RestoreStatus::Restored);
+        assert_eq!(restore_value(&p, &v).unwrap(), ValueRestore::Written);
+        assert_eq!(restore_value(&p, &v).unwrap(), ValueRestore::Equal);
         let mut other = v.clone();
         other.data = vec![9, 0, 0, 0];
-        assert_eq!(restore_value(&p, &other).unwrap(), RestoreStatus::Conflict);
+        assert_eq!(restore_value(&p, &other).unwrap(), ValueRestore::Differs);
+        // a key that is gone is not recreated
+        delete_key(&p).unwrap();
+        assert_eq!(restore_value(&p, &v).unwrap(), ValueRestore::KeyGone);
+        assert!(!exists(&p), "restore_value never creates the key");
         cleanup(&p);
     }
 
