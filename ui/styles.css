@@ -121,6 +121,20 @@ label.card.row:hover { background: var(--surface2); }
 .colsize { width: 88px; flex: none; text-align: right; font-size: var(--fs-s); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .colscope { width: 112px; flex: none; font-size: var(--fs-s); white-space: nowrap; }
 
+.card.row > .ic:last-child { width: 16px; flex: none; text-align: center; color: var(--muted); }
+.nameline { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.nameline .name { min-width: 0; }
+.coldate { width: 88px; flex: none; font-size: var(--fs-s); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* column heads of the program list, aligned with the columns of its rows */
+.sorthead { display: flex; align-items: center; gap: 12px; padding: 0 16px 4px 64px; color: var(--muted); font-size: var(--fs-s); }
+.sorthead.pick { padding-left: 96px; }
+.sorthead .chevspace { width: 16px; flex: none; }
+.sortbtn { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; margin-left: -4px; border-radius: var(--r-sm); font-weight: 600; color: inherit; }
+.sortbtn:hover { background: var(--hover); color: var(--text); }
+.sortbtn.colsize { width: 88px; margin-left: 0; justify-content: flex-end; }
+.sortbtn.coldate { width: 88px; margin-left: 0; }
+.sortbtn .ic { font-size: 10px; }
+
 /* pills and badges: statuses, not controls (a 4px corner, like the rest of the controls) */
 .pill, .badge { display: inline-block; font-size: var(--fs-s); font-weight: 600; line-height: 1.4; padding: 2px 8px; border-radius: var(--r-sm); white-space: nowrap; }
 /* status texts are stored in capitals: shown as a sentence */

@@ -65,6 +65,7 @@ const fmtSize = (b) => {
   return `${nf.format(i === 0 ? v : Math.round(v * 10) / 10)} ${S.sizeUnits[i]}`;
 };
 const fmtDate = (ms) => new Date(ms).toLocaleString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const fmtYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? `${m[3]}.${m[2]}.${m[1]}` : esc(v ?? ''); };
 const letter = (name) => esc((name || '?').trim().charAt(0).toUpperCase());
 // Program icons as PNG data URLs by app id (null: none, the letter tile stays), fetched in page order, 4 at a time, after each render.
 // History rows keep the letter: the program may be gone.
@@ -106,11 +107,18 @@ const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers',
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 const regDisplay = (k) => `${k.hive.toUpperCase()}\\${k.path} (${k.view})`;
 
+// The list order is kept between runs ({key: name | size | date, dir: asc | desc}).
+const SORT_KEY = 'uni-sort';
+function loadSort() {
+  try { const v = JSON.parse(localStorage.getItem(SORT_KEY)); if (['name', 'size', 'date'].includes(v?.key) && ['asc', 'desc'].includes(v?.dir)) return v; } catch { /* no stored order */ }
+  return { key: 'name', dir: 'asc' };
+}
 const state = {
   view: 'list', tab: 'programs',
   info: null, apps: null, appsError: null, query: '',
   details: null, detailsError: null,
   history: null, historyError: null,
+  sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
   selected: new Set(), expanded: new Set(),
   busy: false, loading: null, elapsed: 0, procs: [],
@@ -302,11 +310,21 @@ function viewPrograms() {
   } else if (!state.apps) {
     body = loadingBlock(S.loadingRegistry);
   } else {
-    body = `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" value="${esc(state.query)}"></div>
-      <p class="count" id="count" role="status"></p><div id="list"></div>`;
+    body = `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>
+      <p class="count" id="count" role="status"></p>${sortHead()}<div id="list" data-rove="button[data-act=open], input[data-act=pick]" data-before="#q"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${pickHint()}${body}</div>`, bar: pickBar() };
 }
+
+// Column heads of the list: the three sortable ones are buttons (a second press reverses the order); the scope column only labels.
+const sortHead = () => {
+  const up = state.sort.dir === 'asc';
+  const btn = (key, label, cls) => {
+    const on = state.sort.key === key;
+    return `<button class="sortbtn ${cls}" data-act="sort" data-key="${key}" aria-label="${esc(S.sortBy(label, on ? state.sort.dir : null))}">${esc(label)}${on ? ic(up ? '\uE70E' : '\uE70D') : ''}</button>`;
+  };
+  return `<div class="sorthead ${state.pick ? 'pick' : ''}" role="group" aria-label="${S.sortLabel}"><span class="grow">${btn('name', S.sortName, '')}</span>${btn('size', S.sortSize, 'colsize')}${btn('date', S.sortDate, 'coldate')}<span class="colscope">${S.scopeHead}</span><span class="chevspace"></span></div>`;
+};
 
 function tabsHtml() {
   const tab = (id, label) => `<button role="tab" class="${state.tab === id ? 'on' : ''}" aria-selected="${state.tab === id}" tabindex="${state.tab === id ? 0 : -1}" data-act="tab" data-tab="${id}">${label}</button>`;
@@ -321,29 +339,60 @@ function viewHistory() {
   else if (!state.history) body = loadingBlock(S.loadingHistory);
   else if (!state.history.length) body = `<div class="card muted">${S.historyEmpty}</div>`;
   else {
-    body = state.history.map((h) => {
-      if (h.type === 'broken') {
-        return `<div class="card row"><span class="tile sm warn">${ic('')}</span>
-          <span class="grow"><div class="name">${esc(h.id)}</div><div class="muted mono">${esc(h.path)}</div></span>
-          ${pill(['danger', S.broken])}
-          <button class="iconbtn" data-act="folder" data-path="${esc(h.path)}" title="${S.openFolder}">${ic('')}</button></div>`;
-      }
-      const op = h.op;
-      return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
-        <span class="tile letter sm">${letter(op.appName)}</span>
-        <span class="grow"><div class="name">${esc(op.appName)}</div>
-          <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op)].filter(Boolean).join(' · '))}</div></span>
-        ${op.protected ? pill(['muted', S.protectedPill]) : ''}
-        ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
-    }).join('');
+    body = `<div class="search"><label class="sr" for="hq">${S.historySearch}</label>${ic('')}<input id="hq" type="search" autocomplete="off" placeholder="${S.historySearch}" title="${S.tipSearch}" value="${esc(state.hquery)}"></div>
+      <p class="count" id="hcount" role="status"></p><div id="hlist" data-rove="button.card.row, .card.row > .iconbtn" data-before="#hq"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${body}</div>`, bar: '' };
 }
 
+const historyRow = (h) => {
+  if (h.type === 'broken') {
+    return `<div class="card row"><span class="tile sm warn">${ic('')}</span>
+      <span class="grow"><div class="name">${esc(h.id)}</div><div class="muted mono">${esc(h.path)}</div></span>
+      ${pill(['danger', S.broken])}
+      <button class="iconbtn" data-act="folder" data-path="${esc(h.path)}" title="${S.openFolder}" aria-label="${S.openFolder}">${ic('')}</button></div>`;
+  }
+  const op = h.op;
+  return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
+    <span class="tile letter sm">${letter(op.appName)}</span>
+    <span class="grow"><div class="name">${esc(op.appName)}</div>
+      <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op)].filter(Boolean).join(' · '))}</div></span>
+    ${op.protected ? pill(['muted', S.protectedPill]) : ''}
+    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
+};
+
+// The search and the total of the history: a plain filter by program name, the sum counts only backups that still exist.
+function renderHistoryList() {
+  const list = $('#hlist');
+  if (!list || !state.history) return;
+  const q = state.hquery.trim().toLowerCase();
+  const rows = state.history.filter((h) => !q || (h.type === 'broken' ? h.id : h.op.appName).toLowerCase().includes(q));
+  const bytes = state.history.reduce((n, h) => n + (h.type === 'ok' && !h.op.backupDeleted ? h.op.backupBytes || 0 : 0), 0);
+  $('#hcount').textContent = S.historyCount(rows.length) + (bytes ? S.historyTotal(fmtSize(bytes)) : '');
+  list.innerHTML = rows.length ? rows.map(historyRow).join('') : `<div class="card muted">${S.nothingFound}</div>`;
+  roveApply(list);
+}
+
+// Missing values (no size, no date) go last in both directions; equal values fall back to the name.
+const sortApps = (apps) => {
+  const { key, dir } = state.sort, m = dir === 'asc' ? 1 : -1;
+  const val = { name: (a) => a.displayName, size: (a) => a.estimatedSizeKb, date: (a) => a.installDate || null }[key];
+  const byName = (a, b) => a.displayName.localeCompare(b.displayName, 'ru', { numeric: true, sensitivity: 'base' });
+  return [...apps].sort((a, b) => {
+    const x = val(a), y = val(b);
+    if (x == null || x === '') return y == null || y === '' ? byName(a, b) : 1;
+    if (y == null || y === '') return -1;
+    const c = key === 'name' ? byName(a, b) : x < y ? -1 : x > y ? 1 : 0;
+    return m * c || byName(a, b);
+  });
+};
 function filtered() {
   const q = state.query.trim().toLowerCase();
-  return (state.apps || []).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q));
+  return sortApps((state.apps || []).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)));
 }
+// The "hidden" pill sits beside the name, so the columns on the right keep their place.
+const hiddenPill = (a) => (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '');
+const appLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
 function renderList() {
   const list = $('#list');
@@ -353,12 +402,13 @@ function renderList() {
   list.innerHTML = state.pick && apps.length ? apps.map(pickRow).join('') : apps.length ? apps.map((a) => `
     <button class="card row" data-act="open" data-id="${esc(a.id)}">
       ${appTile(a, 'sm')}
-      <span class="grow"><div class="name">${esc(a.displayName)}</div>
-        <div class="muted">${esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—')}</div></span>
+      <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
+        <div class="muted">${appLine(a)}</div></span>
       <span class="muted colsize">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
-      ${a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : ''}
+      <span class="muted coldate">${fmtYmd(a.installDate)}</span>
       <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span>${ic('')}
     </button>`).join('') : `<div class="card muted">${S.nothingFound}</div>`;
+  roveApply(list);
   loadIcons();
 }
 
@@ -681,7 +731,7 @@ function childRow(c) {
   const blocked = c.blocks.length
     ? `<div class="bl" title="${esc(c.blocks.map((b) => b.detail).filter(Boolean).join('; '))}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}</div>` : '';
   const folder = c.target.type === 'path'
-    ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" title="${S.showInFolder}">${ic('')}</button>` : '';
+    ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" tabindex="-1" title="${S.showInFolder} (Enter)" aria-label="${S.showInFolder}">${ic('')}</button>` : '';
   const was = c.target.type === 'regRevert' ? `<div class="s">${esc(S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)))}</div>` : '';
   const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}">
@@ -793,8 +843,8 @@ views.review = () => {
     <p class="subtitle">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
-  const body = (plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan);
+  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle]">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
+    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan)}</div>`;
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;
@@ -1006,10 +1056,10 @@ const pickRow = (a) => `
   <label class="card row" ${a.uninstallString ? '' : `title="${esc(S.pickNoCommand)}"`}>
     <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${a.uninstallString ? '' : 'disabled'}>
     ${appTile(a, 'sm')}
-    <span class="grow"><div class="name">${esc(a.displayName)}</div>
-      <div class="muted">${esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—')}</div></span>
+    <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
+      <div class="muted">${appLine(a)}</div></span>
     <span class="muted colsize">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
-    ${a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : ''}
+    <span class="muted coldate">${fmtYmd(a.installDate)}</span>
     <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span></label>`;
 
 const reasonText = (r) => S.errors[r] || detailText(r);
@@ -1164,7 +1214,8 @@ function render() {
   $('#modepill').innerHTML = state.info?.sandbox ? `<span class="pill warn">${S.sandboxPill}</span>`
     : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
-  if (state.view === 'list') renderList();
+  if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); }
+  roveAll();
   renderPopover(); renderToast(); renderBanner();
   const back = renderModal(fk);
   loadIcons();
@@ -1459,6 +1510,12 @@ const actions = {
   },
   restore: () => runOp('restore', { opId: state.op.id }),
   retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }),
+  sort: (el) => {
+    const key = el.dataset.key;
+    const dir = state.sort.key === key ? (state.sort.dir === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc';
+    try { localStorage.setItem(SORT_KEY, JSON.stringify({ key, dir })); } catch { /* the order lasts until the window closes */ }
+    set({ sort: { key, dir } });
+  },
   'dismiss-error': () => set({ error: null }),
   'toast-close': () => set({ toast: null }),
   'retention-ok': () => set({ retention: null }),
@@ -1525,6 +1582,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { state.query = e.target.value; renderList(); }
+  if (e.target.id === 'hq') { state.hquery = e.target.value; renderHistoryList(); }
   if (e.target.id === 'whopath' && state.who) state.who.path = e.target.value;
   if (e.target.id === 'fname' || e.target.id === 'fpub') {
     state.force[e.target.id === 'fname' ? 'name' : 'publisher'] = e.target.value;
@@ -1532,6 +1590,36 @@ document.addEventListener('input', (e) => {
     if (run) run.disabled = !forceReady() || state.busy;
   }
 });
+
+// ---------- keyboard ----------
+// A list is one Tab stop (roving tabindex): the arrows, Home, End and PageUp/PageDown move inside it. `data-rove` holds the selector of its
+// items, `data-before` the field above it (the arrow up from the first item goes there, the arrow down from the field comes back).
+const roveCur = {};
+const roveKey = (el) => `${el.dataset.act}:${el.dataset.id ?? el.dataset.group ?? el.dataset.path ?? ''}`;
+const roveItems = (box) => [...box.querySelectorAll(box.dataset.rove)].filter((el) => !el.disabled && el.offsetParent !== null);
+function roveApply(box) {
+  const items = roveItems(box);
+  const cur = items.find((el) => roveKey(el) === roveCur[box.id]) || items[0];
+  items.forEach((el) => { el.tabIndex = el === cur ? 0 : -1; });
+}
+const roveAll = () => document.querySelectorAll('[data-rove]').forEach(roveApply);
+document.addEventListener('focusin', (e) => {
+  const box = e.target.closest?.('[data-rove]');
+  if (box && roveItems(box).includes(e.target)) { roveCur[box.id] = roveKey(e.target); roveApply(box); }
+});
+function roveKeydown(e) {
+  const box = e.target.closest?.('[data-rove]');
+  if (!box) return false;
+  const items = roveItems(box), i = items.indexOf(e.target);
+  if (i < 0) return false;
+  const page = Math.max(1, Math.floor($('#main').clientHeight / (e.target.offsetHeight + 8)) - 1);
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1, PageDown: i + page, PageUp: i - page }[e.key];
+  if (to === undefined) return false;
+  e.preventDefault();
+  if (to < 0 && box.dataset.before && e.key === 'ArrowUp') $(box.dataset.before)?.focus();
+  else items[Math.min(Math.max(to, 0), items.length - 1)].focus();
+  return true;
+}
 
 // Tab stays inside an open dialog or the settings popover.
 function trapTab(e) {
@@ -1544,8 +1632,55 @@ function trapTab(e) {
   return false;
 }
 
+const editable = (el) => !!el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select, [contenteditable]');
+const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : $('#q')) : null);
+const setSearch = (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
+
+// One step back: what the "back" link of the screen does. Screens that are waiting for something or hold unsaved work do not go back by key.
+function goBack() {
+  const v = state.view;
+  if (state.busy || ['list', 'loading', 'running'].includes(v)) return false;
+  if (v === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return false;
+  if (v === 'force' && state.force?.phase === 'checking') return false;
+  if (v === 'batch' && state.batch?.phase === 'running') return false;
+  if (inBatch() && ['outcome', 'review', 'result'].includes(v)) actions['batch-show']();
+  else if (v === 'batch') actions[state.batch.phase === 'confirm' ? 'batch-back' : 'batch-home']();
+  else if (v === 'force') actions['force-cancel']();
+  else if (v === 'trace') actions[state.trace.phase === 'pick' ? 'trace-cancel' : 'home']();
+  else actions.home();
+  return true;
+}
+
+function escapeKey(e) {
+  if (state.modal) return set({ modal: null });
+  if (state.popover) return set({ popover: false });
+  const box = searchBox();
+  if (box?.value) return setSearch(box, '');
+  if (state.view === 'list' && state.pick) return actions['pick-cancel']();
+  if (editable(e.target)) return e.target.blur(); // a form field is only left, the typed text is not thrown away by the next Escape
+  return goBack();
+}
+
+// Delete on a program of the list asks for the same confirmation as the card does.
+async function uninstallFromList(id) {
+  await openCard(id);
+  const d = state.details;
+  if (state.view === 'card' && state.appId === id && d && !state.detailsError && !d.launchError) set({ modal: 'uninstall', hiddenOk: false });
+}
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') { trapTab(e); return; }
+  if (e.key === 'Escape') { escapeKey(e); return; }
+  // the page must never reload (that would drop the state of a running operation) or open the browser's find bar
+  if (e.key === 'F5' || (e.ctrlKey && !e.altKey && ['r', 'f'].includes(e.key.toLowerCase()))) {
+    e.preventDefault();
+    const box = searchBox();
+    if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : loadApps)();
+    else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }
+    return;
+  }
+  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); if (!state.modal) goBack(); return; }
+  if (state.modal) return;
   if (e.key === 'Enter' && e.target.id === 'whopath' && state.who && !state.who.busy) { e.preventDefault(); whoFind(); return; }
   // the tabs of the list: Left and Right move to the other tab and open it (automatic activation)
   if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target.getAttribute?.('role') === 'tab') {
@@ -1556,8 +1691,29 @@ document.addEventListener('keydown', (e) => {
     $(`[role=tab][data-tab="${to.dataset.tab}"]`)?.focus();
     return;
   }
-  if (e.key !== 'Escape') return;
-  if (state.modal) set({ modal: null }); else if (state.popover) set({ popover: false });
+  const box = searchBox();
+  if (box && e.target === box && e.key === 'ArrowDown') {
+    const list = $(box.id === 'q' ? '#list' : '#hlist');
+    const first = list && (roveItems(list).find((el) => el.tabIndex === 0) || roveItems(list)[0]);
+    if (first) { e.preventDefault(); first.focus(); }
+    return;
+  }
+  if (editable(e.target) || e.altKey || e.metaKey) return;
+  if (roveKeydown(e)) return;
+  const t = e.target;
+  // review: Right opens a group and Left closes it, Ctrl+A ticks everything tickable in the group, Enter on a row shows its file
+  if (state.view === 'review') {
+    if (t.matches?.('.group-toggle') && ((e.key === 'ArrowRight' && t.getAttribute('aria-expanded') === 'false') || (e.key === 'ArrowLeft' && t.getAttribute('aria-expanded') === 'true'))) { e.preventDefault(); t.click(); return; }
+    if (e.ctrlKey && e.key.toLowerCase() === 'a' && !state.preview) {
+      const g = t.closest?.('.card')?.querySelector('.group-toggle')?.dataset.group;
+      if (g) { e.preventDefault(); groupOf(g).filter(groupable).forEach((c) => state.selected.add(c.id)); render(); }
+      return;
+    }
+    if (e.key === 'Enter' && t.matches?.('.child input[data-act=toggle]')) { e.preventDefault(); t.closest('.child').querySelector('[data-act=folder]')?.click(); return; }
+  }
+  if (state.view === 'list' && e.key === 'Delete' && !state.pick && t.matches?.('button[data-act=open]')) { e.preventDefault(); uninstallFromList(t.dataset.id); return; }
+  // any letter on the list or the history goes to the search field (type to search)
+  if (box && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !state.popover) { e.preventDefault(); box.focus(); setSearch(box, box.value + e.key); }
 });
 
 T.event.listen('native-progress', (ev) => {

@@ -213,6 +213,13 @@ key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `m
   Escape closes, focus returns to the control that opened it). A group of the review is `h3 > button[aria-expanded]` with its checkbox beside it, not inside it.
   Status for screen readers goes through `announce()` (polite `#live`, assertive `#alert`); a toast is announced, stays while hovered or focused, and has a close button.
   The harness self-test `?shot=focussb` (outside the repo) checks these rules.
+- **Keyboard:** a list is one Tab stop (roving tabindex, `data-rove` holds the item selector, `data-before` the field above): the program list (`#list`), the history
+  (`#hlist`) and the review (`#revlist`: group checkbox, group button, row checkbox). The shortcuts live in one place, the block "keyboard" of `app.js`, and are
+  listed to the user in `S.keys` (the settings popover): Ctrl+F or any letter (search on the list and the history), arrows, Home, End, PgUp, PgDn, Enter (open; on a
+  review row show the file), Space (tick), Right and Left (open and close a review group), Ctrl+A (tick a group), Delete (uninstall confirmation for the focused
+  program), Esc (dialog, popover, search text, selection mode, then back), Alt+Left (back), F5 (reload list or history; the page itself never reloads). Screens that wait
+  for something or hold a running step (loading, running, a trace between snapshots, the forced check, a running batch) do not go back by key.
+  The list order (name, size, install date; a second press reverses it; missing values last) is stored in `localStorage` key `uni-sort`.
 - **Cursor:** the arrow for buttons, the hand only for `.link`.
 - **Focus:** `:focus-visible` only, a 2 px `--focus` ring plus a 1 px ring in the window colour; never removed.
 - Status texts are stored in capitals in `strings.js` and shown as sentences by CSS.
