@@ -190,6 +190,23 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   the run may end with a launch error; record the observed behaviour in `docs/bugs.md`.
 
 ## UI style
-Plain CSS in `ui/styles.css`, tokens in `:root`. Four text sizes (13, 15, 18, 32 px: `--fs-*`) and two weights (400, 600); icon glyph sizes are separate.
-Spacing is a multiple of 4. Muted and faint text keep at least 4.5:1 contrast, control borders 3:1. Status texts are stored in capitals in `strings.js` and shown
-as sentences by CSS. Animations stop under `prefers-reduced-motion`.
+Plain CSS in `ui/styles.css`, tokens in `:root` (dark, the default) and `html[data-theme=light]`. `app.js` sets `data-theme` from the stored choice (`localStorage`
+key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `matchMedia`). Never write a colour outside the tokens.
+- **Surfaces:** `--bg` window, `--surface` cards, `--surface2` raised layers (dialogs, popover, toast) and secondary buttons. Layers are separated by a 1 px
+  `--stroke`, not by shadow; `--shadow` only on raised layers. Radii: `--r-sm` 4 px (buttons, inputs, checkboxes, pills), `--r-md` 8 px (cards, dialogs, tiles),
+  `--r-full` only for the round "done" mark.
+- **Accent:** the Windows accent colour (CSS system colour `AccentColor`), set by `applyAccent()` only when it keeps 3:1 against `--bg-base` and `--surface` and
+  a text colour reaches 4.5:1 on it (white first, then near black); otherwise the stylesheet's green stays. Not applied in forced colors (system colours rule there).
+- **Meaning:** success green, info blue, warn amber, danger red; a strip has a 3 px coloured left edge and an icon (CSS `::before`), so colour is never the only cue.
+  Accent colour is for actions and selection only, never for status.
+- **Type:** four text sizes (12, 14, 20, 28 px: `--fs-*`) and two weights (400, 600); Segoe UI Variable Text up to 14 px, Display from 20 px; icon glyph sizes are separate.
+  Sizes in columns use `tabular-nums`. Spacing is a multiple of 4.
+- **Motion:** functional only, 83 ms fades (`--t-fast`), no press scale, no shimmer. A wait longer than 200 ms shows an indeterminate bar with what is loading
+  (`loadingBlock`, the delay is CSS). Under `prefers-reduced-motion` the fades stay, movement stops.
+- **Cursor:** the arrow for buttons, the hand only for `.link`.
+- **Focus:** `:focus-visible` only, a 2 px `--focus` ring plus a 1 px ring in the window colour; never removed.
+- Status texts are stored in capitals in `strings.js` and shown as sentences by CSS.
+- **Contrast (measured with the harness script, WCAG ratios; text needs 4.5, control borders and UI 3):** dark: text/bg 15.5, muted/surface 5.9, muted/surface2 5.3,
+  faint/surface2 4.8, on-accent/accent (green) 11.6, `--stroke-strong`/surface 4.4 and /surface2 3.9, success/info/warn/danger text on surface 8.9/7.2/9.0/5.5, and on
+  their tints 6.8/5.7/6.8/4.5 (lowest). Light: text/bg 15.5, muted/surface 6.6, muted/bg 6.0, faint/bg 5.1, on-accent/accent (green) 6.3, `--stroke-strong`/bg 4.6,
+  success/info/warn/danger on surface 6.3/6.1/5.9/6.6 and on their tints over bg 5.0/4.8/4.7/5.1 (lowest). `--stroke` is decorative (1.3 to 1.5 against its surface).

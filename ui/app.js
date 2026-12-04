@@ -5,6 +5,55 @@ const invoke = (cmd, args) => T.core.invoke(cmd, args);
 const appWindow = T.window.getCurrentWindow();
 const $ = (s) => document.querySelector(s);
 
+// ---------- theme ----------
+// The choice ('light' | 'dark') is stored in localStorage; without one the system theme is followed. data-theme on <html> always holds the effective
+// theme (the tokens are in styles.css). The accent is the Windows accent colour (CSS system colour AccentColor) when it keeps its contrast against
+// both surfaces and one of two text colours reaches 4.5:1 on it; otherwise the green of the stylesheet stays.
+const THEME_KEY = 'uni-theme';
+const darkMq = matchMedia('(prefers-color-scheme: dark)');
+const forcedMq = matchMedia('(forced-colors: active)');
+const themePref = () => { try { const v = localStorage.getItem(THEME_KEY); return v === 'light' || v === 'dark' ? v : 'system'; } catch { return 'system'; } };
+const relLum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrastOf = (a, b) => { const [x, y] = [relLum(a), relLum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const mixRgb = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+function applyAccent() {
+  const st = document.documentElement.style;
+  ['--accent', '--accent-hover', '--on-accent', '--check-img', '--dash-img'].forEach((k) => st.removeProperty(k));
+  if (forcedMq.matches || !CSS.supports('color', 'AccentColor')) return;
+  const probe = document.createElement('i');
+  probe.style.color = 'AccentColor';
+  document.body.append(probe);
+  const acc = (getComputedStyle(probe).color.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number);
+  probe.remove();
+  if (acc.length < 3) return;
+  const cs = getComputedStyle(document.documentElement);
+  const token = (n) => [1, 3, 5].map((i) => parseInt(cs.getPropertyValue(n).trim().slice(i, i + 2), 16));
+  const dark = document.documentElement.dataset.theme === 'dark';
+  if (contrastOf(acc, token('--bg-base')) < 3 || contrastOf(acc, token('--surface')) < 3) return;
+  const ink = [11, 11, 12], white = [255, 255, 255];
+  // white text as on Windows accent buttons; dark text only when white is too faint on this accent
+  const inkOk = contrastOf(acc, white) < 4.5;
+  if (contrastOf(acc, inkOk ? ink : white) < 4.5) return;
+  const rgb = (c) => `rgb(${c.join(',')})`;
+  st.setProperty('--accent', rgb(acc));
+  st.setProperty('--accent-hover', rgb(mixRgb(acc, dark ? white : [0, 0, 0], 0.12)));
+  st.setProperty('--on-accent', rgb(inkOk ? ink : white));
+  st.setProperty('--check-img', inkOk ? 'var(--check-dark)' : 'var(--check-light)');
+  st.setProperty('--dash-img', inkOk ? 'var(--dash-dark)' : 'var(--dash-light)');
+}
+function applyTheme() {
+  const p = themePref();
+  document.documentElement.dataset.theme = p === 'system' ? (darkMq.matches ? 'dark' : 'light') : p;
+  applyAccent();
+}
+function setThemePref(v) {
+  try { if (v === 'light' || v === 'dark') localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* storage unavailable: the choice lasts until the window closes */ }
+  applyTheme();
+}
+darkMq.addEventListener('change', applyTheme);
+forcedMq.addEventListener('change', applyTheme);
+applyTheme();
+
 // Registry and file system strings are untrusted (the WebView may run elevated): every dynamic string goes through esc().
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ic = (code) => `<span class="ic">${code}</span>`;
@@ -159,6 +208,8 @@ const lockLines = (i) => {
   if (l.truncated) out.push(S.heldTruncated);
   return out;
 };
+// shown only when the wait is longer than 200 ms (CSS), so a quick answer does not flash a bar
+const loadingBlock = (text) => `<div class="loading" role="status"><p class="count">${esc(text)}</p><div class="bar"></div></div>`;
 const strip = (kind, text, btn = '') => `<div class="strip ${kind}"><span>${esc(text)}</span>${btn}</div>`;
 // A store that could not be opened: with administrator rights nothing is removed or restored (docs/elevation.md).
 const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(state.info.storeError)) : '');
@@ -249,7 +300,7 @@ function viewPrograms() {
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
   } else if (!state.apps) {
-    body = `<p class="count">${S.loadingRegistry}</p>${'<div class="skel"></div>'.repeat(6)}`;
+    body = loadingBlock(S.loadingRegistry);
   } else {
     body = `<div class="search">${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" value="${esc(state.query)}"></div>
       <p class="count" id="count"></p><div id="list"></div>`;
@@ -268,7 +319,7 @@ function viewHistory() {
   const head = `<div class="head"><div><h1 class="display">${S.historyTitle}</h1><p class="subtitle">${S.historySub}</p></div>${tabsHtml()}</div>`;
   let body;
   if (state.historyError) body = `<div class="strip danger"><span>${esc(state.historyError)}</span></div>`;
-  else if (!state.history) body = '<div class="skel"></div>'.repeat(3);
+  else if (!state.history) body = loadingBlock(S.loadingHistory);
   else if (!state.history.length) body = `<div class="card muted">${S.historyEmpty}</div>`;
   else {
     body = state.history.map((h) => {
@@ -316,7 +367,7 @@ views.card = () => {
   const d = state.details;
   const back = `<button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>`;
   if (state.detailsError) return { html: `<div class="col">${back}<div class="strip danger">${esc(state.detailsError)}</div></div>`, bar: '' };
-  if (!d) return { html: `<div class="col">${back}<div class="skel"></div></div>`, bar: '' };
+  if (!d) return { html: `<div class="col">${back}${loadingBlock(S.loadingCard)}</div>`, bar: '' };
   const a = d.app;
   const folder = (p) => p ? `<button class="iconbtn" data-act="folder" data-path="${esc(p)}" title="${S.showInFolder}">${ic('')}</button>` : '';
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
@@ -364,7 +415,7 @@ function runningView(title, subtitle, stopLabel = S.stopWaiting, stopNote = S.st
       <div class="mono muted" id="elapsed">${fmtElapsed(state.elapsed)}</div>
       <div class="card proc"><div class="muted" style="margin-bottom:6px">${S.waitingProcs}</div><div class="mono muted" id="procs">${list}</div></div>
       <button class="btn secondary" data-act="stop-wait">${stopLabel}</button>
-      <div class="faint" style="font-size:13px">${stopNote}</div>${extra}</div>`,
+      <div class="fine">${stopNote}</div>${extra}</div>`,
     bar: '',
   };
 }
@@ -459,7 +510,7 @@ views.force = () => {
     const noUn = !fd.uninstallers.length;
     const radios = noUn ? `<div class="muted">${S.forceUnMissing}</div>`
       : fd.uninstallers.map((u, i) => `<label class="opt"><input type="radio" name="fun" data-act="force-un" data-i="${i}" ${f.un === i ? 'checked' : ''}>
-          <span><div class="t">${esc(lastPart(u))}</div><div class="mono muted" style="word-break:break-all">${esc(u)}</div><div class="faint" style="font-size:13px">${S.forceUnFound}</div></span></label>`).join('')
+          <span><div class="t">${esc(lastPart(u))}</div><div class="mono muted" style="word-break:break-all">${esc(u)}</div><div class="fine">${S.forceUnFound}</div></span></label>`).join('')
         + `<label class="opt"><input type="radio" name="fun" data-act="force-un" data-i="-1" ${f.un === -1 ? 'checked' : ''}><span>${S.forceUnNone}</span></label>`;
     const label = f.un !== null && f.un >= 0 ? S.runUninstaller : (f.un === -1 || noUn) ? S.searchLeftovers : S.forceUnChoose;
     const links = fd.shortcuts.length ? listCard(S.forceLinksTitle, fd.shortcuts) : `<div class="card muted">${S.forceLinksNone}</div>`;
@@ -472,7 +523,7 @@ views.force = () => {
       <div class="card"><h3>${S.forceNameTitle}</h3>
         <label class="field"><span class="lbl">${S.forceName}</span><input type="text" id="fname" maxlength="200" autocomplete="off" value="${esc(f.name)}"></label>
         <label class="field"><span class="lbl">${S.forcePublisher}</span><input type="text" id="fpub" maxlength="200" autocomplete="off" value="${esc(f.publisher)}"></label>
-        <div class="faint" style="margin-top:10px;font-size:13px">${S.forceNameHint}</div></div>
+        <div class="fine" style="margin-top:10px">${S.forceNameHint}</div></div>
       <div class="card"><h3 style="margin-bottom:8px">${S.forceUnTitle}</h3>${radios}</div>${links}</div>`, bar };
   }
   // pick
@@ -511,10 +562,10 @@ function whoFacts(r) {
   const hash = f.sha256
     ? `<dt>${S.kWhoHash}</dt><dd><span><input type="text" class="mono" id="whohash" readonly value="${esc(f.sha256)}"></span><button class="btn secondary" data-act="who-copy">${S.whoCopy}</button></dd>`
     : row(S.kWhoHash, vis(`${S.whoHashSkip[f.hashSkipped] || ''}${f.hashDetail ? ` (${f.hashDetail})` : ''}`));
-  const hashNotes = f.sha256 ? `<div class="faint" style="margin-top:10px;font-size:13px">${S.whoHashLocal}</div><div class="faint" style="font-size:13px">${S.whoHashAv}</div>` : '';
+  const hashNotes = f.sha256 ? `<div class="fine" style="margin-top:10px">${S.whoHashLocal}</div><div class="fine">${S.whoHashAv}</div>` : '';
   const notes = r.notes.map((n) => `<div class="strip info" style="margin:16px 0 0"><span>${esc(S.whoNotes[n] || n)}</span></div>`).join('');
   return `<div class="card"><h3 style="margin-bottom:16px">${r.folder ? S.whoFolderTitle : S.whoFileTitle}</h3><dl class="kv">${rows.join('')}${hash}</dl>${hashNotes}${notes}
-    <div class="faint" style="margin-top:10px;font-size:13px">${esc(S.whoWhen(fmtDate(r.createdMs)))}</div></div>`;
+    <div class="fine" style="margin-top:10px">${esc(S.whoWhen(fmtDate(r.createdMs)))}</div></div>`;
 }
 
 function whoResult(r) {
@@ -539,7 +590,7 @@ views.who = () => {
   const form = `<div class="card"><label class="field" style="margin-top:0"><span class="lbl">${S.whoPathLabel}</span>
     <input type="text" id="whopath" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="${esc(S.whoPathPlaceholder)}" value="${esc(w.path)}"></label>
     <div style="margin-top:16px"><button class="btn primary" data-act="who-find" ${w.busy ? 'disabled' : ''}>${S.whoFind}</button></div>
-    <div class="faint" style="margin-top:10px;font-size:13px">${S.whoPasteNote}</div></div>`;
+    <div class="fine" style="margin-top:10px">${S.whoPasteNote}</div></div>`;
   const body = w.busy ? `<div class="card"><div class="center" style="min-height:0;padding:32px 0"><div class="spinner"></div><h3>${S.whoSearching}</h3><div class="muted">${S.whoSearchingSub}</div></div></div>`
     : w.error ? `<div class="strip danger"><span>${esc(errText(w.error))}</span></div>`
     : w.report ? whoResult(w.report) : '';
