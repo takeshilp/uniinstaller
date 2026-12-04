@@ -12,9 +12,9 @@ Checked against `env.folders` and the real system folders; if the real folders c
 
 Registry: a key exactly one level below an Uninstall or App Paths root; a value directly inside a Run key (never the key);
 a key one or two levels below a software root whose first component is not Microsoft, Classes, Policies, Wow6432Node, Clients, RegisteredApplications;
-the `shell` key of a file type under an HKCU Classes root in the 64-bit view (`safety::handler_base`): `<root>\<ProgID or protocol>\shell` or
+the `shell` key of a file type under a Classes root, HKCU or HKLM, in the 64-bit view (`safety::handler_base`): `<root>\<ProgID or protocol>\shell` or
 `<root>\Applications\<name>\shell`. Extension keys (`.ext`), `SystemFileAssociations`, `Directory\Background`, the shared Windows bases (`*`, `Directory`,
-`Folder`, `Drive`, `AllFilesystemObjects`, `DesktopBackground`, `Unknown`), `CLSID`, `Wow6432Node`, HKLM roots and the 32-bit view are no shape and keep
+`Folder`, `Drive`, `AllFilesystemObjects`, `DesktopBackground`, `Unknown`), `CLSID`, `Wow6432Node`, `HKU` and the 32-bit view are no shape and keep
 their block. The shell has its own rules, see below and docs/handlers.md.
 A revert (`RegRevert`, writes a recorded value back) is allowed only for: a named value directly in a Run key; the default value of a key exactly one
 level below an App Paths root; any value in a key at any depth below a software root whose first component is not reserved. Everything else (Uninstall
@@ -24,7 +24,10 @@ Hard blocks (never overridable, recomputed at apply): ProtectedPath, OutsideAllo
 8.3 names, trailing dot or space, junctions, SUBST), SharedWithOtherApp, AppStillInstalled, ProtectedRegistry, TooLarge (over 200000 files or
 5000 registry nodes), Unverifiable (any failure while computing identity: fail closed), OtherVolume (backups live on the data dir's volume),
 Unsupported (a driver, a per-user service, an unknown service type, a task with an action other than a program, a file-type menu entry that runs through
-a COM handler or a submenu, a command with extra values such as a Windows Installer descriptor: report only).
+a COM handler or a submenu, a command with extra values such as a Windows Installer descriptor, a machine-wide command (HKLM shell, Run value or App Paths
+default) that names a variable whose value depends on the user: report only).
+Machine-wide shells add two blocks (docs/handlers.md, rule 5): a key of the shell tree owned by TrustedInstaller is `ProtectedRegistry`, a command whose file
+lies in a Windows component folder is `ProtectedPath`.
 Windows services and scheduled tasks have their own rules (a program that belongs to Windows, `\Microsoft` tasks, dependents, places of other programs):
 see docs/services.md.
 
@@ -43,7 +46,8 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
 - A registry value (a Run value or a revert) is blocked when its key equals or lies inside another app's settings key or Uninstall entry
   (`Anchors::key_inside`).
 - A registry key or Run value is blocked when any REG_SZ, REG_EXPAND_SZ or REG_MULTI_SZ text in it (the whole captured tree for a key)
-  equals or points into another app's install or derived folder. An app whose folder contains ours (a host and its plugin) claims
+  equals or points into another app's install or derived folder. The text is expanded twice, in the process environment and in the system one
+  (`expand.rs`; `scan::value_refers`), and either match blocks: blocks only add, so a variable that differs cannot hide a reference. An app whose folder contains ours (a host and its plugin) claims
   nothing, a drive root or protected root is never counted as an app's folder here, and the target's own Uninstall entry is exempt
   (a launcher's uninstaller may live in another app's folder).
 - A handler shell (`references::shell_problem`, docs/handlers.md) is blocked when any verb runs a file outside the program's folder or no file, when the

@@ -17,7 +17,7 @@ Keep lab runs to a minimum (owner's rule, 2026-11-28). Prove everything that fix
 The lab runs real installers and the real `uni_core::ops` flow inside Windows Sandbox. Nothing in `crates/core` changed for it.
 - `uni-lab` commands: `check`, `list`, `begin <app>`, `native <op>`, `scan <op>`, `apply <op> default|unblocked [--crash-after-first-move]`,
   `holders <op>`, `close-retry <op>`, `restore <op>`, `purge <op>`, `show <op>`. Exit codes: 2 = refused by the guard, 99 = the deliberate kill of `--crash-after-first-move`, 1 = error.
-  `apply` policies: `default` is the product's preselection; `default+reverts` and `default+system` add every unblocked revert or every unblocked service and task
+  `apply` policies: `default` is the product's preselection; `default+reverts` and `default+system` add every unblocked revert or every unblocked service, task and handler shell
   (the groups the product never preselects); `unblocked` ticks every candidate without a hard block and without
   `UserDataLikely`, like a user who ticks everything the product does not warn about.
 - Guard: every command except `check` needs `UNIINSTALLER_SANDBOX` (the fixture sandbox, as in the GUI and `uni`) or a Windows Sandbox
@@ -52,11 +52,17 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   through the Task Scheduler API (`t` lines with the XML hashed, `n` lines for folders; the task files are not listed because re-registering a task rewrites its file) and, besides the
   depth-1 names under `Services`, the full key (values and subkeys) of every third-party service (image under `{PF}`, `{PF86}` or `{PD}`, no `Windows*` or `Microsoft*` folder).
   `analyze.ps1` maps `service:<name>` onto `key:hklm64:system\currentcontrolset\services\<name>`, treats `task:<path>` like a path, counts `t` lines as leftovers and has the policy
-  `default+system`. Rule 18 (all scenarios): FAIL when a candidate of the group `services` is preselected. Metric `systemRemoved`: removed service and task items.
-  `nsis-machine-svc` (policy `default+system`, `owned` includes `service:labsvctool` and `task:\lab vendor\lab service tool update`, `gap`: the emptied task folder and the two Classes keys):
+  `default+system`. Rule 18 (all scenarios): FAIL when a candidate of the group `services` or `handlers` is preselected. Metric `systemRemoved`: removed service and task items.
+  `nsis-machine-svc` (policy `default+system`, `owned` includes `service:labsvctool`, `task:\lab vendor\lab service tool update` and `key:hklm64:software\classes\labsvctool.file\shell`,
+  `gap`: the emptied task folder and the two Classes keys; the app's open command is a REG_EXPAND_SZ `"%ProgramFiles%\Lab Vendor\...\labsvc.exe" "%1"`, so the lab also exercises the
+  system-environment expansion; the inventory lists the full keys `SOFTWARE\Classes\.labsvc` and `...\LabSvcTool.File`, so that a restored shell would show in `s3` against `s5`):
   PASS in runs 20261119-180421 and 20261119-180600 (the full run, 15 scenarios all PASS): 12 leftovers found of 12, 0 false deletions, 5 items removed (the service and the task among them, 80 Safe,
   not preselected), the service's six values (ImagePath as ExpandString) and the task XML hash equal after the restore (`s3` equals `s5` line for line), `force-service` still `refused:service`.
-  The stop of a running service is not exercised (the payload is not a service binary).
+  Run 20261204-140212 (HKLM file-type shells, `nsis-machine-svc`, `force-service`, `nsis-user`, `crash-resume`, all PASS; baseline: the full run 20261127-021852, 17 PASS): `nsis-machine-svc` now finds 13
+  leftovers of 13 (was 12: the new candidate `key:hklm64:software\classes\labsvctool.file\shell`, group `handlers`, Safe 80, no block, not selected), removes 6 (was 5; the shell among them, through the
+  helper), `systemRemoved` 2, 0 false deletions, restore ok, `s3` equals `s5` line for line, 4 known gaps (was 3: the `.labsvc` key's default value now shows in the inventory and is listed with the key).
+  Rules 8, 10, 11, 18, 20 and 21 PASS. `force-service` still `refused:service`; `nsis-user` 8 of 8 found and removed, restore ok, no item restored as "was not removed" in any of the four;
+  `crash-resume` 17 of 17 found, 15 removed, restore ok, resume ok. The stop of a running service is not exercised (the payload is not a service binary).
 - Locked file and close-retry (`nsis-user`, scenario key `close`): `lab/build.ps1` compiles `lab/apps/lockholder.cs` with Windows PowerShell 5.1 `Add-Type` into `lockholder.exe`; the guest starts one copy that
   holds `app.log` with no sharing and a second copy that holds nothing (the bystander), then `uni-lab apply`, `holders <op>` and `close-retry <op>` (the lab acts as a user who confirmed the list `holders` showed) and writes
   `locker.json` (the holder's and the bystander's pid and `HasExited`). Rule 19 (close scenarios): FAIL when `op-holders.json` does not name the holder for the locked item, when `closed` has a pid other than the

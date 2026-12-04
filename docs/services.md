@@ -6,10 +6,26 @@ Windows services and scheduled tasks as leftovers: how they are found, what bloc
 After a program's own uninstaller ran, the scan lists the services and scheduled tasks that still run something from the program's folder (or from the picked file of a forced removal). Each is a candidate in the new group `Group::Services` ("Службы и задачи"). Nothing is preselected. Apply stops a running service (never kills it) and deletes the service through the Service Control Manager, or deletes the task through the Task Scheduler, after saving a full backup in the operation manifest; "Восстановить всё" recreates them. Debug builds and tests never touch a real service or task: real calls run only in a release build, and the repository only exercises them inside Windows Sandbox through the lab.
 
 ## Detection (`sysobj.rs`, scan section H)
-- Services: every key under `Env.services` (`HKLM\SYSTEM\CurrentControlSet\Services`, 64-bit view). Read: `Type`, `ImagePath` (environment expanded, `\??\`, `\\?\`, `\SystemRoot\` and a relative `system32\` normalised by `image_text`), `Parameters\ServiceDll`, `Group`, `DependOnService`, `DependOnGroup`, `DeleteFlag`. The running state comes from the SCM (`QueryServiceStatus`), for display only.
-- Tasks: Task Scheduler 2.0 COM (`ITaskService`): recursive folders, `GetTasks(TASK_ENUM_HIDDEN)`, the exec actions of each definition (`<Path> <Arguments>`, environment expanded), the count of other actions, `Enabled`; the XML only for a candidate. The files under `System32\Tasks` are not read (listing them needs admin, and the API is authoritative).
+- Services: every key under `Env.services` (`HKLM\SYSTEM\CurrentControlSet\Services`, 64-bit view). Read: `Type`, `ImagePath` (expanded in the system environment, see "Which environment", `\??\`, `\\?\`, `\SystemRoot\` and a relative `system32\` normalised by `image_text`), `Parameters\ServiceDll`, `Group`, `DependOnService`, `DependOnGroup`, `DeleteFlag`. The running state comes from the SCM (`QueryServiceStatus`), for display only.
+- Tasks: Task Scheduler 2.0 COM (`ITaskService`): recursive folders, `GetTasks(TASK_ENUM_HIDDEN)`, the exec actions of each definition (`<Path> <Arguments>`, expanded by the task's principal, see "Which environment"), the count of other actions, `Enabled`; the XML only for a candidate. The files under `System32\Tasks` are not read (listing them needs admin, and the API is authoritative).
 - A service is a candidate when its image or `ServiceDll` text names the confirmed folder (`force::names`: a folder reference, or the exact file for a file-only forced target); a task when any exec action does. Evidence: `RefersToInstallDir` +30, `InstallDirCorroborated` +35, `TargetMissing` +15 (the program file, `service_binary` or the action's exe, is gone). Drivers, per-user services, Windows' own programs and `\Microsoft` tasks are emitted too and reported as Blocked.
 - Services marked for deletion (`DeleteFlag=1`) are not offered; apply treats them as gone.
+
+## Which environment expands `%VAR%` (`expand.rs`, `sysobj.rs`)
+A service runs as LocalSystem or its own account, and a task as its principal, never in the environment of the user who runs this app, and a user can
+write `HKCU\Environment`. So the text is expanded by who runs it:
+- **Services** (and every other machine-wide text: HKLM Run values, App Paths defaults, HKLM shell commands, see docs/handlers.md): `expand::expand_system`
+  reads the system environment block (`CreateEnvironmentBlock` without a token, cached once per process) and drops `USERPROFILE` and `USERNAME`, which
+  the block holds for the Default profile and SYSTEM. Windows' own rules apply (measured against `ExpandEnvironmentStringsW`): an undefined `%name%`
+  stays as typed and its closing `%` may open the next pair.
+- **Tasks** (`task_text(raw, profile)`): the principal is resolved to a class: the current user (the process environment, with trusted defaults for the
+  per-user names under the profile of the current user, `expand::expand_for_me`); SYSTEM, LOCAL SERVICE, NETWORK SERVICE and other service accounts or
+  groups (the system environment); and anything that cannot be resolved (unknown, a user other than this one). Real tasks read the principal's user id
+  through `IPrincipal::UserId` and `LookupAccountNameW`; the sandbox stand-in has an optional `User` value.
+- **Variables that differ.** For the "does the text name the folder" test both expansions are tried and a reference is found if either names it (blocks only
+  add); for a decision to delete a machine-wide text, `expand::expand_agreed` demands that every variable has one value for everyone and blocks
+  (`Unsupported`, "a machine-wide command uses %X%, whose value depends on the user") otherwise. The store's check of the Program Files names against HKLM
+  (docs/elevation.md) closes the spoofing of `ProgramFiles` and its kin in an elevated process.
 
 ## Scoring and preselection
 Corroborated, program present: 65 (Review). Corroborated, program gone (the normal state after an uninstall): 80 (Safe). Not corroborated (a forced target): 30 or 45, never Safe. `default_selected` excludes `Group::Services`, so even Safe rows are unticked; the group checkbox ticks the Safe and Review rows, Weak rows need their own tick. No trace evidence exists (services and tasks are not captured, see `docs/tracing.md`).
@@ -58,6 +74,13 @@ Read-only probe `real_system_services_tasks` (debug build, non-elevated, 2026-11
 - Yandex Telemost: task `\yandex telemost verify install` and `yandextelemostupdateservice` Weak 30.
 The force probe verdicts (Perplexity Refused Service, MPV Ok, 7-Zip Listed, `D:\2Programs` Refused OtherPrograms) were byte-identical before and after the change.
 
+## Measurements of the environment rules (2026-12-04, release, owner's machine, read only: `real_system_expansion`)
+- Services: 1,054 texts (`ImagePath` and `ServiceDll`), 513 with a variable, 0 expand differently in the system environment than in the process one. Variables:
+  SYSTEMROOT 505, WINDIR 5, PROGRAMFILES 2, PROGRAMDATA 1.
+- Tasks: 172 texts. By principal (texts, with a variable, expanding differently): this user (14, 0, 0), SYSTEM and service accounts (114, 50, 0), unknown (44, 15, 0).
+  Variables: WINDIR 58, SYSTEMROOT 13, PROGRAMFILES 1, SYSTEMDRIVE 1. 0 differ.
+- The preview dump of the visible programs did not change a line of a service or a task. The environment itself: see docs/handlers.md, "Measurements".
+
 ## Lab (Windows Sandbox, the only place the real SCM and Task Scheduler calls run)
 `nsis-machine-svc` (a per-machine NSIS app with a service created by `sc create` and a task by `schtasks /create`) runs with the policy `default+system`: both are found (80 Safe, not preselected, group Services), removed (`ControlService` is skipped because the service is stopped; `DeleteService` and `DeleteTask` through the real APIs), and the restore recreates them with `CreateServiceW` plus the merged key and `RegisterTask`: the task XML hash and the six service values (ImagePath stays `ExpandString`) are equal in the inventory before the apply and after the restore, and the scan and rescan changed nothing. Runs 20261119-180421 (`nsis-machine-svc`, `force-service`) and 20261119-180600 (all 15 scenarios) are PASS; the other 13 scenarios are unchanged apart from the new `systemRemoved` line. Not exercised: stopping a running service, a custom security descriptor, tasks with a stored password.
 
@@ -76,7 +99,7 @@ Each is also a `// shortcut:` comment in the code; the list is in `docs/shortcut
 11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable and tasks the user cannot read are not seen; grant administrator rights before removing anything (an operation made without rights cannot be continued with rights).
 12. Drivers and per-user services are report-only.
 13. Backups made with rights live in the protected store (docs/elevation.md); an elevated process never restores from the user store, so a tampered user-store backup cannot recreate a LocalSystem service. `restore_system` still re-checks the blocks.
-14. `%VAR%` expands in our environment; another user's per-user paths are matched against ours.
+14. Closed (2026-12-04): machine-wide text is expanded in the system environment and a task by its principal (see "Which environment"). What stays: a per-user variable in a task of a principal that is not the current user is not expanded, so that task is not found (`sysobj.rs`; no task on the owner's machine needs it, 14 of 172 are the user's own); the system environment is read once per process (`expand.rs`; restart after a machine variable changes); the report records of docs/references.md still expand in the process environment.
 15. A recreated service or task that differs from its backup ends Conflict although it exists again.
 16. Each scan enumerates all services and tasks once; cache per session if previews get slow.
 17. Lab: a running service, a custom security descriptor and password tasks are not exercised (the payload is not a service binary).

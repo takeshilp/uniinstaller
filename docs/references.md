@@ -130,8 +130,8 @@ for a key not checked, a failed read, nothing found and the dropped counts (the 
   skipped logs, and `only_dangling_handler_shells_become_candidates`.
 - Read-only on the real machine: `real_system_references` (counts and ms only); `real_system_preview_dump` adds one line per program with the
   section, `<id> REFS <found> <missing> <unchecked> <dropped> <droppedKeys> <failed>`.
-- Lab: no scenario in this stage (nothing is removed; real data shapes are proven read-only); stage 6 may add one per type (the handler shells of
-  HKCU need none, docs/handlers.md).
+- Lab: no scenario in this stage (nothing is removed; real data shapes are proven read-only); stage 6 added the HKLM handler shell to `nsis-machine-svc`
+  (docs/handlers.md, docs/lab.md); the shells of HKCU needed none.
 
 ## Measurements
 Owner's machine, 2026-11-27, release build, not elevated. Counts only.
@@ -190,8 +190,8 @@ Why it is more than the planner's +29 ms is not verified. His figure is over the
 
 ## Next
 - Stage 5b is built: docs/who-references.md. It reuses this scanner through `references::find_no_disk(env, target, folder)` (the same places, no disk access at all, nothing is `missing`) and resolves its input itself (long, 8.3 and SUBST spellings, bare names of files in Windows folders in its own places).
-- Stage 6 makes one kind removable at a time (docs/research.md section 7, row 6). Done: HKCU handler shells (docs/handlers.md). Next: HKLM shells, then
-  the firewall; TypeLib next to COM if wanted.
+- Stage 6 makes one kind removable at a time (docs/research.md section 7, row 6). Done: HKCU handler shells and, 2026-12-04, HKLM handler shells
+  (docs/handlers.md; lab run 20261204-140212, `nsis-machine-svc` PASS). Next: the firewall; TypeLib next to COM if wanted.
 
 ## Shortcuts
 Each is a `// shortcut:` comment in the code.

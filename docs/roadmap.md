@@ -17,11 +17,11 @@ Every item goes through the `dev` cycle (planner, critic, coder). Each item runs
 ## Order
 | # | Item | Source | State |
 |---|---|---|---|
-| 1 | **Stage 6 variant F:** dangling HKLM file-type command shells become removable (elevated apply, protected store) | docs/handlers.md "Next" | in progress (branch `claude/handlers-hklm`) |
+| 1 | **Stage 6 variant F:** dangling HKLM file-type command shells become removable (elevated apply, protected store) | docs/handlers.md "Next" | done (branch `claude/handlers-hklm`, lab run 20261204-140212); the owner's manual check of the rights hint is open |
 | 2 | **Interface overhaul** with the desktop UI skills (`ux-heuristics` scored audit of every screen, then a design language from `desktop-utility-design` and `winui-design`): Windows 11 feel (Segoe UI Variable, Fluent icons, Mica), keyboard-first lists and dialogs, High Contrast (`forced-colors`), reduced motion, window state kept across restarts, undo instead of confirmation where it is safe | owner, 2026-12-04 | next |
 | 3 | **Competitor gap study:** Revo Uninstaller Pro, Bulk Crap Uninstaller, Geek, IObit, HiBit, Wise. Feature by feature, what they do that we don't (Store/MSIX apps, winget/Steam/Scoop/Chocolatey sources, uninstall by window, startup entries, browser extensions...). Each gap becomes a row here | owner's goal | planned |
 | 4 | **Backups:** an on/off switch and a period for automatic deletion (both stores, written through `store_guard`), the total backup size and old operations shown in History | docs/backups.md "Retention", Skipped | planned |
-| 5 | **Honest restore:** "restore all" must not show Failed for an item that ended AccessDenied (nothing was removed). Decide whether restoring a value whose key is gone recreates the key or reports a conflict | the HKLM plan; the 2026-12-03 audit | planned |
+| 5 | **Honest restore:** "restore all" must not show Failed for an item that ended AccessDenied (nothing was removed). Decide whether restoring a value whose key is gone recreates the key or reports a conflict | the HKLM plan; the 2026-12-03 audit | done (2026-12-04: compare first, "was not removed", a missing key is a conflict, docs/architecture.md) |
 | 6 | **5c:** Authenticode signature of the file in "who references this file" (no network revocation check) | docs/research.md section 8 | planned |
 | 7 | **Stage 4:** Inno Setup uninstall logs as evidence (own parser of an untrusted file; hostile-input tests; lab Inno scenario) | docs/research.md section 11 | planned |
 | 8 | **Firewall rules** into a removed program's folder become removable (backup, restore, lab) | docs/references.md, docs/handlers.md | planned |

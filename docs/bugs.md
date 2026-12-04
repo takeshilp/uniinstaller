@@ -205,6 +205,27 @@ Verified pitfalls and fixed bugs. Entry template: symptom, cause, fix, how it wa
 - Fix: `rm::holders` trims the name and falls back to the image name.
 - Verified: `tests/locked.rs` asserts a non-blank name for the holder; the GUI shows `lockholder.exe`.
 
+## Machine-wide commands were judged in the user's environment
+- Symptom: found by the planner and the critic before the HKLM shells were built, not reported by a user: an HKLM file-type command such as `"%ProgramFiles%\Vendor\app.exe" "%1"`
+  was expanded with the process environment, so a `ProgramFiles` (or any other name) set in `HKCU\Environment` could make a live command look dangling, and a per-user variable
+  (`%LOCALAPPDATA%`) meant a different file for each user. The same held for service images, task actions, HKLM Run values and App Paths.
+- Cause: `registry::val_text`, `expand_env` and `sysobj::image_text` all used the process environment.
+- Fix: `expand.rs`: the system environment block (`CreateEnvironmentBlock` without a token, minus `USERPROFILE` and `USERNAME`, which hold the Default profile and SYSTEM) for machine-wide
+  text, the principal for a task, and `expand_agreed` for a removal decision (a variable whose value depends on the user is `Unsupported`); the store's `env_mismatch` also checks the six Program
+  Files names against HKLM. Windows' expansion rule was measured with a test: an undefined `%name%` stays as typed and its closing `%` may open the next pair (`%nosuch%SystemRoot%` expands
+  `SystemRoot`).
+- Verified: 2026-12-04, unit tests (the table of expansions, agreement with `ExpandEnvironmentStringsW`, the Program Files rows), `services_and_tasks_expand_by_their_principal`, and the read-only
+  `real_system_expansion` on the owner's machine: 0 of 1,054 service texts and 0 of 172 task texts expand differently, 441 HKLM shells with a command, `expand_agreed` failed on none (docs/handlers.md).
+
+## Restore reported Failed for items that were never removed
+- Symptom: "Восстановить всё" on an operation whose HKLM items ended `AccessDenied` (no administrator rights) showed `Failed` for each of them, although nothing had been deleted; a Run value whose
+  key had been removed in the meantime was written back by creating the key.
+- Cause: `restore_registry` merged the backup into the key first and reported the write error; `registry::restore_value` created the key with its parents.
+- Fix: compare first (`ops::restore_registry`): an equal key or value is `Restored` with the detail "was not removed" and no write; a partial key is merged and compared; `registry::restore_value`
+  returns `ValueRestore` (`Written`, `Equal`, `Differs`, `KeyGone`) and a missing key is a `Conflict`, never recreated.
+- Verified: 2026-12-04, `tests/ops.rs`: a deny-write ACL on a key (the old code ends `Failed` with os error 5 when the early return is switched off: negative control), a partial key, a Run value,
+  a Run value whose key is gone; lab run 20261204-140212 (`nsis-machine-svc`, `nsis-user`, `crash-resume`): every restore ok, no item restored as "was not removed".
+
 ## `runas /trustlevel:0x20000` in the Windows Sandbox guest is not a standard-user token
 - Symptom: the lab's restricted-token store probe (rule 20) reported `elevated: true`, `integrity: 12288`, `adminEnabled: false`, so `nsis-machine-svc` was ERROR in run 20261125-053514 (the other 14 scenarios PASS).
 - Cause: SAFER "Basic User" only makes the Administrators group deny-only and removes privileges; the guest's UAC is off, so the token stays "elevated" at High integrity. It is not the medium-integrity token of a standard user.

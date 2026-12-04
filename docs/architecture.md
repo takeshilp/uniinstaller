@@ -58,6 +58,16 @@ Missing, Failed; OpStatus Running, AwaitingReview, Completed, CompletedWithWarni
 PartiallyRestored (`ops::overall_status`, a pure ordered rule list; InProgress counts as a problem). PendingReboot also covers an operation with the restart marker and a
 `Locked` or `AccessDenied` item left; there is no per-item PendingReboot.
 
+Registry restore (`ops::restore_registry`, `registry::restore_value`) compares before it writes, so "restore all" is honest about what it did:
+- A key that already equals its backup is `Restored` with no write; when the item's status is not `Removed` (apply ended `AccessDenied`, `Failed`...) the detail is
+  "was not removed" (`ops::NOT_REMOVED`; the GUI shows "не удалялось"). Before this, a key that cannot be written without rights ended `Failed`.
+- A key that exists with other or partial contents is merged (existing values are kept) and compared again: `Restored`, or `Conflict` "the key has other contents now".
+- A value is written only into an existing key, and only when it is absent (`ValueRestore`: `Written`, `Equal`, `Differs`, `KeyGone`): an equal one is `Restored`, a
+  different one is a `Conflict`, and a value whose key is gone (a Run key a later uninstall removed) is a `Conflict` "the key no longer exists; not recreated". The key is
+  not recreated. HKU is refused first, then the key is opened read-only, and `KEY_SET_VALUE` is opened only to write.
+- A handler shell whose file type is gone is a `Conflict` too (docs/handlers.md). A key whose parent is gone is still recreated with its parents (`registry::restore_node`;
+  shortcut in `ops.rs`).
+
 ## Program icons
 - `icon::source(app, env)`: the DisplayIcon file and index (`path[,index]`, negative = resource id) when it is a local existing file, else the uninstaller when it is an `.exe`
   outside the Windows folder (never msiexec, rundll32 or another system binary); otherwise None and the GUI keeps the letter tile. UNC values are skipped so the list never

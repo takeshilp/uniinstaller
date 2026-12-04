@@ -29,8 +29,12 @@ protect against active same-user malware. It keeps the invariant ready for a per
 - `store::open(env)` on the real system, in order (fail closed, no repair, nothing is ever reset):
   1. refuse in a debug build (`DEBUG_NO_STORE`): `tauri dev` and tests never write under the real ProgramData;
   2. `system_env()`: the environment variables `SystemRoot`, `windir`, `SystemDrive`, `ProgramData`, `ALLUSERSPROFILE` and `PUBLIC` must agree with `GetSystemWindowsDirectoryW` and the raw
-     `ProgramData` and `Public` values of HKLM `...\Windows NT\CurrentVersion\ProfileList` (REG_EXPAND_SZ, `%SystemDrive%` expanded). A user can set them in `HKCU\Environment` and they move
-     `FOLDERID_ProgramData` and `FOLDERID_PublicDesktop`; the check is pure (`env_mismatch`) and tested row by row. Error text starts with `ENV_OVERRIDDEN`;
+     `ProgramData` and `Public` values of HKLM `...\Windows NT\CurrentVersion\ProfileList` (REG_EXPAND_SZ, `%SystemDrive%` expanded), and the six Program Files names (`PF_VARS`: `ProgramFiles`,
+     `ProgramFiles(x86)`, `ProgramW6432`, `CommonProgramFiles`, `CommonProgramFiles(x86)`, `CommonProgramW6432`) with the raw values `ProgramFilesDir`, `ProgramFilesDir (x86)`,
+     `ProgramW6432Dir`, `CommonFilesDir`, `CommonFilesDir (x86)`, `CommonW6432Dir` of HKLM `...\Windows\CurrentVersion` (64-bit view; a variable that is set while its value is absent is a mismatch,
+     a variable that is not set is skipped; case and a trailing backslash do not count). A user can set them in `HKCU\Environment`; they move `FOLDERID_ProgramData` and
+     `FOLDERID_PublicDesktop`, and in an elevated process every expansion of `%ProgramFiles%` and its kin, which stage 6's HKLM shells and the machine-wide Run, App Paths and service texts
+     rely on (docs/handlers.md, docs/services.md). The check is pure (`env_mismatch`) and tested row by row. Error text starts with `ENV_OVERRIDDEN`;
   3. `FOLDERID_ProgramData` must equal the expanded registry value, must be a plain folder (no reparse point), and `check_parent` passes (below);
   4. `ProgramData\uniinstaller` and `...\<SID>` are created with the SDDL when missing, then `check_dir`: a plain folder, owner Administrators, protected, and **exactly** the expected ACE set (sorted
      comparison, inherit-only and deny ACEs included, so an extra inherit-only ACE is refused). Nobody but administrators can write there, so there is no race after the check.
@@ -154,7 +158,8 @@ elevated, had Administrators enabled or had integrity 12288 or more (checked off
 
 ## Shortcuts (each is also a `// shortcut:` comment)
 1. **Trust root** (`elevation.rs`): the per-user install folder; upgrade to a per-machine install with Authenticode.
-2. **Environment check** (`store.rs`): only the six variables above; widen it if a measurement shows another variable moving a known folder.
+2. **Environment check** (`store.rs`): the six variables above and the six Program Files names; the per-user names (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`) are not checked because folder
+   redirection moves them legitimately, and machine-wide text is judged without them (`expand.rs`). Widen it if a measurement shows another variable moving a known folder.
 3. **0.3.x elevated backups** (`ops.rs`): user-store operations are read-only when elevated, so admin-only items of operations made with 0.3.x's elevated GUI can be restored only by copying from `q` by hand.
    Remove the note after 1.0.
 4. **Operations started without rights** (`ops.rs`): they cannot be continued with rights; use forced removal. Upgrade: an adopt step that rescans.
