@@ -1,8 +1,9 @@
 # Independent inventory for the lab (does not use the product's scanner). Read-only. Keep this file ASCII-only.
 # One TSV line per object: <kind>`t<id>`t<fingerprint>. kind: d dir, f file, l link, k key, v value, e error.
 # Ids use the product's target_key form in lowercase: path:<full path>, key:<hive><view>:<path>, value:<key>|<name>.
-# shortcut: scoped roots, depth-1 names for Classes and Services plus full keys of third-party services (image under {PF}/{PF86}/{PD}, no
-# Windows*/Microsoft* folder), tasks outside \Microsoft through the API, size|mtime for files; widen when a scenario needs more.
+# shortcut: scoped roots, depth-1 names for Classes and Services plus the full keys of the two lab Classes keys (.labsvc, LabSvcTool.File: a
+# lab* prefix would catch Windows keys such as label) and of third-party services (image under {PF}/{PF86}/{PD}, no Windows*/Microsoft*
+# folder), tasks outside \Microsoft through the API, size|mtime for files; widen when a scenario needs more.
 # A running service, a custom security descriptor and password tasks are not exercised (the payload is not a service binary).
 $script:Sha = [Security.Cryptography.SHA256]::Create()
 function Get-Hash([string]$s) { -join ($script:Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))[0..7] | ForEach-Object { $_.ToString('x2') }) }
@@ -121,6 +122,7 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     }
     Add-Reg 'hklm' '64' "$cv\SharedDLLs" @() $false $L
     Add-Reg 'hklm' '64' 'SOFTWARE\Classes' @() $true $L
+    foreach ($b in '.labsvc', 'LabSvcTool.File') { Add-Reg 'hklm' '64' "SOFTWARE\Classes\$b" @() $false $L }
     Add-Reg 'hkcu' '64' 'Software\Classes' @() $true $L
     Add-Reg 'hklm' '64' 'SYSTEM\CurrentControlSet\Services' @() $true $L
     Add-Services $T $L

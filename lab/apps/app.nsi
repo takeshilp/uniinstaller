@@ -117,7 +117,8 @@ Section
   nsExec::Exec '"$SYSDIR\schtasks.exe" /create /f /tn "Lab Vendor\${NAME} Update" /tr "\"$INSTDIR\${EXE}\"" /sc onlogon'
   Pop $0
   WriteRegStr HKLM "SOFTWARE\Classes\.labsvc" "" "LabSvcTool.File"
-  WriteRegStr HKLM "SOFTWARE\Classes\LabSvcTool.File\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  ; REG_EXPAND_SZ with %ProgramFiles%: the lab proves that the system and process expansions agree and that the restore keeps the type
+  WriteRegExpandStr HKLM "SOFTWARE\Classes\LabSvcTool.File\shell\open\command" "" '"%ProgramFiles%\Lab Vendor\${NAME}\${EXE}" "%1"'
 !endif
 !ifdef SHARED_DLL
   SetOutPath "$COMMONFILES64\Lab Vendor"

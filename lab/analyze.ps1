@@ -65,7 +65,7 @@ function Get-Sel($Plan, [string]$Policy) {
         $free = (@($_.blocks).Count -eq 0)
         if ($Policy -eq 'default') { $_.selected }
         elseif ($Policy -eq 'default+reverts') { $_.selected -or ($_.group -eq 'revert' -and $free) }
-        elseif ($Policy -eq 'default+system') { $_.selected -or ($_.group -eq 'services' -and $free) }
+        elseif ($Policy -eq 'default+system') { $_.selected -or (($_.group -eq 'services' -or $_.group -eq 'handlers') -and $free) }
         else { $free -and -not (@($_.evidence | Where-Object { $_.code -eq 'userDataLikely' }).Count) }
     } | ForEach-Object { Norm-Id $_.id })
 }
@@ -408,9 +408,9 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         if ((-not $sc.force.run) -and $null -ne $app.native) { Add-Reason 'FAIL' 'a forced operation without a chosen uninstaller has a native run' }
     }
 
-    # Rule 18 (all scenarios): a Windows service or scheduled task is never preselected, whatever its tier (stopping and deleting a system
-    # object is the user's decision). The policy default+system ticks the unblocked ones, like a user who confirms the group.
-    foreach ($c in @($cands | Where-Object { $_.group -eq 'services' -and $_.selected })) { Add-Reason 'FAIL' "a service or task is preselected: $($c.nid)" }
+    # Rule 18 (all scenarios): a Windows service, scheduled task or file-type command shell is never preselected, whatever its tier (stopping and
+    # deleting a system object is the user's decision). The policy default+system ticks the unblocked ones, like a user who confirms the group.
+    foreach ($c in @($cands | Where-Object { ($_.group -eq 'services' -or $_.group -eq 'handlers') -and $_.selected })) { Add-Reason 'FAIL' "a service, task or file-type shell is preselected: $($c.nid)" }
     $res['systemRemoved'] = @($R | Where-Object { $_.target.type -eq 'service' -or $_.target.type -eq 'task' }).Count
 
     # Rule 23 (msi scenarios, docs/msi.md): the begin step read a Windows Installer manifest. (The Where-Object drops the one $null that

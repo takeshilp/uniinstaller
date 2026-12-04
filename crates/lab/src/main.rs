@@ -255,7 +255,8 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
 }
 
 /// `default`: the product's preselection. `default+reverts`: the preselection plus every unblocked revert, like a user who also
-/// confirms the "previous values" group. `unblocked`: every candidate without a hard block and without a user-data warning, i.e. a
+/// confirms the "previous values" group. `default+system`: the preselection plus every unblocked service, task and file-type command shell (the
+/// groups the product never preselects). `unblocked`: every candidate without a hard block and without a user-data warning, i.e. a
 /// user who ticks everything the product does not warn about.
 fn select(plan: &Plan, policy: &str) -> Result<Vec<String>, String> {
     if !matches!(policy, "default" | "default+reverts" | "default+system" | "unblocked") {
@@ -267,7 +268,7 @@ fn select(plan: &Plan, policy: &str) -> Result<Vec<String>, String> {
         .filter(|c| match policy {
             "default" => c.selected,
             "default+reverts" => c.selected || (c.group == Group::Revert && c.blocks.is_empty()),
-            "default+system" => c.selected || (c.group == Group::Services && c.blocks.is_empty()),
+            "default+system" => c.selected || (matches!(c.group, Group::Services | Group::Handlers) && c.blocks.is_empty()),
             _ => c.blocks.is_empty() && !c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely),
         })
         .map(|c| c.id.clone())
@@ -523,6 +524,10 @@ mod tests {
         svc.group = Group::Services;
         let mut blocked_svc = cand("blocked-service", false, vec![block], vec![]);
         blocked_svc.group = Group::Services;
+        let mut shell = cand("shell", false, vec![], vec![]);
+        shell.group = Group::Handlers;
+        let mut blocked_shell = cand("blocked-shell", false, vec![Block { code: BlockCode::Unsupported, detail: String::new() }], vec![]);
+        blocked_shell.group = Group::Handlers;
         let plan = Plan {
             schema: SCHEMA,
             created_ms: 0,
@@ -535,9 +540,9 @@ mod tests {
             trace: None,
             other_users: vec![],
             references: None,
-            candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc],
+            candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc, shell, blocked_shell],
         };
-        assert_eq!(select(&plan, "default").unwrap(), ["safe"], "a service is never preselected");
-        assert_eq!(select(&plan, "default+system").unwrap(), ["safe", "service"], "only an unblocked service or task is added");
+        assert_eq!(select(&plan, "default").unwrap(), ["safe"], "a service or a shell is never preselected");
+        assert_eq!(select(&plan, "default+system").unwrap(), ["safe", "service", "shell"], "only an unblocked service, task or shell is added");
     }
 }
