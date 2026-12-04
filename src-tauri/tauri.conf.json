@@ -18,6 +18,7 @@
         "minHeight": 620,
         "center": true,
         "decorations": false,
+        "transparent": true,
         "backgroundColor": "#111113"
       }
     ],

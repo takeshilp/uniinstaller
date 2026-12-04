@@ -41,10 +41,22 @@ function applyAccent() {
   st.setProperty('--check-img', inkOk ? 'var(--check-dark)' : 'var(--check-light)');
   st.setProperty('--dash-img', inkOk ? 'var(--dash-dark)' : 'var(--dash-light)');
 }
+// Mica: the window has a backdrop (the core applied it, `appInfo.backdrop`), so the window colour may be transparent (class `mica`, see styles.css).
+// Only when Windows' own transparency is on and no contrast theme is active, and only while the app theme equals the system theme, because the
+// Mica material follows the system theme: a light app on a dark Mica would be unreadable.
+// shortcut: the text contrast over the Mica material is not measured (it depends on the wallpaper; the material is close to --bg-base), upgrade: sample the window colour under the text, or draw a solid strip behind long text.
+const transMq = matchMedia('(prefers-reduced-transparency: reduce)');
+let backdropOn = false;
+function applyBackdrop() {
+  const p = themePref();
+  const same = p === 'system' || p === (darkMq.matches ? 'dark' : 'light');
+  document.documentElement.classList.toggle('mica', backdropOn && same && !transMq.matches && !forcedMq.matches);
+}
 function applyTheme() {
   const p = themePref();
   document.documentElement.dataset.theme = p === 'system' ? (darkMq.matches ? 'dark' : 'light') : p;
   applyAccent();
+  applyBackdrop();
 }
 function setThemePref(v) {
   try { if (v === 'light' || v === 'dark') localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* storage unavailable: the choice lasts until the window closes */ }
@@ -52,6 +64,7 @@ function setThemePref(v) {
 }
 darkMq.addEventListener('change', applyTheme);
 forcedMq.addEventListener('change', applyTheme);
+transMq.addEventListener('change', applyBackdrop);
 applyTheme();
 
 // Registry and file system strings are untrusted (the WebView may run elevated): every dynamic string goes through esc().
@@ -1835,6 +1848,8 @@ appWindow.onResized?.(async () => {
 
 (async function init() {
   state.info = await invoke('app_info');
+  backdropOn = !!state.info.backdrop;
+  applyBackdrop();
   state.helper = await invoke('helper_state').catch(() => state.helper);
   render();
   loadApps();

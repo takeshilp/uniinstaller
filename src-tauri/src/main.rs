@@ -20,6 +20,9 @@ use uni_core::{batch, elevation, force, icon, inventory, ops, paths, store, trac
 
 struct StopFlag(Arc<AtomicBool>);
 
+/// Whether the Mica backdrop was applied to the main window (Windows 11 only; the UI stays solid when it was not).
+struct Backdrop(AtomicBool);
+
 /// The batch confirmation (what `batch_prepare` returned; the UI sends back only the ids), the "stop after this program" flag, and whether
 /// a queue runs (an update install is refused meanwhile).
 #[derive(Clone, Default)]
@@ -441,6 +444,8 @@ struct AppInfo {
     protected_dir: Option<PathBuf>,
     /// Why an elevated process could not open the protected store.
     store_error: Option<String>,
+    /// The window has a Mica backdrop; the UI then lets its window colour show through.
+    backdrop: bool,
 }
 
 type Res<T> = Result<T, String>;
@@ -454,7 +459,7 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 }
 
 #[tauri::command]
-fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>) -> AppInfo {
+fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>) -> AppInfo {
     let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -465,6 +470,7 @@ fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>) -> App
         protected: env.protected,
         protected_dir,
         store_error: err.0.clone(),
+        backdrop: backdrop.0.load(Ordering::Relaxed),
     }
 }
 
@@ -1051,6 +1057,16 @@ fn main() {
         .manage(WhoSlot(Mutex::new(None)))
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
+        .manage(Backdrop(AtomicBool::new(false)))
+        .setup(|app| {
+            // Mica needs Windows 11 (build 22621); anywhere else `set_effects` fails and the window stays solid. The page makes its own colour
+            // transparent only after this succeeded (`appInfo.backdrop`), so a failure never leaves a see-through window.
+            if let Some(w) = app.get_webview_window("main") {
+                let ok = w.set_effects(tauri::window::EffectsBuilder::new().effect(tauri::utils::WindowEffect::Mica).build()).is_ok();
+                app.state::<Backdrop>().0.store(ok, Ordering::Relaxed);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             list_apps,

@@ -42,12 +42,14 @@ html[data-theme=light] {
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
+/* Mica (Windows 11): the window colour lets the backdrop through; cards, dialogs and the rest keep their opaque surfaces */
+html.mica { --bg: transparent; --ring: var(--bg-base); }
 body { background: var(--bg); color: var(--text); font: 400 var(--fs-m)/1.4 var(--font-ui); display: flex; flex-direction: column; overflow: hidden; -webkit-font-smoothing: antialiased; }
 b, strong, h1, h2, h3 { font-weight: 600; }
 /* the arrow cursor for buttons, as Windows controls have it; the hand only for links */
 button { font: inherit; color: inherit; cursor: default; border: 0; background: none; }
 /* two-ring focus: 2px outer ring, 1px inner ring in the window colour */
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; box-shadow: 0 0 0 1px var(--bg); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; box-shadow: 0 0 0 1px var(--ring, var(--bg)); }
 .ic { font-family: var(--font-icon); font-style: normal; line-height: 1; }
 .mono { font-family: var(--font-mono); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
