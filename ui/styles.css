@@ -250,6 +250,10 @@ input[type=checkbox]:disabled { opacity: .4; }
 .child .s { color: var(--muted); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .child .bl { color: var(--danger); font-size: var(--fs-s); }
 .child.weakrow .t { color: var(--muted); }
+/* result: a restorable row has a checkbox, the others keep its place; the group head of a result is a plain title with its tick */
+.chkgap { width: 20px; height: 20px; flex: none; }
+.rhead { margin-bottom: 6px; }
+.rhead .group-title { font-weight: 600; }
 .chev { color: var(--muted); font-size: 12px; width: 20px; text-align: center; }
 /* the end of a clean removal */
 .donemark { width: 48px; height: 48px; border-radius: var(--r-full); background: var(--success-soft); color: var(--success); display: grid; place-items: center; font-size: 24px; flex: none; }

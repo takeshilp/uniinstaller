@@ -147,6 +147,7 @@ const state = {
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
   retention: null,
+  rsel: null, rlinks: null,
 };
 
 function set(patch) { Object.assign(state, patch); render(); }
@@ -166,7 +167,7 @@ function humanError(t) {
   return human || t;
 }
 const rawOf = (human) => rawByText.get(human) || '';
-const errText0 = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
+const errText0 = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('restore the folder or key that holds it too: ') ? S.restoreNeedsError : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
 const errText = (e) => { const t = errText0(e); return t === String(e) && !S.errors[t] ? humanError(t) : t; };
 const fail = (e) => set({ error: errText(e), busy: false, loading: null });
 
@@ -224,6 +225,12 @@ const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.s
 const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0 && !noRightsRow(c, op)).map((c) => c.id));
 const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
 const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && !(needsRights(i.target) && rightsMissing(op))));
+// Per-item restore (docs/architecture.md): `state.rsel` is {opId, ids}; ids that cannot be restored any more are dropped when it is read.
+// `restoreDone` mirrors ops::restore_done (every item with a backup has an outcome); `interrupted` marks a restore that started and never saved its outcome.
+const restoreDone = (op) => { const b = op.items.filter((i) => i.quarantine || i.regBackup); return b.length > 0 && b.every((i) => i.restore); };
+const interrupted = (op) => (op.backupDeleted ? [] : op.items.filter((i) => i.restoreMs && !i.restore && (i.quarantine || i.regBackup)));
+const rselOf = (op) => { const ok = new Set(restorable(op).map((i) => i.candidateId)); return new Set([...(state.rsel?.opId === op.id ? state.rsel.ids : [])].filter((id) => ok.has(id))); };
+const seen = (ids) => ids.map((id) => ({ id, atMs: state.op.items.find((i) => i.candidateId === id).atMs }));
 const purgeLeft = (op) => !!op.backupDeleted && op.items.some((i) => i.quarantine || i.regBackup); // a purge that did not finish
 // Locked files: `state.locks` is {opId, loading} | {opId, items} | {opId, error}; the holders come from the core, never from here.
 const lockedPath = (i) => i.target.type === 'path' && ['locked', 'accessDenied'].includes(i.status);
@@ -307,7 +314,7 @@ const locksStrip = (op) => {
   }
   if (op.continueAfterReboot) {
     out.push(strip('info', state.info.bootMs > op.continueAfterReboot ? S.afterRebootStrip : S.retryAfterRebootSet, `<button class="link" data-act="remind-off">${S.retryAfterRebootOff}</button>`));
-  } else if (op.items.some((i) => ['locked', 'accessDenied'].includes(i.status)) && !['restored', 'partiallyRestored'].includes(op.status) && !op.backupDeleted) {
+  } else if (op.items.some((i) => ['locked', 'accessDenied'].includes(i.status)) && !restoreDone(op) && !op.backupDeleted) {
     out.push(strip('info', S.rebootHint, `<button class="btn secondary" data-act="remind-on" ${dis()}>${S.retryAfterReboot}</button>`));
   }
   return out.join('');
@@ -926,34 +933,45 @@ views.result = () => {
   const denied = op.items.some((i) => i.status === 'accessDenied' && i.target.type === 'path' && !lockFound(i)) && !state.info.elevated && !op.protected
     ? strip('warn', S.deniedStrip) : '';
   const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? strip('info', S.systemRestoredNote) : '';
-  const rowsFor = (g) => op.items.filter((i) => itemGroup(op, i) === g).map((i) => {
-    const p = i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
+  const restSet = new Set(restorable(op).map((i) => i.candidateId));
+  const pick = restSet.size >= 2, rsel = rselOf(op), intr = new Set(interrupted(op).map((i) => i.candidateId));
+  // `lead` (the screen has checkboxes): a restorable row gets its checkbox, the others a gap of its width, so every card lines up
+  const rowOf = (i, lead) => {
+    const p = intr.has(i.candidateId) ? S.restoreInterruptedPill : i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
     const name = candName({ target: i.target, ident: i.regBackup });
     const where = candWhere({ target: i.target, ident: i.regBackup });
     const note = detailText(i.restoreDetail || i.detail);
-    return `<div class="child"><span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}${moreBlock(rawOf(note))}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span><span class="rowend">${pill(p || ['muted', i.status])}</span></div>`;
-  }).join('');
+    const box = !lead ? '' : restSet.has(i.candidateId)
+      ? `<input type="checkbox" data-act="rtoggle" data-id="${esc(i.candidateId)}" aria-label="${esc(name)}" ${rsel.has(i.candidateId) ? 'checked' : ''}>` : '<span class="chkgap"></span>';
+    return `<div class="child">${box}<span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}${moreBlock(rawOf(note))}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span><span class="rowend">${pill(p || ['muted', i.status])}</span></div>`;
+  };
   const groups = GROUPS.map((g) => {
-    const r = rowsFor(g);
-    return r ? `<div class="card"><h3 style="margin-bottom:6px">${esc(S.groups[g][0])}</h3>${r}</div>` : '';
+    const its = op.items.filter((i) => itemGroup(op, i) === g);
+    if (!its.length) return '';
+    const ids = its.filter((i) => restSet.has(i.candidateId)).map((i) => i.candidateId);
+    const lead = pick, title = esc(S.groups[g][0]), nSel = ids.filter((id) => rsel.has(id)).length;
+    const head = !lead ? `<h3 style="margin-bottom:6px">${title}</h3>`
+      : `<div class="group-head rhead${ids.length < 2 ? ' nocheck' : ''}">${ids.length < 2 ? '' : `<input type="checkbox" data-act="rtoggle-group" data-group="${g}" ${nSel === ids.length ? 'checked' : ''} ${nSel && nSel < ids.length ? 'data-indet' : ''} aria-label="${title}">`}<h3 class="group-title">${title}</h3></div>`;
+    return `<div class="card">${head}${its.map((i) => rowOf(i, lead)).join('')}</div>`;
   }).join('');
   const nRest = restorable(op).length, nRetry = retryable(op).length;
   const scanLabel = !op.backupDeleted && (['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
   const item = (act, label, cls = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()}>${label}</button>`;
   const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
     ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${nRest || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger') : ''}</div>` : ''}</div>`;
-  // per-item restore (roadmap) will add a button to the trailing slot of each row, and a count next to "Восстановить всё"
-  const bar = `<div><div class="lbl">${S.canRestore(nRest)}</div></div>
+  const bar = `<div><div class="lbl">${rsel.size ? S.restoreSelLabel(rsel.size, nRest) : S.canRestore(nRest)}</div></div>
     <div class="acts">${moreMenu}
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
+    ${rsel.size ? `<button class="btn secondary" data-act="restore-sel" ${dis()}>${S.restoreSel}</button>` : ''}
     ${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.done}</button>`}</div>`;
+  const intrStrip = intr.size ? strip('warn', S.restoreInterrupted, `<button class="btn secondary" data-act="restore-resume" ${dis()}>${S.restoreResume}</button>`) : '';
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
   const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
-    <p class="subtitle">${esc(['restored', 'partiallyRestored'].includes(op.status) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.restore).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
+    <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${purgeStrip(op)}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
+    ${purgeStrip(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 
@@ -990,9 +1008,9 @@ function renderPopover() {
 }
 
 // One dialog shape for every confirmation. `go` is the confirming button; the cancel button gets the focus (nothing is done by Enter alone).
-const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '', danger = false }) => `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
+const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '', danger = false, alt = '' }) => `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
   <h2 id="mt">${title}</h2>${body}
-  <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
+  <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>${alt}
   <button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
 
 function modalHtml() {
@@ -1012,8 +1030,24 @@ function modalHtml() {
       goAct: 'modal-close-go', goLabel: S.closeGo,
     });
   }
+  if (state.modal === 'restore-links') {
+    const { ids, needs, uses } = state.rlinks, op = state.op;
+    const rec = (id) => op.items.find((i) => i.candidateId === id);
+    const nameOf = (id) => { const i = rec(id); return i ? candName({ target: i.target, ident: i.regBackup }) : id; };
+    const whereOf = (id) => { const i = rec(id); return i ? candWhere({ target: i.target, ident: i.regBackup }) : id; };
+    const needIds = [...new Set(needs.map((l) => l.to))];
+    const list = (rows) => `<div class="cmd">${rows.map(esc).join('<br>')}</div>`;
+    const body = `${needIds.length ? `<div class="muted">${S.restoreNeedsText}</div>${list(needIds.map((id) => `${nameOf(id)} — ${whereOf(id)}`))}` : ''}
+      ${uses.length ? `<div class="muted">${S.restoreUsesText}</div>${list(uses.map((l) => `${nameOf(l.from)} — ${whereOf(l.to)}`))}` : ''}`;
+    const nWith = new Set([...ids, ...needIds, ...uses.map((l) => l.to)]).size, nOnly = new Set([...ids, ...needIds]).size;
+    return dialogHtml({
+      title: esc(S.restoreLinksTitle), body, goAct: 'rlinks-all', goLabel: S.restoreWithLinks(nWith), goId: 'mgo',
+      alt: uses.length ? `<button class="btn secondary" data-act="rlinks-only">${S.restoreOnlyChosen(nOnly)}</button>` : '',
+    });
+  }
   if (state.modal === 'purge') {
-    return dialogHtml({ title: esc(S.purgeTitle), body: `<div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>`, goAct: 'modal-purge-go', goLabel: S.purgeGo, danger: true });
+    const op = state.op, extra = [op.items.some((i) => i.restore === 'restored') ? `<div class="muted" style="margin-top:8px">${S.purgeKeepsRestored}</div>` : '', interrupted(op).length ? strip('warn', S.purgeInterrupted) : ''].join('');
+    return dialogHtml({ title: esc(S.purgeTitle), body: `<div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>${extra}`, goAct: 'modal-purge-go', goLabel: S.purgeGo, danger: true });
   }
   const d = state.details;
   const cmd = d.launch ? [d.launch.exe, d.launch.args].filter(Boolean).join(' ') : '';
@@ -1035,7 +1069,7 @@ function renderModal(fk) {
   setHtml(m, state.modal ? modalHtml() : '');
   for (const sel of ['#titlebar', '#banner', '#main', '#bar']) $(sel).inert = !!state.modal;
   shownModal = state.modal;
-  if (opened) $('#mcancel').focus();
+  if (opened) $(state.modal === 'restore-links' ? '#mgo' : '#mcancel').focus();
   if (closed) { const k = modalReturn; modalReturn = null; return k; }
   return null;
 }
@@ -1382,14 +1416,51 @@ async function scanOp(opId) {
 
 async function runOp(cmd, args, kind) {
   const prev = state.view, name = state.op.app.displayName;
-  const n = kind === 'restore' ? restorable(state.op).length : args.ids.length;
-  set({ busy: true, view: 'working', working: { title: S.workTitle[kind], sub: S.workSub(name, n) } });
+  set({ busy: true, view: 'working', working: { title: S.workTitle[kind], sub: S.workSub(name, args.ids.length) } });
   try {
     const op = await invoke(cmd, args);
     set({ op, view: 'result', busy: false, closeInfo: null, working: null });
     loadLocks(op);
   } catch (e) { set({ view: prev, busy: false, working: null, error: errText(e) }); }
 }
+
+// Restore goes through the items as they were shown (`seen`): the core refuses when the operation changed since, or when a needed folder or key
+// is missing from the request. After a refusal the operation is read again so the screen shows what is true, and the error stays.
+async function restoreRun(ids) {
+  const opId = state.op.id, prev = state.view, items = seen(ids);
+  set({ modal: null, rlinks: null, busy: true, view: 'working', working: { title: S.workTitle.restore, sub: S.workSub(state.op.app.displayName, items.length) } });
+  try {
+    const op = await invoke('restore', { opId, items });
+    set({ op, plan: op.plan, view: 'result', busy: false, closeInfo: null, working: null, rsel: null });
+    loadLocks(op);
+  } catch (e) {
+    const error = errText(e);
+    try { const op = await invoke('load_op', { opId }); set({ op, plan: op.plan, view: 'result', busy: false, working: null, error }); loadLocks(op); }
+    catch { set({ view: prev, busy: false, working: null, error }); }
+  }
+}
+// What the chosen items drag along is asked first (a read-only call); nothing to add restores at once.
+async function restoreAsk(ids) {
+  try {
+    const l = await invoke('restore_links', { opId: state.op.id, ids });
+    if (!l.needs.length && !l.uses.length) restoreRun(ids); else set({ modal: 'restore-links', rlinks: { ids, needs: l.needs, uses: l.uses } });
+  } catch (e) { fail(e); }
+}
+// "With them": the chosen items, their needed folders and keys and (when asked) the folders their services and tasks run from. An added item can need
+// a folder or key of its own, so the links are asked again until nothing new comes up.
+async function restoreWithLinks(withUses) {
+  const { ids, needs, uses } = state.rlinks, all = new Set([...ids, ...needs.map((l) => l.to), ...(withUses ? uses.map((l) => l.to) : [])]);
+  try {
+    for (let n = 0; n < 4; n++) {
+      const more = (await invoke('restore_links', { opId: state.op.id, ids: [...all] })).needs.map((l) => l.to).filter((id) => !all.has(id));
+      if (!more.length) break;
+      more.forEach((id) => all.add(id));
+    }
+  } catch (e) { set({ modal: null, rlinks: null }); fail(e); return; }
+  restoreRun([...all]);
+}
+const setRsel = (ids, on) => { const s = rselOf(state.op); ids.forEach((id) => (on ? s.add(id) : s.delete(id))); set({ rsel: { opId: state.op.id, ids: s } }); };
+const restorableIn = (g) => restorable(state.op).filter((i) => itemGroup(state.op, i) === g).map((i) => i.candidateId);
 
 // Who holds the files of the locked items. An answer (or an error) that is not the latest request, or is for another operation, is dropped.
 let locksSeq = 0;
@@ -1398,7 +1469,7 @@ let locksSeq = 0;
 const otherStore = (op) => (op.protected ? !state.info.elevated && !helperOn() : state.info.elevated && !state.info.sandbox);
 function loadLocks(op) {
   const seq = ++locksSeq;
-  if (!op || op.backupDeleted || ['restored', 'partiallyRestored'].includes(op.status) || !op.items.some(lockedPath) || otherStore(op)) { set({ locks: null }); return; }
+  if (!op || op.backupDeleted || restoreDone(op) || !op.items.some(lockedPath) || otherStore(op)) { set({ locks: null }); return; }
   set({ locks: { opId: op.id, loading: true } });
   const keep = () => seq === locksSeq && state.op?.id === op.id;
   invoke('lock_holders', { opId: op.id }).then(
@@ -1603,7 +1674,13 @@ const actions = {
     if (op.status === 'pendingReboot' && !op.items.length) { set({ continuations: rest, op }); scanOp(op.id); }
     else { set({ continuations: rest, op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
   },
-  restore: () => runOp('restore', { opId: state.op.id }, 'restore'),
+  restore: () => restoreRun(restorable(state.op).map((i) => i.candidateId)),
+  'restore-sel': () => restoreAsk([...rselOf(state.op)]),
+  'restore-resume': () => restoreAsk(interrupted(state.op).map((i) => i.candidateId)),
+  'rlinks-all': () => restoreWithLinks(true),
+  'rlinks-only': () => restoreWithLinks(false),
+  rtoggle: (el) => setRsel([el.dataset.id], el.checked),
+  'rtoggle-group': (el) => { const ids = restorableIn(el.dataset.group), all = ids.every((id) => rselOf(state.op).has(id)); setRsel(ids, !all); },
   retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }, 'retry'),
   sort: (el) => {
     const key = el.dataset.key;
@@ -1758,6 +1835,7 @@ function escapeKey(e) {
   if (state.modal) return set({ modal: null });
   if (state.menu) { set({ menu: false }); return $('[data-act="more-menu"]')?.focus(); }
   if (state.popover) return set({ popover: false });
+  if (state.view === 'result' && rselOf(state.op).size) return set({ rsel: null });
   const box = searchBox();
   if (box?.value) return setSearch(box, '');
   if (state.view === 'list' && state.pick) return actions['pick-cancel']();
@@ -1819,6 +1897,12 @@ document.addEventListener('keydown', (e) => {
       return;
     }
     if (e.key === 'Enter' && t.matches?.('.child input[data-act=toggle], .child[data-act=row]')) { e.preventDefault(); t.closest('.child').querySelector('[data-act=folder]')?.click(); return; }
+  }
+  // result: Ctrl+A ticks every restorable row of the group the focus is in
+  if (state.view === 'result' && e.ctrlKey && e.key.toLowerCase() === 'a' && t.closest?.('#reslist')) {
+    e.preventDefault();
+    setRsel([...t.closest('.card').querySelectorAll('input[data-act=rtoggle]')].map((x) => x.dataset.id), true);
+    return;
   }
   if (state.view === 'list' && e.key === 'Delete' && !state.pick && t.matches?.('button[data-act=open]')) { e.preventDefault(); uninstallFromList(t.dataset.id); return; }
   // any letter on the list or the history goes to the search field (type to search)

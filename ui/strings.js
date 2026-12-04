@@ -81,9 +81,9 @@ export const S = {
     ['Enter', 'открыть программу или операцию; в остатках: показать файл в папке'],
     ['Пробел', 'отметить или снять отметку'],
     ['→ ←', 'в остатках: открыть и закрыть группу'],
-    ['Ctrl+A', 'в остатках: отметить в этой группе всё, что можно'],
+    ['Ctrl+A', 'в остатках и в результате: отметить в этой группе всё, что можно'],
     ['Delete', 'в списке: удалить выбранную программу (с подтверждением)'],
-    ['Esc', 'закрыть окно, очистить поиск, вернуться назад'],
+    ['Esc', 'закрыть окно, снять выбор, очистить поиск, вернуться назад'],
     ['Alt+←', 'вернуться назад'],
     ['Alt+↑ ↓', 'в очереди пакетного удаления: поднять или опустить программу'],
     ['F5', 'обновить список или историю'],
@@ -736,4 +736,31 @@ Object.assign(S.errors, {
 // Another window is working on the same operation (the per-operation lock, ops::lock_op).
 Object.assign(S.errors, {
   'another Uniinstaller window is working on this operation; try again when it finishes': 'Эту операцию сейчас меняет другое окно Uniinstaller. Попробуйте, когда оно закончит.',
+});
+
+// Per-item restore: the choice on the result screen, the questions it can raise and the texts of its refusals (ops::restore_items, restore_links).
+Object.assign(S, {
+  restoreSel: 'Вернуть выбранное',
+  restoreSelLabel: (k, n) => `Выбрано: ${k} из ${N(n)}`,
+  restoreInterrupted: ['Возврат был прерван: часть объектов могла не вернуться.', 'Нажмите «Продолжить возврат», чтобы вернуть их. Уже возвращённое не изменится.'],
+  restoreResume: 'Продолжить возврат',
+  restoreInterruptedPill: ['warn', 'ПРЕРВАНО'],
+  restoreLinksTitle: 'Вернуть связанные объекты?',
+  restoreNeedsText: 'Выбранное лежит в папке или разделе реестра, которые тоже удалены этой операцией и сейчас отсутствуют. Они вернутся первыми, вместе со своим содержимым:',
+  restoreUsesText: 'Служба или задача запускает файл из папки, которая остаётся удалённой. Без неё она не сможет запуститься:',
+  restoreWithLinks: (n) => `Вернуть вместе с ними (${n})`,
+  restoreOnlyChosen: (n) => `Только выбранное (${n})`,
+  restoreNeedsError: 'Сначала нужно вернуть папку или раздел реестра, в которых лежит этот объект.',
+  purgeKeepsRestored: 'Уже возвращённые объекты останутся на месте.',
+  purgeInterrupted: 'Возврат этой операции был прерван. После удаления копии то, что успело вернуться не полностью, останется как есть, и доделать возврат будет нельзя.',
+});
+Object.assign(S.statusDetail, {
+  'some items were restored; the others are still removed': 'часть объектов возвращена, остальные по-прежнему удалены',
+  'restored before an interruption': 'возвращено до прерывания',
+  'came back with its key': 'вернулось вместе со своим разделом',
+});
+Object.assign(S.errors, {
+  'nothing was chosen to restore': 'Не выбрано, что вернуть.',
+  'an item to restore is not in this operation or has no backup': 'Этого объекта нет в операции или для него нет копии.',
+  'the operation changed since it was shown; look at it again': 'Операция изменилась, пока была открыта. Посмотрите на неё ещё раз.',
 });
