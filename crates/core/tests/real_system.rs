@@ -657,3 +657,160 @@ fn real_system_who() {
         }
     }
 }
+
+/// Read-only measurements for the machine-wide expansion rules (docs/handlers.md, docs/services.md). Counts and variable names only, no value, path or
+/// key name. Section 1: which variables the no-token system block has and whether each equals the process value.
+/// `cargo test --release -p uni-core --test real_system real_system_expansion -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_expansion() {
+    use uni_core::expand;
+    let sys = expand::system_vars();
+    println!("system block: {} variables", sys.len());
+    let norm = |s: &str| s.trim_end_matches('\\').to_lowercase();
+    for name in [
+        "SystemRoot", "windir", "SystemDrive", "ProgramData", "ALLUSERSPROFILE", "PUBLIC", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+        "CommonProgramFiles(x86)", "CommonProgramW6432", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP", "HOMEDRIVE", "HOMEPATH", "USERNAME", "COMPUTERNAME", "Path",
+    ] {
+        let s = sys.get(&name.to_uppercase());
+        let p = std::env::var(name).ok();
+        let equal = match (s, &p) {
+            (Some(a), Some(b)) => norm(a) == norm(b),
+            _ => false,
+        };
+        println!("{name}: system {}, process {}, equal {}", s.is_some(), p.is_some(), equal);
+    }
+    let mut names: Vec<&String> = sys.keys().collect();
+    names.sort();
+    println!("system variable names: {names:?}");
+
+    // Section 2: HKLM file-type shells with a command. `windows` = the command lies under a Windows folder.
+    use std::collections::BTreeMap;
+    use uni_core::model::{Hive, RefKind, RegPath, View};
+    use uni_core::registry;
+    use winreg::enums::KEY_READ;
+    const TI: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+    let class = |sid: &str| match sid {
+        TI => "TrustedInstaller",
+        "S-1-5-18" => "SYSTEM",
+        "S-1-5-32-544" => "Administrators",
+        _ => "other",
+    };
+    let env = Env::system().unwrap();
+    let pf = std::env::var("ProgramFiles").unwrap_or_default().to_lowercase();
+    let win = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
+    let under_windows = |cmd: &str| {
+        let c = cmd.to_lowercase().replace('"', "");
+        c.starts_with(&win) || [r"\windows ", r"\internet explorer", r"\windows nt"].iter().any(|s| c.starts_with(&format!("{pf}{s}")))
+    };
+    let root = &env.classes[0];
+    assert_eq!(root.hive, Hive::Hklm);
+    // the subset seeded by missing handler records of the listed programs
+    let mut seeded: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for a in list_apps(&env, true).unwrap() {
+        let Ok(p) = ops::preview(&env, &a.id) else { continue };
+        for x in p.references.iter().flat_map(|r| &r.found).filter(|x| x.kind == RefKind::Handler && x.missing && x.key.hive == Hive::Hklm) {
+            if let Some((rest, _)) = x.key.path.rsplit_once('\\').and_then(|(r, _)| r.rsplit_once('\\')) {
+                seeded.insert(rest.to_lowercase());
+            }
+        }
+    }
+    println!("HKLM shells seeded by missing records: {}", seeded.len());
+    // (all shells, seeded shells) per bucket
+    let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut bump = |k: String, is_seeded: bool| {
+        let e = counts.entry(k).or_default();
+        e.0 += 1;
+        e.1 += usize::from(is_seeded);
+    };
+    let classes = registry::open(root, KEY_READ).unwrap();
+    for base in classes.enum_keys().flatten() {
+        let shell_path = format!(r"{}\{base}\shell", root.path);
+        let Ok(sk) = registry::open(&RegPath::new(Hive::Hklm, View::V64, shell_path.clone()), KEY_READ) else { continue };
+        let is_seeded = seeded.contains(&shell_path.to_lowercase());
+        let mut owners = std::collections::BTreeSet::new();
+        owners.insert(class(&registry::key_owner(&sk).unwrap_or_default()));
+        let mut commands = Vec::new();
+        for v in sk.enum_keys().flatten() {
+            let Ok(vk) = sk.open_subkey_with_flags(&v, KEY_READ) else { continue };
+            owners.insert(class(&registry::key_owner(&vk).unwrap_or_default()));
+            if let Ok(ck) = vk.open_subkey_with_flags("command", KEY_READ) {
+                owners.insert(class(&registry::key_owner(&ck).unwrap_or_default()));
+                if let Some(raw) = registry::read_string(&ck, "", false) {
+                    commands.push(raw);
+                }
+            }
+        }
+        if commands.is_empty() {
+            continue;
+        }
+        bump("shells with a command".into(), is_seeded);
+        let any_win = commands.iter().any(|c| under_windows(&registry::expand_env(c)));
+        bump(format!("command under Windows folders: {any_win}"), is_seeded);
+        let ti = owners.contains("TrustedInstaller");
+        bump(format!("windows={any_win} any key owned by TrustedInstaller={ti}"), is_seeded);
+        let key = owners.iter().copied().collect::<Vec<_>>().join("+");
+        bump(format!("windows={any_win} owners {key}"), is_seeded);
+        for c in &commands {
+            if c.contains('%') {
+                bump("commands with a variable".into(), is_seeded);
+                if let Err(n) = expand::expand_agreed(c) {
+                    bump(format!("agreed expansion fails on {}", n.to_uppercase()), is_seeded);
+                }
+            }
+        }
+    }
+    for (k, (all, seeded)) in &counts {
+        println!("{k}: all {all}, seeded {seeded}");
+    }
+
+    // Section 3: services and tasks. Texts with a variable by name, and how many expand differently in the system environment
+    // (services) or by the principal rule (tasks) than in the process environment.
+    use uni_core::sysobj;
+    let var_names = |t: &str| -> Vec<String> {
+        t.split('%').enumerate().filter(|(i, n)| i % 2 == 1 && !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '(' || c == ')')).map(|(_, n)| n.to_uppercase()).collect()
+    };
+    let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut total, mut with_var, mut differ) = (0, 0, 0);
+    let services = registry::open(&env.services, KEY_READ).unwrap();
+    for name in services.enum_keys().flatten() {
+        let Ok(k) = services.open_subkey_with_flags(&name, KEY_READ) else { continue };
+        let mut texts = vec![registry::read_string(&k, "ImagePath", false)];
+        if let Ok(p) = k.open_subkey_with_flags("Parameters", KEY_READ) {
+            texts.push(registry::read_string(&p, "ServiceDll", false));
+        }
+        for raw in texts.into_iter().flatten() {
+            total += 1;
+            let names = var_names(&raw);
+            if names.is_empty() {
+                continue;
+            }
+            with_var += 1;
+            for n in names {
+                *by_name.entry(n).or_default() += 1;
+            }
+            differ += usize::from(registry::expand_env(&raw) != expand::expand_system(&raw));
+        }
+    }
+    println!("service texts (ImagePath, ServiceDll): {total}, with a variable {with_var}, expand differently in the system environment {differ}");
+    println!("service variables by name: {by_name:?}");
+    let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+    let mut per: BTreeMap<&'static str, (usize, usize, usize)> = BTreeMap::new();
+    let profile = sysobj::own_profile(&env);
+    for (raw, who) in sysobj::measure_tasks(&env).unwrap() {
+        let e = per.entry(who.name()).or_default();
+        e.0 += 1;
+        let names = var_names(&raw);
+        if names.is_empty() {
+            continue;
+        }
+        e.1 += 1;
+        for n in names {
+            *by_name.entry(n).or_default() += 1;
+        }
+        let mine = if who == sysobj::Principal::Me { profile.as_deref() } else { None };
+        e.2 += usize::from(registry::expand_env(&raw) != sysobj::task_text(&raw, mine));
+    }
+    println!("task texts (action and working folder) by principal: (texts, with a variable, expand differently): {per:?}");
+    println!("task variables by name: {by_name:?}");
+}

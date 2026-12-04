@@ -457,3 +457,52 @@ fn manifests_stay_compatible_with_services() {
     let exported = fs::read_to_string(ops::export_plan(&f.env, plan(&op)).unwrap()).unwrap();
     assert!(!exported.contains("\"node\"") && !exported.contains("sandbox stand-in"), "nor does an exported plan");
 }
+
+/// `%TEMP%` plus what must follow it to reach `target`, when the real `%TEMP%` is an ancestor of it (the sandbox lives in a temp dir).
+fn via_temp(target: &Path) -> Option<(String, std::path::PathBuf)> {
+    let temp = uni_core::paths::canonical(Path::new(&std::env::var("TEMP").ok()?)).ok()?;
+    let rel = target.strip_prefix(&temp).ok()?;
+    Some((format!(r"%TEMP%\{}", rel.display()), temp))
+}
+
+/// Machine-wide text is expanded without the user's environment (docs/services.md): a service sees the system block, a task of another principal
+/// too, and only a task of the current user sees its own `%TEMP%` (when it is the profile's default).
+#[test]
+fn services_and_tasks_expand_by_their_principal() {
+    let f = Fixture::new();
+    let nd = notes_dir(&f.env);
+    let Some((text, temp)) = via_temp(&nd.join("Sandbox Notes.exe")) else {
+        println!("TEMP is not an ancestor of the sandbox: nothing to prove");
+        return;
+    };
+    // the service: the system block says %TEMP% is the Windows temp folder, so it never reaches the program folder
+    put_svc(&f, "TempSvc", 0x10, &format!("{text} --svc"));
+    // a task without a user: another principal, the same
+    task(&f, r"\Lab\NoUser", &[format!("{text} --t")], 0);
+    // a task of this user: its own %TEMP%, trusted only when it is the profile's default
+    task(&f, r"\Lab\Mine", &[format!("{text} --t")], 0);
+    let sid = uni_core::elevation::user_sid().unwrap();
+    sysobj::sandbox_task_user(&f.env, r"\Lab\Mine", &sid).unwrap();
+    // the SYSTEM account's task
+    task(&f, r"\Lab\Sys", &[format!("{text} --t")], 0);
+    sysobj::sandbox_task_user(&f.env, r"\Lab\Sys", "S-1-5-18").unwrap();
+    // the stand-in ProfileList names this user's profile (HKLM stand-in, administrator-writable on the real system)
+    let profile = std::env::var("USERPROFILE").unwrap();
+    set_str(&f.env.profile_list.child(&sid), "ProfileImagePath", &profile);
+
+    let p = ops::preview(&f.env, NOTES).unwrap();
+    assert!(find(&p, "service:tempsvc").is_none(), "%TEMP% in a service is the system one");
+    assert!(find(&p, r"task:\lab\nouser").is_none(), "a task of another principal has no per-user expansion");
+    assert!(find(&p, r"task:\lab\sys").is_none(), "SYSTEM has no per-user expansion");
+    let default_temp = Path::new(&profile).join(r"AppData\Local\Temp");
+    let is_default = uni_core::paths::canonical(&default_temp).is_ok_and(|d| d == temp);
+    if is_default {
+        assert!(find(&p, r"task:\lab\mine").is_some(), "a task of this user sees the profile's temp folder");
+    } else {
+        assert!(find(&p, r"task:\lab\mine").is_none(), "a redirected %TEMP% is not trusted");
+    }
+    // without the ProfileList entry the user's task is not expanded for the user either
+    registry::delete_key(&f.env.profile_list.child(&sid)).unwrap();
+    let p = ops::preview(&f.env, NOTES).unwrap();
+    assert!(find(&p, r"task:\lab\mine").is_none(), "no trusted profile, no per-user expansion");
+}

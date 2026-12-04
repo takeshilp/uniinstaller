@@ -315,6 +315,13 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
             }
             match registry::capture(key) {
                 Ok(node) => {
+                    // HKLM App Paths: the default value is run by each user's ShellExecute (docs/services.md, machine-wide text).
+                    if key.hive == Hive::Hklm
+                        && ctx.env.app_paths_roots.iter().any(|r| key.below(r).is_some_and(|c| c.len() == 1))
+                        && let Some(raw) = node.values.iter().find(|v| v.name.is_empty()).and_then(registry::val_raw)
+                    {
+                        blocks.extend(crate::references::user_dependent_block(key.hive, &raw));
+                    }
                     // The target's own Uninstall entry may name another app's folder (a launcher's uninstaller): not shared.
                     if !ctx.app.sources.iter().any(|s| s.same(key))
                         && let Some(why) = tree_refers(ctx, &node)
@@ -339,6 +346,10 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
                 Ok(val) => {
                     if let Some(why) = value_refers(ctx, &val) {
                         blocks.push(block(BlockCode::SharedWithOtherApp, why));
+                    }
+                    // an HKLM Run value is run for every user at logon (machine-wide text)
+                    if let Some(raw) = registry::val_raw(&val) {
+                        blocks.extend(crate::references::user_dependent_block(key.hive, &raw));
                     }
                     Eval { blocks, ident: Ident::Value { val }, size: 0, user_data: false }
                 }
@@ -502,8 +513,13 @@ fn display_key(t: &Target) -> String {
 }
 
 /// Why a registry value's text points into another app's install dir, if it does.
+/// Both expansions are tried (the process environment and the system one): blocks only add, so a variable that differs cannot hide a reference.
 fn value_refers(ctx: &Ctx, v: &RegVal) -> Option<String> {
-    registry::val_text(v).and_then(|s| points_into(ctx.theirs(), &s)).map(|why| format!("value '{}' {why}", v.name))
+    [registry::val_text(v), registry::val_text_system(v)]
+        .into_iter()
+        .flatten()
+        .find_map(|s| points_into(ctx.theirs(), &s))
+        .map(|why| format!("value '{}' {why}", v.name))
 }
 
 /// The same for every value of a captured key tree.

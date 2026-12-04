@@ -4,9 +4,10 @@
 // shortcut: manifests in the store are readable by their user (read and execute for the SID), including HKLM backups and service
 // security descriptors in clear text (extends "Secrets at rest"); upgrade with DPAPI or an admin-only read once a helper serves history.
 // shortcut: the sandbox store `<root>\pstore` has no DACL; the DACL is proven on temp dirs (unit tests) and in the lab.
-// shortcut: the environment check covers only SystemRoot, windir, SystemDrive, ProgramData, ALLUSERSPROFILE and PUBLIC. ProgramFiles was
-// measured not to follow the environment; widen the list if a measurement shows another variable moving a known folder.
-use crate::env::{Env, PROFILE_LIST, known_folder};
+// shortcut: the environment check covers SystemRoot, windir, SystemDrive, ProgramData, ALLUSERSPROFILE, PUBLIC and the six Program Files names
+// (`PF_VARS`); the per-user names (USERPROFILE, APPDATA, LOCALAPPDATA, TEMP) are not checked because folder redirection moves them legitimately,
+// and machine-wide text is judged without them (`expand.rs`). Widen the list if a measurement shows another variable moving a known folder.
+use crate::env::{CURRENT_VERSION, Env, PROFILE_LIST, known_folder};
 use crate::model::{Hive, RegPath, View};
 use crate::paths::{REPARSE_ATTR, norm};
 use crate::{Error, Result, elevation, registry};
@@ -179,29 +180,44 @@ fn same_text(a: &str, b: &str) -> bool {
     a.trim_end_matches('\\').eq_ignore_ascii_case(b.trim_end_matches('\\'))
 }
 
+/// The Program Files variables and the HKLM `...\CurrentVersion` value that holds each one's folder (64-bit view, raw).
+pub const PF_VARS: [(&str, &str); 6] = [
+    ("ProgramFiles", "ProgramFilesDir"),
+    ("ProgramFiles(x86)", "ProgramFilesDir (x86)"),
+    ("ProgramW6432", "ProgramW6432Dir"),
+    ("CommonProgramFiles", "CommonFilesDir"),
+    ("CommonProgramFiles(x86)", "CommonFilesDir (x86)"),
+    ("CommonProgramW6432", "CommonW6432Dir"),
+];
+
 /// The first system environment variable that does not agree with what Windows itself says (`windows_dir` from
-/// `GetSystemWindowsDirectoryW`, the raw `ProgramData` and `Public` values of HKLM `ProfileList`). A user can set these in `HKCU\Environment`,
-/// and they move `FOLDERID_ProgramData` and `FOLDERID_PublicDesktop`. An absent variable is skipped.
-pub fn env_mismatch(get: &dyn Fn(&str) -> Option<String>, windows_dir: &str, program_data_raw: &str, public_raw: &str) -> Option<String> {
+/// `GetSystemWindowsDirectoryW`, the raw `ProgramData` and `Public` values of HKLM `ProfileList`, and the raw values of `PF_VARS` as
+/// `(variable, value or None when the registry has none)`). A user can set these in `HKCU\Environment`; they move `FOLDERID_ProgramData`,
+/// `FOLDERID_PublicDesktop` and every expansion of `%ProgramFiles%` and its kin in an elevated process. An absent variable is skipped; a
+/// registry value that is absent while its variable is set is a mismatch.
+pub fn env_mismatch(get: &dyn Fn(&str) -> Option<String>, windows_dir: &str, program_data_raw: &str, public_raw: &str, pf_raw: &[(&str, Option<String>)]) -> Option<String> {
     let drive = match windows_dir.as_bytes() {
         [d, b':', ..] if d.is_ascii_alphabetic() => &windows_dir[..2],
         _ => return Some("the Windows folder has no drive letter".into()),
     };
     let pd = expand(program_data_raw, drive);
     let public = expand(public_raw, drive);
-    let pairs: [(&str, std::result::Result<&str, String>); 6] = [
-        ("SystemRoot", Ok(windows_dir)),
-        ("windir", Ok(windows_dir)),
-        ("SystemDrive", Ok(drive)),
-        ("ProgramData", pd.as_deref().map_err(String::clone)),
-        ("ALLUSERSPROFILE", pd.as_deref().map_err(String::clone)),
-        ("PUBLIC", public.as_deref().map_err(String::clone)),
+    let mut pairs: Vec<(&str, std::result::Result<String, String>)> = vec![
+        ("SystemRoot", Ok(windows_dir.to_string())),
+        ("windir", Ok(windows_dir.to_string())),
+        ("SystemDrive", Ok(drive.to_string())),
+        ("ProgramData", pd.clone()),
+        ("ALLUSERSPROFILE", pd),
+        ("PUBLIC", public),
     ];
+    for (var, raw) in pf_raw {
+        pairs.push((var, raw.as_deref().ok_or_else(|| "the registry has no value for it".to_string()).and_then(|r| expand(r, drive))));
+    }
     for (var, want) in pairs {
         let Some(got) = get(var) else { continue };
         match want {
             Err(e) => return Some(format!("{var}: {e}")),
-            Ok(want) if !same_text(&got, want) => return Some(format!("{var}={got}, expected {want}")),
+            Ok(want) if !same_text(&got, &want) => return Some(format!("{var}={got}, expected {want}")),
             Ok(_) => {}
         }
     }
@@ -220,7 +236,9 @@ fn system_env() -> Result<String> {
     let k = registry::open(&RegPath::new(Hive::Hklm, View::V64, PROFILE_LIST), winreg::enums::KEY_READ)?;
     let raw = |name: &str| registry::read_string(&k, name, false).ok_or_else(|| Error(format!("ProfileList has no {name} value")));
     let (pd, public) = (raw("ProgramData")?, raw("Public")?);
-    if let Some(m) = env_mismatch(&|v| std::env::var(v).ok(), &windows_dir, &pd, &public) {
+    let cv = registry::open(&RegPath::new(Hive::Hklm, View::V64, CURRENT_VERSION), winreg::enums::KEY_READ)?;
+    let pf: Vec<(&str, Option<String>)> = PF_VARS.iter().map(|(var, value)| (*var, registry::read_string(&cv, value, false))).collect();
+    if let Some(m) = env_mismatch(&|v| std::env::var(v).ok(), &windows_dir, &pd, &public, &pf) {
         return Err(Error(format!("{ENV_OVERRIDDEN}: {m}")));
     }
     expand(&pd, &windows_dir[..2]).map_err(Error)
@@ -412,6 +430,12 @@ mod tests {
                 ("ProgramData", r"C:\ProgramData"),
                 ("ALLUSERSPROFILE", r"C:\ProgramData"),
                 ("PUBLIC", r"C:\Users\Public"),
+                ("ProgramFiles", r"C:\Program Files"),
+                ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                ("ProgramW6432", r"C:\Program Files"),
+                ("CommonProgramFiles", r"C:\Program Files\Common Files"),
+                ("CommonProgramFiles(x86)", r"C:\Program Files (x86)\Common Files"),
+                ("CommonProgramW6432", r"C:\Program Files\Common Files"),
             ];
             for (k, v) in extra {
                 m.retain(|(x, _)| x != k);
@@ -419,9 +443,21 @@ mod tests {
             }
             m
         };
+        let pf_ok: Vec<(&str, Option<String>)> = vec![
+            ("ProgramFiles", Some(r"%SystemDrive%\Program Files".into())),
+            ("ProgramFiles(x86)", Some(r"%SystemDrive%\Program Files (x86)".into())),
+            ("ProgramW6432", Some(r"C:\Program Files".into())),
+            ("CommonProgramFiles", Some(r"C:\Program Files\Common Files".into())),
+            ("CommonProgramFiles(x86)", Some(r"C:\Program Files (x86)\Common Files".into())),
+            ("CommonProgramW6432", Some(r"C:\Program Files\Common Files".into())),
+        ];
+        let run_pf = |vars: Vec<(&str, &str)>, pf: &[(&str, Option<String>)]| {
+            let get = move |name: &str| vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string());
+            env_mismatch(&get, r"C:\Windows", r"%SystemDrive%\ProgramData", r"%SystemDrive%\Users\Public", pf)
+        };
         let run = |vars: Vec<(&str, &str)>, wd: &str, pd: &str, public: &str| {
             let get = move |name: &str| vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string());
-            env_mismatch(&get, wd, pd, public)
+            env_mismatch(&get, wd, pd, public, &pf_ok)
         };
         let (pd, public) = (r"%SystemDrive%\ProgramData", r"%SystemDrive%\Users\Public");
         assert_eq!(run(base(&[]), r"C:\Windows", pd, public), None);
@@ -438,6 +474,19 @@ mod tests {
         assert!(hit(&[("windir", r"D:\Windows")], r"C:\Windows", pd, public).contains("windir"));
         assert!(hit(&[], r"C:\Windows", r"%Other%\PD", public).contains("ProgramData"), "an unresolvable raw value");
         assert!(hit(&[], r"\\?\x", pd, public).contains("drive letter"));
+        // the Program Files family: each variable against its registry value
+        for (var, _) in PF_VARS {
+            assert!(hit(&[(var, r"D:\Evil")], r"C:\Windows", pd, public).contains(var), "an overridden {var}");
+        }
+        assert_eq!(run_pf(base(&[("ProgramFiles", r"c:\program files\")]), &pf_ok), None, "case and a trailing backslash");
+        assert_eq!(run(base(&[("CommonProgramFiles(x86)", r"C:\Program Files (x86)\Common Files\")]), r"C:\Windows", pd, public), None, "a trailing backslash");
+        let missing: Vec<(&str, Option<String>)> = pf_ok.iter().map(|(v, r)| (*v, if *v == "ProgramFiles" { None } else { r.clone() })).collect();
+        assert!(run_pf(base(&[]), &missing).unwrap().contains("ProgramFiles: the registry has no value"), "a set variable with no registry value");
+        let mut unset = base(&[]);
+        unset.retain(|(k, _)| *k != "ProgramFiles");
+        assert_eq!(run_pf(unset, &missing), None, "a missing registry value is a mismatch only when the variable is set");
+        let bad_raw: Vec<(&str, Option<String>)> = vec![("ProgramFiles", Some(r"%Other%\PF".into()))];
+        assert!(run_pf(base(&[]), &bad_raw).unwrap().contains("ProgramFiles: cannot resolve"), "an unresolvable raw value");
     }
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);

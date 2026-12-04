@@ -4,6 +4,9 @@
 //! target and returns plain records, so the "who references this file" screen (research stage 5b) can reuse it unchanged.
 // shortcut: only handler shells are removable (docs/handlers.md); firewall rules, COM servers and event sources stay report only; the firewall
 // comes next once a lab run shows whether the service picks up a removed rule and how to remove one rule by id.
+// shortcut: the report records (firewall, handler, COM, event source) expand `%VAR%` in the process environment, what this user sees; a removal
+// decision never relies on them (`shell_problem` re-judges a machine-wide command with `expand::expand_agreed`); expand them the way the owner of
+// each record does if the list is ever wrong for another user.
 use crate::env::Env;
 use crate::model::*;
 use crate::paths::{is_drive_root, is_local_abs, norm, same_or_inside};
@@ -163,6 +166,21 @@ const COM_VERB_VALUES: [&str; 4] = ["SubCommands", "ExtendedSubCommandsKey", "Ex
 
 fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
     Block { code, detail: detail.into() }
+}
+
+/// Machine-wide text (an HKLM shell command, Run value or App Paths default) that Windows expands per user is judged only when every variable
+/// in it has the same value for everyone (`agreed`, normally `expand::expand_agreed`): else `Unsupported`, never a candidate and never a removal.
+/// Only HKLM text is checked; the user's own objects stay judged in the user's own environment.
+pub fn machine_text_block(hive: Hive, raw: &str, agreed: &dyn Fn(&str) -> Result<String, String>) -> Option<Block> {
+    if hive != Hive::Hklm || !raw.contains('%') {
+        return None;
+    }
+    agreed(raw).err().map(|name| blk(BlockCode::Unsupported, format!("a machine-wide command uses %{name}%, whose value depends on the user")))
+}
+
+/// `machine_text_block` with the real environments.
+pub fn user_dependent_block(hive: Hive, raw: &str) -> Option<Block> {
+    machine_text_block(hive, raw, &crate::expand::expand_agreed)
 }
 
 /// Why the `shell` key of a file type (`safety::handler_base` accepts it) may not be removed whole, if it may not (docs/handlers.md, rules 1 and 2).
@@ -572,5 +590,25 @@ mod tests {
         assert_eq!(r.dropped as usize, HARD_CAP + 3 - MAX_PER_KIND);
         assert_eq!((r.unchecked.len(), r.dropped_keys), (MAX_UNCHECKED, 2));
         assert!(r.unchecked.iter().all(|u| u.denied));
+    }
+
+    #[test]
+    fn machine_text_block_table() {
+        // a stand-in for `expand_agreed`: LOCALAPPDATA and TEMP depend on the user, the rest is machine-wide
+        let agreed = |raw: &str| -> Result<String, String> {
+            for n in ["LOCALAPPDATA", "TEMP"] {
+                if raw.to_lowercase().contains(&format!("%{}%", n.to_lowercase())) {
+                    return Err(n.to_string());
+                }
+            }
+            Ok(raw.to_string())
+        };
+        let code = |h: Hive, raw: &str| machine_text_block(h, raw, &agreed).map(|b| (b.code, b.detail));
+        assert_eq!(code(Hive::Hklm, r"%LOCALAPPDATA%\x.exe"), Some((BlockCode::Unsupported, "a machine-wide command uses %LOCALAPPDATA%, whose value depends on the user".into())));
+        assert_eq!(code(Hive::Hklm, r"%SystemRoot%\x.exe %TEMP%").map(|b| b.0), Some(BlockCode::Unsupported));
+        assert_eq!(code(Hive::Hklm, r"%SystemRoot%\x.exe"), None, "agreed names are fine");
+        assert_eq!(code(Hive::Hklm, r#""C:\a\x.exe" "%1""#), None, "only %1: nothing depends on the user");
+        assert_eq!(code(Hive::Hkcu, r"%LOCALAPPDATA%\x.exe"), None, "the user's own objects are judged in the user's environment");
+        assert_eq!(code(Hive::Hku, "%TEMP%"), None);
     }
 }

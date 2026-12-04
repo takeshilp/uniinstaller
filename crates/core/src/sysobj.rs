@@ -9,7 +9,8 @@
 use crate::command::split_command;
 use crate::env::Env;
 use crate::model::*;
-use crate::registry::{self, expand_env, read_dword};
+use crate::expand::{expand_for_me, expand_system};
+use crate::registry::{self, read_dword};
 use std::io;
 use std::path::{Path, PathBuf};
 use winreg::RegKey;
@@ -91,11 +92,11 @@ pub(crate) fn check_path(path: &str) -> io::Result<()> {
 }
 
 /// The program text of a service as a path: environment expanded, `\??\` and `\\?\` prefixes dropped (also right after an opening
-/// quote), `\SystemRoot\...` and a relative `system32\...` turned into the Windows folder. Pure apart from the expansion.
-// shortcut: `%VAR%` expands in our environment, and another user's per-user paths are matched against ours; read each user's environment
-// in stage 2.
+/// quote), `\SystemRoot\...` and a relative `system32\...` turned into the Windows folder. Pure apart from the system environment.
+/// `%VAR%` expands in the system environment, which is what the Service Control Manager uses (docs/services.md): a per-user name stays literal, so
+/// the path is not local-absolute and matches nothing, and the process environment (`HKCU\Environment`) never steers it.
 pub fn image_text(raw: &str, windows_dir: &Path) -> String {
-    let s = expand_env(raw);
+    let s = expand_system(raw);
     let s = s.trim();
     let (quote, rest) = match s.strip_prefix('"') {
         Some(r) => ("\"", r),
@@ -136,6 +137,64 @@ pub fn service_binary(s: &Svc, system_dir: &Path) -> PathBuf {
 /// `\Microsoft Office\x` is not Windows'.
 pub fn is_windows_task(path: &str) -> bool {
     path.trim_start_matches('\\').split('\\').next().is_some_and(|c| c.eq_ignore_ascii_case("Microsoft"))
+}
+
+/// Who a task runs as: it decides whose environment expands its command lines (`task_text`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Principal {
+    /// The current user.
+    Me,
+    /// SYSTEM, LOCAL SERVICE or NETWORK SERVICE.
+    System,
+    /// Another user or a group (not told apart: the rule is the same).
+    Other,
+    /// No principal, or one that could not be resolved.
+    Unknown,
+}
+
+impl Principal {
+    pub fn name(self) -> &'static str {
+        match self {
+            Principal::Me => "me",
+            Principal::System => "system",
+            Principal::Other => "other",
+            Principal::Unknown => "unknown",
+        }
+    }
+}
+
+/// The principal of a SID string (`S-1-...`), `me` being the current user's SID. Pure.
+pub fn principal_of_sid(sid: &str, me: &str) -> Principal {
+    if !me.is_empty() && sid.eq_ignore_ascii_case(me) {
+        Principal::Me
+    } else if ["S-1-5-18", "S-1-5-19", "S-1-5-20"].iter().any(|s| s.eq_ignore_ascii_case(sid)) {
+        Principal::System
+    } else if sid.to_ascii_uppercase().starts_with("S-1-") {
+        Principal::Other
+    } else {
+        Principal::Unknown
+    }
+}
+
+/// The text of a task command line or working folder: a task of the current user expands in that user's environment, accepted only where it is
+/// the trusted default of the profile (`expand_for_me`); any other task, or a text that does not pass, in the system environment, where a per-user
+/// name stays literal and so matches nothing. `profile` is `Some` only for a task of the current user. Pure apart from the environments.
+// shortcut: a per-user variable of a task whose principal is not the current user is not expanded, so such a task is not found (the Task Scheduler
+// would expand it in that user's environment, which is not read); read other users' environments if a lab run or a user report shows one.
+pub fn task_text(raw: &str, profile: Option<&Path>) -> String {
+    match profile {
+        Some(p) => expand_for_me(raw, p).unwrap_or_else(|_| expand_system(raw)),
+        None => expand_system(raw),
+    }
+}
+
+/// The current user's profile folder: HKLM `ProfileList\<own SID>\ProfileImagePath`, expanded in the system environment (administrator-writable,
+/// unlike `%USERPROFILE%`). `None` when it is absent or not a local absolute path.
+pub fn own_profile(env: &Env) -> Option<PathBuf> {
+    let sid = crate::elevation::user_sid().ok()?;
+    let k = registry::open(&env.profile_list.child(&sid), KEY_READ).ok()?;
+    let p = PathBuf::from(expand_system(registry::read_string(&k, "ProfileImagePath", false)?.trim()));
+    crate::paths::is_local_abs(&p).then_some(p)
 }
 
 fn dword(v: &RegVal) -> Option<u32> {
@@ -259,19 +318,30 @@ pub fn tasks(env: &Env) -> io::Result<Vec<Task>> {
 /// stand-ins skip none. `who` says "not all tasks were looked at" with it.
 pub fn tasks_counted(env: &Env) -> io::Result<(Vec<Task>, u32)> {
     let (mut out, skipped) = match &env.tasks {
-        Some(root) => (stand_in_tasks(root)?, 0),
-        None => real::tasks().map_err(io_err)?,
+        Some(root) => (stand_in_tasks(root, own_profile(env).as_deref())?, 0),
+        None => real::tasks(own_profile(env).as_deref(), None).map_err(io_err)?,
     };
     out.sort_by_key(|t| t.path.to_lowercase());
     Ok((out, skipped))
+}
+
+/// For measurements only (`tests/real_system.rs`): the raw text of every exec action and working folder of every task the real scheduler lists,
+/// with the task's principal. Real system only.
+pub fn measure_tasks(env: &Env) -> io::Result<Vec<(String, Principal)>> {
+    if env.tasks.is_some() {
+        return Err(io::Error::other("measured on the real scheduler only"));
+    }
+    let mut sink = Vec::new();
+    real::tasks(own_profile(env).as_deref(), Some(&mut sink)).map_err(io_err)?;
+    Ok(sink)
 }
 
 /// One task and its XML, `None` when it does not exist.
 pub fn task(env: &Env, path: &str) -> io::Result<Option<(Task, String)>> {
     check_path(path)?;
     match &env.tasks {
-        Some(root) => stand_in_task(root, path),
-        None => real::task(path).map_err(io_err),
+        Some(root) => stand_in_task(root, path, own_profile(env).as_deref()),
+        None => real::task(path, own_profile(env).as_deref()).map_err(io_err),
     }
 }
 
@@ -281,29 +351,36 @@ fn stand_in_key(root: &RegPath, path: &str) -> RegPath {
     path.split('\\').filter(|c| !c.is_empty()).fold(root.clone(), |k, c| k.child(c))
 }
 
-fn task_of_key(path: &str, k: &RegKey) -> Option<(Task, String)> {
+/// The stand-in's principal: its optional `User` value (a SID string); without one it is another principal.
+fn stand_in_principal(k: &RegKey) -> Principal {
+    let me = crate::elevation::user_sid().unwrap_or_default();
+    registry::read_string(k, "User", false).map_or(Principal::Unknown, |u| principal_of_sid(u.trim(), &me))
+}
+
+fn task_of_key(path: &str, k: &RegKey, profile: Option<&Path>) -> Option<(Task, String)> {
     let xml = registry::read_string(k, "Xml", false)?;
-    let actions = multi(k, "Actions");
+    let mine = if stand_in_principal(k) == Principal::Me { profile } else { None };
+    let actions = multi(k, "Actions").iter().map(|a| task_text(a, mine).trim().to_string()).collect();
     let task = Task { path: path.to_string(), actions, dirs: vec![], other: read_dword(k, "Other").unwrap_or(0), enabled: read_dword(k, "Enabled").unwrap_or(1) != 0 };
     Some((task, xml))
 }
 
-fn stand_in_task(root: &RegPath, path: &str) -> io::Result<Option<(Task, String)>> {
+fn stand_in_task(root: &RegPath, path: &str, profile: Option<&Path>) -> io::Result<Option<(Task, String)>> {
     match registry::open(&stand_in_key(root, path), KEY_READ) {
-        Ok(k) => Ok(task_of_key(path, &k)),
+        Ok(k) => Ok(task_of_key(path, &k, profile)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-fn stand_in_tasks(root: &RegPath) -> io::Result<Vec<Task>> {
-    fn walk(k: &RegKey, folder: &str, out: &mut Vec<Task>) {
+fn stand_in_tasks(root: &RegPath, profile: Option<&Path>) -> io::Result<Vec<Task>> {
+    fn walk(k: &RegKey, folder: &str, out: &mut Vec<Task>, profile: Option<&Path>) {
         for n in k.enum_keys().flatten() {
             let Ok(sub) = k.open_subkey_with_flags(&n, KEY_READ) else { continue };
             let path = format!("{folder}\\{n}");
-            match task_of_key(&path, &sub) {
+            match task_of_key(&path, &sub, profile) {
                 Some((t, _)) => out.push(t),
-                None => walk(&sub, &path, out),
+                None => walk(&sub, &path, out, profile),
             }
         }
     }
@@ -313,7 +390,7 @@ fn stand_in_tasks(root: &RegPath) -> io::Result<Vec<Task>> {
         Err(e) => return Err(e),
     };
     let mut out = Vec::new();
-    walk(&k, "", &mut out);
+    walk(&k, "", &mut out, profile);
     Ok(out)
 }
 
@@ -323,6 +400,14 @@ pub fn sandbox_task(env: &Env, path: &str, actions: &[String], other: u32) -> cr
     let Some(root) = env.tasks.as_ref().filter(|_| env.sandbox) else { return Err("task stand-ins exist only in a sandbox".into()) };
     check_path(path)?;
     Ok(write_stand_in(root, path, &format!("<Task><!-- sandbox stand-in: {path} --></Task>"), actions, other, true)?)
+}
+
+/// Sets the stand-in's `User` value (a SID string): the principal that decides whose environment expands its actions. Sandbox only.
+pub fn sandbox_task_user(env: &Env, path: &str, sid: &str) -> crate::Result<()> {
+    let Some(root) = env.tasks.as_ref().filter(|_| env.sandbox) else { return Err("task stand-ins exist only in a sandbox".into()) };
+    check_path(path)?;
+    let k = registry::open(&stand_in_key(root, path), KEY_ALL_ACCESS)?;
+    Ok(registry::set_string(&k, "User", sid, false)?)
 }
 
 fn write_stand_in(root: &RegPath, path: &str, xml: &str, actions: &[String], other: u32, enabled: bool) -> io::Result<()> {
@@ -500,10 +585,11 @@ mod real {
     use crate::shortcuts::ComGuard;
     use crate::wide;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::Security::{LookupAccountNameW, PSID};
     use windows::Win32::System::Services::*;
     use windows::Win32::System::TaskScheduler::*;
     use windows::Win32::System::Variant::VARIANT;
-    use windows::core::{BSTR, Interface, PCWSTR};
+    use windows::core::{BSTR, Interface, PCWSTR, PWSTR};
 
     /// RAII for an SCM or service handle.
     struct Sc(SC_HANDLE);
@@ -537,13 +623,57 @@ mod real {
         }
     }
 
-    /// The task and its exec action command lines; `None` when its definition cannot be read.
-    fn describe(t: &IRegisteredTask) -> Option<Task> {
+    /// The SID string of a task principal's `UserId`: a SID text as it is, else the account name looked up.
+    fn user_sid_of(user: &str) -> Option<String> {
+        let u = user.trim();
+        if u.is_empty() {
+            return None;
+        }
+        if u.to_ascii_uppercase().starts_with("S-1-") {
+            return Some(u.to_string());
+        }
+        let name = wide(u);
+        let (mut sid_len, mut dom_len, mut kind) = (0u32, 0u32, windows::Win32::Security::SID_NAME_USE::default());
+        // SAFETY: the first call only asks for the sizes; the buffers are sized by them and outlive the second call.
+        unsafe {
+            let _ = LookupAccountNameW(PCWSTR::null(), PCWSTR(name.as_ptr()), None, &mut sid_len, None, &mut dom_len, &mut kind);
+            if sid_len == 0 {
+                return None;
+            }
+            let mut sid = vec![0u8; sid_len as usize];
+            let mut dom = vec![0u16; dom_len as usize];
+            LookupAccountNameW(PCWSTR::null(), PCWSTR(name.as_ptr()), Some(PSID(sid.as_mut_ptr() as *mut _)), &mut sid_len, Some(PWSTR(dom.as_mut_ptr())), &mut dom_len, &mut kind).ok()?;
+            crate::elevation::sid_string(PSID(sid.as_mut_ptr() as *mut _)).ok()
+        }
+    }
+
+    /// The principal of a task definition.
+    fn principal(def: &ITaskDefinition) -> Principal {
+        let me = crate::elevation::user_sid().unwrap_or_default();
+        // SAFETY: COM calls on live interfaces owned by this thread's apartment.
+        let user = unsafe {
+            def.Principal().ok().and_then(|p| {
+                let mut u = BSTR::new();
+                p.UserId(&mut u).ok().map(|()| u.to_string())
+            })
+        };
+        match user.as_deref().and_then(user_sid_of) {
+            Some(sid) => principal_of_sid(&sid, &me),
+            None => Principal::Unknown,
+        }
+    }
+
+    /// The task and its exec action command lines (`task_text`: the principal decides the environment); `None` when its definition cannot be read.
+    /// `sink` collects every raw text with the principal, for measurements.
+    fn describe(t: &IRegisteredTask, profile: Option<&Path>, mut sink: Option<&mut Vec<(String, Principal)>>) -> Option<Task> {
         // SAFETY: COM calls on live interfaces owned by this thread's apartment.
         unsafe {
             let path = t.Path().ok()?.to_string();
             let enabled = t.Enabled().ok()?.as_bool();
-            let acts = t.Definition().ok()?.Actions().ok()?;
+            let def = t.Definition().ok()?;
+            let who = principal(&def);
+            let mine = if who == Principal::Me { profile } else { None };
+            let acts = def.Actions().ok()?;
             let mut n = 0;
             acts.Count(&mut n).ok()?;
             let (mut actions, mut dirs, mut other) = (Vec::new(), Vec::new(), 0);
@@ -562,14 +692,18 @@ mod real {
                 // the working folder is read for `who` only: its failure must not drop a task that is listed today
                 let mut wd = BSTR::new();
                 let _ = e.WorkingDirectory(&mut wd);
-                actions.push(expand_env(&format!("{p} {args}")).trim().to_string());
-                dirs.push(expand_env(&wd.to_string()).trim().to_string());
+                let (a, w) = (format!("{p} {args}"), wd.to_string());
+                if let Some(s) = sink.as_mut() {
+                    s.extend([(a.clone(), who), (w.clone(), who)]);
+                }
+                actions.push(task_text(&a, mine).trim().to_string());
+                dirs.push(task_text(&w, mine).trim().to_string());
             }
             Some(Task { path, actions, dirs, other, enabled })
         }
     }
 
-    pub fn tasks() -> windows::core::Result<(Vec<Task>, u32)> {
+    pub fn tasks(profile: Option<&Path>, mut sink: Option<&mut Vec<(String, Principal)>>) -> windows::core::Result<(Vec<Task>, u32)> {
         let _com = ComGuard::new();
         let svc = scheduler()?;
         let (mut out, mut skipped) = (Vec::new(), 0u32);
@@ -581,7 +715,7 @@ mod real {
                     Ok(ts) => {
                         let n = ts.Count().unwrap_or(0);
                         for i in 1..=n {
-                            match ts.get_Item(&VARIANT::from(i)).ok().and_then(|t| describe(&t)) {
+                            match ts.get_Item(&VARIANT::from(i)).ok().and_then(|t| describe(&t, profile, sink.as_deref_mut())) {
                                 Some(t) => out.push(t),
                                 None => skipped += 1,
                             }
@@ -742,7 +876,7 @@ mod real {
         }
     }
 
-    pub fn task(path: &str) -> windows::core::Result<Option<(Task, String)>> {
+    pub fn task(path: &str, profile: Option<&Path>) -> windows::core::Result<Option<(Task, String)>> {
         let _com = ComGuard::new();
         let svc = scheduler()?;
         // SAFETY: COM calls on live interfaces owned by this thread's apartment.
@@ -751,7 +885,7 @@ mod real {
             match root.GetTask(&BSTR::from(path)) {
                 Ok(t) => {
                     let xml = t.Xml()?.to_string();
-                    Ok(describe(&t).map(|d| (d, xml)))
+                    Ok(describe(&t, profile, None).map(|d| (d, xml)))
                 }
                 Err(e) if e.code().0 as u32 == 0x8007_0002 || e.code().0 as u32 == 0x8007_0003 => Ok(None),
                 Err(e) => Err(e),

@@ -51,6 +51,35 @@ pub fn create(p: &RegPath, access: u32) -> io::Result<RegKey> {
     Ok(hive_key(p.hive).create_subkey_with_flags(&p.path, access | view_flag(p.view))?.0)
 }
 
+/// The owner SID (`S-1-5-...`) of an open key. The handle needs READ_CONTROL, which `KEY_READ` includes.
+pub fn key_owner(k: &RegKey) -> io::Result<String> {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::Security::{GetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+    use windows::Win32::System::Registry::{HKEY, RegGetKeySecurity};
+    let h = HKEY(k.raw_handle() as *mut _);
+    let mut len = 0u32;
+    // SAFETY: the first call only asks for the size; the buffer holds a self-relative descriptor that the owner pointer points into until the end of
+    // this function, and `h` stays open because `k` is borrowed.
+    unsafe {
+        let r = RegGetKeySecurity(h, OWNER_SECURITY_INFORMATION, None, &mut len);
+        if r != ERROR_INSUFFICIENT_BUFFER {
+            return Err(io::Error::from_raw_os_error(r.0 as i32));
+        }
+        let mut buf = vec![0u8; len as usize];
+        let psd = PSECURITY_DESCRIPTOR(buf.as_mut_ptr() as *mut _);
+        let r = RegGetKeySecurity(h, OWNER_SECURITY_INFORMATION, Some(psd), &mut len);
+        if r.0 != 0 {
+            return Err(io::Error::from_raw_os_error(r.0 as i32));
+        }
+        let (mut owner, mut defaulted) = (PSID::default(), windows::core::BOOL(0));
+        GetSecurityDescriptorOwner(psd, &mut owner, &mut defaulted).map_err(|e| io::Error::other(e.message()))?;
+        if owner.0.is_null() {
+            return Err(io::Error::other("the key has no owner"));
+        }
+        crate::elevation::sid_string(owner).map_err(|e| io::Error::other(e.0))
+    }
+}
+
 pub fn exists(p: &RegPath) -> bool {
     open(p, KEY_READ).is_ok()
 }
@@ -96,12 +125,26 @@ pub fn read_string(k: &RegKey, name: &str, expand: bool) -> Option<String> {
 
 /// Text of a captured REG_SZ / REG_EXPAND_SZ (expanded, like `read_string(.., true)`) or REG_MULTI_SZ (one item per line).
 pub fn val_text(v: &RegVal) -> Option<String> {
+    val_text_with(v, &expand_env)
+}
+
+/// The same, expanded in the system environment (`expand::expand_system`): what machine-wide text means whatever the user set.
+pub fn val_text_system(v: &RegVal) -> Option<String> {
+    val_text_with(v, &crate::expand::expand_system)
+}
+
+fn val_text_with(v: &RegVal, expand: &dyn Fn(&str) -> String) -> Option<String> {
     let s = decode_utf16(&v.data);
     match to_regtype(v.kind)? {
-        RegType::REG_SZ | RegType::REG_EXPAND_SZ => Some(expand_env(&s)),
+        RegType::REG_SZ | RegType::REG_EXPAND_SZ => Some(expand(&s)),
         RegType::REG_MULTI_SZ => Some(s.replace('\0', "\n")),
         _ => None,
     }
+}
+
+/// The text of a captured REG_SZ / REG_EXPAND_SZ, not expanded.
+pub fn val_raw(v: &RegVal) -> Option<String> {
+    matches!(to_regtype(v.kind)?, RegType::REG_SZ | RegType::REG_EXPAND_SZ).then(|| decode_utf16(&v.data))
 }
 
 pub fn read_dword(k: &RegKey, name: &str) -> Option<u32> {
