@@ -203,6 +203,10 @@ key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `m
   Sizes in columns use `tabular-nums`. Spacing is a multiple of 4.
 - **Motion:** functional only, 83 ms fades (`--t-fast`), no press scale, no shimmer. A wait longer than 200 ms shows an indeterminate bar with what is loading
   (`loadingBlock`, the delay is CSS). Under `prefers-reduced-motion` the fades stay, movement stops.
+- **Forced colors** (Windows contrast themes): the last block of `styles.css` maps every token to a system colour, so meaning rests on borders, icons and shape: strips keep their
+  icon and a thick edge (danger thicker), pills and badges get a border, the selected tab and the primary button are `Highlight` with `HighlightText`, checkboxes are native.
+  Chromium paints a Canvas plate behind text on a non-Canvas system colour, which hides `HighlightText`: those two elements use `forced-color-adjust: none` with their own pair.
+  Check with the harness flag `--force-high-contrast` (see Screenshots), never by guessing.
 - **Cursor:** the arrow for buttons, the hand only for `.link`.
 - **Focus:** `:focus-visible` only, a 2 px `--focus` ring plus a 1 px ring in the window colour; never removed.
 - Status texts are stored in capitals in `strings.js` and shown as sentences by CSS.

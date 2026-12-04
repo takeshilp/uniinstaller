@@ -253,3 +253,37 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
   .bar::after { width: 100%; opacity: .5; }
   @keyframes pop { from { opacity: 0; } }
 }
+
+/* Windows contrast themes. The tokens become system colours (the user's palette), meaning moves from fills to borders, icons and shapes.
+   html[data-theme] has the specificity of the light block, so this block stays last. app.js leaves the accent alone here. */
+@media (forced-colors: active) {
+  html, html[data-theme] {
+    --bg-base: Canvas; --surface: Canvas; --surface2: Canvas;
+    --stroke: CanvasText; --stroke-strong: ButtonText;
+    --text: CanvasText; --muted: CanvasText; --faint: CanvasText;
+    --accent: Highlight; --accent-hover: Highlight; --on-accent: HighlightText;
+    --success: CanvasText; --info: CanvasText; --warn: CanvasText; --danger: CanvasText;
+    --success-soft: transparent; --info-soft: transparent; --warn-soft: transparent; --danger-soft: transparent; --muted-soft: transparent;
+    --hover: transparent; --focus: Highlight; --shadow: none; --thumb: ButtonText; --thumb-hover: Highlight;
+  }
+  .logo { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .tile, .donemark { border: 1px solid CanvasText; }
+  .pill, .badge { border: 1px solid CanvasText; }
+  .btn, .seg { border: 1px solid ButtonText; }
+  .btn:disabled { opacity: 1; color: GrayText; border-color: GrayText; }
+  /* Chromium paints a Canvas plate behind text that sits on a non-Canvas system colour, which hides HighlightText: these two opt out and set their own pair */
+  .btn.primary, .seg button.on { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }
+  .btn.primary { border-color: ButtonText; }
+  .btn.primary:disabled { background: ButtonFace; color: GrayText; border-color: GrayText; }
+  .strip { border-left-width: 4px; }
+  .strip.danger { border-width: 2px; border-left-width: 6px; }
+  .overlay { forced-color-adjust: none; background: #00000099; }
+  .dialog { forced-color-adjust: auto; }
+  .bar { background: transparent; border: 1px solid CanvasText; }
+  .bar::after { background: Highlight; }
+  .spinner { border-top-color: Highlight; }
+  input:disabled { opacity: 1; }
+  input[type=checkbox], input[type=radio] { appearance: auto; -webkit-appearance: auto; accent-color: Highlight; }
+  button.card.row:hover, label.card.row:hover, .btn:hover:not(:disabled), .iconbtn:hover, .cbtn:hover, .seg button:hover:not(.on), .link:hover { outline: 1px solid Highlight; }
+  .cbtn.close:hover { background: transparent; color: CanvasText; }
+}
