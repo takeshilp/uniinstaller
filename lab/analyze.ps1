@@ -472,6 +472,26 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         elseif ($hs -ne 0) { Add-Reason 'FAIL' "the helper exited with code $hs" }
     }
 
+    # Rule 25 (restoreItems scenarios, docs/restore.md): before the restore of the rest, the helper restored only the items of the listed target types
+    # (RestoreItems, bound to the records of the rescan; op-restore-items.json is its answer). ERROR when the answer is missing or no item of those types has
+    # a backup (the step restored nothing). FAIL when a chosen item is not restored, any other item with a backup already has a restore outcome, or, when
+    # others exist, the status is not partiallyRestored with the mixed detail. The restore of the rest is judged by rules 6 to 11 (op-restore.json).
+    if ($sc.restoreItems) {
+        $kinds = @($sc.restoreItems)
+        if (-not (Test-Path (& $f 'op-restore-items.json'))) { Add-Reason 'ERROR' 'op-restore-items.json (the restore of chosen items through the helper) is missing' }
+        else {
+            $ri = Read-Json (& $f 'op-restore-items.json')
+            $backed = @($ri.items | Where-Object { $_.quarantine -or $_.regBackup })
+            $chosen = @($backed | Where-Object { $kinds -contains $_.target.type })
+            $others = @($backed | Where-Object { $kinds -notcontains $_.target.type })
+            if (-not $chosen.Count) { Add-Reason 'ERROR' "no item of the types $($kinds -join ', ') has a backup: the step restored nothing" }
+            foreach ($i in $chosen) { if ($i.restore -ne 'restored') { Add-Reason 'FAIL' "a chosen item was not restored: $($i.candidateId) ($($i.restore))" } }
+            foreach ($i in $others) { if ($i.restore) { Add-Reason 'FAIL' "an item that was not chosen has a restore outcome: $($i.candidateId) ($($i.restore))" } }
+            if ($others.Count -and ($ri.status -ne 'partiallyRestored' -or $ri.statusDetail -ne 'some items were restored; the others are still removed')) { Add-Reason 'FAIL' "the status after restoring some items is $($ri.status) / $($ri.statusDetail), not the mixed state" }
+            $res['restoreItems'] = "chosen $($chosen.Count), restored $(@($chosen | Where-Object { $_.restore -eq 'restored' }).Count); others $($others.Count), untouched $(@($others | Where-Object { -not $_.restore }).Count); status $($ri.status)"
+        }
+    }
+
     # Rule 22 (otherUsers scenarios, docs/profiles.md): two other local accounts, bob signed in and carol signed out. ERROR when the guest did not reach
     # that state (no json, bob's hive not loaded at the scan, carol's still loaded, a snapshot missing). FAIL when the scan does not report exactly the
     # expected profiles with the expected states and findings, when any candidate of the scan or the rescan lies in either profile or in HKEY_USERS, or

@@ -48,7 +48,7 @@ Built in slices on the branch `claude/per-item-restore`: the per-operation lock,
 - GUI harness (outside the repo, kept by the owner of the work; docs/development.md "Screenshots"): mocks `rsel0 rsel1 rsel2 rlinks rmixed rintr rpurgeintr rbusy rhist` and the self-test `reskeyssb` (one Tab stop, arrows, Ctrl+A per group,
   Esc clears, a tick keeps focus, the group box, the bound request, the links dialog and its Esc). Shot dark, light, forced colors and 900x620 (contact sheets looked at). A synthetic key event cannot press Space, so Space is the
   browser's own click on a focused checkbox; the test clicks the focused box instead.
-- Lab: `nsis-machine-svc` (rule 25): the helper restores the service and the task with `RestoreItems`, then the rest with `Restore` (docs/lab.md).
+- Lab: `nsis-machine-svc` (rule 25): the helper restores the service and the task with `RestoreItems`, then the rest with `Restore` (docs/lab.md). Run 20261204-205835: PASS.
 
 ## Shortcuts (also in docs/shortcuts.md)
 1. `restore_links`: needs cover containment only (folder, key); uses cover service and task program files only. Upgrade: store a shortcut's target at scan time and add a `uses` link.

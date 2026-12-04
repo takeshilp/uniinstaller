@@ -211,8 +211,8 @@ fn helper_serve(pipe: &str, nonce: &str) -> Result<i32, String> {
 /// `lowtoken` (the property the owner's machine needs: a medium client talking to a high-integrity helper). It records that token's `elevated`,
 /// `adminEnabled` and `integrity`, whether it connected (`hello` is the helper's version), then asks the helper to restore `op`. Never calls
 /// `lab_env` or `store::open`. Writes `helper-client.json` and `op-restore.json` after it has reverted to the process token.
-/// With `kinds` (target types such as `service,task`) it first restores just those items, bound to the records in `<out-dir>\op-apply.json`
-/// (the guest's copy of the apply result: the client cannot read the protected store), and writes the answer as `op-restore-items.json`.
+/// With `kinds` (target types such as `service,task`) it first restores just those items, bound to the records in `<out-dir>\op-rescan.json` (else `op-apply.json`)
+/// (the guest's copy of the rescan or apply result: the client cannot read the protected store), and writes the answer as `op-restore-items.json`.
 fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &str, kinds: Option<&str>) -> Result<i32, String> {
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
     ops::valid_op_id(op).map_err(|e| e.0)?;
@@ -223,7 +223,10 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     let mut by_item: Option<uni_core::model::Operation> = None;
     let chosen = match kinds {
         Some(k) => {
-            let text = std::fs::read_to_string(std::path::Path::new(out_dir).join("op-apply.json")).map_err(|e| format!("op-apply.json: {e}"))?;
+            // the newest copy of the operation the guest holds: the rescan after the apply, else the apply itself
+            let dir = std::path::Path::new(out_dir);
+            let file = if dir.join("op-rescan.json").exists() { "op-rescan.json" } else { "op-apply.json" };
+            let text = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
             Some(items_of_kinds(&text, k)?)
         }
         None => None,

@@ -241,7 +241,10 @@ try {
             $srv = Start-Process "$bin\uni-lab.exe" -ArgumentList @('helper-serve', "`"$pipe`"", "`"$nonce`"") -NoNewWindow -PassThru `
                 -RedirectStandardOutput "$out\helper-serve.out" -RedirectStandardError "$out\helper-serve.err"
             $null = $srv.Handle
-            $code = Lab 'helper-client.out' @('helper-client', "`"$pipe`"", "`"$nonce`"", "`"$($srv.Id)`"", "`"$op`"", "`"$out`"")
+            $hargs = @('helper-client', "`"$pipe`"", "`"$nonce`"", "`"$($srv.Id)`"", "`"$op`"", "`"$out`"")
+            # "restoreItems": target types (service, task) restored first, one call bound to the records of the rescan (op-restore-items.json), before the restore of the rest
+            if ($sc.restoreItems) { $hargs += (@($sc.restoreItems) -join ',') }
+            $code = Lab 'helper-client.out' $hargs
             $done.exitCodes['op-restore.json'] = $code   # the restore result is the client's, written as op-restore.json
             $done.exitCodes['helper-serve'] = Wait-Exit $srv 5 'helper-serve'
             Step "helper-serve -> $($done.exitCodes['helper-serve'])"

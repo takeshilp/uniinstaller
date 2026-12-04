@@ -134,6 +134,7 @@ Every other scenario passing proves `store::open` accepted the exact DACL in a r
 - `uni-lab check` on the host (`target\lab\build\uni-lab.exe check`): exit 2, "not a Windows Sandbox guest".
 
 ### Helper restore (rule 21, `nsis-machine-svc` has `"helper": true`)
+Rule 25 (`"restoreItems"`, docs/lab.md): the client first sends `RestoreItems` for the service and the task, then `Restore{op}`. Run 20261204-205835: PASS, only the two items came back with the mixed status, then the rest.
 After `s4r` the guest starts `uni-lab helper-serve <pipe> <nonce>` as its elevated administrator (`helper::run_main` in real mode: system environment check, elevated, same SID, `store::open`) and runs
 `uni-lab helper-client <pipe> <nonce> <server pid> <op> <dir>` (no `Test-Path` on the pipe: the client retries until the pipe exists). The client does its pipe work on a thread under the same
 medium-integrity `LUA_TOKEN` token as the store probe, records that token's `elevated`, `adminEnabled` and `integrity`, connects, says `Hello`, sends `Restore{op}`, and writes the helper's answer as
