@@ -1089,8 +1089,9 @@ function renderBanner() {
 }
 
 // ---------- batch uninstall (docs/batch.md) ----------
-// shortcut: the order is the tick order; there is no reordering and no dependency or bundle analysis, upgrade: reordering, if users remove a
-// host before its plugin by mistake.
+// The order is the tick order, then the user's up/down on the confirmation (the core only accepts the exact shown order, so each move asks
+// `batch_prepare` again with the new order and the screen shows what that returned).
+// shortcut: no dependency or bundle analysis, the order is the user's, upgrade: an order hint (hosts after their plugins) if users remove a host first by mistake.
 const pickBtn = () => (state.pick
   ? ''
   : `<button class="btn secondary" data-act="pick-start" ${dis()}>${S.pickStart}</button>`);
@@ -1105,6 +1106,7 @@ const pickBar = () => {
 const pickRow = (a) => `
   <label class="card row" ${a.uninstallString ? '' : `title="${esc(S.pickNoCommand)}"`}>
     <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${a.uninstallString ? '' : 'disabled'}>
+    <span class="ordbadge ${state.pick.has(a.id) ? '' : 'off'}">${state.pick.has(a.id) ? `${[...state.pick].indexOf(a.id) + 1}<span class="sr"> ${S.orderOf}</span>` : ''}</span>
     ${appTile(a, 'sm')}
     <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
       <div class="muted">${appLine(a)}</div></span>
@@ -1135,10 +1137,13 @@ function batchConfirm(b) {
       return `<div class="card row"><span style="min-width:28px"></span>${e.app ? appTile(e.app, 'sm') : '<span class="tile letter sm">?</span>'}
         <span class="grow"><div class="name">${esc(e.app ? e.app.displayName : e.appId)}</div><div class="bl">${esc(S.batchExcluded(reasonText(e.excluded)))}</div></span></div>`;
     }
-    return `<div class="card row"><span class="sizeval muted" style="min-width:28px;text-align:center">${++n}</span>${appTile(e.app, 'sm')}
+    ++n;
+    const mv = (dir, label, glyph, off) => `<button class="iconbtn" tabindex="-1" data-act="batch-move" data-dir="${dir}" data-id="${esc(e.appId)}" title="${label} (Alt+${dir < 0 ? '↑' : '↓'})" aria-label="${label}" ${off || state.busy ? 'disabled' : ''}>${ic(glyph)}</button>`;
+    return `<div class="card row" tabindex="-1" data-act="brow" data-id="${esc(e.appId)}" aria-label="${esc(S.batchRowLabel(e.app.displayName, n, ready.length))}"><span class="sizeval muted" style="min-width:28px;text-align:center">${n}</span>${appTile(e.app, 'sm')}
       <span class="grow"><div class="name">${esc(e.app.displayName)}</div><div class="muted">${subLine(e.app)}</div>
         <div class="mono muted" style="word-break:break-all">${esc(cmdText(e.launch))}</div></span>
-      ${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}</div>`;
+      ${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}
+      <span class="rowend">${mv(-1, S.moveUp, '\uE70E', n === 1)}${mv(1, S.moveDown, '\uE70D', n === ready.length)}</span></div>`;
   }).join('');
   const hiddenBox = hidden.length
     ? `<label class="check" style="white-space:normal;color:var(--warn);margin-bottom:12px"><input type="checkbox" data-act="batch-hidden-ok" ${b.hiddenOk ? 'checked' : ''}> ${esc(S.batchHiddenConfirm(hidden.map((e) => e.app.displayName).join(', ')))}</label>` : '';
@@ -1148,8 +1153,27 @@ function batchConfirm(b) {
   const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
     <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
     ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
-    ${cards}<div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${hiddenBox}</div>`;
+    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${hiddenBox}</div>`;
   return { html, bar };
+}
+
+// One step up (dir -1) or down (+1) among the runnable programs. The excluded ones keep their place.
+async function batchMove(id, dir) {
+  const b = state.batch;
+  if (!b || b.phase !== 'confirm' || state.busy) return;
+  const ready = b.entries.filter((e) => e.launch).map((e) => e.appId);
+  const i = ready.indexOf(id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ready.length) return;
+  const ids = b.entries.map((e) => e.appId);
+  const [from, to] = [ids.indexOf(ready[i]), ids.indexOf(ready[j])];
+  [ids[from], ids[to]] = [ids[to], ids[from]];
+  set({ busy: true });
+  try {
+    const entries = await invoke('batch_prepare', { ids });
+    set({ batch: { ...b, entries }, busy: false });
+    announce(S.batchMoved(entries.find((e) => e.appId === id)?.app?.displayName || '', entries.filter((e) => e.launch).findIndex((e) => e.appId === id) + 1));
+    $(`[data-act="brow"][data-id="${CSS.escape(id)}"]`)?.focus();
+  } catch (e) { fail(e); }
 }
 
 async function batchRun() {
@@ -1585,6 +1609,7 @@ const actions = {
   'pick-cancel': () => set({ pick: null }),
   pick: (el) => { if (el.checked) state.pick.add(el.dataset.id); else state.pick.delete(el.dataset.id); render(); },
   'batch-prepare': () => batchPrepare([...state.pick]),
+  'batch-move': (el) => batchMove(el.dataset.id, +el.dataset.dir),
   'batch-back': () => set({ view: 'list', tab: 'programs', batch: null }),
   'batch-hidden-ok': (el) => { state.batch.hiddenOk = el.checked; render(); },
   'batch-run': () => batchRun(),
@@ -1746,6 +1771,11 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); if (!state.modal) goBack(); return; }
+  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && state.view === 'batch' && state.batch?.phase === 'confirm' && !state.modal) {
+    const row = e.target.closest?.('[data-act=brow]');
+    if (row) { e.preventDefault(); batchMove(row.dataset.id, e.key === 'ArrowUp' ? -1 : 1); }
+    return;
+  }
   if (state.modal) return;
   if (e.key === 'Enter' && e.target.id === 'whopath' && state.who && !state.who.busy) { e.preventDefault(); whoFind(); return; }
   // the tabs of the list: Left and Right move to the other tab and open it (automatic activation)

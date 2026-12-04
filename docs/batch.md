@@ -40,7 +40,7 @@ program afterwards, with the existing review and result screens. Core: `crates/c
   `ops::confirmed_holders`). Right before each `begin` the live `describe(..).launch` must equal the confirmed one, else the item is skipped
   (an earlier uninstaller may have rewritten or removed a later entry, for example a bundle removing its components); after `begin`, `op.launch`
   must still be equal (closes a few-millisecond race). The single-program flow has no such comparison, so this is stricter.
-- **D7. Order = the order of ticking** (insertion order of the JS `Set`). No reorder control, no dependency analysis (shortcut 7).
+- **D7. Order = the order of ticking** (insertion order of the JS `Set`), shown as numbered badges while picking; on the confirmation screen each program has up/down buttons and Alt+Up/Down (2026-12-04). `confirmed` accepts only the exact shown order, so every move asks `prepare` again with the new order and the screen shows what it returned; no core change. No dependency analysis (shortcut 7).
 - **D8. Crash or restart never auto-resumes** (that would start uninstallers without a fresh confirmation). On the next start a record without
   `endedMs` shows a banner; "Показать" opens the summary; "Продолжить с оставшимися" re-prepares the never-started programs and shows a new
   confirmation.
@@ -88,7 +88,7 @@ elevation shortcut 15 class); the summary shows such an item as "прерван�
   (own store only; empty while a queue runs), `batch_close`. Events: `batch-progress` (the record and the current index), `native-progress` as before.
   `update_install` is refused while `BatchSlot.running` (between two programs `OP_LOCK` is free, so `is_busy()` alone is not enough).
 - Selection mode: "Выбрать несколько" turns rows into `<label>` + checkbox (no `data-act` on the label, or one click fires twice); a program without
-  an uninstall command is disabled. The order is the tick order (a JS `Set`). Bar: count, "Отмена", "Удалить выбранные: n".
+  an uninstall command is disabled. The order is the tick order (a JS `Set`), shown by a number on each ticked row; the confirmation can reorder it. Bar: count, "Отмена", "Удалить выбранные: n".
 - Confirmation screen (`views.batch`, phase `confirm`): every program numbered, with its exact command; excluded ones (no command, Uniinstaller
   itself, an unparsable command, gone) unnumbered with the reason; strips (how it runs, shared files, per-machine programs without rights); a
   confirmation checkbox when a hidden component is in the list, and "Запустить деинсталляторы" stays disabled until it is ticked.
@@ -156,7 +156,7 @@ Verified on 2026-11-25:
    see each other's records.
 6. `interrupted()`: any record without `endedMs` at start counts as interrupted, so a batch running in a second window looks interrupted to the
    first. One window is assumed, as for `OP_LOCK`.
-7. `app.js`, pick: no reordering, no dependency or bundle analysis. Upgrade: reordering, if users remove a host before its plugin by mistake.
+7. `app.js`, pick: no dependency or bundle analysis (the order is the user's: tick order, then up/down on the confirmation). Upgrade: an order hint (hosts after their plugins), if users remove a host first by mistake.
 8. `app.js`, summary: leftovers that two batch programs shared are offered by both reviews once both are gone, and the second apply reports them
    already gone. Upgrade: a combined review, if that confuses users.
 

@@ -130,7 +130,7 @@ label.card.row:hover { background: var(--surface2); }
 .coldate { width: 88px; flex: none; font-size: var(--fs-s); white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* column heads of the program list, aligned with the columns of its rows */
 .sorthead { display: flex; align-items: center; gap: 12px; padding: 0 16px 4px 64px; color: var(--muted); font-size: var(--fs-s); }
-.sorthead.pick { padding-left: 96px; }
+.sorthead.pick { padding-left: 124px; }
 .sorthead .chevspace { width: 16px; flex: none; }
 .sortbtn { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; margin-left: -4px; border-radius: var(--r-sm); font-weight: 600; color: inherit; }
 .sortbtn:hover { background: var(--hover); color: var(--text); }
@@ -199,6 +199,9 @@ input[type=checkbox]:disabled { opacity: .4; }
 .menuitem:focus-visible { outline-offset: -2px; }
 .btn.danger { background: var(--danger); color: var(--on-danger); min-height: 36px; padding: 7px 20px; }
 .btn.danger:hover:not(:disabled) { filter: brightness(1.08); }
+.ordbadge { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-full); background: var(--accent); color: var(--on-accent); font-size: var(--fs-s); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ordbadge.off { background: transparent; }
+.card.row[data-act=brow] { cursor: default; }
 .group-head.prev .group-title { margin-left: 0; }
 .child[data-act=row] { cursor: default; }
 .bldetail { color: var(--muted); }
@@ -339,6 +342,7 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
   .strip { border-left-width: 4px; }
   .strip.danger { border-width: 2px; border-left-width: 6px; }
   .btn.danger { border: 3px double ButtonText; }
+  .ordbadge:not(.off) { border: 1px solid CanvasText; }
   .overlay { forced-color-adjust: none; background: #00000099; }
   .dialog { forced-color-adjust: auto; }
   .bar { background: transparent; border: 1px solid CanvasText; }
