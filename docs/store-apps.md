@@ -77,6 +77,13 @@ docs/development.md is past its size limit, so the package notes live here.
 - 31 of 31 visible packages report a `StoreLogo.png`-style logo that exists on disk. 9 of the 31 run now; the processes carry the family (also
   `RuntimeBroker.exe` and `backgroundTaskHost.exe` of UWP apps, which Windows counts to the app), 250 ms for all 31 in one pass (Toolhelp snapshot per call).
 
+## GUI read side (S3)
+- The list shows packages with a Store tile (the package's own PNG logo through `app_icon`, a letter tile when there is none), a `Store` pill, and a
+  filter radiogroup All / Programs / Store (one Tab stop, arrows and Home/End with wrap). Sizes arrive lazily: `package_sizes` once after each load,
+  `packages_status` re-reads state, `package_running` and `package_data` (data folder and its size) serve the card. Sort by size puts unknown sizes last.
+- Verified in the headless harness (dark, light, high contrast, 900x620) with mock states; self-tests focussb, keyssb, reskeyssb and the new pkgkeyssb pass.
+  The private-use glyphs of `ui/app.js` and `ui/strings.js` were compared with the base commit: identical.
+
 ## Shortcuts
 Listed in docs/shortcuts.md under "Store and MSIX apps".
 

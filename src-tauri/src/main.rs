@@ -490,6 +490,10 @@ async fn app_icon(env: State<'_, Env>, icons: State<'_, IconSlot>, id: String) -
     let icons = icons.inner().clone();
     blocking(move || {
         let Some(app) = icons.get().apps.get(&id).cloned() else { return Ok(None) };
+        if app.package.is_some() {
+            // a package's logo: a PNG inside its folder, read as an image only (`msix::logo_png`)
+            return Ok(uni_core::msix::logo_png(&app).map(|b| format!("data:image/png;base64,{}", STANDARD.encode(b))));
+        }
         let Some(src) = icon::source(&app, &env) else { return Ok(None) };
         if let Some(url) = icons.get().urls.get(&src) {
             return Ok(url.clone());
@@ -497,6 +501,53 @@ async fn app_icon(env: State<'_, Env>, icons: State<'_, IconSlot>, id: String) -
         let url = icon::extract(&src.0, src.1).map(|b| format!("data:image/png;base64,{}", STANDARD.encode(b)));
         icons.get().urls.insert(src, url.clone());
         Ok(url)
+    })
+    .await
+}
+
+/// The installed size of the listed packages by id (read only, lazy: the UI asks after the list is shown). Unreadable ones are left out.
+#[tauri::command]
+async fn package_sizes(icons: State<'_, IconSlot>, ids: Vec<String>) -> Res<Vec<(String, u64)>> {
+    let icons = icons.inner().clone();
+    blocking(move || {
+        let apps: Vec<InstalledApp> = ids.iter().filter_map(|i| icons.get().apps.get(i).cloned()).filter(|a| a.package.is_some()).collect();
+        Ok(uni_core::msix::sizes(&apps))
+    })
+    .await
+}
+
+/// Why the packages could not be read (the list still shows the programs), or None.
+#[tauri::command]
+async fn packages_status(env: State<'_, Env>) -> Res<Option<String>> {
+    let env = env.inner().clone();
+    blocking(move || Ok(uni_core::msix::packages(&env).err().map(|e| e.0))).await
+}
+
+/// The image names of the running processes of a package (empty when none), for the card's "close it first" strip. Read only.
+#[tauri::command]
+async fn package_running(env: State<'_, Env>, id: String) -> Res<Vec<String>> {
+    let env = env.inner().clone();
+    blocking(move || {
+        let family = uni_core::msix::family_of_id(&id).ok_or_else(|| "not a package".to_string())?.to_string();
+        Ok(s(uni_core::msix::running(&env, &family))?.0)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PackageData {
+    path: PathBuf,
+    size: Option<u64>,
+}
+
+/// The package's data folder (`%LOCALAPPDATA%\Packages\<family>`) and its size, when the folder exists (read only).
+#[tauri::command]
+async fn package_data(env: State<'_, Env>, id: String) -> Res<Option<PackageData>> {
+    let env = env.inner().clone();
+    blocking(move || {
+        let family = uni_core::msix::family_of_id(&id).ok_or_else(|| "not a package".to_string())?.to_string();
+        Ok(uni_core::msix::data_folder(&env, &family).filter(|d| d.is_dir()).map(|path| PackageData { size: uni_core::msix::folder_size(&path), path }))
     })
     .await
 }
@@ -1091,6 +1142,10 @@ fn main() {
             app_info,
             list_apps,
             app_icon,
+            package_sizes,
+            packages_status,
+            package_running,
+            package_data,
             describe_app,
             preview_plan,
             export_plan,

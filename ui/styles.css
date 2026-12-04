@@ -93,7 +93,9 @@ h1.display { font: 600 var(--fs-xl)/1.2 var(--font-display); margin: 0; letter-s
 /* actions of the program list: the filter on the left, the buttons on the right */
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
 .toolbar .check { white-space: nowrap; }
-.toolbar .search { flex: 1 1 220px; min-width: 180px; margin: 0; }
+.toolbar .search { flex: 1 1 120px; min-width: 120px; margin: 0; }
+.toolbar .seg button { padding: 3px 10px; }
+
 .toolbar .btn { flex: none; }
 @media (max-height: 760px) { .hideshort { display: none; } #main { padding-top: 16px; } .head { margin-bottom: 16px; } }
 .link { color: var(--muted); min-height: 32px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; border-radius: var(--r-sm); }

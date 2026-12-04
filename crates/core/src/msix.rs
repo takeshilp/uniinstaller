@@ -710,6 +710,72 @@ pub fn data_folder(env: &Env, family: &str) -> Option<PathBuf> {
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------------
+// Logo and size, for the list and the card (read only).
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+const MAX_LOGO_BYTES: u64 = 512 * 1024;
+const MAX_LOGO_SIDE: u32 = 1024;
+const MAX_SIZE_ENTRIES: u64 = 200_000;
+/// The scale and target-size qualifiers a package file may carry (`Logo.png` is stored as `Logo.scale-200.png`).
+const QUALIFIERS: [&str; 8] = ["scale-100", "scale-125", "scale-150", "scale-200", "scale-400", "targetsize-48", "targetsize-64", "targetsize-256"];
+
+fn qualified(logo: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem), Some(ext)) = (logo.parent(), logo.file_stem().and_then(|s| s.to_str()), logo.extension().and_then(|s| s.to_str())) else { return vec![] };
+    QUALIFIERS.iter().map(|q| dir.join(format!("{stem}.{q}.{ext}"))).collect()
+}
+
+/// The package's logo as PNG bytes: the `Logo` file, or the first of its scale-qualified variants in the same folder. Only a regular file inside the
+/// package's installed folder, at most 512 KB, that a PNG decoder reads completely within 1024 x 1024 pixels; the original bytes are returned and
+/// are only ever shown as an image, never run.
+// shortcut: PNG logos inside the package only (the plain or the first scale-qualified file); a package whose logo is another format or is not on disk keeps the letter tile. Upgrade: render other formats.
+pub fn logo_png(app: &InstalledApp) -> Option<Vec<u8>> {
+    let p = app.package.as_ref()?;
+    let (logo, root) = (p.logo.as_deref()?, p.installed_path.as_deref()?);
+    let root = canonical(root).ok()?;
+    let candidates = std::iter::once(logo.to_path_buf()).chain(qualified(logo));
+    for c in candidates {
+        let Ok(f) = canonical(&c) else { continue };
+        if !is_inside(&f, &root) || !f.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+            continue;
+        }
+        let Ok(md) = std::fs::metadata(&f) else { continue };
+        if !md.is_file() || md.len() > MAX_LOGO_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&f) else { continue };
+        let mut dec = png::Decoder::new_with_limits(std::io::Cursor::new(&bytes), png::Limits { bytes: 16 * 1024 * 1024 });
+        dec.set_transformations(png::Transformations::EXPAND);
+        let Ok(mut r) = dec.read_info() else { continue };
+        let (w, h) = (r.info().width, r.info().height);
+        if w == 0 || h == 0 || w > MAX_LOGO_SIDE || h > MAX_LOGO_SIDE {
+            continue;
+        }
+        let mut buf = vec![0u8; r.output_buffer_size().unwrap_or(0)];
+        if !buf.is_empty() && r.next_frame(&mut buf).is_ok() {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+/// The size in bytes of a folder (files only), or None when it cannot be read or holds over 200,000 entries.
+pub fn folder_size(dir: &Path) -> Option<u64> {
+    crate::paths::walk(dir, MAX_SIZE_ENTRIES).ok().filter(|w| !w.truncated).map(|w| w.file_bytes)
+}
+
+/// The installed size of each package (id, bytes) for the ones that can be read; run lazily after the list is shown.
+pub fn sizes(apps: &[InstalledApp]) -> Vec<(String, u64)> {
+    apps.iter()
+        .filter_map(|a| Some((a.id.clone(), folder_size(a.package.as_ref()?.installed_path.as_deref()?)?)))
+        .collect()
+}
+
+/// The size of the package's data folder, when it exists.
+pub fn data_size(env: &Env, family: &str) -> Option<u64> {
+    folder_size(&data_folder(env, family).filter(|d| d.is_dir())?)
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
 // Blocks: why a package cannot be uninstalled (a `launch_error` code from `describe`, enforced again in `begin`).
 // ----------------------------------------------------------------------------------------------------------------------------------------
 

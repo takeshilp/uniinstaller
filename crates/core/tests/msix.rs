@@ -199,3 +199,33 @@ fn data_folder_needs_the_profile() {
     assert_eq!(f.env.folders.packages_data.as_deref(), Some(canon(&f.env.folders.app_data[1]).join("Packages").as_path()));
     assert!(f.env.folders.mutable_apps.as_deref().is_some_and(|m| f.env.folders.protected_roots.iter().any(|r| uni_core::paths::norm(r) == uni_core::paths::norm(m))));
 }
+
+#[test]
+fn logo_and_sizes() {
+    let f = with_packages();
+    let apps = list_apps(&f.env, true).unwrap();
+    let notes = by_name(&apps, "Sandbox Store Notes");
+    let png = msix::logo_png(&notes).expect("the stand-in logo decodes");
+    assert_eq!(&png[1..4], b"PNG");
+    let p = notes.package.clone().unwrap();
+    let logo = p.logo.clone().unwrap();
+    let dir = logo.parent().unwrap().to_path_buf();
+    // a missing plain file falls back to a scale-qualified variant in the same folder
+    std::fs::rename(&logo, dir.join("StoreLogo.scale-200.png")).unwrap();
+    assert!(msix::logo_png(&notes).is_some());
+    // garbage under a .png name, a huge file and a path outside the package are refused
+    std::fs::write(dir.join("StoreLogo.scale-200.png"), b"not a png at all").unwrap();
+    assert!(msix::logo_png(&notes).is_none());
+    std::fs::write(&logo, vec![0u8; 600 * 1024]).unwrap();
+    assert!(msix::logo_png(&notes).is_none());
+    let outside = f.second_dir().join("logo.png");
+    std::fs::write(&outside, &png).unwrap();
+    let mut moved = notes.clone();
+    moved.package.as_mut().unwrap().logo = Some(outside);
+    assert!(msix::logo_png(&moved).is_none(), "a logo outside the installed folder is never read");
+    // sizes: the installed folder, files only
+    let sz = msix::sizes(&apps);
+    assert!(sz.iter().any(|(id, b)| id == &notes.id && *b > 0));
+    assert!(msix::data_size(&f.env, STORE_NOTES_FAMILY).is_some_and(|b| b >= "my notes".len() as u64));
+    assert_eq!(msix::data_size(&f.env, "Absent.App_sbxtest3d8bbw"), None);
+}

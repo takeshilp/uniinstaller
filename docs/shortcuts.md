@@ -142,3 +142,5 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
   - Only the current user's packages are listed. Upgrade: with other users' packages (roadmap 11).
   - Dependencies and the App Installer source are read for one package (card, `find_app`), not for the list; dependents are computed when a removal is confirmed. Upgrade: if the list needs them.
   - The package read runs after the registry read, then the list is sorted again (190 ms warm, release). Upgrade: two threads if the list gets slower.
+  - Package logos are PNG files inside the package only (the plain or the first scale-qualified file); another format or a missing file keeps the letter tile. Upgrade: render other formats.
+  - Package sizes are lazy (one call after each load of the list): a sort by size puts packages with an unknown size last until it arrives. Upgrade: none needed unless the call gets slow.

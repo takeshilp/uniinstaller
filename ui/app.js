@@ -142,6 +142,7 @@ const state = {
   update: null, updating: false,
   trace: null,
   showHidden: false, hiddenOk: false,
+  source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
   force: null, who: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
@@ -348,7 +349,7 @@ function viewPrograms() {
     ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE896', S.traceStart)}</div>` : ''}</div>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
   const searchHtml = state.apps && !state.appsError ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>` : '';
-  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${hiddenToggle}${pickBtn()}${moreBtn}</div>`;
+  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${sourceFilter()}${hiddenToggle}${pickBtn()}${moreBtn}</div>${packagesErrorLine()}`;
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
@@ -359,6 +360,16 @@ function viewPrograms() {
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${pickHint()}${body}</div>`, bar: pickBar() };
 }
+
+// The source filter: one radio group, one Tab stop (Left, Right, Home and End move and select), shown when the list has packages.
+const SOURCES = ['all', 'programs', 'store'];
+const sourceFilter = () => {
+  if (!state.apps || state.appsError || !state.apps.some((a) => a.package)) return '';
+  const label = { all: S.filterAll, programs: S.filterPrograms, store: S.filterPackages };
+  const radio = (id) => `<button role="radio" class="${state.source === id ? 'on' : ''}" aria-checked="${state.source === id}" tabindex="${state.source === id ? 0 : -1}" data-act="source" data-source="${id}" ${dis()}>${label[id]}</button>`;
+  return `<div class="seg" role="radiogroup" aria-label="${S.filterLabel}">${SOURCES.map(radio).join('')}</div>`;
+};
+const packagesErrorLine = () => (state.packagesError ? strip('info', S.packagesError(state.packagesError), `<button class="btn secondary" data-act="reload">${S.retry}</button>`) : '');
 
 // Column heads of the list: the three sortable ones are buttons (a second press reverses the order); the scope column only labels.
 const sortHead = () => {
@@ -420,7 +431,7 @@ function renderHistoryList() {
 // Missing values (no size, no date) go last in both directions; equal values fall back to the name.
 const sortApps = (apps) => {
   const { key, dir } = state.sort, m = dir === 'asc' ? 1 : -1;
-  const val = { name: (a) => a.displayName, size: (a) => a.estimatedSizeKb, date: (a) => a.installDate || null }[key];
+  const val = { name: (a) => a.displayName, size: (a) => sizeBytes(a), date: (a) => a.installDate || null }[key];
   const byName = (a, b) => a.displayName.localeCompare(b.displayName, 'ru', { numeric: true, sensitivity: 'base' });
   return [...apps].sort((a, b) => {
     const x = val(a), y = val(b);
@@ -430,25 +441,37 @@ const sortApps = (apps) => {
     return m * c || byName(a, b);
   });
 };
+// A program's size in bytes: the registry's estimate, or the installed size of a package once `package_sizes` answered.
+// shortcut: package sizes are lazy (one call after each load), so a sort by size puts packages last until they are known; upgrade: none needed unless the call gets slow.
+const sizeBytes = (a) => (a.estimatedSizeKb != null ? a.estimatedSizeKb * 1024 : state.pkgSizes[a.id] ?? null);
+const inSource = (a) => state.source === 'all' || (state.source === 'store') === !!a.package;
 function filtered() {
   const q = state.query.trim().toLowerCase();
-  return sortApps((state.apps || []).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)));
+  return sortApps((state.apps || []).filter(inSource).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)));
 }
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
-const hiddenPill = (a) => (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '');
+const hiddenPill = (a) => (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a);
+// Where a package comes from (the title is the source's name) and a warn pill when Windows says the package is damaged.
+const sourcePill = (a) => {
+  const p = a.package;
+  if (!p) return '';
+  const label = p.devMode ? S.srcDev : p.signature === 'store' ? S.srcStore : S.srcMsix;
+  const broken = p.status && !p.status.split(',').every((f) => f === 'servicing' || f === 'deploymentInProgress');
+  return `<span class="pill muted" title="${esc(S.srcName[p.signature] || S.srcName.unknown)}">${label}</span>${broken ? `<span class="pill warn" title="${esc(S.pkgStatusTitle(p.status))}">${S.pkgBroken}</span>` : ''}`;
+};
 const appLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
 function renderList() {
   const list = $('#list');
   if (!list) return;
   const apps = filtered();
-  $('#count').textContent = S.found(apps.length) + (state.showHidden ? S.hiddenCount(apps.filter((a) => a.hidden).length) : '');
+  $('#count').textContent = S.found(apps.length) + (state.showHidden ? S.hiddenCount(apps.filter((a) => a.hidden).length) : '') + (state.source === 'all' && apps.some((a) => a.package) ? S.storeCount(apps.filter((a) => a.package).length) : '');
   list.innerHTML = state.pick && apps.length ? apps.map(pickRow).join('') : apps.length ? apps.map((a) => `
     <button class="card row" data-act="open" data-id="${esc(a.id)}">
       ${appTile(a, 'sm')}
       <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
         <div class="muted">${appLine(a)}</div></span>
-      <span class="muted colsize">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
+      <span class="muted colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>
       <span class="muted coldate">${fmtYmd(a.installDate)}</span>
       <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span>${ic('')}
     </button>`).join('') : `<div class="card muted">${S.nothingFound}</div>`;
@@ -471,30 +494,54 @@ views.card = () => {
   const tr = d.trace
     ? (d.trace.trusted ? `${strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))}`
       : `${strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}`) : '';
-  const hid = a.hidden ? strip('warn', S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
+  const hid = a.hidden ? strip('warn', a.package ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
   const html = `<div class="col">${back}
     <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
       ${appTile(a, 'lg')}
       <div><h1 class="display">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
-    ${hid}${warn}${err}${tr}
+    ${hid}${warn}${pkgStrips(d)}${err}${tr}
     <div class="card"><h3 style="margin-bottom:16px">${S.details}</h3><dl class="kv">
-      ${row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
+      ${a.package ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
-      ${row(S.kSize, a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : S.unknown)}
+      ${row(S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown)}
       </dl>
       <details class="more"><summary>${S.techDetails}</summary><dl class="kv" style="margin-top:8px">
       ${row(S.kId, esc(a.id), true)}
-      ${a.productCode ? row(S.kProduct, esc(a.productCode), true) : ''}
+      ${a.package ? pkgTech(a, row) : `${a.productCode ? row(S.kProduct, esc(a.productCode), true) : ''}
       ${row(S.kSources, a.sources.map((s) => esc(regDisplay(s))).join('<br>'), true)}
       ${row(S.kIcon, a.displayIcon ? esc(a.displayIcon) : S.unknown, !!a.displayIcon)}
       ${row(S.kUninstall, a.uninstallString ? esc(a.uninstallString) : S.unknown, !!a.uninstallString)}
       ${d.launch ? row(S.kWillRun, esc([d.launch.exe, d.launch.args].filter(Boolean).join(' ')), true) : ''}
-      ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}
+      ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}`}
       </dl></details></div></div>`;
-  const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : '—'}</div></div>
+  const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : '—'}</div></div>
     <div class="acts"><button class="btn secondary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
-    <button class="btn primary" data-act="confirm" ${dis()} ${d.launchError ? 'disabled' : ''}>${S.runUninstaller}</button></div>`;
+    ${a.package ? `<button class="btn primary" disabled title="${esc(S.pkgSoon)}">${S.pkgRun}</button>` : `<button class="btn primary" data-act="confirm" ${dis()} ${d.launchError ? 'disabled' : ''}>${S.runUninstaller}</button>`}</div>`;
   return { html, bar };
+};
+
+// The package part of a card (docs/store-apps.md). Strips: what a package is, a launch error code, the programs that run it.
+const pkgStrips = (d) => {
+  if (!d.app.package) return '';
+  const run = state.pkg && state.pkg.id === d.app.id ? state.pkg.running : [];
+  return strip('info', S.pkgCardNote) + (run.length ? strip('warn', S.pkgReasons.PKG_RUNNING(run.join(', ')), `<button class="btn secondary" data-act="pkg-recheck" ${dis()}>${S.recheck}</button>`) : '');
+};
+const pkgRows = (a, row) => {
+  const p = a.package;
+  const data = state.pkg && state.pkg.id === a.id ? state.pkg.data : null;
+  const others = p.otherUsers != null ? String(p.otherUsers) : S.unknownRights;
+  return [row(S.kPackage, esc(p.fullName), true),
+    row(S.kSource, esc(S.srcName[p.signature] || S.srcName.unknown)),
+    row(S.kAppFolder, p.installedPath ? esc(p.installedPath) : S.unknown, !!p.installedPath, p.installedPath),
+    data ? row(S.kAppData, esc(data.path) + (data.size != null ? ` · ${esc(fmtSize(data.size))}` : ''), true, data.path) : '',
+    row(S.kOtherUsers, esc(others))].join('\n      ');
+};
+const pkgTech = (a, row) => {
+  const p = a.package;
+  return [row(S.kFamily, esc(p.familyName), true), row(S.kArch, esc(p.arch)), row(S.kSignature, esc(S.srcName[p.signature] || S.srcName.unknown)),
+    p.appIds && p.appIds.length ? row(S.kAumid, p.appIds.map((x) => esc(`${p.familyName}!${x}`)).join('<br>'), true) : '',
+    p.dependsOn && p.dependsOn.length ? row(S.kDepends, p.dependsOn.map(esc).join('<br>'), true) : '',
+    p.installerUri ? `<dt>${S.kInstallerUri}</dt><dd><span class="mono">${esc(p.installerUri)}</span><button class="btn secondary" data-act="pkg-copy-uri">${S.copyText}</button></dd>` : ''].join('\n      ');
 };
 
 views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.loading)}</h1></div>`, bar: '' });
@@ -1157,11 +1204,16 @@ const pickRow = (a) => `
     ${appTile(a, 'sm')}
     <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
       <div class="muted">${appLine(a)}</div></span>
-    <span class="muted colsize">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : ''}</span>
+    <span class="muted colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>
     <span class="muted coldate">${fmtYmd(a.installDate)}</span>
     <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span></label>`;
 
-const reasonText = (r) => S.errors[r] || detailText(r);
+// A package's launch error is a code (`PKG_OWNED:<name>` carries its argument after the colon); other errors are core texts.
+const reasonText = (r) => {
+  const m = /^(PKG_[A-Z_]+)(?::(.*))?$/.exec(String(r));
+  const t = m && S.pkgReasons[m[1]];
+  return t ? (typeof t === 'function' ? t(m[2] || '') : t) : S.errors[r] || detailText(r);
+};
 const cmdText = (l) => [l.exe, l.args].filter(Boolean).join(' ');
 const subLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
@@ -1352,8 +1404,29 @@ async function loadApps() {
   set({ apps: null, appsError: null });
   try {
     const apps = await invoke('list_apps', { includeHidden: hidden });
-    if (hidden === state.showHidden) set({ apps }); // a later toggle wins over a slow answer
+    if (hidden === state.showHidden) { set({ apps }); loadPackageExtras(apps); } // a later toggle wins over a slow answer
   } catch (e) { if (hidden === state.showHidden) set({ appsError: String(e) }); }
+}
+
+// After the list is shown: why the packages could not be read (the programs are listed anyway) and the packages' installed sizes.
+async function loadPackageExtras(apps) {
+  invoke('packages_status').then((t) => { if (t !== state.packagesError) set({ packagesError: t || null }); }).catch(() => {});
+  const ids = apps.filter((a) => a.package && state.pkgSizes[a.id] == null).map((a) => a.id);
+  if (!ids.length) return;
+  try {
+    const got = await invoke('package_sizes', { ids });
+    const sizes = { ...state.pkgSizes };
+    for (const [id, bytes] of got || []) sizes[id] = bytes;
+    set({ pkgSizes: sizes });
+  } catch { /* sizes stay unknown */ }
+}
+
+// The card of a package: who runs it now and how big its data folder is (read only).
+async function loadPkgCard(id) {
+  try {
+    const [running, data] = await Promise.all([invoke('package_running', { id }), invoke('package_data', { id })]);
+    if (state.appId === id) set({ pkg: { id, running: running || [], data: data || null } });
+  } catch (e) { if (state.appId === id) set({ pkg: { id, running: [], data: null } }); }
 }
 
 async function loadHistory() {
@@ -1362,8 +1435,12 @@ async function loadHistory() {
 }
 
 async function openCard(id) {
-  set({ view: 'card', appId: id, details: null, detailsError: null });
-  try { set({ details: await invoke('describe_app', { id }) }); } catch (e) { set({ detailsError: String(e) }); }
+  set({ view: 'card', appId: id, details: null, detailsError: null, pkg: null });
+  try {
+    const details = await invoke('describe_app', { id });
+    set({ details });
+    if (details.app.package) loadPkgCard(id);
+  } catch (e) { set({ detailsError: String(e) }); }
 }
 
 async function doPreview() {
@@ -1585,6 +1662,13 @@ const actions = {
   'win-close': () => appWindow.close(),
   settings: () => set({ popover: !state.popover }),
   reload: () => loadApps(),
+  source: (el) => set({ source: el.dataset.source }),
+  'pkg-recheck': () => loadPkgCard(state.appId),
+  'pkg-copy-uri': async () => {
+    const u = state.details?.app.package?.installerUri;
+    if (!u) return;
+    try { await navigator.clipboard.writeText(u); set({ toast: { text: S.copied } }); } catch { set({ toast: { text: S.copyManual } }); }
+  },
   home: () => set({ view: 'list', tab: 'programs', popover: false }),
   tab: (el) => { set({ tab: el.dataset.tab, view: 'list' }); if (el.dataset.tab === 'history') loadHistory(); },
   open: (el) => openCard(el.dataset.id),
@@ -1876,6 +1960,15 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     to.click();
     $(`[role=tab][data-tab="${to.dataset.tab}"]`)?.focus();
+    return;
+  }
+  // the source filter: Left and Right move to the other radio and select it, Home and End go to the ends
+  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.getAttribute?.('role') === 'radio') {
+    const radios = [...e.target.parentElement.querySelectorAll('[role=radio]')], i = radios.indexOf(e.target);
+    const to = radios[e.key === 'Home' ? 0 : e.key === 'End' ? radios.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : radios.length - 1)) % radios.length];
+    e.preventDefault();
+    to.click();
+    $(`[role=radio][data-source="${to.dataset.source}"]`)?.focus();
     return;
   }
   const box = searchBox();
