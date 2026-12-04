@@ -120,12 +120,21 @@ const fmtVal = (v) => {
 const evText = (code) => (state.op?.forced && S.evidenceForced[code]) || S.evidence[code] || code;
 const isRegistry = (c) => ['regKey', 'regValue', 'regRevert'].includes(c.target.type);
 const isRevert = (c) => c.target.type === 'regRevert';
-const groupable = (c) => c.blocks.length === 0 && (c.tier === 'safe' || c.tier === 'review');
+// Rows only a process with administrator rights can change: services, tasks and registry records under HKLM (machine-wide). `t` is a target.
+// shortcut: files under Program Files and other admin-only folders are not marked (the GUI cannot know a path's ACL); roadmap item 2 (interface
+// overhaul) can move the decision into the core.
+const needsRights = (t) => isSystem(t) || (['regKey', 'regValue', 'regRevert'].includes(t.type) && t.key?.hive === 'hklm');
+// This window cannot change them: no administrator rights. An operation lives in the store it was made in (docs/elevation.md): one of the user
+// store never gains rights, even when the helper is on; a preview (`op` null) only looks at the helper.
+const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op ? !op.protected : !helperOn());
+// In an operation such a row cannot succeed: it is not ticked, not in the group tick, not retried.
+const noRightsRow = (c, op = state.op) => !!op && needsRights(c.target) && rightsMissing(op);
+const groupable = (c) => c.blocks.length === 0 && (c.tier === 'safe' || c.tier === 'review') && !noRightsRow(c);
 const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === g);
-const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && c.blocks.length === 0);
-const initialSelection = (plan) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0).map((c) => c.id));
+const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && c.blocks.length === 0 && !noRightsRow(c));
+const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0 && !noRightsRow(c, op)).map((c) => c.id));
 const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
-const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status)));
+const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && !(needsRights(i.target) && rightsMissing(op))));
 const purgeLeft = (op) => !!op.backupDeleted && op.items.some((i) => i.quarantine || i.regBackup); // a purge that did not finish
 // Locked files: `state.locks` is {opId, loading} | {opId, items} | {opId, error}; the holders come from the core, never from here.
 const lockedPath = (i) => i.target.type === 'path' && ['locked', 'accessDenied'].includes(i.status);
@@ -158,12 +167,12 @@ const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(s
 const helperOn = () => state.helper.state === 'on';
 const grantBtn = () => `<button class="btn secondary" data-act="grant" ${dis()}>${S.grantAdmin}</button>`;
 // A grant of rights starts the helper: one elevated process that changes only what lives in the protected store (docs/elevation.md).
-const rightsStrips = (op, hasSystem) => {
+const rightsStrips = (op, hasAdminRows) => {
   const { elevated, sandbox } = state.info;
   if (op?.protected && !elevated && !helperOn()) return [strip('warn', S.helperNeeded, grantBtn())];
   if (sandbox || op?.protected) return [];
   if (elevated) return op ? [strip('info', S.userOpElevated)] : [];
-  if (hasSystem) return op ? [strip('warn', S.servicesUserOp)] : (helperOn() ? [] : [strip('warn', S.servicesNeedAdmin, grantBtn())]);
+  if (hasAdminRows) return op ? [strip('warn', S.adminUserOp)] : (helperOn() ? [] : [strip('warn', S.adminNeedAdmin, grantBtn())]);
   return [];
 };
 // What happened to the last request for rights (the state itself is in the popover).
@@ -625,8 +634,8 @@ function childRow(c) {
   const was = c.target.type === 'regRevert' ? `<div class="s">${esc(S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)))}</div>` : '';
   const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}">
-    <input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || state.preview ? 'disabled' : ''}>
-    <span class="grow"><div class="t">${esc(candName(c))}</div><div class="s">${esc(candWhere(c))}</div>${was}${sys}
+    <input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || state.preview || noRightsRow(c) ? 'disabled' : ''}>
+    <span class="grow"><div class="t">${esc(candName(c))}${needsRights(c.target) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${esc(candWhere(c))}</div>${was}${sys}
       <div class="s">${esc(why)}</div>${blocked}</span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
@@ -718,7 +727,7 @@ views.review = () => {
     strips.push(`<div class="strip info"><span>${S.forceReviewNote}</span></div>`);
     if (!op.forced.searchNames.length) strips.push(`<div class="strip warn"><span>${esc(S.forceNoNameSearch(op.app.displayName))}</span></div>`);
   }
-  strips.push(...rightsStrips(op, groupOf('services').length > 0));
+  strips.push(...rightsStrips(op, plan.candidates.some((c) => needsRights(c.target))));
   const tu = plan.trace;
   if (tu) {
     const when = fmtDate(tu.createdMs);
@@ -756,7 +765,7 @@ views.result = () => {
     ? [verify.appStillListed ? S.verifyListed : S.verifyGone, verify.reappeared.length ? S.verifyReappeared(verify.reappeared.length) : S.verifyClean].slice(op.forced ? 1 : 0) : [];
   const forcedStrip = op.forced ? `<div class="strip info"><span>${esc(op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped)}</span></div>` : '';
   const verCard = vLines.length ? `<div class="card"><h3 style="margin-bottom:8px">${S.verification}</h3>${vLines.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}</div>` : '';
-  const denied = op.items.some((i) => i.status === 'accessDenied' && !lockFound(i)) && !state.info.elevated && !op.protected
+  const denied = op.items.some((i) => i.status === 'accessDenied' && i.target.type === 'path' && !lockFound(i)) && !state.info.elevated && !op.protected
     ? `<div class="strip warn"><span>${S.deniedStrip}</span></div>` : '';
   const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? `<div class="strip info"><span>${S.systemRestoredNote}</span></div>` : '';
   const rowsFor = (g) => op.items.filter((i) => itemGroup(op, i) === g).map((i) => {
@@ -1108,7 +1117,7 @@ async function scanOp(opId) {
   set({ view: 'loading', loading: S.loadingRegistry, busy: true });
   try {
     const op = await invoke('scan_leftovers', { opId });
-    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan), expanded: new Set() });
+    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan, op), expanded: new Set() });
   } catch (e) {
     set({ view: state.op ? 'result' : 'list', busy: false, loading: null, error: errText(e) });
   }
