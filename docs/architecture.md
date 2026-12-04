@@ -16,16 +16,31 @@ present, reboot done) builds the plan; `apply` revalidates every item right befo
 successes and refusals ride on the next save, which `recover_in_progress` makes safe after a crash; every outcome once after the loop and once at the end; a
 quarantine slot named by any record is never reused), moves files into quarantine by handle (checked by file id) or
 deletes registry items after a structured backup; `restore` puts everything back without overwriting.
+Per-item restore (`ops::restore_items(op_id, [{id, atMs}])`): the GUI sends the ids as it showed them with each record's `at_ms`, and the call is refused whole (`RESTORE_CHANGED`) when any stored `at_ms` differs
+(`apply` makes `at_ms` strictly grow when it replaces a record, so a changed record cannot keep its stamp). Before anything is touched: every chosen item must be in the operation and have a backup (`RESTORE_UNKNOWN`; one already `Restored` is skipped), and each
+chosen item whose container (a folder for a path, a key for a key, a value or a revert) is an open item of the operation that is absent now must be chosen too, transitively (`RESTORE_NEEDS`, the ids follow the text);
+a container that exists is never pulled and never merged into. Then one intent save marks all chosen items (`restore` cleared, `restore_ms` = now) and only then are they acted on, in `restore_rank` order (paths shallow
+first, then keys shallow first, then values and reverts, then services and tasks; ties by record index descending). An outcome other than `Restored` is saved at once; `Restored` outcomes ride on the final save.
+After a key is restored, open value and key items inside it that now equal their backup are settled as `Restored` ("came back with its key") by comparison only. `Restored` is final: both `restore` (all open items,
+unbound: lab, tests, `Request::Restore`) and `restore_items` skip it. A restore that never saved its outcome (a crash) is "interrupted": `restore_ms` set, `restore` None, a backup listed. `recover_interrupted` (read only, in
+`restore_locked` and in `purge_loaded`) settles a path item as `Restored` ("restored before an interruption") only when its payload is gone and the object at the original path has the file id the plan's candidate recorded;
+anything else stays interrupted and is acted on again when chosen. `ops::restore_links(op, ids)` (read only, for the GUI dialog and the same rule enforced above) answers `needs` (enforced) and `uses` (a hint: a chosen service or
+task whose program file lies in a path item that stays removed). Everything about it, the GUI included: docs/restore.md.
 The GUI never sends a plan back to Rust (ids and file indices would lose precision in JS); it sends candidate ids.
 
 ## Storage
 `%LOCALAPPDATA%\uniinstaller-data` (sandbox: `<root>\data`): `operations\op-<ms>\manifest.json` (+ `.tmp`, synced then renamed) and `q\<n>_<name>`
 quarantine payloads; `plans\` and `reports\` exports (registry payloads and a revert's previous data stripped). Op ids match `^op-[0-9]{1,20}$`.
+`operations\op-<ms>\lock` (created empty on first use) is the per-operation lock across processes (`ops::lock_op`): `OP_LOCK` of this process first, then an exclusive handle on that file
+(no sharing, a reparse point is not followed, released by the OS when the process dies). Every entry point that loads and saves an existing manifest takes it before the load: `run_native`, `record_native`,
+`scan_leftovers`, `apply`, `apply_seen`, `close_and_retry`, `remind_after_reboot`, `purge`, `restore`, `restore_items` and each operation of the retention sweep. Another window or helper holding it makes the caller retry
+every 50 ms for 2 s and then fail with `OP_BUSY`; the sweep skips a busy operation. `begin`, `begin_forced`, `run_launch` and `trace::install` create a new operation and keep the plain `OP_LOCK`.
 History is a list of summaries (`OpSummary`: id, date, program name, status, item count, forced, restart marker). Every manifest is still read in full, so an unreadable one is shown as `Broken`
 (5.4 ms for a 3 MB manifest, well under 0.1 ms for a typical one; a light parse is 3x faster but would list some unreadable manifests as normal rows). The GUI reads one operation in full when it is opened
 (`load_op`, from the store that holds it, no rights needed); the restart banner loads only the operations whose restart marker is set.
 Journal cost (`apply`, 300 candidates, 3,500 Windows Installer paths, a save is the whole pretty-printed manifest with `sync_all` and a rename; measured 2026-12-03, release build):
 two saves per acted item took 2.8 s and 661 MB written (1 in 30 candidates a registry key), one save per acted item (now) 1.3 s and 330 MB; the floor is one fsynced save, 2.7 ms.
+Restore cost (`ops::restore_items`, 300 items in one operation, a 313 KB manifest, release build, `restore_cost_of_300_items`): 291 ms for the call; every outcome is `Restored`, so it is two saves (the intent save and the final one).
 The quarantine folder `q` is deleted by a purge, by hand or by the start-up sweep after 90 days (docs/backups.md). `Retained` (what the sweep did, for the start-up notice) is transient, never stored.
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
@@ -56,10 +71,18 @@ no schema bump, older builds ignore it. The transient `Holder`, `HolderKind`, `H
 `Plan.other_users` (`OtherProfile`, `OtherItem`, `ProfileAccess`; `serde(default, skip_serializing_if = "Vec::is_empty")`) holds other users' report-only findings and `Hive::Hku` (`HKEY_USERS`, read only) exists for them; no schema bump, older builds ignore the field (docs/profiles.md).
 `Plan.references` (`References`, `Reference`, `Unchecked`, `RefKind` with `serde(other)`; `serde(default, skip_serializing_if = "Option::is_none")`) holds report-only references into the program's folder; no schema bump, older builds ignore the field (docs/references.md).
 `Group::Handlers` (JSON `handlers`, appended last) holds the dangling `shell` keys of file types (`Target::RegKey`, `Ident::Key`, no new evidence code; docs/handlers.md). No schema bump; manifests without such a candidate stay byte-identical. Downgrade: an older build lists an operation whose plan holds a handler candidate as `Broken` (as for services); do not open, rescan or restore it there.
+`ItemRecord.restore_ms` (`Option<u64>`, `serde(default, skip_serializing_if = "Option::is_none")`, JSON `restoreMs`): when the last restore of the item started; a manifest never restored stays byte-identical, there is no schema bump
+and `SCHEMA` stays 2. Downgrade: an older build drops the field at its next save, so an interrupted restore is no longer marked there and its retention does not know the state (it may purge such an operation after 90 days);
+harmless, because the item is either back (a restore compares first or says "was not moved") or its payload is still in `q`. `SeenItem { id, atMs }` (the request) and `RestoreLinks { needs, uses }` with `Link { from, to }` (the answer
+of `restore_links`) are transient and never stored.
 Statuses: ItemStatus InProgress, Removed, NotFound, Changed, Blocked, AccessDenied, Locked, Failed, Reverted; RestoreStatus Restored, Conflict,
 Missing, Failed; OpStatus Running, AwaitingReview, Completed, CompletedWithWarnings, PendingReboot, PartiallyCompleted, Failed, Restored,
 PartiallyRestored (`ops::overall_status`, a pure ordered rule list; InProgress counts as a problem). PendingReboot also covers an operation with the restart marker and a
 `Locked` or `AccessDenied` item left; there is no per-item PendingReboot.
+A mixed operation (some items restored, others still removed) is `PartiallyRestored` with the detail "some items were restored; the others are still removed" (`ops::SOME_RESTORED`, shown in Russian); the rule comes after the restart-marker
+rule and before the apply rules. `PartiallyRestored` with "some items could not be restored" is unchanged and means that every item with a backup has an outcome. `ops::restore_done(op)` (every item with a backup has a `restore`
+outcome, whatever it is) replaces the old "status is Restored or PartiallyRestored" test: it gates `close_and_retry` and `remind_after_reboot(on)` (docs/locked.md) and the GUI's locks strip and `loadLocks`. Downgrade: an older build lists
+a mixed operation as `PartiallyRestored` with the English detail, and its "Восстановить всё" runs every item again (a restored path says "was not moved", or `Missing` if the user deleted it since).
 
 Registry restore (`ops::restore_registry`, `registry::restore_value`) compares before it writes, so "restore all" is honest about what it did:
 - A key that already equals its backup is `Restored` with no write; when the item's status is not `Removed` (apply ended `AccessDenied`, `Failed`...) the detail is

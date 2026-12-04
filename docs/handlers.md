@@ -127,6 +127,8 @@ store and the helper applies it elevated (docs/elevation.md); there is no new he
    cut halfway: `RegDeleteTree` is not atomic, so such an item is `Failed`, `AccessDenied` or `InProgress` with its backup and a partial key; the merge
    puts the missing verbs back.
 
+**Per item.** A handler shell is a key item: `ops::restore_items` restores it alone (docs/restore.md). When the file type's key above it is also an item of the operation and absent now, it must be chosen too (`RESTORE_NEEDS`); a file type that exists is never touched. Tests: `restore_one_of_two_shells`, `shell_needs_an_absent_file_type` in `tests/handlers.rs`.
+
 **Explorer.** After `apply_locked` and `restore`, when `!env.sandbox` and the operation has an item whose target is a handler shell,
 `SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None)` is called once. The sandbox and tests never call it: it reaches the real desktop.
 Whether Explorer needs it is not verified.

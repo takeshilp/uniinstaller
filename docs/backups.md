@@ -20,14 +20,14 @@ in quarantine or partly merged back by a restore is counted whole. A walk of `q`
   folder, every `quarantine` and `reg_backup`, a revert's kept data, the registry data of the plan (`strip_plan`), `empty_dirs_removed`.
 - **Which operations.** Any whose record lists a backup (`has_backup`) or whose `q` exists. Refused: nothing to delete (`PURGE_NOTHING`), a `q` that is
   not a plain folder at exactly its own place (`BACKUP_ALIASED`), and the usual `guard` (debug builds: sandbox only; elevated: protected store only).
-  It takes `OP_LOCK` with the blocking `lock()`, so it never interleaves with an apply or restore of this process. Interrupted items (`InProgress`)
-  are closed first with `recover_in_progress` (an action that did not happen has nothing in `q`). Partially restored, locked or access-denied items
+  It takes the per-operation lock (`lock_op`: `OP_LOCK` and the operation's lock file, `OP_BUSY` after 2 s), so it never interleaves with an apply or restore, here or in another window. Interrupted items (`InProgress`)
+  are closed first with `recover_in_progress` (an action that did not happen has nothing in `q`), and interrupted restores (`restore_ms` set, no outcome) with `recover_interrupted` (docs/restore.md). Partially restored, locked or access-denied items
   do not block it; the restart reminder is cleared.
 - **Never a path from the manifest.** The deletion root is `op_dir(env, id)\q`, computed from the validated id. Quarantine paths in items are only
   cleared. Before anything changes, `paths::is_plain_dir_at(q)` opens `q` as itself (`OPEN_REPARSE_POINT`): it must be a directory without a reparse
   tag whose handle's final path equals that path, so a junction at `q`, at the operation folder or above, an 8.3 alias or a file named `q` is
   refused. Then `std::fs::remove_dir_all(q)`.
-- **Order (journal first).** (1) checks; (2) if not marked yet: `recover_in_progress`, set `backup_deleted`, clear `continue_after_reboot`,
+- **Order (journal first).** (1) checks; (2) if not marked yet: `recover_in_progress`, `recover_interrupted`, set `backup_deleted`, clear `continue_after_reboot`,
   recompute the status, **save**; (3) `remove_dir_all(q)`; (4) clear the fields, **save** (no status recompute: `Restored` and `PartiallyRestored`
   depend on the fields just cleared).
 - **States.** Normal (`backup_deleted` None); **unfinished** (`backup_deleted` Some and the record still lists a backup: a crash, or a delete error
@@ -50,15 +50,15 @@ calls `purge_loaded` for each due operation, so every purge guarantee above hold
   start. `now` is injected (tests use no real clock).
 - **Other instances.** `retention_run` first calls `native::other_instance_running()` and does nothing while another process with this exe's image
   name runs (a second window, the helper of another window, a window started as administrator), or when the Toolhelp snapshot does not list our own
-  pid (when in doubt, delete nothing). `OP_LOCK` is per process, so this closes the main cross-process race; the pure rule is
+  pid (when in doubt, delete nothing). The per-operation lock now covers a save of the same operation by another window; this check stays so that a second instance never sweeps at its start; the pure rule is
   `native::other_instance(procs, own_pid, own_exe)`. A second instance started during the sweep (seconds) still races (shortcut).
 - **Age.** Measured from the last change of the record: the latest of the manifest's write time (every `ops::save` writes `.tmp` and renames it, so
-  it moves with each save, a restore included), `created_ms` and every `ItemRecord.at_ms`. Due only when `now` is strictly more than 90 days
+  it moves with each save, a restore included), `created_ms`, every `ItemRecord.at_ms` and every `restore_ms`. Due only when `now` is strictly more than 90 days
   (`RETENTION_MS`) after it; a time in the future never makes an operation due and nothing overflows. A record with `created_ms` before
   2026-11-01 UTC (`CLOCK_FLOOR_MS`, earlier than any record of this program) was written with a wrong clock and is never due. History shows the
   creation date, so a backup may go later than "date + 90 days", never earlier. An unreadable write time means skip (fail closed).
 - **Eligible** (`retention_due`, pure): something can still be restored (an item with `quarantine` or `reg_backup` whose `restore` is not
-  `Restored`), not `Running`, no restart reminder (`continue_after_reboot`), no `InProgress` item (crash-resumable), unchanged for 90 days. That
+  `Restored`), not `Running`, no restart reminder (`continue_after_reboot`), no `InProgress` item and no interrupted restore (both crash-resumable), unchanged for 90 days. That
   covers Completed, CompletedWithWarnings, PartiallyCompleted, Failed with a backup (Locked, AccessDenied, Failed, Changed and Blocked items were never
   moved into `q`, they do not block) and PartiallyRestored. Plus any **unfinished** purge (marked, still listing a backup), whatever its age.
   **Never:** a fully restored operation, nothing listed (AwaitingReview, an empty Failed), already purged, Broken manifests, anything while another
@@ -116,7 +116,7 @@ junction-following delete and removing the alias check each fail the matching te
 ## GUI
 - The button "Удалить резервную копию" sits on the result screen (History rows are themselves buttons). It shows while something can still be restored (`restorable(op)`)
   or a purge is unfinished (then it reads "Завершить удаление копии"); a fully restored operation shows none. Both labels open the same confirmation dialog:
-  the size (`Operation.backup_bytes`, set only by `mark()` in `src-tauri`), "cannot be undone", Cancel focused (button and Escape cancel). `purge_backup` runs
+  the size (`Operation.backup_bytes`, set only by `mark()` in `src-tauri`), "cannot be undone", Cancel focused (button and Escape cancel). A partly restored operation adds "Уже возвращённые объекты останутся на месте." (the restored items are not touched: only the backups of the open ones go), an interrupted one a warning that deleting the copy ends the interrupted restore, and what came back only in part stays as it is, without a copy. `purge_backup` runs
   `ops::purge` here or through the helper (`Request::Purge`) for an operation of the protected store; an elevated GUI purging a user-store operation gets the
   `ELEVATED_USER_STORE` refusal, and a GUI without rights gets the "grant rights" error for a protected one (the same routing as restore).
 - After a purge the screen shows an info strip ("Резервная копия удалена ..."), no restore, retry or search buttons (`restorable`, `retryable` and `scanLabel` are empty

@@ -67,9 +67,11 @@ store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no bind
   for closing. The client checks the server too: it opens at `SECURITY_IDENTIFICATION` and `GetNamedPipeServerProcessId` must equal the pid it started. A request before `Hello`, a wrong nonce or version, a
   second `Hello`, a garbled or oversized frame or an unknown request ends the session; a logic error (`Reply::Error`) keeps it. Without a valid `Hello` the helper exits with `NO_CLIENT` after 60 s.
   The helper accepts one connection and exits when it ends.
-- **Protocol.** 11 requests: `Hello`, `Begin{appId, hiddenOk}`, `BeginForced{picked, name, publisher, uninstaller}`, `Native{opId, run}`, `Scan`, `Apply{opId, planMs, ids}`, `Holders`, `CloseRetry{opId, pids}`,
-  `Remind{opId, on}`, `Restore`, `Purge{opId}`. Ids plus one picked path (`force::check` re-checks it inside the helper). `deny_unknown_fields`: no path, key, command, quarantine path or backup can ride along. `Apply` is bound to
-  the shown plan (above). `CloseRetry` needs the `Holders` answer this session gave (`ops::confirmed_holders`: the PIDs confirmed must equal the PIDs shown). `Begin` refuses the program the client lives in.
+- **Protocol.** 12 requests: `Hello`, `Begin{appId, hiddenOk}`, `BeginForced{picked, name, publisher, uninstaller}`, `Native{opId, run}`, `Scan`, `Apply{opId, planMs, ids}`, `Holders`, `CloseRetry{opId, pids}`,
+  `Remind{opId, on}`, `Restore`, `RestoreItems{opId, items: [{id, atMs}]}`, `Purge{opId}`. Ids plus one picked path (`force::check` re-checks it inside the helper). `deny_unknown_fields`: no path, key, command, quarantine path or backup can ride along. `Apply` is bound to
+  the shown plan (above). `RestoreItems` is bound to the records as shown: the helper's own `restore_items` refuses the call when any stored `at_ms` differs (`RESTORE_CHANGED`), when an item is not in the
+  operation or has no backup, or when a needed folder or key is left out; it is additive, so `PROTO` stays 1 (docs/restore.md). Every request that changes an operation takes the per-operation lock first and answers
+  `OP_BUSY` after 2 s (a session continues after it). `CloseRetry` needs the `Holders` answer this session gave (`ops::confirmed_holders`: the PIDs confirmed must equal the PIDs shown). `Begin` refuses the program the client lives in.
   The helper reads only the protected store: an id of the user store gives `Reply::Error`. Replies: `Hello`, `Op`, `Holders`, `Closed`, `Error`.
 - **Exit codes.** 0 ok, 1 error, 2 refused (bad arguments, or a debug build without `--sandbox`, or not elevated), 3 other account, 4 protected folder bad, 5 no client, 6 environment variables overridden.
 - **GUI states** (`helper-state` event, `HelperState`): `unavailable{why}`, `off`, `starting`, `on{version}`, `refused` (UAC declined), `otherAccount` (exit 3: a standard user typed an administrator's
@@ -177,7 +179,8 @@ elevated, had Administrators enabled or had integrity 12288 or more (checked off
 14. **Helper, same-user code** (`helper.rs`): a connected helper can be driven by same-user code that reads the GUI's memory or elevates itself; bounded by the threat model, no upgrade under Admin Approval Mode.
 15. **Lost `pending` native result** (`main.rs`): if the app closes before a new grant, the operation stays Running; use forced removal.
 16. **Client-exe protected tree** (`helper.rs`): comes from the pipe client's image path, no signature check (releases are unsigned). Upgrade: Authenticode.
-17. **One client per helper** (`rm.rs`, `helper.rs`): `rm::also_ours` is process-wide; a second GUI starts a second helper on the same store, and `OP_LOCK` is per process.
+17. **One client per helper** (`rm.rs`, `helper.rs`): `rm::also_ours` is process-wide; a second GUI starts a second helper on the same store. Two helpers (or a helper and a GUI) on one store are serialised per operation by
+    `ops::lock_op` (docs/architecture.md "Storage"); the retention sweep still checks for another instance of the exe.
 18. **No idle timeout** (`helper.rs`): the helper ends with the connection, or 60 s after start without a valid `Hello`.
 19. **Same exe, no separate crate** (`main.rs`): the helper links the whole GUI binary. Upgrade: a `uni-helper` crate with a sidecar.
 20. **Uninstallers that need admin but do not ask** run unelevated unless the whole GUI runs as administrator ("Запуск от имени администратора"); the per-machine card strip names that fallback.

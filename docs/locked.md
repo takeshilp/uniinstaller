@@ -47,7 +47,7 @@ Why console programs are refused: to close one, RM attaches to its console from 
 is type 5, so it is refused.
 
 ## The close sequence (`ops::close_and_retry`, `OP_LOCK` held throughout)
-1. `guard`, load, refuse a restored operation or one with no locked path items.
+1. `guard`, load, refuse an operation whose restore is done (`restore_done`: every item with a backup has a restore outcome) or one with no locked path items. A partly restored operation is still retried (docs/restore.md).
 2. `holders_of` again (live), then `rm::to_close(live, confirmed)`: refuses on any reason bit, any blocked holder, any live holder whose `(pid, started)` is not in the confirmed list. The result may be empty (the holders left).
 3. `rm::close`: refuses an empty list, our pid, a blocked or non-window holder before any RM call; registers the processes as `RM_UNIQUE_PROCESS`, re-reads `RmGetList` and refuses unless every entry is a confirmed
    main-window or other-window program with no reboot reason; then `RmShutdown(session, 0)`. Flags 0 is graceful: an app that asks to save or refuses stays open (shutdown error 351). `RmForceShutdown` and
@@ -58,7 +58,7 @@ holder is never confirmed. In the app, `Closed { op, closed, still_running, shut
 
 ## After a restart
 `continue_after_reboot` is set by `run_native` when the uninstaller asked for a restart (no items yet) and by `remind_after_reboot(on)` for an operation with a `Locked` or `AccessDenied` item. It is cleared by
-`scan_leftovers` (the search is the continuation), by `restore`, by "Не напоминать" and by an `apply` that leaves nothing `Locked` or `AccessDenied`. `overall_status` returns `PendingReboot` while the marker and such an
+`scan_leftovers` (the search is the continuation), by `restore` and `restore_items` once `restore_done` holds after them (restoring some items does not cancel the request to retry the locked ones after a restart), by "Не напоминать" and by an `apply` that leaves nothing `Locked` or `AccessDenied`. `overall_status` returns `PendingReboot` while the marker and such an
 item exist. `reboot_continuations` returns the operations whose marker is older than `boot_ms()` (now minus uptime); the banner offers Продолжить (a rescan for a native run, the result screen otherwise), Позже and
 Не напоминать. Why not `MoveFileEx(DELAY_UNTIL_REBOOT)`: it needs admin, cannot move across volumes into quarantine, runs at boot without revalidating identity or blocks, cannot be journalled, and would move a file
 that was reinstalled meanwhile. Why not a RunOnce key: it writes an autostart entry and launches the app unasked. Fast Startup: a shutdown with it is not a restart by uptime, so the texts say "Перезагрузка".
