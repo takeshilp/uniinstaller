@@ -65,6 +65,7 @@ const fmtSize = (b) => {
   return `${nf.format(i === 0 ? v : Math.round(v * 10) / 10)} ${S.sizeUnits[i]}`;
 };
 const fmtDate = (ms) => new Date(ms).toLocaleString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const longYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : String(v ?? ''); };
 const fmtYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? `${m[3]}.${m[2]}.${m[1]}` : esc(v ?? ''); };
 const letter = (name) => esc((name || '?').trim().charAt(0).toUpperCase());
 // Program icons as PNG data URLs by app id (null: none, the letter tile stays), fetched in page order, 4 at a time, after each render.
@@ -135,7 +136,23 @@ const state = {
 
 function set(patch) { Object.assign(state, patch); render(); }
 // core errors are English texts; the ones that have a Russian text in S.errors show it, unknown ones show as they are
-const errText = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
+// Errors reach the UI as English text of the core (or a localized Windows message). `humanError` gives the sentence the user sees; the raw text
+// stays reachable behind "Подробнее" (`rawOf`). An OS error is told by its number (`(os error N)` of std::io::Error), which is language independent.
+const osCode = (t) => { const m = /\(os error (\d+)\)/.exec(t); return m ? +m[1] : null; };
+const hasLatin = (t) => /[A-Za-z]{3}/.test(t) && !/[А-Яа-яЁё]/.test(t);
+const osText = (t) => { const c = osCode(t); return c == null ? '' : S.osErrors[c] || S.osErrorOther(c); };
+const rawByText = new Map();
+function humanError(t) {
+  const known = S.errors[t] || S.statusDetail[t];
+  if (known) return known;
+  const os = osText(t);
+  const human = os || (hasLatin(t) && !blockedText(t) ? S.errorGeneric : '');
+  if (human) rawByText.set(human, t);
+  return human || t;
+}
+const rawOf = (human) => rawByText.get(human) || '';
+const errText0 = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
+const errText = (e) => { const t = errText0(e); return t === String(e) && !S.errors[t] ? humanError(t) : t; };
 const fail = (e) => set({ error: errText(e), busy: false, loading: null });
 
 // ---------- helpers on plans and operations ----------
@@ -202,7 +219,7 @@ const holderName = (h) => h.name || h.image;
 // core stores these English texts in manifests, so the UI translates them by exact text (unknown texts show as they are)
 // `Code: detail` and `blocked: Code: detail` (ops::first_block) show the block in Russian; the English detail stays in the report
 const blockedText = (d) => { const m = /^(?:blocked: )?([A-Z][A-Za-z]+): /.exec(d); const k = m && m[1][0].toLowerCase() + m[1].slice(1); return k && S.blockCode[k] ? S.blocked(S.blockCode[k]) : ''; };
-const detailText = (d) => (d && (S.statusDetail[d] || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + d.slice(8) : d))) || '';
+const detailText = (d) => (d && (S.statusDetail[d] || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
 const lockLines = (i) => {
   if (i.target.type === 'service') return i.status === 'locked' ? [S.serviceLocked] : [];
   const l = lockOf(i.candidateId);
@@ -218,7 +235,8 @@ const lockLines = (i) => {
 };
 // shown only when the wait is longer than 200 ms (CSS), so a quick answer does not flash a bar
 const loadingBlock = (text) => `<div class="loading" role="status"><p class="count">${esc(text)}</p><div class="bar"></div></div>`;
-const strip = (kind, text, btn = '') => `<div class="strip ${kind}"><span>${esc(text)}</span>${btn}</div>`;
+const moreBlock = (raw) => (raw ? `<details class="more"><summary>${S.more}</summary><div class="mono muted pre">${esc(raw)}</div></details>` : '');
+const strip = (kind, text, btn = '', raw = '') => `<div class="strip ${kind}"><span>${esc(text)}${moreBlock(raw)}</span>${btn}</div>`;
 // A store that could not be opened: with administrator rights nothing is removed or restored (docs/elevation.md).
 const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(state.info.storeError)) : '');
 // Rights strips of the review and the result. `op` is null in a preview. The sandbox never elevates, so it shows none.
@@ -420,10 +438,10 @@ views.card = () => {
   const a = d.app;
   const folder = (p) => p ? `<button class="iconbtn" data-act="folder" data-path="${esc(p)}" title="${S.showInFolder}">${ic('')}</button>` : '';
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
-  const sub = [a.publisher, a.displayVersion, a.installDate].filter(Boolean).map(esc).join(' · ');
+  const sub = [a.publisher, a.displayVersion, a.installDate && longYmd(a.installDate)].filter(Boolean).map(esc).join(' · ');
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn()
     ? `<div class="strip warn"><span>${S.perMachineWarn}</span>${grantBtn()}</div>` : '';
-  const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(reasonText(d.launchError))}</span></div>` : '';
+  const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? `<div class="strip info"><span>${esc(S.traceOnCard(fmtDate(d.trace.createdMs)))}</span></div>`
       : `<div class="strip warn"><span>${esc(S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}</span></div>`) : '';
@@ -442,7 +460,7 @@ views.card = () => {
       ${row(S.kUninstall, a.uninstallString ? esc(a.uninstallString) : S.unknown, !!a.uninstallString)}
       ${d.launch ? row(S.kWillRun, esc([d.launch.exe, d.launch.args].filter(Boolean).join(' ')), true) : ''}
       ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}
-      ${row(S.kDate, esc(a.installDate || S.unknown))}
+      ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
       ${row(S.kSize, a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : S.unknown)}
     </dl></div></div>`;
   const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${a.estimatedSizeKb != null ? fmtSize(a.estimatedSizeKb * 1024) : '—'}</div></div>
@@ -512,8 +530,8 @@ views.trace = () => {
     const row = (k, v) => `<dt>${k}</dt><dd><span>${esc(v)}</span></dd>`;
     const secs = ((sm.beforeMs + sm.afterMs) / 1000).toFixed(1);
     const counts = `<div class="card"><h3 style="margin-bottom:16px">${S.traceCounts}</h3><dl class="kv">
-      ${row(S.tCreated, sm.created)}${row(S.tModifiedValues, sm.modifiedValues.length)}${row(S.tModifiedFiles, sm.modifiedFiles.length)}
-      ${row(S.tDeleted, sm.deleted.length)}${row(S.tNoise, sm.noise)}${row(S.tUnreadable, sm.unreadable)}${row(S.tSnapshot, S.snapshotStat(sm.objects, secs))}</dl></div>`;
+      ${row(S.tCreated, nf.format(sm.created))}${row(S.tModifiedValues, nf.format(sm.modifiedValues.length))}${row(S.tModifiedFiles, nf.format(sm.modifiedFiles.length))}
+      ${row(S.tDeleted, nf.format(sm.deleted.length))}${row(S.tNoise, nf.format(sm.noise))}${row(S.tUnreadable, nf.format(sm.unreadable))}${row(S.tSnapshot, S.snapshotStat(sm.objects, secs))}</dl></div>`;
     const lists = listCard(S.tModifiedValues, sm.modifiedValues, S.restorableNote(sm.restorableValues))
       + listCard(S.tModifiedFiles, sm.modifiedFiles) + listCard(S.tDeleted, sm.deleted);
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="home">${S.toPrograms}</button>
@@ -645,13 +663,13 @@ views.who = () => {
   const w = state.who;
   const back = `<button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button>`;
   const form = `<div class="card"><label class="field" style="margin-top:0"><span class="lbl">${S.whoPathLabel}</span>
-    <input type="text" id="whopath" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="${esc(S.whoPathPlaceholder)}" value="${esc(w.path)}"></label>
-    <div style="margin-top:16px"><button class="btn primary" data-act="who-find" ${w.busy ? 'disabled' : ''}>${S.whoFind}</button></div>
+    <input type="text" id="whopath" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="${esc(S.whoPathPlaceholder)}" value="${esc(w.path)}" ${w.error && !w.busy ? 'aria-invalid="true" aria-describedby="whoerr"' : ''}></label>
+    <div style="margin-top:16px"><button class="btn primary" data-act="who-find" ${w.busy ? 'disabled' : ''}>${w.report ? S.whoAgain : S.whoFind}</button></div>
     <div class="fine" style="margin-top:10px">${S.whoPasteNote}</div></div>`;
   const body = w.busy ? `<div class="card"><div class="center" style="min-height:0;padding:32px 0"><div class="spinner"></div><h3>${S.whoSearching}</h3><div class="muted">${S.whoSearchingSub}</div></div></div>`
-    : w.error ? `<div class="strip danger"><span>${esc(errText(w.error))}</span></div>`
+    : w.error ? `<div class="strip danger" id="whoerr" role="alert"><span>${esc(errText(w.error))}${moreBlock(rawOf(errText(w.error)))}</span></div>`
     : w.report ? whoResult(w.report) : '';
-  const bar = w.report && !w.busy ? `<div></div><div class="acts"><button class="btn secondary" data-act="who-export">${S.whoExport}</button><button class="btn primary" data-act="who-again">${S.whoAgain}</button></div>` : '';
+  const bar = w.report && !w.busy ? `<div></div><div class="acts"><button class="btn primary" data-act="who-export">${S.whoExport}</button></div>` : '';
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.whoTitle}</h1><p class="subtitle">${S.whoSub}</p></div><span class="badge call">${S.refsBadge}</span></div>
     <div class="strip warn"><span>${S.whoNote}</span></div>${form}${body}</div>`, bar };
 };
@@ -701,7 +719,7 @@ views.outcome = () => {
       ${name ? `<p class="eyebrow">${esc(name)}</p>` : ''}
       <h1 class="display">${esc(o.title)}</h1>
       ${o.sub ? `<p class="subtitle">${esc(o.sub)}</p>` : ''}
-      ${o.detail ? `<div class="card mono muted pre" style="margin-top:12px">${esc(o.detail)}</div>` : ''}
+      ${o.detail ? `<div class="card muted pre" style="margin-top:12px">${esc(o.detail)}${moreBlock(o.raw)}</div>` : ''}
       <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap">${btns}</div></div></div>`,
     bar: '',
   };
@@ -884,7 +902,7 @@ views.result = () => {
     const name = candName({ target: i.target, ident: i.regBackup });
     const where = candWhere({ target: i.target, ident: i.regBackup });
     const note = detailText(i.restoreDetail || i.detail);
-    return `<div class="child"><span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span>${pill(p || ['muted', i.status])}</div>`;
+    return `<div class="child"><span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}${moreBlock(rawOf(note))}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span>${pill(p || ['muted', i.status])}</div>`;
   }).join('');
   const groups = GROUPS.map((g) => {
     const r = rowsFor(g);
@@ -1020,7 +1038,7 @@ function renderBanner() {
   const b = $('#banner');
   let html = '';
   if (state.error) {
-    html = `<div class="strip danger"><span>${S.error}: ${esc(state.error)}</span><button class="btn secondary" data-act="dismiss-error">OK</button></div>`;
+    html = `<div class="strip danger"><span>${S.error}: ${esc(state.error)}${moreBlock(rawOf(state.error))}</span><button class="btn secondary" data-act="dismiss-error">OK</button></div>`;
   } else if (state.updating) {
     html = `<div class="strip info"><span>${S.updating}</span></div>`;
   } else if (state.update) {
@@ -1281,7 +1299,8 @@ async function afterNative(op) {
   const forcedDoubt = !!op.forced && !!op.native && (n.exitCode !== 0 || n.timedOut || n.stoppedByUser);
   if (op.status === 'awaitingReview' && !forcedDoubt) return scanOp(op.id);
   // an exit code of 0 is not news; the failure texts stay as they are
-  const o = { next: ['home'], detail: [n.exitCode ? S.exitCode(n.exitCode) : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n') };
+  const o = { next: ['home'], detail: [n.exitCode ? S.exitCode(n.exitCode) : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n'),
+    raw: [n.launchError, op.statusDetail].map((t) => rawOf(detailText(t))).filter(Boolean).join('\n') };
   const broken = !op.forced; // the program is still installed: a leftover preview and a removal by path are the ways on
   if (n.launchError) { o.title = S.outNotStarted; o.sub = S.outNotStartedSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else if (op.status === 'pendingReboot') { o.title = S.outReboot; o.sub = S.outRebootSub; }
@@ -1469,7 +1488,6 @@ const actions = {
   'force-cancel': () => set({ view: 'list', tab: 'programs', force: null }),
   'who-open': () => set({ view: 'who', who: state.who || { path: '', report: null, error: null, busy: false }, popover: false }),
   'who-find': () => whoFind(),
-  'who-again': () => whoFind(),
   'who-copy': () => whoCopy(),
   'who-export': () => whoExport(),
   'back-card': () => (state.details?.app.id === state.appId ? set({ view: 'card', preview: false }) : openCard(state.appId)),

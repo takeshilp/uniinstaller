@@ -187,6 +187,10 @@ input[type=checkbox]:disabled { opacity: .4; }
 .strip { border: 1px solid var(--stroke); border-left-width: 3px; border-radius: var(--r-md); padding: 10px 16px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; }
 .strip::before { font-family: var(--font-icon); font-size: 16px; line-height: 1; flex: none; }
 .strip > span:first-of-type { flex: 1; min-width: 0; }
+.more { margin-top: 6px; }
+.more summary { color: var(--muted); font-size: var(--fs-s); cursor: pointer; width: fit-content; }
+.more[open] summary { margin-bottom: 6px; }
+.more .pre { font-size: var(--fs-s); overflow-wrap: anywhere; }
 .strip.warn { background: var(--warn-soft); border-left-color: var(--warn); }
 .strip.warn::before { content: "\E7BA"; color: var(--warn); }
 .strip.danger { background: var(--danger-soft); border-left-color: var(--danger); }
