@@ -396,3 +396,18 @@ fn retention_retries_a_held_file() {
     assert!(!q_dir(&f, &op).exists());
     assert_cleared(&ops::load(&f.env, &op.id).unwrap());
 }
+
+/// History row of a partly restored operation: the status, the backup that is left and the flag that says there is something to delete.
+#[test]
+fn history_row_of_a_mixed_operation() {
+    let f = Fixture::new();
+    let op = applied(&f);
+    let ini = op.items.iter().find(|i| i.candidate_id.ends_with("config.ini")).unwrap();
+    let full = row(&f, &op);
+    let r = ops::restore_items(&f.env, &op.id, &[SeenItem { id: ini.candidate_id.clone(), at_ms: ini.at_ms }]).unwrap();
+    let mixed = row(&f, &r);
+    assert_eq!(mixed.status, OpStatus::PartiallyRestored);
+    assert!(mixed.has_backup && mixed.backup_deleted.is_none());
+    assert_eq!(mixed.backup_bytes, full.backup_bytes - ini.size.unwrap(), "only what is left counts");
+    assert_eq!(mixed.item_count, full.item_count);
+}

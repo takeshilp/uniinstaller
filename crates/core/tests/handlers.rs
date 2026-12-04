@@ -344,3 +344,55 @@ fn owner_is_read() {
     let op = flow(&f.env, NOTES);
     assert!(cand(&op, &f.env, NOTE).blocks.is_empty());
 }
+
+/// One shell of two comes back alone; the other stays removed.
+#[test]
+fn restore_one_of_two_shells() {
+    let f = Fixture::new();
+    let op = flow(&f.env, NOTES);
+    let applied = ops::apply(&f.env, &op.id, &ids(&op)).unwrap();
+    let seen = |rel: &str| vec![SeenItem { id: id(&f.env, rel), at_ms: item(&applied, &id(&f.env, rel)).at_ms }];
+    let r = ops::restore_items(&f.env, &op.id, &seen(NOTE)).unwrap();
+    assert_eq!(item(&r, &id(&f.env, NOTE)).restore, Some(RestoreStatus::Restored));
+    assert!(item(&r, &id(&f.env, APP)).restore.is_none());
+    assert!(registry::exists(&shell(&f.env, NOTE)) && !registry::exists(&shell(&f.env, APP)));
+    assert_eq!(r.status_detail.as_deref(), Some(ops::SOME_RESTORED));
+    let r = ops::restore_items(&f.env, &op.id, &seen(APP)).unwrap();
+    assert_eq!(r.status, OpStatus::Restored);
+}
+
+/// A shell whose file-type key is an open item and gone now needs that key; with the file type present it does not.
+#[test]
+fn shell_needs_an_absent_file_type() {
+    let f = Fixture::new();
+    let op = flow(&f.env, NOTES);
+    let applied = ops::apply(&f.env, &op.id, &ids(&op)).unwrap();
+    let ftype = shell(&f.env, "SandboxNotes.note");
+    let node = registry::capture(&ftype).unwrap();
+    let mut stored = applied.clone();
+    let at = stored.items.iter().map(|i| i.at_ms).max().unwrap() + 1;
+    stored.items.push(ItemRecord {
+        candidate_id: ops::target_key(&Target::RegKey { key: ftype.clone() }),
+        target: Target::RegKey { key: ftype.clone() },
+        status: ItemStatus::Removed,
+        detail: None,
+        quarantine: None,
+        size: None,
+        reg_backup: Some(Ident::Key { node }),
+        restore: None,
+        restore_detail: None,
+        at_ms: at,
+        restore_ms: None,
+    });
+    ops::save(&f.env, &stored).unwrap();
+    let seen = vec![SeenItem { id: id(&f.env, NOTE), at_ms: item(&applied, &id(&f.env, NOTE)).at_ms }];
+    registry::delete_key(&ftype).unwrap();
+    let e = ops::restore_items(&f.env, &op.id, &seen).unwrap_err().0;
+    assert_eq!(e, format!("{}{}", ops::RESTORE_NEEDS, ops::target_key(&Target::RegKey { key: ftype.clone() })));
+    assert!(!registry::exists(&ftype), "nothing was written");
+    // the file type is back (a reinstall): the shell goes into it and the file type's own item stays open
+    registry::create(&ftype, KEY_ALL_ACCESS).unwrap();
+    let r = ops::restore_items(&f.env, &op.id, &seen).unwrap();
+    assert_eq!(item(&r, &id(&f.env, NOTE)).restore, Some(RestoreStatus::Restored));
+    assert!(item(&r, &ops::target_key(&Target::RegKey { key: ftype })).restore.is_none());
+}

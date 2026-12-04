@@ -531,6 +531,8 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     Ok(op)
 }
 
+// shortcut: a restored item is final for its operation (its apply status stays `Removed`, which `is_final` skips), so removing it again needs a
+// new operation; upgrade: let apply take a record whose `restore == Restored` and journal a new backup.
 fn is_final(s: ItemStatus) -> bool {
     matches!(s, ItemStatus::Removed | ItemStatus::NotFound | ItemStatus::Reverted)
 }
@@ -997,6 +999,7 @@ fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> 
     }
     if op.backup_deleted.is_none() {
         recover_in_progress(env, &mut op);
+        recover_interrupted(&mut op);
         op.backup_deleted = Some(now_ms());
         op.continue_after_reboot = None;
         (op.status, op.status_detail) = overall_status(&op);
@@ -1079,22 +1082,226 @@ pub fn retention(env: &Env, now: u64) -> Result<Retained> {
     Ok(out)
 }
 
+pub const RESTORE_NONE: &str = "nothing was chosen to restore";
+pub const RESTORE_UNKNOWN: &str = "an item to restore is not in this operation or has no backup";
+pub const RESTORE_CHANGED: &str = "the operation changed since it was shown; look at it again";
+/// Prefix; the missing candidate ids follow, comma separated.
+pub const RESTORE_NEEDS: &str = "restore the folder or key that holds it too: ";
+pub const RESTORE_RECOVERED: &str = "restored before an interruption";
+pub const RESTORED_WITH_KEY: &str = "came back with its key";
+
+/// Whether the record lists a quarantine payload or a registry, service or task backup.
+fn backed_up(i: &ItemRecord) -> bool {
+    i.quarantine.is_some() || i.reg_backup.is_some()
+}
+
+/// Restore order: paths shallow first (a folder before the files inside it), then keys shallow first, then values and reverts, then services
+/// and tasks last (after their files and keys). The apply order reversed for one apply; across applies the parent comes back whole first.
+fn restore_rank(t: &Target) -> (u8, usize) {
+    match t {
+        Target::Path { path, .. } => (0, norm(path).matches('\\').count()),
+        Target::RegKey { key } => (1, key.path.matches('\\').count()),
+        Target::RegValue { .. } => (2, 0),
+        Target::RegRevert { .. } => (2, 1),
+        Target::Service { .. } => (3, 0),
+        Target::Task { .. } => (3, 1),
+    }
+}
+
+/// Whether `k` lies inside `outer` (the same hive and view, whole segments, any case); `strict` excludes `k == outer`.
+fn key_within(k: &RegPath, outer: &RegPath, strict: bool) -> bool {
+    if k.hive != outer.hive || k.view != outer.view {
+        return false;
+    }
+    let (a, b) = (k.path.to_lowercase(), outer.path.to_lowercase());
+    let (a, b) = (a.trim_matches('\\'), b.trim_matches('\\'));
+    (a == b && !strict) || a.strip_prefix(b).is_some_and(|r| r.starts_with('\\'))
+}
+
+/// Restores every item that lists a backup and is not `Restored`, unbound (the lab, tests and `Request::Restore`; the GUI goes through
+/// `restore_items`).
+// shortcut: the unbound restore-all stays for the lab and `Request::Restore`; upgrade: drop `Request::Restore` once the lab uses `RestoreItems`.
 pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let mut op = load(env, op_id)?;
+    let op = load(env, op_id)?;
     not_purged(&op)?;
-    let install_dir: Option<PathBuf> = op.plan.as_ref().filter(|p| matches!(p.install_dir_status, DirStatus::Confirmed {})).and_then(|p| p.install_dir.clone());
-    let q_root = op_dir(env, op_id).join("q");
-    let group_of = |op: &Operation, id: &str, path: &Path| -> Group {
-        op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == id)).map(|c| c.group).unwrap_or_else(|| {
-            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) { Group::Shortcuts } else { Group::ProgramFiles }
-        })
-    };
+    let sel = (0..op.items.len()).filter(|&i| backed_up(&op.items[i]) && op.items[i].restore != Some(RestoreStatus::Restored)).collect();
+    restore_locked(env, op, sel, true)
+}
 
-    // Recreate the empty folders that were removed, shallowest first.
-    let mut dirs = op.empty_dirs_removed.clone();
+/// Restores the chosen items, as they were shown: each is sent with the record's `at_ms`, and the whole call is refused when any record changed
+/// since, when an id is unknown or has no backup, or when a chosen item needs a container that is absent now and not chosen (`restore_links`).
+/// An item that is already `Restored` is skipped, so a replayed request does nothing. Nothing is saved by a refusal.
+pub fn restore_items(env: &Env, op_id: &str, items: &[SeenItem]) -> Result<Operation> {
+    guard(env)?;
+    valid_op_id(op_id)?;
+    let _g = lock_op(env, op_id)?;
+    let op = load(env, op_id)?;
+    not_purged(&op)?;
+    if items.is_empty() {
+        return Err(Error(RESTORE_NONE.into()));
+    }
+    let mut seen: Vec<&SeenItem> = Vec::new();
+    for s in items {
+        match seen.iter().find(|x| x.id == s.id) {
+            // the same item sent twice with two versions of the record: one of them is stale
+            Some(x) if x.at_ms != s.at_ms => return Err(Error(RESTORE_CHANGED.into())),
+            Some(_) => {}
+            None => seen.push(s),
+        }
+        if seen.len() > op.items.len() {
+            return Err(Error(RESTORE_UNKNOWN.into()));
+        }
+    }
+    let mut sel: Vec<usize> = Vec::new();
+    for s in &seen {
+        let Some(idx) = op.items.iter().position(|i| i.candidate_id == s.id).filter(|&i| backed_up(&op.items[i])) else {
+            return Err(Error(RESTORE_UNKNOWN.into()));
+        };
+        if op.items[idx].at_ms != s.at_ms {
+            return Err(Error(RESTORE_CHANGED.into()));
+        }
+        sel.push(idx);
+    }
+    sel.retain(|&i| op.items[i].restore != Some(RestoreStatus::Restored));
+    if sel.is_empty() {
+        return Ok(op);
+    }
+    let ids: Vec<String> = sel.iter().map(|&i| op.items[i].candidate_id.clone()).collect();
+    let needs = restore_links(env, &op, &ids).needs;
+    if !needs.is_empty() {
+        let mut missing: Vec<&str> = needs.iter().map(|l| l.to.as_str()).collect();
+        missing.sort_unstable();
+        missing.dedup();
+        return Err(Error(format!("{RESTORE_NEEDS}{}", missing.join(", "))));
+    }
+    restore_locked(env, op, sel, false)
+}
+
+/// The group of a path item: from its candidate, else guessed from the extension (a record whose plan was replaced).
+fn restore_group(op: &Operation, id: &str, path: &Path) -> Group {
+    op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == id)).map(|c| c.group).unwrap_or_else(|| {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) { Group::Shortcuts } else { Group::ProgramFiles }
+    })
+}
+
+/// Puts one item back: the checks and the write of its kind, shared by every restore. None: the record lists no backup of its kind.
+fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir: Option<&Path>) -> Option<(RestoreStatus, Option<String>)> {
+    let item = op.items[idx].clone();
+    match &item.target {
+        Target::Path { path, .. } => match &item.quarantine {
+            None => None,
+            Some(q) => {
+                let group = restore_group(op, &item.candidate_id, path);
+                if q.exists() {
+                    if !is_inside(q, q_root) || !q.parent().is_some_and(is_canonical) {
+                        Some((RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into())))
+                    } else if let Some(why) = restore_block(env, path, group, install_dir) {
+                        Some((RestoreStatus::Failed, Some(why)))
+                    } else {
+                        Some(restore_path(q, path))
+                    }
+                } else if fs::symlink_metadata(path).is_ok() {
+                    Some((RestoreStatus::Restored, Some("was not moved".into())))
+                } else {
+                    Some((RestoreStatus::Missing, Some("no payload and nothing at the original location".into())))
+                }
+            }
+        },
+        Target::Service { .. } | Target::Task { .. } => item.reg_backup.as_ref().map(|b| restore_system(env, &item.target, b)),
+        t => match &item.reg_backup {
+            None => None,
+            Some(backup) => {
+                if !registry_blocks(env, t).is_empty() {
+                    Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))))
+                } else if let Target::RegKey { key } = t
+                    && handler_base(env, key).is_some()
+                {
+                    Some(restore_handler(&item, key, backup))
+                } else {
+                    Some(restore_registry(t, backup, item.status))
+                }
+            }
+        },
+    }
+}
+
+/// An interrupted restore of a path item whose payload is gone and whose original path holds the very object the plan recorded (the same
+/// `FileId`) was finished before the crash: settle it. Read only. No plan candidate (a rescan replaced the plan), another object (a
+/// reinstall put a new file there) or anything else: it stays interrupted and is restored again, which compares first.
+// shortcut: only path items are settled from the disk (FileId against the plan's candidate); an interrupted registry, service or task item
+// settles when it is restored again (it compares first); upgrade: compare captures here.
+fn recover_interrupted(op: &mut Operation) {
+    let settled: Vec<usize> = (0..op.items.len())
+        .filter(|&n| {
+            let i = &op.items[n];
+            let (Target::Path { path, .. }, Some(q)) = (&i.target, &i.quarantine) else { return false };
+            restore_interrupted(i)
+                && fs::symlink_metadata(q).is_err()
+                && op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == i.candidate_id)).and_then(|c| path_id(&c.ident)).is_some_and(|id| paths::file_id(path).is_ok_and(|now| now == id))
+        })
+        .collect();
+    for n in settled {
+        op.items[n].restore = Some(RestoreStatus::Restored);
+        op.items[n].restore_detail = Some(RESTORE_RECOVERED.into());
+    }
+}
+
+/// After a key came back, the open items inside it that are exactly as their backup says were restored with it (the key's backup is the scan
+/// time capture, so it can hold a value that was deleted before it). Compared only, nothing is written.
+fn settle_in_key(op: &mut Operation, key: &RegPath, chosen: &[usize], now: u64) {
+    for j in 0..op.items.len() {
+        let it = &op.items[j];
+        if chosen.contains(&j) || it.restore == Some(RestoreStatus::Restored) {
+            continue;
+        }
+        let same = match (&it.target, &it.reg_backup) {
+            (Target::RegValue { key: k, name }, Some(Ident::Value { val })) if key_within(k, key, false) => registry::read_value(k, name).is_ok_and(|cur| registry::same_data(&cur, val)),
+            (Target::RegKey { key: k }, Some(Ident::Key { node })) if key_within(k, key, true) => registry::exists(k) && registry::capture(k).is_ok_and(|now| &now == node),
+            _ => false,
+        };
+        if same {
+            let it = &mut op.items[j];
+            it.restore = Some(RestoreStatus::Restored);
+            it.restore_detail = Some(RESTORED_WITH_KEY.into());
+            it.restore_ms = Some(now);
+        }
+    }
+}
+
+/// The body of both restores. The caller holds the operation lock and has run `guard`, `not_purged` and the verification. `sel` holds record
+/// indices; `all` recreates every emptied folder (restore-all), otherwise only those that hold a chosen path item.
+/// Journal first: all chosen items are marked (`restore_ms`, no outcome) in one save before anything is touched; an outcome that is not
+/// `Restored` is saved at once, and `Restored` outcomes ride on the next save (an interrupted one is settled by `recover_interrupted`).
+// shortcut: every save rewrites the whole manifest (see `apply_locked`); restore-all costs one intent save, one per outcome that is not
+// Restored and one at the end; keep the static plan in its own file if large restores get slow.
+fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> Result<Operation> {
+    let install_dir: Option<PathBuf> = op.plan.as_ref().filter(|p| matches!(p.install_dir_status, DirStatus::Confirmed {})).and_then(|p| p.install_dir.clone());
+    let q_root = op_dir(env, &op.id).join("q");
+    let interrupted: Vec<usize> = (0..op.items.len()).filter(|&i| restore_interrupted(&op.items[i])).collect();
+    recover_interrupted(&mut op);
+    let mut sel: Vec<usize> = sel.into_iter().filter(|&i| op.items[i].restore != Some(RestoreStatus::Restored)).collect();
+    sel.sort_by_key(|&i| (restore_rank(&op.items[i].target), std::cmp::Reverse(i)));
+    let now = now_ms();
+    if !sel.is_empty() {
+        for &i in &sel {
+            let it = &mut op.items[i];
+            it.restore = None;
+            it.restore_detail = None;
+            it.restore_ms = Some(now);
+        }
+        save(env, &op)?;
+    }
+
+    // Recreate the emptied folders that held a chosen item, shallowest first.
+    let mut dirs: Vec<PathBuf> = op
+        .empty_dirs_removed
+        .iter()
+        .filter(|d| all || sel.iter().any(|&i| matches!(&op.items[i].target, Target::Path { path, .. } if is_inside(path, d))))
+        .cloned()
+        .collect();
     dirs.sort_by_key(|d| norm(d).matches('\\').count());
     for d in &dirs {
         if restore_block(env, d, Group::ProgramFiles, install_dir.as_deref()).is_none() {
@@ -1102,59 +1309,115 @@ pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
         }
     }
 
-    for idx in (0..op.items.len()).rev() {
-        let item = op.items[idx].clone();
-        let outcome: Option<(RestoreStatus, Option<String>)> = match &item.target {
-            Target::Path { path, .. } => match &item.quarantine {
-                None => None,
-                Some(q) => {
-                    let group = group_of(&op, &item.candidate_id, path);
-                    if q.exists() {
-                        if !is_inside(q, &q_root) || !q.parent().is_some_and(is_canonical) {
-                            Some((RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into())))
-                        } else if let Some(why) = restore_block(env, path, group, install_dir.as_deref()) {
-                            Some((RestoreStatus::Failed, Some(why)))
-                        } else {
-                            Some(restore_path(q, path))
-                        }
-                    } else if fs::symlink_metadata(path).is_ok() {
-                        Some((RestoreStatus::Restored, Some("was not moved".into())))
-                    } else {
-                        Some((RestoreStatus::Missing, Some("no payload and nothing at the original location".into())))
-                    }
-                }
-            },
-            Target::Service { .. } | Target::Task { .. } => item.reg_backup.as_ref().map(|b| restore_system(env, &item.target, b)),
-            t => match &item.reg_backup {
-                None => None,
-                Some(backup) => {
-                    if !registry_blocks(env, t).is_empty() {
-                        Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))))
-                    } else if let Target::RegKey { key } = t
-                        && handler_base(env, key).is_some()
-                    {
-                        Some(restore_handler(&item, key, backup))
-                    } else {
-                        Some(restore_registry(t, backup, item.status))
-                    }
-                }
-            },
-        };
-        if let Some((st, detail)) = outcome {
-            op.items[idx].restore = Some(st);
-            op.items[idx].restore_detail = detail;
+    for &idx in &sel {
+        let Some((st, mut detail)) = restore_one(env, &op, idx, &q_root, install_dir.as_deref()) else { continue };
+        if st == RestoreStatus::Restored && interrupted.contains(&idx) && matches!(detail.as_deref(), None | Some("was not moved")) {
+            detail = Some(RESTORE_RECOVERED.into());
+        }
+        op.items[idx].restore = Some(st);
+        op.items[idx].restore_detail = detail;
+        if st != RestoreStatus::Restored {
+            save(env, &op)?;
+        } else if let Target::RegKey { key } = op.items[idx].target.clone() {
+            settle_in_key(&mut op, &key, &sel, now);
         }
     }
-    op.continue_after_reboot = None;
+    if restore_done(&op) {
+        op.continue_after_reboot = None;
+    }
     assoc_changed(env, &op);
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
     Ok(op)
 }
 
+/// What restoring `ids` drags along, read only (the live system is read: whether a folder or key exists now). `needs` are enforced by
+/// `restore_items`; `uses` are a hint for the dialog. An item that is not open (no backup, or already `Restored`) is neither chosen nor a
+/// container.
+///
+/// A chosen item needs an open item of the same operation that contains it and whose object is absent now: a folder for a path, a key for a
+/// key or a value, transitively. Present containers are never pulled: nothing of an old backup is merged into a reinstalled key or folder. A
+/// value is never written into a missing key, a file or subkey would recreate a hollow parent, and a folder restored after the file inside
+/// it is merged and loses its own ACL, attributes, times and streams.
+// shortcut: needs cover only containment (folder, key); a present container is never pulled, so a file restored into a folder that a
+// reinstall made, or a value into a reinstalled key, goes into what is there now; uses cover only service/task program files, a restored
+// shortcut whose target is still in quarantine is not flagged (its target is not stored); upgrade: store a shortcut's target at scan time
+// and add a `uses` link.
+pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks {
+    let open = |i: &ItemRecord| backed_up(i) && i.restore != Some(RestoreStatus::Restored);
+    let by_id = |id: &str| op.items.iter().find(|i| i.candidate_id == id && open(i));
+    let mut chosen: Vec<&ItemRecord> = Vec::new();
+    for id in ids {
+        if let Some(i) = by_id(id)
+            && !chosen.iter().any(|c| c.candidate_id == i.candidate_id)
+        {
+            chosen.push(i);
+        }
+    }
+    let is_chosen = |i: &ItemRecord| chosen.iter().any(|c| c.candidate_id == i.candidate_id);
+    // The containers that are gone now.
+    let absent: Vec<&ItemRecord> = op
+        .items
+        .iter()
+        .filter(|i| open(i))
+        .filter(|i| match &i.target {
+            Target::Path { path, kind: PathKind::Dir } => fs::symlink_metadata(path).is_err(),
+            Target::RegKey { key } => !registry::exists(key),
+            _ => false,
+        })
+        .collect();
+    let holds = |y: &ItemRecord, x: &ItemRecord| -> bool {
+        match (&y.target, &x.target) {
+            (Target::Path { path: yp, .. }, Target::Path { path: xp, .. }) => is_inside(xp, yp),
+            (Target::RegKey { key: yk }, Target::RegValue { key, .. } | Target::RegRevert { key, .. }) => key_within(key, yk, false),
+            (Target::RegKey { key: yk }, Target::RegKey { key }) => key_within(key, yk, true),
+            _ => false,
+        }
+    };
+    let mut out = RestoreLinks::default();
+    let mut needed: Vec<&ItemRecord> = Vec::new();
+    let mut work: Vec<&ItemRecord> = chosen.clone();
+    while let Some(x) = work.pop() {
+        for y in absent.iter().filter(|y| y.candidate_id != x.candidate_id && holds(y, x)) {
+            if is_chosen(y) {
+                continue;
+            }
+            out.needs.push(Link { from: x.candidate_id.clone(), to: y.candidate_id.clone() });
+            if !needed.iter().any(|n| n.candidate_id == y.candidate_id) {
+                needed.push(y);
+                work.push(y);
+            }
+        }
+    }
+    // Services and tasks whose program file is inside a path item that stays removed.
+    let open_paths: Vec<(&ItemRecord, &Path)> = op.items.iter().filter(|i| open(i)).filter_map(|i| if let Target::Path { path, .. } = &i.target { Some((i, path.as_path())) } else { None }).collect();
+    let exists = |p: &Path| p.is_file() || open_paths.iter().any(|(_, q)| paths::same_or_inside(p, q));
+    let sys = &env.folders.system_dir;
+    for x in &chosen {
+        let bins: Vec<PathBuf> = match (&x.target, &x.reg_backup) {
+            (Target::Service { name }, Some(Ident::Service { node, .. })) => vec![sysobj::service_binary_in(&sysobj::svc_of_node(name, node, &env.folders.windows_dir), sys, &exists)],
+            (Target::Task { .. }, Some(Ident::Task { actions, .. })) => actions.iter().filter_map(|a| crate::command::split_command(a, sys, &exists).ok().map(|s| s.0)).collect(),
+            _ => vec![],
+        };
+        for (p, path) in &open_paths {
+            if is_chosen(p) || needed.iter().any(|n| n.candidate_id == p.candidate_id) || !bins.iter().any(|b| paths::same_or_inside(b, path)) {
+                continue;
+            }
+            let l = Link { from: x.candidate_id.clone(), to: p.candidate_id.clone() };
+            if !out.uses.contains(&l) {
+                out.uses.push(l);
+            }
+        }
+    }
+    out
+}
+
 /// Recreates a removed service or task from its backup. A backup is recreated only if it would have been offered: the same name, a
 /// Win32 service, a program that is not Windows', a task outside `\Microsoft`. A manifest is user-writable (see `save`), so these
 /// checks run again here and nothing is created when one fails.
+// shortcut: a service restored while its program file is still in quarantine skips the TrustedInstaller owner check (`program_protected` checks
+// only an existing file); not reachable from user-writable data (an elevated restore reads only the protected store, and a user-store
+// operation cannot create a service without rights); upgrade: keep the owner SID in the backup and check it at restore.
 fn restore_system(env: &Env, t: &Target, backup: &Ident) -> (RestoreStatus, Option<String>) {
     let blocked = |bs: Vec<Block>| (RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&bs))));
     match (t, backup) {
@@ -1553,6 +1816,30 @@ mod tests {
         gone.restore_ms = Some(9);
         gone.quarantine = None;
         assert!(!restore_interrupted(&gone), "a purged item is not interrupted");
+    }
+
+    #[test]
+    fn restore_rank_order() {
+        let key = |p: &str| Target::RegKey { key: RegPath::new(Hive::Hkcu, View::V64, p) };
+        let ordered = vec![
+            Target::Path { path: PathBuf::from(r"C:\a\b"), kind: PathKind::Dir },
+            Target::Path { path: PathBuf::from(r"C:\a\b\f.txt"), kind: PathKind::File },
+            key(r"Software\V"),
+            key(r"Software\V\Sub"),
+            Target::RegValue { key: RegPath::new(Hive::Hkcu, View::V64, "Run"), name: "v".into() },
+            Target::RegRevert { key: RegPath::new(Hive::Hkcu, View::V64, "Run"), name: "r".into(), previous: RegVal { name: "r".into(), kind: 1, data: vec![] } },
+            Target::Service { name: "s".into() },
+            Target::Task { path: r"\t".into() },
+        ];
+        // every order of the same list sorts back to this one (a fixed set of rotations and the reverse is enough to see a key that ties wrongly)
+        for shift in 0..ordered.len() {
+            let mut v: Vec<Target> = ordered.iter().cycle().skip(shift).take(ordered.len()).cloned().collect();
+            v.sort_by_key(restore_rank);
+            assert_eq!(v, ordered, "rotated by {shift}");
+        }
+        let mut v: Vec<Target> = ordered.iter().rev().cloned().collect();
+        v.sort_by_key(restore_rank);
+        assert_eq!(v, ordered);
     }
 
     /// The rule that keeps an elevated process on the protected store: only a non-elevated process may use the user store.

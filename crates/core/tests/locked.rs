@@ -227,3 +227,34 @@ fn remind_after_reboot_is_journalled_and_cleared() {
     let text = fs::read_to_string(g.env.data_dir.join("operations").join(&fresh.id).join("manifest.json")).unwrap();
     assert!(!text.contains("continueAfterReboot"));
 }
+
+#[test]
+fn retry_and_reminder_allowed_while_mixed() {
+    let f = Fixture::new();
+    let op = uninstalled(&f);
+    let ini = notes_dir(&f.env).join("config.ini");
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&ini).unwrap();
+    let applied = ops::apply(&f.env, &op.id, &selectable(&op)).unwrap();
+    assert_eq!(item(&applied, "config.ini").status, ItemStatus::Locked);
+    let res = item(&applied, "resources");
+    let seen = vec![SeenItem { id: res.candidate_id.clone(), at_ms: res.at_ms }];
+    // one removed item comes back: the operation is mixed, and the locked one can still be retried after a restart
+    let mixed = ops::restore_items(&f.env, &op.id, &seen).unwrap();
+    assert_eq!(mixed.status, OpStatus::PartiallyRestored);
+    assert_eq!(mixed.status_detail.as_deref(), Some(ops::SOME_RESTORED));
+    let marked = ops::remind_after_reboot(&f.env, &op.id, true).unwrap();
+    assert!(marked.continue_after_reboot.is_some(), "the reminder is accepted");
+    assert_eq!(marked.status, OpStatus::PendingReboot, "an explicit request to retry after a restart wins over the mixed state");
+    let e = ops::close_and_retry(&f.env, &op.id, &[]).map(|_| ()).unwrap_err().0;
+    assert_ne!(e, "this operation was restored", "the retry is not refused as restored");
+    drop(held);
+    // a restore does not cancel the reminder while something is still open
+    let still = ops::load(&f.env, &op.id).unwrap();
+    assert!(still.continue_after_reboot.is_some());
+    // restore-all: nothing is left to restore, so both refuse
+    let all = ops::restore(&f.env, &op.id).unwrap();
+    assert_eq!(all.status, OpStatus::Restored);
+    assert!(all.continue_after_reboot.is_none(), "restore-all clears the reminder");
+    assert_eq!(ops::remind_after_reboot(&f.env, &op.id, true).unwrap_err().0, "this operation was restored");
+    assert_eq!(ops::close_and_retry(&f.env, &op.id, &[]).map(|_| ()).unwrap_err().0, "this operation was restored");
+}

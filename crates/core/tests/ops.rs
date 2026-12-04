@@ -608,6 +608,8 @@ fn debug_guard_refuses_system_env() {
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::restore(&env, "op-1").unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
+    let e = ops::restore_items(&env, "op-1", &[]).unwrap_err();
+    assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::purge(&env, "op-1").unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
     // now = 0 on purpose: even a broken guard would find nothing old on the real system
@@ -833,6 +835,11 @@ fn stage1_manifest_loads_and_restores() {
     assert!(op.continue_after_reboot.is_none(), "the old format has no restart marker");
     assert!(op.backup_deleted.is_none() && op.items.iter().all(|i| i.size.is_none()), "the old format has no backup mark and no sizes");
     assert!(matches!(&ops::history(&f.env).unwrap()[0], HistoryEntry::Ok { op } if op.id == "op-1"));
+    // per item: the Run value alone first, then the rest (an old record has no `restoreMs`, `size` or `backupDeleted`)
+    let run_rec = op.items.iter().find(|i| i.candidate_id.contains("run|sandboxnotes")).unwrap();
+    let one = ops::restore_items(&f.env, "op-1", &[SeenItem { id: run_rec.candidate_id.clone(), at_ms: run_rec.at_ms }]).unwrap();
+    assert_eq!((one.status, one.status_detail.as_deref()), (OpStatus::PartiallyRestored, Some(ops::SOME_RESTORED)));
+    assert!(!notes_dir(&f.env).join("config.ini").exists());
     let restored = ops::restore(&f.env, "op-1").unwrap();
     assert_eq!(restored.status, OpStatus::Restored, "{:#?}", restored.items.iter().map(|i| (&i.candidate_id, i.restore, &i.restore_detail)).collect::<Vec<_>>());
     assert_eq!(fs::read(notes_dir(&f.env).join("config.ini")).unwrap(), b"[x]\n");
@@ -956,9 +963,11 @@ fn first_item(op: &Operation, f: impl Fn(&Target) -> bool) -> &ItemRecord {
     op.items.iter().find(|i| f(&i.target) && i.reg_backup.is_some()).expect("an item of that kind with a backup")
 }
 
+/// Sets an item's apply status and reopens it for restore (a restored item is skipped by restore, so each step of a test starts open).
 fn set_status(f: &Fixture, op: &Operation, id: &str, status: ItemStatus) {
     let mut o = ops::load(&f.env, &op.id).unwrap();
-    o.items.iter_mut().find(|i| i.candidate_id == id).unwrap().status = status;
+    let i = o.items.iter_mut().find(|i| i.candidate_id == id).unwrap();
+    (i.status, i.restore, i.restore_detail, i.restore_ms) = (status, None, None, None);
     ops::save(&f.env, &o).unwrap();
 }
 
@@ -1053,12 +1062,14 @@ fn restore_of_a_run_value() {
     assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Restored), Some(ops::NOT_REMOVED)), "{r:?}");
     // the Run key is gone: a conflict, and the key is not created
     registry::delete_key(&key).unwrap();
+    set_status(&f, &op, &it.candidate_id, ItemStatus::AccessDenied);
     let restored = ops::restore(&f.env, &op.id).unwrap();
     let r = item_of(&restored, &it.candidate_id);
     assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Conflict), Some("the key no longer exists; not recreated")), "{r:?}");
     assert!(!registry::exists(&key), "restore never creates the Run key");
     // a different value is kept
     registry::set_string(&registry::create(&key, winreg::enums::KEY_ALL_ACCESS).unwrap(), &val.name, "other", false).unwrap();
+    set_status(&f, &op, &it.candidate_id, ItemStatus::AccessDenied);
     let restored = ops::restore(&f.env, &op.id).unwrap();
     let r = item_of(&restored, &it.candidate_id);
     assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Conflict), Some("the value exists with different data")), "{r:?}");
