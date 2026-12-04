@@ -3,7 +3,7 @@
 //! own; nothing here ever runs a program or changes anything (version info is read as data).
 use crate::command::parse_uninstall;
 use crate::env::Env;
-use crate::inventory::{icon_path, list_apps};
+use crate::inventory::{icon_path, list_programs};
 use crate::model::*;
 use crate::paths::{REPARSE_ATTR, file_id, is_canonical, is_drive_root, is_inside, is_local_abs, norm, same_or_inside};
 use crate::registry::{self, read_string};
@@ -54,6 +54,7 @@ pub fn app_for(f: &Forced, name: &str, publisher: Option<&str>, version: Option<
         product_code: None,
         per_user: false,
         hidden: None,
+        package: None,
     }
 }
 
@@ -336,7 +337,7 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
     }
 
     // Rule 4: a listed program's folder (hidden ones included) owns the pick.
-    let apps = list_apps(env, true)?;
+    let apps = list_programs(env, true)?;
     let owners: Vec<(&InstalledApp, PathBuf)> = apps.iter().filter_map(|a| program_folder(env, a, &rootish).map(|d| (a, d))).filter(|(_, d)| same_or_inside(&anchor, d)).collect();
     let deepest = owners.iter().map(|(_, d)| norm(d).len()).max();
     let owners: Vec<&(&InstalledApp, PathBuf)> = owners.iter().filter(|(_, d)| Some(norm(d).len()) == deepest).collect();

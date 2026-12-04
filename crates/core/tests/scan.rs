@@ -134,6 +134,7 @@ fn bogus_app(loc: &Path) -> InstalledApp {
         product_code: None,
         per_user: true,
         hidden: None,
+        package: None,
     }
 }
 

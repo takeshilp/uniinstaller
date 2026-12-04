@@ -445,6 +445,8 @@ mod tests {
             ],
             windows_dir: p(r"C:\Windows"),
             system_dir: p(r"C:\Windows\System32"),
+            packages_data: None,
+            mutable_apps: None,
         }
     }
 

@@ -48,6 +48,7 @@ Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (
 - `docs/who-references.md`: "who references this file" (report only): input and path resolution, the places read, matching, file facts, threat model, GUI, measurements, shortcuts.
 - `docs/restore.md`: per-item restore: the bound request, needs and uses, the journal and interrupted restores, statuses, the GUI and its keyboard model, checks, measurements, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
+- `docs/store-apps.md`: Store and MSIX packages (row 3a): the package read, kinds hidden or blocked, the sandbox stand-in, keep data, restore and reinstall, facts and guesses, measurements.
 - `docs/roadmap.md`: the owner's goal (no compromises, 2026-12-04) and every planned item in order, rejected and deferred ones included.
 - `docs/competitors.md`: what Revo, BCU, Geek, IObit, HiBit and Wise do that we don't (roadmap rows 3a to 3r) and what was not taken, with reasons.
 - `docs/research.md`: research on speed and detection (2026-11): measurements, junction protection, installer file lists, rejected ideas, staged plan.

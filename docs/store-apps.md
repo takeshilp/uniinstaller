@@ -1,0 +1,76 @@
+# Store and MSIX apps (roadmap row 3a)
+
+Packages (Microsoft Store apps, sideloaded MSIX, development-mode packages) are a second program source next to the Uninstall keys: listed,
+carded, removed through Windows, and their leftovers outside the package found and restorable. Module `crates/core/src/msix.rs` (named `msix`
+because `store.rs` is the protected store); tests `crates/core/tests/msix.rs`. Never remove, stage, register or provision a package on the real
+system from an agent: every write path runs only against the registry stand-in (`UNIINSTALLER_SANDBOX`) or inside Windows Sandbox (lab).
+
+## Facts and guesses
+Verified in the `windows` 0.62 crate source (2026-12-04): `PackageManager::{FindPackagesByUserSecurityIdWithPackageTypes,
+FindPackagesByUserSecurityIdPackageFamilyName, RemovePackageWithOptionsAsync, RegisterPackageByFullNameAsync, IsPackageRemovalPending, FindUsers}`,
+`RemovalOptions::{PreserveApplicationData, PreserveRoamableApplicationData, RemoveForAllUsers}`, `Package::{Id, DisplayName, PublisherDisplayName,
+InstalledPath, MutablePath, EffectiveExternalPath, InstalledDate, IsFramework, IsResourcePackage, IsBundle, IsOptional, IsStub, IsDevelopmentMode,
+SignatureKind, Status, Logo, Dependencies, GetAppListEntries, GetAppInstallerInfo}`. `NonRemovable` does not exist in WinRT.
+Documented: `PreserveApplicationData` only for development-mode packages; `RemoveForAllUsers` (1809+); `ms-windows-store://pdp/?PFN=`;
+AppData and HKCU writes of packaged desktop apps are virtualized into the package's data folder.
+Guesses, each settled by a check (written down here when it is): sideloading a guest-trusted package works in Windows Sandbox (lab
+`msix-user`); `RemovePackage` behaves when the data folder is gone (lab rule 26c, the D5 gate); `Status().Servicing()` is true while our removal
+runs (lab rule 26g); "staged" = `<InstalledPath>\AppxManifest.xml` exists and is readable (lab rule 26e).
+
+## Decisions
+- D1. Packages are a second program source behind the same `InstalledApp`: `InstalledApp.package: Option<PackageInfo>`, id `msix:<PackageFamilyName>`.
+  `ops::is_package_op(op)` is derived from the id, not from `app.package`, so an operation re-saved by an older build (which drops the field) is still
+  recognised. Rejected: a separate type with its own screens.
+- D2. `inventory::list_apps` = registry programs plus packages; `inventory::list_programs` is the registry-only reader, used by `profiles` (another
+  user's hive), `trace` (trace linking) and `force`. `find_app("msix:<family>")` reads only that family; a registry id never reads packages, so
+  `describe` and `begin` of a Win32 program cost nothing new. A package read that fails does not fail the list.
+- D3. Hidden and blocked kinds (first match wins): resource package and bundle record: not listed, not counted. Invalid identity: not listed, counted
+  (the real check says 0). `SignatureKind::System`: hidden `systemPackage`, blocked `PKG_SYSTEM`. `IsFramework`: hidden `framework`, blocked
+  `PKG_FRAMEWORK`. Sparse (`EffectiveExternalPath` set): hidden `sparse`; blocked `PKG_OWNED:<owner or folder>` while the external folder exists, after
+  the hidden confirmation once it is gone. `IsOptional`, `IsStub`, no app list entry: hidden `optional`, `stub`, `noAppEntry`, after the hidden
+  confirmation. A servicing package is blocked `PKG_SERVICING`. A package with another failing status is visible with a warn pill and removable;
+  development mode is visible with a pill. A blocked kind is a `launch_error` code from `describe`, enforced again in `begin`.
+- D4 to D14: see "Next slices" until the slice that implements them writes its section here.
+
+## Data model (S1)
+All additions are `serde(default, skip_serializing_if = ...)`: manifests of registry programs stay byte-identical (test
+`registry_manifests_stay_byte_identical`), `SCHEMA` stays 2. `InstalledApp.package` (`PackageInfo`, `PackageSignature` with `#[serde(other)] unknown`),
+`HiddenReason` gains `framework, systemPackage, optional, stub, sparse, noAppEntry`, `Launch.package_full_name` (JSON `packageFullName`: the version the
+user saw; `describe` fills it). Downgrade: an older build drops `app.package` and `launch.packageFullName` at its next save and lists an operation with
+a new `HiddenReason` as `Broken`; do not open, rescan, restore or purge a package operation in an older build.
+
+## Read side (`msix.rs`)
+- Identities are validated wherever a name becomes a path, a URI or an API argument: `valid_family` (`^[A-Za-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}$`, no
+  `..`), `parse_full_name` (five `_` parts, `\d+(\.\d+){3}`, a known architecture, resource id `[A-Za-z0-9.~-]*`, at most 200 characters).
+- Every WinRT call runs on a worker thread of the multithreaded apartment (`on_mta`, `RoInitialize(RO_INIT_MULTITHREADED)`), never on the caller's
+  STA (`ComGuard`, the scan thread).
+- One validator (`to_app`) serves the live reader and the stand-in: both produce a `Raw`. A package with an unusable identity is dropped and counted
+  (`PackageRead.dropped`); paths with `..` or not absolute are dropped; text loses control characters; the App Installer URI is kept only up to
+  2048 characters and is untrusted text.
+- Stand-in (`Env.packages`, `HKCU\Software\uniinstaller-tests\<tag>\Packages\<full name>` in a sandbox, `None` on the real system): a sandbox without
+  it, or it without a sandbox, is an error before any real API is reached. `sandbox::seed_packages(env)` seeds it on request only (like `seed_who`);
+  `uni sandbox-seed` calls it. Seeded: "Sandbox Store Notes" (Store-signed, data folder `Packages\<family>\LocalState\notes.txt`, a settings folder
+  `<LocalAppData>\Sandbox Store Notes`, a `HKCU\Software\Sandbox Store Vendor\Sandbox Store Notes` key), "Sandbox Runtime" (framework), a system
+  package and a sparse package whose external folder is the seeded "Sandbox Notes" folder.
+- `Folders.packages_data` is `%LOCALAPPDATA%\Packages` only when its canonical form lies inside `Folders.profile`; `Folders.mutable_apps`
+  (`ModifiableWindowsApps`) is a protected root.
+- `msix::running` (Toolhelp plus `GetPackageFamilyName` per process, unopenable processes skipped and counted), `registered`, `servicing`,
+  `other_users` (`FindUsers`, only when it can be read), `owner_of(path)` (install folder or data folder), `block_code` (D3).
+
+## Measurements (owner's machine, 2026-12-04, `real_system_packages`)
+- 141 packages of the current user listed (Main, Framework, Optional), 0 with an unusable identity (31 visible; hidden: 34 framework, 44 systemPackage,
+  25 noAppEntry, 6 sparse, 1 stub; signatures: 81 Store, 44 System, 16 Developer; 1 with a status problem). `Folders.packages_data` is inside the profile.
+- The package read, first version (every property of every package, one thread): 1.7 s in a release build (displayName 260 ms, GetAppListEntries
+  460 ms, Dependencies 460 ms, GetAppInstallerInfo 160 ms, InstalledDate 180 ms, flags 110 ms, logo 60 ms), far over the 300 ms budget. Now: dependencies
+  and the installer URI only for one package (`find_app`), app entries only for packages not hidden for another reason, the rest read by 8 worker threads
+  of the MTA: 264 ms cold, 190 ms warm (release); `find_app` of one family 10 ms. `list_programs` 293 entries 227 ms. The manifest fallback of the plan
+  (`AppListEntry="none"`) was not needed.
+- 31 of 31 visible packages report a `StoreLogo.png`-style logo that exists on disk. 9 of the 31 run now; the processes carry the family (also
+  `RuntimeBroker.exe` and `backgroundTaskHost.exe` of UWP apps, which Windows counts to the app), 250 ms for all 31 in one pass (Toolhelp snapshot per call).
+
+## Shortcuts
+Listed in docs/shortcuts.md under "Store and MSIX apps".
+
+## Next slices
+Row 3a continues in the order of the roadmap: CLI, GUI read side, safety and scan (`Group::Package`, the one protected tree lifted for the exact data
+folder, packages as other apps), the operation (keep data, rollback, reconcile), the lab, GUI uninstall and reinstall, batch, force and who.

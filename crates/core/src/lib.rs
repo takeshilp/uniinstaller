@@ -10,6 +10,7 @@ pub mod icon;
 pub mod inventory;
 pub mod model;
 pub mod msi;
+pub mod msix;
 pub mod native;
 pub mod ops;
 pub mod paths;

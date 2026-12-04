@@ -60,11 +60,13 @@ fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<Installe
         windows_installer: read_dword(k, "WindowsInstaller") == Some(1),
         product_code: is_guid(key_name).then(|| key_name.to_string()),
         hidden: (read_dword(k, "SystemComponent") == Some(1)).then_some(HiddenReason::SystemComponent),
+        package: None,
     })
 }
 
-/// The programs Apps & Features lists, sorted by name; include_hidden adds the SystemComponent entries it hides.
-pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
+/// The programs Apps & Features lists, sorted by name; include_hidden adds the SystemComponent entries it hides. Registry programs only:
+/// the other users' hives (`profiles`), trace linking and the force view read this one (docs/store-apps.md, D2).
+pub fn list_programs(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
     let mut found: Vec<InstalledApp> = Vec::new();
     for root in &env.uninstall_roots {
         let Ok(rk) = registry::open(root, KEY_READ) else { continue }; // a missing root is skipped
@@ -115,8 +117,25 @@ pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
     Ok(apps)
 }
 
+/// Registry programs plus the current user's Store and MSIX packages (`msix:<family>` ids), sorted by name. A package read that fails does not
+/// fail the list: the programs are returned (`ops::others` and the GUI's `packages_status` ask the package read again to learn why).
+// shortcut: the package read runs after the registry read, one after the other (about 190 ms warm in a release build, docs/store-apps.md); upgrade: read them on two threads if the list gets slower.
+pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
+    let mut apps = list_programs(env, include_hidden)?;
+    if let Ok(read) = crate::msix::read(env) {
+        apps.extend(read.apps.into_iter().filter(|a| include_hidden || a.hidden.is_none()));
+        apps.sort_by_key(|a| a.display_name.to_lowercase());
+    }
+    Ok(apps)
+}
+
+/// One program by id. A package id reads only its family; a registry id never reads packages, so `describe` and `begin` of a Win32 program
+/// cost nothing new.
 pub fn find_app(env: &Env, id: &str) -> Result<InstalledApp> {
-    list_apps(env, true)?.into_iter().find(|a| a.id == id).ok_or_else(|| Error(format!("program not found: {id}")))
+    if let Some(family) = id.strip_prefix(crate::msix::ID_PREFIX) {
+        return crate::msix::family(env, family)?.ok_or_else(|| Error(format!("program not found: {id}")));
+    }
+    list_programs(env, true)?.into_iter().find(|a| a.id == id).ok_or_else(|| Error(format!("program not found: {id}")))
 }
 
 /// Whether the program's uninstall entry is gone, orphaned (entry kept, program gone) or still present.
@@ -156,7 +175,7 @@ mod tests {
         let mut a = InstalledApp {
             id: "x".into(), key_name: "x".into(), sources: vec![], display_name: "n".into(), display_version: None, publisher: None,
             install_location: None, display_icon: Some(r#""C:\A B\app.exe",0"#.into()), uninstall_string: None, quiet_uninstall_string: None,
-            modify_path: None, install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None,
+            modify_path: None, install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None,
         };
         assert_eq!(icon_path(&a).unwrap(), PathBuf::from(r"C:\A B\app.exe"));
         a.display_icon = Some(r"C:\a\b.ico".into());

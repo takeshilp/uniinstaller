@@ -14,7 +14,7 @@
 // shortcut: noise rules are folder names below the capture root; there are none for the registry.
 use crate::command::parse_uninstall;
 use crate::env::Env;
-use crate::inventory::{icon_path, list_apps};
+use crate::inventory::{icon_path, list_programs};
 use crate::model::*;
 use crate::native::{self, RunOptions};
 use crate::ops::{self, target_key};
@@ -402,7 +402,7 @@ pub fn installer_launch(env: &Env, path: &Path) -> Result<Launch> {
     }
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
     let raw = path.to_string_lossy().to_string();
-    let launch = |exe: PathBuf, args: String| Launch { raw: raw.clone(), exe, args, argv: vec![], msi_product: None };
+    let launch = |exe: PathBuf, args: String| Launch { raw: raw.clone(), exe, args, argv: vec![], msi_product: None, package_full_name: None };
     if env.sandbox {
         let in_sandbox = env.data_dir.parent().is_some_and(|root| is_inside(path, root)) && crate::paths::is_canonical(path);
         return match ext.as_str() {
@@ -493,7 +493,7 @@ fn link(env: &Env, changes: &[TraceChange]) -> Result<TraceLink> {
         })
         .collect();
     // visible programs only: a hidden component installed alongside never links (see components_left)
-    let mut apps: Vec<InstalledApp> = list_apps(env, false)?.into_iter().filter(|a| a.sources.iter().any(|s| new.iter().any(|k| k.same(s)))).collect();
+    let mut apps: Vec<InstalledApp> = list_programs(env, false)?.into_iter().filter(|a| a.sources.iter().any(|s| new.iter().any(|k| k.same(s)))).collect();
     Ok(match apps.len() {
         1 => TraceLink::Linked { app: Box::new(apps.remove(0)) },
         0 => TraceLink::NoProgram {},
@@ -971,6 +971,7 @@ mod tests {
             product_code: None,
             per_user: true,
             hidden: None,
+            package: None,
         }
     }
     fn key_path(key: &str) -> RegPath {
@@ -982,7 +983,7 @@ mod tests {
             id: id.into(),
             created_ms: 5,
             finished_ms: 9,
-            installer: Launch { raw: r"C:\x\setup.exe".into(), exe: PathBuf::from(r"C:\x\setup.exe"), args: String::new(), argv: vec![], msi_product: None },
+            installer: Launch { raw: r"C:\x\setup.exe".into(), exe: PathBuf::from(r"C:\x\setup.exe"), args: String::new(), argv: vec![], msi_product: None, package_full_name: None },
             native: Some(NativeRun { exit_code: Some(0), ..Default::default() }),
             link,
             objects: 3,

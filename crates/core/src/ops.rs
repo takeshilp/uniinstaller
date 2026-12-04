@@ -2,7 +2,7 @@
 //! Every destructive step is journalled in `manifest.json` before it happens, so an interrupted run can be restored.
 use crate::command::parse_uninstall;
 use crate::env::Env;
-use crate::inventory::{entry_state, find_app, list_apps};
+use crate::inventory::{entry_state, find_app, list_apps, list_programs};
 use crate::model::*;
 use crate::native::{RunOptions, alive, run_uninstaller};
 use crate::paths::{self, io_status, is_canonical, is_inside, norm, restore_path};
@@ -153,6 +153,20 @@ pub fn load(env: &Env, op_id: &str) -> Result<Operation> {
 
 pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
     let app = find_app(env, app_id)?;
+    if let Some(p) = &app.package {
+        // A package has no uninstall command: the "launch" only binds the version the user saw (`package_full_name`); a blocked kind is a
+        // `launch_error` code (docs/store-apps.md, D3).
+        let blocked = crate::msix::block_code(env, &app)?;
+        let launch = blocked.is_none().then(|| Launch {
+            raw: String::new(),
+            exe: PathBuf::new(),
+            args: String::new(),
+            argv: vec![],
+            msi_product: None,
+            package_full_name: Some(p.full_name.clone()),
+        });
+        return Ok(AppDetails { app, launch, launch_error: blocked, trace: None });
+    }
     let (launch, launch_error) = match app.uninstall_string.as_deref() {
         None => (None, Some("no uninstall command".to_string())),
         Some(raw) => match parse_uninstall(raw, &env.folders.system_dir, app.product_code.as_deref()) {
@@ -167,7 +181,8 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
 /// Every other listed program, hidden ones included (an entry Apps & Features hides is still installed software that may own what we
 /// would remove): the app itself (same id or an intersecting source) is removed.
 fn others(env: &Env, app: &InstalledApp) -> Result<Vec<InstalledApp>> {
-    Ok(list_apps(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect())
+    // shortcut: packages are not other apps yet (they become anchors with `Group::Package`, docs/store-apps.md D4); registry programs only here.
+    Ok(list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect())
 }
 
 /// Dry run, read-only.
@@ -277,6 +292,9 @@ pub fn export_who(env: &Env, r: &WhoReport) -> Result<PathBuf> {
 pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     guard(env)?;
     let _g = lock();
+    if app_id.starts_with(crate::msix::ID_PREFIX) {
+        return Err(Error("removing a Store or MSIX package is not available yet".into()));
+    }
     let d = describe(env, app_id)?;
     // shortcut: every hidden entry gets the same single confirmation; there is no publisher or bundle check (Visual C++ and .NET runtimes,
     // WiX Burn packages, the WebView2 Runtime), add per-kind warnings if users remove runtimes by mistake.
@@ -359,9 +377,9 @@ pub fn begin_forced(env: &Env, picked: &Path, name: &str, publisher: Option<&str
     let launch = match uninstaller {
         Some(u) => {
             let exe = found.uninstallers.iter().find(|x| norm(x) == norm(u)).ok_or_else(|| Error("not an uninstaller found in this folder".into()))?;
-            Launch { raw: format!("\"{}\"", exe.display()), exe: exe.clone(), args: String::new(), argv: vec![], msi_product: None }
+            Launch { raw: format!("\"{}\"", exe.display()), exe: exe.clone(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None }
         }
-        None => Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None },
+        None => Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None },
     };
     let mut forced = found.forced;
     forced.search_names = crate::force::search_names(&name, &forced.picked, forced.folder.as_deref(), found.product.as_deref());
@@ -1628,7 +1646,7 @@ mod tests {
         InstalledApp {
             id: "HKCU64:X".into(), key_name: "X".into(), sources: vec![], display_name: "X".into(), display_version: None, publisher: None,
             install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
-            install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None,
+            install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None,
         }
     }
 
@@ -1651,7 +1669,7 @@ mod tests {
     fn op(native: Option<NativeRun>, entry: Option<EntryState>, items: Vec<ItemRecord>) -> Operation {
         Operation {
             schema: 1, id: "op-1".into(), created_ms: 1, app: app(),
-            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None },
+            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None },
             native, entry_after: entry, plan: None, items, empty_dirs_removed: vec![], verify: None, status: OpStatus::Running, status_detail: None, forced: None,
             continue_after_reboot: None,
             msi: None,

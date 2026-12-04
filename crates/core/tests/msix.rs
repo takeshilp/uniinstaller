@@ -1,0 +1,201 @@
+mod common;
+use common::Fixture;
+use uni_core::env::Env;
+use uni_core::inventory::{find_app, list_apps, list_programs};
+use uni_core::model::*;
+use uni_core::sandbox::{self, RUNTIME_FULL, SPARSE_FULL, STORE_NOTES_FAMILY, STORE_NOTES_FULL, SYSTEM_FULL};
+use uni_core::{msix, ops, registry};
+use winreg::enums::*;
+
+fn with_packages() -> Fixture {
+    let f = Fixture::new();
+    sandbox::seed_packages(&f.env).unwrap();
+    f
+}
+
+fn by_name(apps: &[InstalledApp], name: &str) -> InstalledApp {
+    apps.iter().find(|a| a.display_name == name).unwrap_or_else(|| panic!("{name} not listed")).clone()
+}
+
+#[test]
+fn listing_kinds() {
+    let f = with_packages();
+    let visible = list_apps(&f.env, false).unwrap();
+    assert!(visible.iter().any(|a| a.display_name == "Sandbox Store Notes"), "a Store app is listed");
+    for hidden in ["Sandbox Runtime", "Sandbox System App", "Sandbox Notes Identity"] {
+        assert!(!visible.iter().any(|a| a.display_name == hidden), "{hidden} is hidden");
+    }
+    let all = list_apps(&f.env, true).unwrap();
+    let notes = by_name(&all, "Sandbox Store Notes");
+    assert_eq!(notes.id, format!("msix:{STORE_NOTES_FAMILY}"));
+    assert!(notes.hidden.is_none() && notes.install_location.is_none() && notes.sources.is_empty() && notes.uninstall_string.is_none() && notes.per_user);
+    assert_eq!(notes.publisher.as_deref(), Some("Sandbox Store Vendor"));
+    let p = notes.package.as_ref().unwrap();
+    assert_eq!((p.full_name.as_str(), p.signature, p.app_ids.as_slice()), (STORE_NOTES_FULL, PackageSignature::Store, ["App".to_string()].as_slice()));
+    assert_eq!(notes.install_date.as_deref(), Some("20261201"));
+    let hid = |n: &str| by_name(&all, n).hidden;
+    assert_eq!(hid("Sandbox Runtime"), Some(HiddenReason::Framework));
+    assert_eq!(hid("Sandbox System App"), Some(HiddenReason::SystemPackage));
+    assert_eq!(hid("Sandbox Notes Identity"), Some(HiddenReason::Sparse));
+    // registry programs stay as they were, sorted together by name
+    assert!(all.iter().any(|a| a.id == "HKCU64:SandboxNotes"));
+    let names: Vec<String> = all.iter().map(|a| a.display_name.to_lowercase()).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    // the registry-only reader never shows a package
+    assert!(list_programs(&f.env, true).unwrap().iter().all(|a| a.package.is_none()));
+
+    // D3 blocks, by describe
+    let code = |full: &str| {
+        let fam = msix::family_of(full).unwrap();
+        ops::describe(&f.env, &msix::app_id(&fam)).unwrap()
+    };
+    let d = code(STORE_NOTES_FULL);
+    assert!(d.launch_error.is_none());
+    assert_eq!(d.launch.unwrap().package_full_name.as_deref(), Some(STORE_NOTES_FULL), "the version the user saw is bound");
+    assert_eq!(code(RUNTIME_FULL).launch_error.as_deref(), Some("PKG_FRAMEWORK"));
+    assert_eq!(code(SYSTEM_FULL).launch_error.as_deref(), Some("PKG_SYSTEM"));
+    // a sparse package whose folder exists is blocked with the owner's name; once the folder is gone it can be confirmed
+    assert_eq!(code(SPARSE_FULL).launch_error.as_deref(), Some("PKG_OWNED:Sandbox Notes"));
+    std::fs::remove_dir_all(sandbox::notes_dir(&f.env)).unwrap();
+    let d = code(SPARSE_FULL);
+    assert!(d.launch_error.is_none() && d.launch.is_some() && d.app.hidden == Some(HiddenReason::Sparse), "an orphaned identity can be removed after the hidden confirmation");
+}
+
+#[test]
+fn optional_stub_and_no_entry_kinds_are_hidden_and_confirmable() {
+    let f = Fixture::new();
+    let put = |full: &str, kinds: &[&str], ids: &[&str]| sandbox::put_package(&f.env, full, "X", "store", &[], &[("Kinds", kinds), ("AppIds", ids)]).unwrap();
+    put("Sandbox.Opt_1.0.0.0_x64__sbxtest3d8bbw", &["optional"], &["App"]);
+    put("Sandbox.Stub_1.0.0.0_x64__sbxtest3d8bbw", &["stub"], &["App"]);
+    put("Sandbox.NoEntry_1.0.0.0_x64__sbxtest3d8bbw", &[], &[]);
+    put("Sandbox.Res_1.0.0.0_x64__sbxtest3d8bbw", &["resource"], &["App"]);
+    put("Sandbox.Bundle_1.0.0.0_x64__sbxtest3d8bbw", &["bundle"], &["App"]);
+    put("Sandbox.Dev_1.0.0.0_x64__sbxtest3d8bbw", &["dev"], &["App"]);
+    let all = list_apps(&f.env, true).unwrap();
+    let get = |n: &str| all.iter().find(|a| a.package.as_ref().is_some_and(|p| p.name == n)).cloned();
+    assert_eq!(get("Sandbox.Opt").unwrap().hidden, Some(HiddenReason::Optional));
+    assert_eq!(get("Sandbox.Stub").unwrap().hidden, Some(HiddenReason::Stub));
+    assert_eq!(get("Sandbox.NoEntry").unwrap().hidden, Some(HiddenReason::NoAppEntry));
+    assert!(get("Sandbox.Res").is_none() && get("Sandbox.Bundle").is_none(), "resource packages and bundle records are not listed");
+    let dev = get("Sandbox.Dev").unwrap();
+    assert!(dev.hidden.is_none() && dev.package.unwrap().dev_mode, "a development-mode package is listed with its flag");
+    for n in ["Sandbox.Opt", "Sandbox.Stub", "Sandbox.NoEntry"] {
+        let a = get(n).unwrap();
+        assert!(msix::block_code(&f.env, &a).unwrap().is_none(), "{n} is confirmable, not blocked");
+    }
+}
+
+#[test]
+fn hostile_stand_in_values_are_dropped() {
+    let f = Fixture::new();
+    // a family that is not the full name's, an architecture that is not one, a path traversal in the key name, a bad version
+    let ok = "Sandbox.Good_1.0.0.0_x64__sbxtest3d8bbw";
+    sandbox::put_package(&f.env, ok, "Good", "store", &[], &[("AppIds", &["App"])]).unwrap();
+    let k = registry::create(&sandbox::package_key(&f.env, ok), KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "Logo", r"..\..\evil.png", false).unwrap();
+    registry::set_string(&k, "InstalledPath", "relative\\dir", false).unwrap();
+    registry::set_string(&k, "DisplayName", "Good\u{7}\nName", false).unwrap();
+    registry::set_string(&k, "InstallerUri", &"u".repeat(msix::MAX_INSTALLER_URI + 1), false).unwrap();
+    for (name, edits) in [
+        ("Sandbox.WrongFamily_1.0.0.0_x64__sbxtest3d8bbw", ("Family", "Other.Name_sbxtest3d8bbw")),
+        ("Sandbox.WrongArch_1.0.0.0_x64__sbxtest3d8bbw", ("Arch", "mips")),
+        ("Sandbox.WrongVersion_1.0.0.0_x64__sbxtest3d8bbw", ("Version", "9.9.9.9")),
+    ] {
+        sandbox::put_package(&f.env, name, "Bad", "store", &[edits], &[]).unwrap();
+    }
+    // a key whose own name is not a valid full name
+    registry::create(&f.env.packages.clone().unwrap().child("..\\Windows_1.0.0.0_x64__sbxtest3d8bbw"), KEY_ALL_ACCESS).ok();
+    registry::create(&f.env.packages.clone().unwrap().child("not a package"), KEY_ALL_ACCESS).unwrap();
+    let read = msix::read(&f.env).unwrap();
+    assert_eq!(read.apps.len(), 1, "only the good package survives: {:?}", read.apps.iter().map(|a| &a.id).collect::<Vec<_>>());
+    assert!(read.dropped >= 4, "dropped and counted: {}", read.dropped);
+    let p = read.apps[0].package.clone().unwrap();
+    assert!(p.logo.is_none() && p.installed_path.is_none() && p.installer_uri.is_none());
+    assert_eq!(read.apps[0].display_name, "GoodName");
+    // names are checked again where they become an argument
+    assert!(msix::family(&f.env, "..\\x").is_err());
+    assert!(msix::registered(&f.env, "a/b_sbxtest3d8bbw").is_err());
+    assert!(msix::running(&f.env, "bad").is_err());
+    assert!(find_app(&f.env, "msix:..\\x").is_err());
+}
+
+#[test]
+fn registry_manifests_stay_byte_identical() {
+    let f = Fixture::new();
+    sandbox::seed_packages(&f.env).unwrap();
+    let op = ops::begin(&f.env, "HKCU64:SandboxNotes", false).unwrap();
+    let text = std::fs::read_to_string(f.env.data_dir.join("operations").join(&op.id).join("manifest.json")).unwrap();
+    for absent in ["package", "packageFullName", "removalStarted", "displaced"] {
+        assert!(!text.contains(absent), "{absent} must not appear in a registry program's manifest");
+    }
+    // a package app serializes `package` only when it has one
+    let apps = list_apps(&f.env, true).unwrap();
+    let json = serde_json::to_string(&by_name(&apps, "Sandbox Notes")).unwrap();
+    assert!(!json.contains("package"));
+}
+
+#[test]
+fn profiles_and_trace_do_not_see_packages() {
+    let f = with_packages();
+    // other users' hives read the registry list only
+    let theirs = list_programs(&Env { uninstall_roots: vec![f.env.users.child(sandbox::BOB_SID).child(r"Software\Microsoft\Windows\CurrentVersion\Uninstall")], ..f.env.clone() }, true).unwrap();
+    assert!(theirs.iter().all(|a| a.package.is_none()));
+    // a registry id never reads the stand-in: with the stand-in gone (a read error) describe of a registry program is unchanged
+    let broken = Env { packages: None, ..f.env.clone() };
+    assert!(msix::read(&broken).is_err(), "a sandbox without its stand-in is an error");
+    let d = ops::describe(&broken, "HKCU64:SandboxNotes").unwrap();
+    assert!(d.launch.is_some() && d.app.package.is_none());
+    assert!(find_app(&broken, &format!("msix:{STORE_NOTES_FAMILY}")).is_err());
+    // the programs are still listed when the packages cannot be read
+    assert!(list_apps(&broken, false).unwrap().iter().any(|a| a.display_name == "Sandbox Notes"));
+}
+
+#[test]
+fn stand_in_and_real_system_are_kept_apart() {
+    let f = Fixture::new();
+    // a stand-in without the sandbox flag is an error and never reaches the real package manager
+    let fake_real = Env { sandbox: false, ..f.env.clone() };
+    assert!(msix::read(&fake_real).unwrap_err().0.contains("only in a sandbox"));
+    assert!(msix::family(&fake_real, STORE_NOTES_FAMILY).is_err());
+    assert!(msix::registered(&fake_real, STORE_NOTES_FAMILY).is_err());
+    assert!(msix::running(&fake_real, STORE_NOTES_FAMILY).is_err());
+    assert!(msix::on_mta(|| 7).unwrap() == 7);
+}
+
+#[test]
+fn live_state_queries() {
+    let f = with_packages();
+    assert_eq!(msix::registered(&f.env, STORE_NOTES_FAMILY).unwrap().as_deref(), Some(STORE_NOTES_FULL));
+    assert_eq!(msix::registered(&f.env, "Absent.App_sbxtest3d8bbw").unwrap(), None);
+    assert!(!msix::servicing(&f.env, STORE_NOTES_FAMILY).unwrap());
+    assert_eq!(msix::running(&f.env, STORE_NOTES_FAMILY).unwrap(), (vec![], 0));
+    let k = registry::create(&sandbox::package_key(&f.env, STORE_NOTES_FULL), KEY_ALL_ACCESS).unwrap();
+    k.set_value("Running", &vec!["notes.exe".to_string(), "notes.exe".to_string(), "helper.exe".to_string()]).unwrap();
+    registry::set_dword(&k, "Servicing", 1).unwrap();
+    registry::set_dword(&k, "OtherUsers", 2).unwrap();
+    assert_eq!(msix::running(&f.env, STORE_NOTES_FAMILY).unwrap().0, ["helper.exe", "notes.exe"]);
+    assert!(msix::servicing(&f.env, STORE_NOTES_FAMILY).unwrap());
+    assert_eq!(msix::other_users(&f.env, STORE_NOTES_FULL), Some(2));
+    // a servicing package is blocked
+    let d = ops::describe(&f.env, &msix::app_id(STORE_NOTES_FAMILY)).unwrap();
+    assert_eq!(d.launch_error.as_deref(), Some("PKG_SERVICING"));
+    // the data folder exists only for a valid family inside the profile
+    assert_eq!(msix::data_folder(&f.env, STORE_NOTES_FAMILY), Some(sandbox::package_data(&f.env, STORE_NOTES_FAMILY)));
+    assert!(msix::data_folder(&f.env, "..").is_none());
+    // owner of a path: the install folder and the data folder
+    let installed = sandbox::package_dir(&f.env, STORE_NOTES_FULL).join("AppxManifest.xml");
+    assert_eq!(msix::owner_of(&f.env, &installed).unwrap().unwrap().id, msix::app_id(STORE_NOTES_FAMILY));
+    let data = sandbox::package_data(&f.env, STORE_NOTES_FAMILY).join(r"LocalState\notes.txt");
+    assert_eq!(msix::owner_of(&f.env, &data).unwrap().unwrap().id, msix::app_id(STORE_NOTES_FAMILY));
+    assert!(msix::owner_of(&f.env, &sandbox::notes_dir(&f.env)).unwrap().is_none());
+}
+
+#[test]
+fn data_folder_needs_the_profile() {
+    let f = Fixture::new();
+    let canon = |p: &std::path::Path| uni_core::paths::canonical(p).unwrap();
+    assert_eq!(f.env.folders.packages_data.as_deref(), Some(canon(&f.env.folders.app_data[1]).join("Packages").as_path()));
+    assert!(f.env.folders.mutable_apps.as_deref().is_some_and(|m| f.env.folders.protected_roots.iter().any(|r| uni_core::paths::norm(r) == uni_core::paths::norm(m))));
+}

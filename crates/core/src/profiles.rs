@@ -13,7 +13,7 @@
 // shortcut: an unreadable ProfileList gives no section.
 // shortcut: the GUI preview runs without rights, so it shows "no access"; only the helper or an elevated scan reads other profiles.
 use crate::env::Env;
-use crate::inventory::list_apps;
+use crate::inventory::list_programs;
 use crate::model::*;
 use crate::ops::target_key;
 use crate::paths::{self, is_canonical, is_local_abs, is_real_dir, norm, same_or_inside};
@@ -181,7 +181,7 @@ fn look_one(env: &Env, sid: &str, dir: PathBuf, l: &Look) -> OtherProfile {
     match registry::open(&base, KEY_READ) {
         Ok(_) => {
             out.registry = ProfileAccess::Read;
-            theirs = list_apps(&Env { uninstall_roots: vec![base.child(UNINSTALL)], ..env.clone() }, true).unwrap_or_default();
+            theirs = list_programs(&Env { uninstall_roots: vec![base.child(UNINSTALL)], ..env.clone() }, true).unwrap_or_default();
         }
         Err(e) => {
             let (access, why) = hive_access(&e);
@@ -292,6 +292,7 @@ mod tests {
             product_code: None,
             per_user: false,
             hidden: None,
+            package: None,
         }
     }
 

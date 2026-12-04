@@ -93,6 +93,10 @@ pub struct InstalledApp {
     /// Only for entries Apps & Features hides; absent in manifests and journals of visible programs (0.2.0 ignores it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<HiddenReason>,
+    /// Only for a Store or MSIX package (id `msix:<family>`, docs/store-apps.md); absent for every registry program, so those manifests stay
+    /// byte-identical. An older build drops it at its next save: `ops::is_package_op` derives the kind from the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<PackageInfo>,
 }
 
 /// Why Apps & Features hides an Uninstall entry that the program list shows only on request.
@@ -101,6 +105,67 @@ pub struct InstalledApp {
 pub enum HiddenReason {
     /// `SystemComponent` = 1: runtimes, drivers, parts of bundles, and software that hides itself.
     SystemComponent,
+    /// Package kinds (docs/store-apps.md, D3). Appended: an older build lists such an operation as `Broken`.
+    Framework,
+    SystemPackage,
+    Optional,
+    Stub,
+    Sparse,
+    NoAppEntry,
+}
+
+/// How a package is signed (`PackageSignatureKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackageSignature {
+    Store,
+    Developer,
+    Enterprise,
+    None,
+    System,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What Windows says about one installed package of the current user (`msix::packages`, docs/store-apps.md).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageInfo {
+    pub full_name: String,
+    pub family_name: String,
+    pub name: String,
+    /// The certificate subject.
+    pub publisher: String,
+    pub version: String,
+    pub arch: String,
+    pub signature: PackageSignature,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub framework: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stub: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dev_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutable_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_users: Option<u32>,
+    /// Untrusted text (the App Installer source), at most 2048 characters; shown as plain text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,6 +176,10 @@ pub struct Launch {
     pub args: String,
     pub argv: Vec<String>,
     pub msi_product: Option<String>,
+    /// The registered full name of a package the user saw (`describe` fills it, `begin` copies it); the removal is refused unless the live
+    /// name is the same. Absent for registry programs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_full_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

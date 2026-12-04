@@ -245,9 +245,9 @@ mod tests {
             app: InstalledApp {
                 id: "HKCU64:X".into(), key_name: "X".into(), sources: vec![], display_name: "X".into(), display_version: None, publisher: None,
                 install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
-                install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None,
+                install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None,
             },
-            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None },
+            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None },
             native: run,
             entry_after: None,
             plan: None,
@@ -296,7 +296,7 @@ mod tests {
         let entry = |id: &str, runnable: bool| BatchEntry {
             app_id: id.into(),
             app: None,
-            launch: runnable.then(|| Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None }),
+            launch: runnable.then(|| Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None }),
             excluded: (!runnable).then(|| "no uninstall command".to_string()),
         };
         let shown = || Some(vec![entry("a", true), entry("x", false), entry("b", true)]);

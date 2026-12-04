@@ -52,6 +52,11 @@ pub struct Folders {
     /// The folder that holds every user's profile, and the current user's own profile (a forced removal refuses other users').
     pub user_profiles: Option<PathBuf>,
     pub profile: Option<PathBuf>,
+    /// `%LOCALAPPDATA%\Packages` when its canonical form lies inside `profile` (docs/store-apps.md, D9); None otherwise: a redirected LocalAppData
+    /// gives no data folder, no keep and no `Group::Package` exception.
+    pub packages_data: Option<PathBuf>,
+    /// `<ProgramFiles>\ModifiableWindowsApps`: a protected root (the mutable folder of a package is report only).
+    pub mutable_apps: Option<PathBuf>,
 }
 
 impl Folders {
@@ -76,6 +81,12 @@ impl Folders {
         let desktops = list(&["Desktop", "PublicDesktop"]);
         let startup = list(&["Startup", "CommonStartup"]);
 
+        let mutable_apps = get("ProgramFiles").map(|p| p.join("ModifiableWindowsApps"));
+        let packages_data = get("LocalAppData").map(|p| p.join("Packages")).filter(|p| {
+            // A folder that exists is judged by its canonical form (a junction out of the profile gives None); one that does not exist yet keeps its parent's.
+            let c = if p.exists() { canonical(p).unwrap_or_else(|_| p.clone()) } else { p.clone() };
+            get("Profile").is_some_and(|prof| crate::paths::is_inside(&c, &prof))
+        });
         let mut roots = list(&[
             "UserProfiles", "Profile", "Public", "ProgramFiles", "ProgramFilesX86", "ProgramData", "RoamingAppData", "LocalAppData",
             "LocalAppDataLow", "UserProgramFiles", "Programs", "CommonPrograms", "StartMenu", "CommonStartMenu", "Startup", "CommonStartup",
@@ -91,6 +102,7 @@ impl Folders {
         for z in program_files.iter().chain(&app_data).chain(&start_menu).chain(&desktops) {
             roots.push(z.clone());
         }
+        roots.extend(mutable_apps.clone());
 
         let mut trees = list(&[
             "Windows", "ProgramFilesCommon", "ProgramFilesCommonX86", "Documents", "Pictures", "Videos", "Music", "Downloads", "SavedGames",
@@ -138,6 +150,8 @@ impl Folders {
             system_dir: n["System"].clone(),
             user_profiles: get("UserProfiles"),
             profile: get("Profile"),
+            packages_data,
+            mutable_apps,
         })
     }
 
@@ -241,6 +255,9 @@ pub struct Env {
     pub clsid: Vec<RegPath>,
     /// The firewall's local rule store: one rule string per value.
     pub firewall_rules: RegPath,
+    /// The sandbox's stand-in for the package manager (`msix`): a key per package full name. `None` on the real system, where packages are
+    /// read and changed through `Windows.Management.Deployment`. A sandbox without it, or it without a sandbox, is an error in `msix`.
+    pub packages: Option<RegPath>,
     /// `...\Services\EventLog`: a key per log, a key per event source below it.
     pub event_log: RegPath,
     pub data_dir: PathBuf,
@@ -283,6 +300,7 @@ impl Env {
             clsid: [both(&[(Hklm, V64), (Hklm, V32)], r"SOFTWARE\Classes\CLSID"), both(&[(Hkcu, V64), (Hkcu, V32)], r"Software\Classes\CLSID")].concat(),
             firewall_rules: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"),
             event_log: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\EventLog"),
+            packages: None,
             data_dir,
             sandbox: false,
             protected: false,
@@ -361,6 +379,7 @@ impl Env {
             clsid: vec![k(r"Classes\CLSID", View::V64), k("Clsid32", View::V32)],
             firewall_rules: k("FirewallRules", View::V64),
             event_log: k("EventLog", View::V64),
+            packages: Some(k("Packages", View::V64)),
             data_dir,
             sandbox: true,
             protected: false,

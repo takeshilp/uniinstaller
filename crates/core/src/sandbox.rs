@@ -308,6 +308,101 @@ pub fn seed_who(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// The publisher id of the stand-in packages (13 characters of the real alphabet).
+pub const PKG_PUB: &str = "sbxtest3d8bbw";
+/// "Sandbox Store Notes": a Store-signed package with data, settings and a Software key (`seed_packages`).
+pub const STORE_NOTES_FAMILY: &str = "Sandbox.StoreNotes_sbxtest3d8bbw";
+pub const STORE_NOTES_FULL: &str = "Sandbox.StoreNotes_1.4.0.0_x64__sbxtest3d8bbw";
+pub const RUNTIME_FULL: &str = "Sandbox.Runtime_2.0.0.0_x64__sbxtest3d8bbw";
+pub const SYSTEM_FULL: &str = "Sandbox.SystemApp_10.0.0.1_x64__sbxtest3d8bbw";
+pub const SPARSE_FULL: &str = "Sandbox.NotesIdentity_1.0.0.0_x64__sbxtest3d8bbw";
+
+/// The stand-in key of one package (`Env.packages`).
+pub fn package_key(env: &Env, full: &str) -> RegPath {
+    env.packages.as_ref().expect("sandbox package stand-in").child(full)
+}
+
+/// `%LOCALAPPDATA%\Packages\<family>` of the sandbox.
+pub fn package_data(env: &Env, family: &str) -> PathBuf {
+    env.folders.packages_data.clone().expect("sandbox data folder").join(family)
+}
+
+/// The folder a stand-in package is "installed" in: `<pf>\WindowsApps\<full name>`.
+pub fn package_dir(env: &Env, full: &str) -> PathBuf {
+    pf(env).join("WindowsApps").join(full)
+}
+
+/// One stand-in package: the identity values from the full name plus `extra` (name, value) strings and `multi` lists.
+pub fn put_package(env: &Env, full: &str, display: &str, signature: &str, extra: &[(&str, &str)], multi: &[(&str, &[&str])]) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("package stand-ins exist only in a sandbox".into()));
+    }
+    let f = crate::msix::parse_full_name(full).ok_or_else(|| Error("bad stand-in package name".into()))?;
+    let k = registry::create(&package_key(env, full), KEY_ALL_ACCESS)?;
+    let dir = package_dir(env, full);
+    let strs: [(&str, String); 10] = [
+        ("Family", f.family()),
+        ("Name", f.name.to_string()),
+        ("Publisher", "CN=Sandbox Store Vendor".into()),
+        ("PublisherName", "Sandbox Store Vendor".into()),
+        ("DisplayName", display.into()),
+        ("Version", f.version.to_string()),
+        ("Arch", f.arch.to_string()),
+        ("Signature", signature.into()),
+        ("InstalledPath", dir.to_string_lossy().to_string()),
+        ("InstalledDate", "20261201".into()),
+    ];
+    for (n, v) in strs {
+        set_string(&k, n, &v, false)?;
+    }
+    for (n, v) in extra {
+        set_string(&k, n, v, false)?;
+    }
+    for (n, v) in multi {
+        let items: Vec<String> = v.iter().map(|x| x.to_string()).collect();
+        k.set_value(n, &items)?;
+    }
+    write(&dir.join("AppxManifest.xml"), b"<Package/>")?;
+    Ok(())
+}
+
+/// A 1x1 PNG (a package logo stand-in).
+const LOGO_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00,
+    0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D,
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// Stand-ins for the package manager (docs/store-apps.md): "Sandbox Store Notes" (Store-signed, with a data folder, a settings folder and a
+/// Software key), "Sandbox Runtime" (a framework), a system package and a sparse package whose external folder is Sandbox Notes' folder (so
+/// `seed` must have run). On request only, like `seed_who`: tests that count what `seed` made never see them. Refuses a real environment.
+pub fn seed_packages(env: &Env) -> Result<()> {
+    if !env.sandbox || env.packages.is_none() {
+        return Err(Error("package stand-ins exist only in a sandbox".into()));
+    }
+    let logo = package_dir(env, STORE_NOTES_FULL).join(r"Assets\StoreLogo.png");
+    write(&logo, LOGO_PNG)?;
+    put_package(
+        env,
+        STORE_NOTES_FULL,
+        "Sandbox Store Notes",
+        "store",
+        &[("Logo", &logo.to_string_lossy()), ("MutablePath", &package_data(env, STORE_NOTES_FAMILY).join("LocalCache").to_string_lossy())],
+        &[("AppIds", &["App"])],
+    )?;
+    // Its data folder, a settings folder named like the app and a vendor key.
+    let data = package_data(env, STORE_NOTES_FAMILY);
+    write(&data.join(r"LocalState\notes.txt"), b"my notes")?;
+    write(&data.join(r"Settings\settings.dat"), b"s")?;
+    write(&env.folders.app_data[1].join(r"Sandbox Store Notes\cache.dat"), b"cache")?;
+    let sw = registry::create(&env.software_roots[0].child("Sandbox Store Vendor").child("Sandbox Store Notes"), KEY_ALL_ACCESS)?;
+    set_string(&sw, "Theme", "dark", false)?;
+    put_package(env, RUNTIME_FULL, "Sandbox Runtime", "store", &[], &[("Kinds", &["framework"])])?;
+    put_package(env, SYSTEM_FULL, "Sandbox System App", "system", &[], &[("AppIds", &["App"])])?;
+    put_package(env, SPARSE_FULL, "Sandbox Notes Identity", "developer", &[("ExternalPath", &notes_dir(env).to_string_lossy())], &[("AppIds", &["App"])])?;
+    Ok(())
+}
+
 fn installers(env: &Env) -> PathBuf {
     env.data_dir.parent().expect("sandbox root").join("installers")
 }

@@ -38,7 +38,8 @@ fn real_system_preview_dump() {
     };
     let env = Env::system().unwrap();
     let t = std::time::Instant::now();
-    let apps = list_apps(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
+    // registry programs only: the dump must stay comparable across the package work (docs/store-apps.md); packages have `real_system_packages`
+    let apps = uni_core::inventory::list_programs(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
     let mut lines = Vec::new();
     for a in &apps {
         match ops::preview(&env, &a.id) {
@@ -813,4 +814,68 @@ fn real_system_expansion() {
     }
     println!("task texts (action and working folder) by principal: (texts, with a variable, expand differently): {per:?}");
     println!("task variables by name: {by_name:?}");
+}
+
+/// Read-only (docs/store-apps.md): the current user's packages through the real package manager. Counts by kind, invalid identities (must be 0),
+/// the time of the package read against the 300 ms budget, logos on disk, running packaged processes and the data folder.
+#[test]
+#[ignore = "reads the real package manager, registry and file system"]
+fn real_system_packages() {
+    use uni_core::model::HiddenReason;
+    let env = Env::system().unwrap();
+    let mut times = Vec::new();
+    let mut read = None;
+    for _ in 0..3 {
+        let t = Instant::now();
+        read = Some(uni_core::msix::read(&env).unwrap());
+        times.push(t.elapsed().as_millis());
+    }
+    let read = read.unwrap();
+    println!("package read: {times:?} ms (budget 300 ms for the warm read), {} listed, {} dropped (must be 0)", read.apps.len(), read.dropped);
+    assert_eq!(read.dropped, 0, "an invalid identity from the real package manager");
+    let mut by: HashMap<String, usize> = HashMap::new();
+    for a in &read.apps {
+        *by.entry(a.hidden.map_or("visible".to_string(), |h: HiddenReason| format!("{h:?}"))).or_default() += 1;
+    }
+    let mut kinds: Vec<_> = by.into_iter().collect();
+    kinds.sort();
+    println!("by kind: {kinds:?}");
+    let mut sigs: HashMap<String, usize> = HashMap::new();
+    for a in &read.apps {
+        *sigs.entry(format!("{:?}", a.package.as_ref().unwrap().signature)).or_default() += 1;
+    }
+    println!("by signature: {sigs:?}");
+    let with = |f: &dyn Fn(&uni_core::model::PackageInfo) -> bool| read.apps.iter().filter(|a| f(a.package.as_ref().unwrap())).count();
+    println!(
+        "dev mode {}, optional {}, stub {}, sparse (external path) {}, with a status problem {}, with an installer uri {}, depends on something {}",
+        with(&|p| p.dev_mode), with(&|p| p.optional), with(&|p| p.stub), with(&|p| p.external_path.is_some()), with(&|p| p.status.is_some()),
+        with(&|p| p.installer_uri.is_some()), with(&|p| !p.depends_on.is_empty())
+    );
+    let logos = read.apps.iter().filter(|a| a.hidden.is_none()).filter_map(|a| a.package.as_ref()).filter(|p| p.logo.as_deref().is_some_and(|l| l.is_file())).count();
+    let visible = read.apps.iter().filter(|a| a.hidden.is_none()).count();
+    println!("visible {visible}, logo file exists as reported {logos}");
+    for a in read.apps.iter().filter(|a| a.hidden.is_none()).take(3) {
+        let p = a.package.as_ref().unwrap();
+        println!("  {} | {} | {} | logo {:?} | date {:?} | aumids {:?}", a.display_name, p.full_name, a.publisher.as_deref().unwrap_or("-"), p.logo, a.install_date, p.app_ids);
+    }
+    let t = Instant::now();
+    let mut running = 0;
+    let mut names = Vec::new();
+    for a in read.apps.iter().filter(|a| a.hidden.is_none()) {
+        let (r, _) = uni_core::msix::running(&env, &a.package.as_ref().unwrap().family_name).unwrap();
+        if !r.is_empty() {
+            running += 1;
+            names.push(format!("{}: {}", a.display_name, r.join(",")));
+        }
+    }
+    println!("{running} visible packages run now ({} ms for all): {names:?}", t.elapsed().as_millis());
+    let t = Instant::now();
+    let one = uni_core::msix::family(&env, &read.apps[0].package.as_ref().unwrap().family_name).unwrap();
+    println!("find_app by family: {} ms, found {}", t.elapsed().as_millis(), one.is_some());
+    println!("packages_data: {:?}, mutable_apps: {:?}", env.folders.packages_data, env.folders.mutable_apps);
+    assert!(env.folders.packages_data.is_some(), "the packages data folder must lie inside the profile on this machine");
+    let t = Instant::now();
+    let regs = uni_core::inventory::list_programs(&env, true).unwrap().len();
+    let all = uni_core::inventory::list_apps(&env, true).unwrap().len();
+    println!("list_programs {regs} in {} ms; list_apps (with hidden) {all} in total ({} ms with both)", t.elapsed().as_millis(), t.elapsed().as_millis());
 }

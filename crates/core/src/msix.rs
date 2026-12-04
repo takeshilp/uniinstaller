@@ -1,0 +1,864 @@
+//! Store and MSIX packages as a second program source (docs/store-apps.md). Named `msix` because `store.rs` is the protected store.
+//! The read side lives here: identity validation, the list of the current user's packages, the stand-in the sandbox uses instead of the
+//! package manager, and the checks that need only reading (running, servicing, registered). Nothing here removes, stages, registers or
+//! provisions a package; every WinRT call runs on a worker thread of the multithreaded apartment (`on_mta`).
+use crate::env::Env;
+use crate::model::*;
+use crate::paths::{canonical, is_inside, is_local_abs};
+use crate::registry::{self, read_dword, read_string};
+use crate::{Error, Result};
+use std::path::{Path, PathBuf};
+use winreg::enums::*;
+
+/// The id prefix of a package in the program list: `msix:<PackageFamilyName>`.
+pub const ID_PREFIX: &str = "msix:";
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// Identity validation. Everything Windows (or the sandbox stand-in) tells us about a package becomes a path, a URI or an API argument
+// somewhere, so a name is checked again wherever it is used.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+const MAX_ID: usize = 200;
+const ARCHS: [&str; 5] = ["x86", "x64", "arm", "arm64", "neutral"];
+
+fn name_ok(n: &str) -> bool {
+    (3..=50).contains(&n.len()) && !n.contains("..") && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+fn publisher_id_ok(p: &str) -> bool {
+    p.len() == 13 && p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'h' | b'j' | b'k' | b'm' | b'n' | b'p'..=b't' | b'v'..=b'z'))
+}
+
+/// `^[A-Za-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}$`, no `..`.
+pub fn valid_family(f: &str) -> bool {
+    f.len() <= MAX_ID && f.split_once('_').is_some_and(|(n, p)| name_ok(n) && publisher_id_ok(p))
+}
+
+/// The parts of a valid full name: name, version, architecture, resource id, publisher id.
+pub struct FullName<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub arch: &'a str,
+    pub resource: &'a str,
+    pub publisher_id: &'a str,
+}
+
+impl FullName<'_> {
+    pub fn family(&self) -> String {
+        format!("{}_{}", self.name, self.publisher_id)
+    }
+}
+
+/// Five `_`-separated parts: name, `\d+(\.\d+){3}`, a known architecture, a resource id `[A-Za-z0-9.-~]*`, the publisher id.
+pub fn parse_full_name(full: &str) -> Option<FullName<'_>> {
+    if full.len() > MAX_ID {
+        return None;
+    }
+    let p: Vec<&str> = full.split('_').collect();
+    let [name, version, arch, resource, publisher_id] = p[..] else { return None };
+    let v: Vec<&str> = version.split('.').collect();
+    let version_ok = v.len() == 4 && v.iter().all(|x| !x.is_empty() && x.len() <= 5 && x.bytes().all(|b| b.is_ascii_digit()));
+    let ok = name_ok(name)
+        && version_ok
+        && ARCHS.contains(&arch)
+        && resource.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'~'))
+        && !resource.contains("..")
+        && publisher_id_ok(publisher_id);
+    ok.then_some(FullName { name, version, arch, resource, publisher_id })
+}
+
+pub fn valid_full_name(full: &str) -> bool {
+    parse_full_name(full).is_some()
+}
+
+/// The family of a valid full name.
+pub fn family_of(full: &str) -> Option<String> {
+    parse_full_name(full).map(|f| f.family())
+}
+
+/// `msix:<family>` with a valid family: the kind of an operation or app id, derived from the id alone (an operation re-saved by an older
+/// build has lost `app.package` and `launch.package_full_name`, the id stays).
+pub fn family_of_id(id: &str) -> Option<&str> {
+    id.strip_prefix(ID_PREFIX).filter(|f| valid_family(f))
+}
+
+pub fn app_id(family: &str) -> String {
+    format!("{ID_PREFIX}{family}")
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// The multithreaded apartment. `ComGuard` (shortcuts.rs) and the scan thread are STA; a blocking wait on an async WinRT operation must not
+// run there, so every call site runs its work on a worker thread of its own that initialises the MTA and leaves it.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+/// `f` inside `RoInitialize(RO_INIT_MULTITHREADED)` on the current thread (a worker thread that has no COM state of its own).
+fn in_mta<T>(f: impl FnOnce() -> T) -> T {
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+    // SAFETY: balanced with RoUninitialize below when it succeeded (S_FALSE also needs the balance).
+    let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let out = f();
+    if init.is_ok() {
+        // SAFETY: the matching call of the successful RoInitialize above, on the same thread.
+        unsafe { RoUninitialize() };
+    }
+    out
+}
+
+/// Runs `f` on a new thread inside the multithreaded apartment. A panic of `f` becomes an error.
+pub fn on_mta<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T> {
+    std::thread::scope(|s| s.spawn(|| in_mta(f)).join().map_err(|_| Error("the package read thread panicked".into())))
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// What one package looks like before it is validated: the live reader and the stand-in both produce it, so one validator serves both.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Raw {
+    pub full_name: String,
+    pub family: String,
+    pub name: String,
+    pub publisher: String,
+    pub publisher_name: String,
+    pub display_name: String,
+    pub version: String,
+    pub arch: String,
+    pub signature: Option<PackageSignature>,
+    pub framework: bool,
+    pub resource: bool,
+    pub bundle: bool,
+    pub optional: bool,
+    pub stub: bool,
+    pub dev_mode: bool,
+    pub installed_path: String,
+    pub mutable_path: String,
+    pub external_path: String,
+    pub logo: String,
+    pub app_ids: Vec<String>,
+    pub depends_on: Vec<String>,
+    /// Names of the failing status flags (`modified`, `tampered`, `servicing`...); empty = Windows says the package is fine.
+    pub status: Vec<String>,
+    /// `YYYYMMDD`, local.
+    pub install_date: String,
+    pub other_users: Option<u32>,
+    pub installer_uri: String,
+    /// Whether the app-list read worked: `false` means "unknown", never "no entry".
+    pub entries_known: bool,
+}
+
+/// Text from Windows or the stand-in as it may be shown: no control characters, at most `n` characters.
+fn clean(s: &str, n: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_string()
+}
+
+fn clean_path(s: &str) -> Option<PathBuf> {
+    let t = s.trim();
+    if t.is_empty() || t.len() > 520 || t.chars().any(char::is_control) {
+        return None;
+    }
+    let p = PathBuf::from(t);
+    // `..` components are never part of what Windows reports; a path that has one is not used.
+    (is_local_abs(&p) && !t.split(['\\', '/']).any(|c| c == "..")).then_some(p)
+}
+
+fn cn_of(subject: &str) -> Option<String> {
+    subject.split(',').map(str::trim).find_map(|p| p.strip_prefix("CN=")).map(|c| clean(c.trim_matches('"'), 200)).filter(|c| !c.is_empty())
+}
+
+pub const MAX_INSTALLER_URI: usize = 2048;
+
+/// Validates one raw package into the program-list form, or None (the caller counts it as dropped) when the identity is unusable. Resource
+/// packages and bundle records are not packages of the list: they give None too, and `Skipped::Quiet` says they are not counted.
+pub(crate) fn to_app(r: &Raw) -> std::result::Result<InstalledApp, Skipped> {
+    if r.resource || r.bundle {
+        return Err(Skipped::Quiet);
+    }
+    let fnm = parse_full_name(&r.full_name).ok_or(Skipped::Invalid)?;
+    let family = fnm.family();
+    if !valid_family(&family) || r.family != family || r.name != fnm.name || r.version != fnm.version || r.arch != fnm.arch {
+        return Err(Skipped::Invalid);
+    }
+    let signature = r.signature.unwrap_or(PackageSignature::Unknown);
+    let installed_path = clean_path(&r.installed_path);
+    let external_path = clean_path(&r.external_path);
+    let publisher = clean(&r.publisher, 400);
+    let shown = clean(&r.display_name, 200);
+    let display_name = if shown.is_empty() || shown.starts_with("ms-resource:") { fnm.name.to_string() } else { shown };
+    let publisher_name = clean(&r.publisher_name, 200);
+    let app_ids: Vec<String> = r.app_ids.iter().map(|a| clean(a, 64)).filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))).collect();
+    let hidden = if signature == PackageSignature::System {
+        Some(HiddenReason::SystemPackage)
+    } else if r.framework {
+        Some(HiddenReason::Framework)
+    } else if external_path.is_some() {
+        Some(HiddenReason::Sparse)
+    } else if r.optional {
+        Some(HiddenReason::Optional)
+    } else if r.stub {
+        Some(HiddenReason::Stub)
+    } else if r.entries_known && app_ids.is_empty() {
+        Some(HiddenReason::NoAppEntry)
+    } else {
+        None
+    };
+    let depends_on: Vec<String> = r.depends_on.iter().filter(|d| valid_full_name(d)).cloned().collect();
+    let status = (!r.status.is_empty()).then(|| r.status.iter().map(|s| clean(s, 32)).collect::<Vec<_>>().join(","));
+    let installer_uri = (!r.installer_uri.is_empty() && r.installer_uri.chars().count() <= MAX_INSTALLER_URI && !r.installer_uri.chars().any(char::is_control)).then(|| r.installer_uri.clone());
+    let date_ok = r.install_date.len() == 8 && r.install_date.bytes().all(|b| b.is_ascii_digit());
+    Ok(InstalledApp {
+        id: app_id(&family),
+        key_name: family.clone(),
+        sources: vec![],
+        publisher: Some(if publisher_name.is_empty() { cn_of(&publisher).unwrap_or_default() } else { publisher_name }).filter(|p| !p.is_empty()),
+        display_name,
+        display_version: Some(fnm.version.to_string()),
+        install_location: None,
+        display_icon: None,
+        uninstall_string: None,
+        quiet_uninstall_string: None,
+        modify_path: None,
+        install_date: date_ok.then(|| r.install_date.clone()),
+        estimated_size_kb: None,
+        windows_installer: false,
+        product_code: None,
+        per_user: true,
+        hidden,
+        package: Some(PackageInfo {
+            full_name: r.full_name.clone(),
+            family_name: family,
+            name: fnm.name.to_string(),
+            publisher,
+            version: fnm.version.to_string(),
+            arch: fnm.arch.to_string(),
+            signature,
+            framework: r.framework,
+            optional: r.optional,
+            stub: r.stub,
+            dev_mode: r.dev_mode,
+            installed_path,
+            mutable_path: clean_path(&r.mutable_path),
+            external_path,
+            logo: clean_path(&r.logo),
+            app_ids,
+            depends_on,
+            status,
+            other_users: r.other_users,
+            installer_uri,
+        }),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Skipped {
+    /// A resource package or a bundle record: not a package of the list, not counted.
+    Quiet,
+    /// The identity is unusable: dropped and counted.
+    Invalid,
+}
+
+/// The result of one read of the package list.
+#[derive(Debug, Clone, Default)]
+pub struct PackageRead {
+    pub apps: Vec<InstalledApp>,
+    /// Packages whose identity was unusable (never listed, counted for the real-system check).
+    pub dropped: u32,
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// The stand-in: `Env.packages` holds one key per full name. A sandbox has it, the real system does not; either mismatch is an error.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+fn stand_in(env: &Env) -> Result<Option<&crate::model::RegPath>> {
+    match (env.sandbox, env.packages.as_ref()) {
+        (true, Some(p)) => Ok(Some(p)),
+        (false, None) => Ok(None),
+        (true, None) => Err(Error("the sandbox has no package stand-in".into())),
+        (false, Some(_)) => Err(Error("a package stand-in is allowed only in a sandbox".into())),
+    }
+}
+
+fn multi(k: &winreg::RegKey, name: &str) -> Vec<String> {
+    k.get_value::<Vec<String>, _>(name).unwrap_or_default()
+}
+
+fn flag(k: &winreg::RegKey, name: &str) -> bool {
+    read_dword(k, name) == Some(1)
+}
+
+fn sig_of(s: &str) -> PackageSignature {
+    match s.to_ascii_lowercase().as_str() {
+        "store" => PackageSignature::Store,
+        "developer" => PackageSignature::Developer,
+        "enterprise" => PackageSignature::Enterprise,
+        "none" => PackageSignature::None,
+        "system" => PackageSignature::System,
+        _ => PackageSignature::Unknown,
+    }
+}
+
+fn raw_from_key(full: &str, k: &winreg::RegKey) -> Raw {
+    let s = |n: &str| read_string(k, n, false).unwrap_or_default();
+    let kinds = multi(k, "Kinds");
+    let kind = |x: &str| kinds.iter().any(|v| v.eq_ignore_ascii_case(x));
+    let status = s("Status");
+    let mut st: Vec<String> = status.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    if flag(k, "Servicing") && !st.iter().any(|x| x == "servicing") {
+        st.push("servicing".into());
+    }
+    Raw {
+        full_name: full.to_string(),
+        family: s("Family"),
+        name: s("Name"),
+        publisher: s("Publisher"),
+        publisher_name: s("PublisherName"),
+        display_name: s("DisplayName"),
+        version: s("Version"),
+        arch: s("Arch"),
+        signature: Some(sig_of(&s("Signature"))),
+        framework: kind("framework"),
+        resource: kind("resource"),
+        bundle: kind("bundle"),
+        optional: kind("optional"),
+        stub: kind("stub"),
+        dev_mode: kind("dev"),
+        installed_path: s("InstalledPath"),
+        mutable_path: s("MutablePath"),
+        external_path: s("ExternalPath"),
+        logo: s("Logo"),
+        app_ids: multi(k, "AppIds"),
+        depends_on: multi(k, "DependsOn"),
+        status: st,
+        install_date: s("InstalledDate"),
+        other_users: read_dword(k, "OtherUsers"),
+        installer_uri: s("InstallerUri"),
+        entries_known: true,
+    }
+}
+
+fn read_stand_in(root: &crate::model::RegPath) -> Result<Vec<Raw>> {
+    let Ok(rk) = registry::open(root, KEY_READ) else { return Ok(vec![]) };
+    let mut out = Vec::new();
+    let mut names: Vec<String> = rk.enum_keys().flatten().collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    for name in names {
+        // An unreadable key is an error, not an empty list: a scan that cannot read the packages must say so (`ops::others`).
+        let k = rk.open_subkey_with_flags(&name, KEY_READ).map_err(|e| Error(format!("cannot read the package stand-in: {e}")))?;
+        out.push(raw_from_key(&name, &k));
+    }
+    Ok(out)
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// The live reader.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+mod live {
+    use super::*;
+    use windows::ApplicationModel::{Package, PackageSignatureKind};
+    use windows::Management::Deployment::{PackageManager, PackageTypes};
+    use windows::core::HSTRING;
+
+    const THREADS: usize = 8;
+
+    pub fn manager() -> Result<PackageManager> {
+        Ok(PackageManager::new()?)
+    }
+
+    fn text(r: windows::core::Result<HSTRING>) -> String {
+        r.map(|h| h.to_string()).unwrap_or_default()
+    }
+
+    /// `file:///C:/x/y.png` to `C:\x\y.png`; anything else gives an empty string.
+    fn file_uri_path(uri: &str) -> String {
+        let Some(rest) = uri.strip_prefix("file:///") else { return String::new() };
+        let mut out = Vec::new();
+        let b = rest.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() && let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).replace('/', "\\")
+    }
+
+    /// `InstalledDate` (100 ns ticks since 1601, UTC) as local `YYYYMMDD`.
+    fn local_date(ticks: i64) -> String {
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+        let t = ticks.max(0) as u64;
+        let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+        // SAFETY: plain value arguments and two out structs of the right type.
+        let ok = unsafe { FileTimeToSystemTime(&ft, &mut utc).is_ok() && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok() };
+        if ok { format!("{:04}{:02}{:02}", local.wYear, local.wMonth, local.wDay) } else { String::new() }
+    }
+
+    fn status_names(p: &Package) -> Vec<String> {
+        let Ok(s) = p.Status() else { return vec![] };
+        if s.VerifyIsOK().unwrap_or(false) {
+            return vec![];
+        }
+        let mut out = Vec::new();
+        let mut add = |on: windows::core::Result<bool>, n: &str| {
+            if on.unwrap_or(false) {
+                out.push(n.to_string());
+            }
+        };
+        add(s.NotAvailable(), "notAvailable");
+        add(s.PackageOffline(), "packageOffline");
+        add(s.DataOffline(), "dataOffline");
+        add(s.Disabled(), "disabled");
+        add(s.NeedsRemediation(), "needsRemediation");
+        add(s.LicenseIssue(), "licenseIssue");
+        add(s.Modified(), "modified");
+        add(s.Tampered(), "tampered");
+        add(s.DependencyIssue(), "dependencyIssue");
+        add(s.Servicing(), "servicing");
+        add(s.DeploymentInProgress(), "deploymentInProgress");
+        add(s.IsPartiallyStaged(), "partiallyStaged");
+        if out.is_empty() {
+            out.push("unknown".into());
+        }
+        out
+    }
+
+    /// One package as Windows reports it. A failing property is empty (None); a failing identity makes the full name empty, and the validator
+    /// drops the package.
+    pub fn raw_of(p: &Package, detail: bool) -> Raw {
+        let id = p.Id().ok();
+        let idt = |f: fn(&windows::ApplicationModel::PackageId) -> windows::core::Result<HSTRING>| id.as_ref().map(|i| text(f(i))).unwrap_or_default();
+        let version = id
+            .as_ref()
+            .and_then(|i| i.Version().ok())
+            .map(|v| format!("{}.{}.{}.{}", v.Major, v.Minor, v.Build, v.Revision))
+            .unwrap_or_default();
+        // The architecture is the full name's third part (`PackageId::Architecture` needs the `System` feature for one word).
+        let full = idt(|i| i.FullName());
+        let arch = parse_full_name(&full).map(|f| f.arch.to_string()).unwrap_or_default();
+        let sig = p.SignatureKind().ok().map(|s| {
+            if s == PackageSignatureKind::Store {
+                PackageSignature::Store
+            } else if s == PackageSignatureKind::Developer {
+                PackageSignature::Developer
+            } else if s == PackageSignatureKind::Enterprise {
+                PackageSignature::Enterprise
+            } else if s == PackageSignatureKind::System {
+                PackageSignature::System
+            } else if s == PackageSignatureKind::None {
+                PackageSignature::None
+            } else {
+                PackageSignature::Unknown
+            }
+        });
+        let framework = p.IsFramework().unwrap_or(false);
+        let optional = p.IsOptional().unwrap_or(false);
+        let stub = p.IsStub().unwrap_or(false);
+        let external_path = text(p.EffectiveExternalPath());
+        // The app list is read only where its answer matters: a package that is hidden for another reason needs no `noAppEntry` test, and
+        // its entries are read when its own card is opened (`detail`). Measured: the entries of every package cost about 450 ms of 1.7 s.
+        let other_reason = framework || optional || stub || !external_path.is_empty() || sig == Some(PackageSignature::System);
+        let (entries_known, app_ids) = match (detail || !other_reason).then(|| p.GetAppListEntries()) {
+            Some(Ok(v)) => (
+                true,
+                v.into_iter().filter_map(|e| e.AppUserModelId().ok()).map(|a| a.to_string()).filter_map(|a| a.split_once('!').map(|x| x.1.to_string())).collect(),
+            ),
+            _ => (false, vec![]),
+        };
+        // shortcut: dependencies and the App Installer source are read for one package (its card, `find_app`), not for the whole list (about 620 ms of 1.7 s); dependents are computed when a removal is confirmed.
+        let depends_on = if detail {
+            p.Dependencies().map(|d| d.into_iter().filter_map(|x| x.Id().ok()).map(|i| text(i.FullName())).collect()).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let installer_uri = if detail {
+            p.GetAppInstallerInfo().ok().and_then(|i| i.Uri().ok()).and_then(|u| u.AbsoluteUri().ok()).map(|h| h.to_string()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Raw {
+            full_name: full,
+            family: idt(|i| i.FamilyName()),
+            name: idt(|i| i.Name()),
+            publisher: idt(|i| i.Publisher()),
+            publisher_name: text(p.PublisherDisplayName()),
+            display_name: text(p.DisplayName()),
+            version,
+            arch,
+            signature: sig,
+            framework,
+            resource: p.IsResourcePackage().unwrap_or(false),
+            bundle: p.IsBundle().unwrap_or(false),
+            optional,
+            stub,
+            dev_mode: p.IsDevelopmentMode().unwrap_or(false),
+            installed_path: text(p.InstalledPath()),
+            mutable_path: text(p.MutablePath()),
+            external_path,
+            logo: p.Logo().ok().and_then(|u| u.AbsoluteUri().ok()).map(|h| file_uri_path(&h.to_string())).unwrap_or_default(),
+            app_ids,
+            depends_on,
+            status: status_names(p),
+            install_date: p.InstalledDate().ok().map(|d| local_date(d.UniversalTime)).unwrap_or_default(),
+            other_users: None,
+            installer_uri,
+            entries_known,
+        }
+    }
+
+    pub fn all() -> Result<Vec<Raw>> {
+        let m = manager()?;
+        let list: Vec<Package> = m.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main | PackageTypes::Framework | PackageTypes::Optional)?.into_iter().collect();
+        // shortcut: the property reads of one package are independent calls to the deployment service, so the list is read by up to `THREADS` worker threads (each in the MTA); upgrade: none needed unless the measurement in docs/store-apps.md regresses.
+        let chunk = list.len().div_ceil(THREADS).max(1);
+        let parts: Vec<Vec<Raw>> = std::thread::scope(|s| {
+            let hs: Vec<_> = list.chunks(chunk).map(|c| s.spawn(move || in_mta(|| c.iter().map(|p| raw_of(p, false)).collect::<Vec<_>>()))).collect();
+            hs.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        if parts.iter().map(Vec::len).sum::<usize>() != list.len() {
+            return Err(Error("a package read thread failed".into()));
+        }
+        Ok(parts.into_iter().flatten().collect())
+    }
+
+    pub fn family(f: &str) -> Result<Vec<Raw>> {
+        let m = manager()?;
+        let list = m.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(f))?;
+        Ok(list.into_iter().map(|p| raw_of(&p, true)).collect())
+    }
+
+    pub fn registered(f: &str) -> Result<Vec<String>> {
+        let m = manager()?;
+        let list = m.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(f))?;
+        Ok(list.into_iter().filter_map(|p| p.Id().ok()).map(|i| text(i.FullName())).filter(|n| !n.is_empty()).collect())
+    }
+
+    pub fn other_users(full: &str) -> Option<u32> {
+        let m = manager().ok()?;
+        let me = crate::elevation::user_sid().ok()?;
+        let users = m.FindUsers(&HSTRING::from(full)).ok()?;
+        Some(users.into_iter().filter(|u| u.UserSecurityId().map(|s| s.to_string()).is_ok_and(|s| !s.eq_ignore_ascii_case(&me))).count() as u32)
+    }
+}
+
+fn finish(raws: Vec<Raw>) -> PackageRead {
+    let mut read = PackageRead::default();
+    for r in &raws {
+        match to_app(r) {
+            Ok(a) => read.apps.push(a),
+            Err(Skipped::Invalid) => read.dropped += 1,
+            Err(Skipped::Quiet) => {}
+        }
+    }
+    read.apps.sort_by_key(|a| a.display_name.to_lowercase());
+    read
+}
+
+// shortcut: only the current user's packages are listed; a package installed only for other users is not (it cannot be removed by this user anyway). Upgrade: with other users' packages (roadmap item 11, profiles B).
+/// Every package of the current user the program list knows, validated, sorted by name, hidden kinds included (the caller filters).
+pub fn read(env: &Env) -> Result<PackageRead> {
+    Ok(match stand_in(env)? {
+        Some(root) => finish(read_stand_in(root)?),
+        None => finish(on_mta(live::all)??),
+    })
+}
+
+pub fn packages(env: &Env) -> Result<Vec<InstalledApp>> {
+    Ok(read(env)?.apps)
+}
+
+/// One family (`find_app`): its package of the current user, if registered.
+pub fn family(env: &Env, family: &str) -> Result<Option<InstalledApp>> {
+    if !valid_family(family) {
+        return Err(Error("invalid package family name".into()));
+    }
+    let raws = match stand_in(env)? {
+        Some(root) => read_stand_in(root)?.into_iter().filter(|r| r.family == family).collect(),
+        None => on_mta(|| live::family(family))??,
+    };
+    Ok(finish(raws).apps.into_iter().next())
+}
+
+/// The registered full name of a family for the current user, live (`None` = not registered).
+pub fn registered(env: &Env, family: &str) -> Result<Option<String>> {
+    if !valid_family(family) {
+        return Err(Error("invalid package family name".into()));
+    }
+    let names: Vec<String> = match stand_in(env)? {
+        Some(root) => read_stand_in(root)?.into_iter().filter(|r| r.family == family).map(|r| r.full_name).collect(),
+        None => on_mta(|| live::registered(family))??,
+    };
+    // A family has one registered version per user; if Windows ever reports two, the one the list shows first is not guessed at.
+    match names.len() {
+        0 => Ok(None),
+        1 => Ok(names.into_iter().next().filter(|n| family_of(n).as_deref() == Some(family))),
+        _ => Err(Error("more than one registered version of a package family".into())),
+    }
+}
+
+/// Whether Windows is deploying something for the family right now (its `Status` says servicing).
+pub fn servicing(env: &Env, family: &str) -> Result<bool> {
+    Ok(family_status(env, family)?.is_some_and(|s| s.split(',').any(|f| f == "servicing" || f == "deploymentInProgress")))
+}
+
+fn family_status(env: &Env, family: &str) -> Result<Option<String>> {
+    Ok(self::family(env, family)?.and_then(|a| a.package).and_then(|p| p.status))
+}
+
+/// The image names of the running processes of a family (Toolhelp snapshot, `GetPackageFamilyName` per process). Processes that cannot be
+/// opened are skipped and counted in the second value.
+pub fn running(env: &Env, family: &str) -> Result<(Vec<String>, u32)> {
+    if !valid_family(family) {
+        return Err(Error("invalid package family name".into()));
+    }
+    if let Some(root) = stand_in(env)? {
+        let Ok(rk) = registry::open(root, KEY_READ) else { return Ok((vec![], 0)) };
+        let mut out = Vec::new();
+        for name in rk.enum_keys().flatten() {
+            if let Ok(k) = rk.open_subkey_with_flags(&name, KEY_READ)
+                && read_string(&k, "Family", false).as_deref() == Some(family)
+            {
+                out.extend(multi(&k, "Running"));
+            }
+        }
+        out.sort();
+        out.dedup();
+        return Ok((out, 0));
+    }
+    Ok(running_live(family))
+}
+
+fn running_live(family: &str) -> (Vec<String>, u32) {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER};
+    use windows::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::core::PWSTR;
+    let mut names = Vec::new();
+    let mut skipped = 0u32;
+    // SAFETY: a snapshot handle closed below; PROCESSENTRY32W is filled by the API; the process handle is closed after each use.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return (names, 1) };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            let pid = e.th32ProcessID;
+            if pid != 0 {
+                match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                    Ok(h) => {
+                        let mut len = 0u32;
+                        let rc = GetPackageFamilyName(h, &mut len, None);
+                        if rc == ERROR_INSUFFICIENT_BUFFER && len > 0 && len < 1024 {
+                            let mut buf = vec![0u16; len as usize];
+                            let rc2 = GetPackageFamilyName(h, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+                            if rc2.0 == 0 {
+                                let got = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
+                                if got.eq_ignore_ascii_case(family) {
+                                    let n = e.szExeFile.iter().take_while(|c| **c != 0).copied().collect::<Vec<u16>>();
+                                    names.push(String::from_utf16_lossy(&n));
+                                }
+                            }
+                        }
+                        let _ = CloseHandle(h);
+                    }
+                    Err(_) => skipped += 1,
+                }
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    names.sort();
+    names.dedup();
+    (names, skipped)
+}
+
+/// How many other users of the machine have the package; only when it can be read (an elevated process, or the stand-in).
+pub fn other_users(env: &Env, full_name: &str) -> Option<u32> {
+    if !valid_full_name(full_name) {
+        return None;
+    }
+    match stand_in(env).ok()? {
+        Some(root) => {
+            let k = registry::open(&root.child(full_name), KEY_READ).ok()?;
+            read_dword(&k, "OtherUsers")
+        }
+        None => on_mta(|| live::other_users(full_name)).ok().flatten(),
+    }
+}
+
+/// The package whose installed folder or data folder holds `path`, for the force and who views (a path under WindowsApps or a data folder).
+pub fn owner_of(env: &Env, path: &Path) -> Result<Option<InstalledApp>> {
+    let p = canonical(path).unwrap_or_else(|_| path.to_path_buf());
+    let data_family = env.folders.packages_data.as_deref().filter(|d| is_inside(&p, d)).and_then(|d| p.strip_prefix(d).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().to_string()));
+    let apps = packages(env)?;
+    Ok(apps.into_iter().find(|a| {
+        let Some(pi) = &a.package else { return false };
+        pi.installed_path.as_deref().is_some_and(|i| crate::paths::same_or_inside(&p, i))
+            || data_family.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&pi.family_name))
+    }))
+}
+
+/// `%LOCALAPPDATA%\Packages\<family>` for a valid family, only when the data folder tree is inside the profile (D9).
+pub fn data_folder(env: &Env, family: &str) -> Option<PathBuf> {
+    valid_family(family).then_some(())?;
+    env.folders.packages_data.as_ref().map(|d| d.join(family))
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// Blocks: why a package cannot be uninstalled (a `launch_error` code from `describe`, enforced again in `begin`).
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+pub const PKG_SYSTEM: &str = "PKG_SYSTEM";
+pub const PKG_FRAMEWORK: &str = "PKG_FRAMEWORK";
+pub const PKG_OWNED: &str = "PKG_OWNED";
+pub const PKG_SERVICING: &str = "PKG_SERVICING";
+
+/// The blocking code of a package (`PKG_OWNED:<name or folder>` carries its argument after the colon), or None when it may be uninstalled
+/// (a hidden one only after the hidden confirmation, which `begin` checks itself).
+pub fn block_code(env: &Env, app: &InstalledApp) -> Result<Option<String>> {
+    let Some(p) = &app.package else { return Ok(None) };
+    if p.signature == PackageSignature::System {
+        return Ok(Some(PKG_SYSTEM.into()));
+    }
+    if p.framework {
+        return Ok(Some(PKG_FRAMEWORK.into()));
+    }
+    // shortcut: NonRemovable is not in WinRT; such packages are listed and their removal fails with Windows' own text, which the result screen shows. Upgrade: if users meet it often.
+    if let Some(ext) = p.external_path.as_deref()
+        && ext.exists()
+    {
+        let ext = canonical(ext).unwrap_or_else(|_| ext.to_path_buf());
+        let owner = crate::inventory::list_programs(env, true)?
+            .into_iter()
+            .find(|a| a.install_location.as_deref().is_some_and(|l| crate::paths::same_or_inside(&ext, l) || crate::paths::same_or_inside(l, &ext)))
+            .map(|a| a.display_name);
+        return Ok(Some(format!("{PKG_OWNED}:{}", owner.unwrap_or_else(|| ext.display().to_string()))));
+    }
+    if p.status.as_deref().is_some_and(|s| s.split(',').any(|f| f == "servicing" || f == "deploymentInProgress")) {
+        return Ok(Some(PKG_SERVICING.into()));
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAM: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe";
+    const FULL: &str = "Microsoft.WindowsCalculator_11.2502.2.0_x64__8wekyb3d8bbwe";
+
+    #[test]
+    fn identities_good_and_hostile() {
+        assert!(valid_family(FAM));
+        assert!(valid_full_name(FULL));
+        assert_eq!(family_of(FULL).as_deref(), Some(FAM));
+        assert!(valid_full_name("Contoso.App_1.0.0.0_neutral_~_8wekyb3d8bbwe"));
+        assert!(valid_full_name("A.B_1.0.0.0_x86_en-us_8wekyb3d8bbwe"));
+        for bad in [
+            "Microsoft..X_8wekyb3d8bbwe",
+            "..\\x_8wekyb3d8bbwe",
+            "a/b_8wekyb3d8bbwe",
+            "c:x_8wekyb3d8bbwe",
+            "ab_8wekyb3d8bbwe",
+            "Name\u{1}_8wekyb3d8bbwe",
+            "Name_8WEKYB3D8BBWE",
+            "Name_8wekyb3d8bbw",
+            "Name_8wekyb3d8bbwi",
+            "Name",
+        ] {
+            assert!(!valid_family(bad), "{bad}");
+        }
+        assert!(!valid_family(&format!("{}_8wekyb3d8bbwe", "a".repeat(51))));
+        assert!(valid_family(&format!("{}_8wekyb3d8bbwe", "a".repeat(50))));
+        for bad in [
+            "Microsoft.X_1.0.0_x64__8wekyb3d8bbwe",
+            "Microsoft.X_1.0.0.0_mips__8wekyb3d8bbwe",
+            "Microsoft.X_1.0.0.0_x64_a\\b_8wekyb3d8bbwe",
+            "Microsoft.X_1.0.0.0_x64__8wekyb3d8bbwe_extra",
+            "Microsoft.X_1.0.0.0_x64_..__8wekyb3d8bbwe",
+            "Microsoft.X_1.0.0.0_x64",
+            "",
+        ] {
+            assert!(!valid_full_name(bad), "{bad}");
+        }
+        assert_eq!(family_of_id("msix:Microsoft.WindowsCalculator_8wekyb3d8bbwe"), Some(FAM));
+        assert_eq!(family_of_id("msix:..\\x"), None);
+        assert_eq!(family_of_id("HKLM64:x"), None);
+    }
+
+    #[test]
+    fn signature_unknown_value() {
+        let s: PackageSignature = serde_json::from_str("\"somethingNew\"").unwrap();
+        assert_eq!(s, PackageSignature::Unknown);
+        assert_eq!(serde_json::to_string(&PackageSignature::Store).unwrap(), "\"store\"");
+    }
+
+    #[test]
+    fn raw_validation_rules() {
+        let good = Raw {
+            full_name: FULL.into(),
+            family: FAM.into(),
+            name: "Microsoft.WindowsCalculator".into(),
+            version: "11.2502.2.0".into(),
+            arch: "x64".into(),
+            display_name: "ms-resource:AppName".into(),
+            publisher: "CN=Microsoft Corporation, O=Microsoft Corporation".into(),
+            signature: Some(PackageSignature::Store),
+            installed_path: r"C:\Program Files\WindowsApps\x".into(),
+            entries_known: true,
+            app_ids: vec!["App".into()],
+            install_date: "20261204".into(),
+            ..Default::default()
+        };
+        let a = to_app(&good).unwrap();
+        assert_eq!(a.id, format!("msix:{FAM}"));
+        assert_eq!(a.display_name, "Microsoft.WindowsCalculator", "an ms-resource name falls back to the identity name");
+        assert_eq!(a.publisher.as_deref(), Some("Microsoft Corporation"), "the CN is the fallback publisher");
+        assert!(a.hidden.is_none() && a.install_location.is_none() && a.install_date.as_deref() == Some("20261204"));
+        // a family that is not the full name's, a changed version, a resource package
+        assert_eq!(to_app(&Raw { family: "Other_8wekyb3d8bbwe".into(), ..good.clone() }).unwrap_err(), Skipped::Invalid);
+        assert_eq!(to_app(&Raw { version: "1.0.0.0".into(), ..good.clone() }).unwrap_err(), Skipped::Invalid);
+        assert_eq!(to_app(&Raw { resource: true, ..good.clone() }).unwrap_err(), Skipped::Quiet);
+        assert_eq!(to_app(&Raw { bundle: true, ..good.clone() }).unwrap_err(), Skipped::Quiet);
+        // hidden kinds, first match wins
+        let kind = |f: &dyn Fn(&mut Raw)| {
+            let mut r = good.clone();
+            f(&mut r);
+            to_app(&r).unwrap().hidden
+        };
+        assert_eq!(kind(&|r| r.signature = Some(PackageSignature::System)), Some(HiddenReason::SystemPackage));
+        assert_eq!(kind(&|r| {
+            r.framework = true;
+            r.optional = true;
+        }), Some(HiddenReason::Framework));
+        assert_eq!(kind(&|r| r.external_path = r"C:\Program Files\X".into()), Some(HiddenReason::Sparse));
+        assert_eq!(kind(&|r| r.optional = true), Some(HiddenReason::Optional));
+        assert_eq!(kind(&|r| r.stub = true), Some(HiddenReason::Stub));
+        assert_eq!(kind(&|r| r.app_ids.clear()), Some(HiddenReason::NoAppEntry));
+        assert_eq!(kind(&|r| {
+            r.app_ids.clear();
+            r.entries_known = false;
+        }), None, "an unknown app list is not 'no entry'");
+        // hostile paths and text are dropped
+        let a = to_app(&Raw { installed_path: r"C:\a\..\b".into(), logo: "relative.png".into(), display_name: "A\u{7}B".into(), ..good.clone() }).unwrap();
+        let p = a.package.unwrap();
+        assert!(p.installed_path.is_none() && p.logo.is_none());
+        assert_eq!(a.display_name, "AB");
+        let long = "x".repeat(MAX_INSTALLER_URI + 1);
+        assert!(to_app(&Raw { installer_uri: long, ..good.clone() }).unwrap().package.unwrap().installer_uri.is_none());
+    }
+
+    #[test]
+    fn serialization_is_additive() {
+        let a = to_app(&Raw { full_name: FULL.into(), family: FAM.into(), name: "Microsoft.WindowsCalculator".into(), version: "11.2502.2.0".into(), arch: "x64".into(), ..Default::default() }).unwrap();
+        let j = serde_json::to_string(&a.package.unwrap()).unwrap();
+        for absent in ["framework", "optional", "stub", "devMode", "installedPath", "appIds", "dependsOn", "status", "otherUsers", "installerUri"] {
+            assert!(!j.contains(absent), "{absent} in {j}");
+        }
+    }
+}
