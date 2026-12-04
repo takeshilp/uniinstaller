@@ -39,6 +39,8 @@ export const S = {
   homeSub: 'Программы из реестра Windows. Ничего не удаляется без вашего подтверждения.',
   tabPrograms: 'Программы',
   tabHistory: 'История',
+  tabsLabel: 'Разделы',
+  close: 'Закрыть',
   searchPlaceholder: 'Найти программу',
   found: (n) => `Найдено ${n} ${plural(n, ['программа', 'программы', 'программ'])}`,
   showHidden: 'Показать скрытые',

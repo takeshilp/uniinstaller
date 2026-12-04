@@ -56,7 +56,7 @@ applyTheme();
 
 // Registry and file system strings are untrusted (the WebView may run elevated): every dynamic string goes through esc().
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const ic = (code) => `<span class="ic">${code}</span>`;
+const ic = (code) => `<span class="ic" aria-hidden="true">${code}</span>`;
 const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const fmtSize = (b) => {
   if (b == null) return S.unknown;
@@ -302,16 +302,15 @@ function viewPrograms() {
   } else if (!state.apps) {
     body = loadingBlock(S.loadingRegistry);
   } else {
-    body = `<div class="search">${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" value="${esc(state.query)}"></div>
-      <p class="count" id="count"></p><div id="list"></div>`;
+    body = `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" value="${esc(state.query)}"></div>
+      <p class="count" id="count" role="status"></p><div id="list"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${pickHint()}${body}</div>`, bar: pickBar() };
 }
 
 function tabsHtml() {
-  return `<div class="seg" role="tablist">
-    <button class="${state.tab === 'programs' ? 'on' : ''}" data-act="tab" data-tab="programs">${S.tabPrograms}</button>
-    <button class="${state.tab === 'history' ? 'on' : ''}" data-act="tab" data-tab="history">${S.tabHistory}</button></div>`;
+  const tab = (id, label) => `<button role="tab" class="${state.tab === id ? 'on' : ''}" aria-selected="${state.tab === id}" tabindex="${state.tab === id ? 0 : -1}" data-act="tab" data-tab="${id}">${label}</button>`;
+  return `<div class="seg" role="tablist" aria-label="${S.tabsLabel}">${tab('programs', S.tabPrograms)}${tab('history', S.tabHistory)}</div>`;
 }
 
 const backupNote = (s) => (s.backupDeleted ? (s.hasBackup ? S.purgeUnfinishedShort : S.backupDeletedShort) : s.backupBytes ? S.backupSize(fmtSize(s.backupBytes)) : '');
@@ -659,17 +658,18 @@ function reviewGroupCard(g) {
   const size = cands.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
   const checked = toggleable.length && nSel === toggleable.length;
   const indet = nSel > 0 && nSel < toggleable.length;
-  const head = `<div class="group-head" data-act="expand" data-group="${g}">
+  const head = `<div class="group-head">
     <input type="checkbox" data-act="toggle-group" data-group="${g}" ${checked ? 'checked' : ''} ${indet ? 'data-indet' : ''} ${!toggleable.length || state.preview ? 'disabled' : ''} aria-label="${esc(title)}">
+    <h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="grp-${g}"` : ''} aria-labelledby="gt-${g}">
     <span class="tile ${allSafe ? '' : 'warn'}">${ic(S.groupIcon[g])}</span>
-    <span class="grow"><h3>${esc(title)}</h3><div class="desc">${esc(desc)}</div></span>
+    <span class="grow"><span class="gname" id="gt-${g}">${esc(title)}</span><span class="desc">${esc(desc)}</span></span>
     <span class="sizeval">${size ? fmtSize(size) : esc(S.objects(cands.length))}</span>
     <span class="badge ${allSafe ? 'safe' : 'call'}">${allSafe ? S.badgeSafe : S.badgeCall}</span>
-    <span class="ic chev">${open ? '' : ''}</span></div>`;
+    <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
   let kids = '';
   if (open) {
     const sorted = [...cands.filter((c) => c.tier !== 'weak'), ...cands.filter((c) => c.tier === 'weak')];
-    kids = `<div class="children">${sorted.map(childRow).join('')}</div>`;
+    kids = `<div class="children" id="grp-${g}">${sorted.map(childRow).join('')}</div>`;
   }
   return `<div class="card">${head}${kids}</div>`;
 }
@@ -685,7 +685,7 @@ function childRow(c) {
   const was = c.target.type === 'regRevert' ? `<div class="s">${esc(S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)))}</div>` : '';
   const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}">
-    <input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || state.preview || noRightsRow(c) ? 'disabled' : ''}>
+    <input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || state.preview || noRightsRow(c) ? 'disabled' : ''}>
     <span class="grow"><div class="t">${esc(candName(c))}${needsRights(c.target) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${esc(candWhere(c))}</div>${was}${sys}
       <div class="s">${esc(why)}</div>${blocked}</span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
@@ -697,12 +697,12 @@ function otherUsersCard(plan) {
   if (!ps.length) return '';
   const open = state.expanded.has('otherUsers');
   const n = ps.reduce((s, p) => s + p.found.length, 0);
-  const head = `<div class="group-head" data-act="expand" data-group="otherUsers">
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="otherUsers" aria-expanded="${open}"${open ? ' aria-controls="grp-otherUsers"' : ''} aria-labelledby="gt-otherUsers">
     <span class="tile warn">${ic(S.otherUsersIcon)}</span>
-    <span class="grow"><h3>${esc(S.otherUsersTitle)}</h3><div class="desc">${esc(S.otherUsersDesc)}</div></span>
+    <span class="grow"><span class="gname" id="gt-otherUsers">${esc(S.otherUsersTitle)}</span><span class="desc">${esc(S.otherUsersDesc)}</span></span>
     <span class="sizeval">${esc(S.otherUsersSummary(ps.length, n))}</span>
     <span class="badge call">${S.otherUsersBadge}</span>
-    <span class="ic chev">${open ? '\uE70E' : '\uE70D'}</span></div>`;
+    <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></button></h3></div>`;
   const profile = (p) => {
     const notes = [];
     if (p.folders !== 'read') notes.push((S.profileFolders[p.folders] || p.folders) + (p.detail ? ` (${p.detail})` : ''));
@@ -717,7 +717,7 @@ function otherUsersCard(plan) {
     }).join('');
     return `<div class="child"><span class="grow"><div class="t">${esc(S.profileTitle(lastPart(p.path) || p.sid))}</div>${notes.map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span></div>${rows}`;
   };
-  return `<div class="card">${head}${open ? `<div class="children">${ps.map(profile).join('')}</div>` : ''}</div>`;
+  return `<div class="card">${head}${open ? `<div class="children" id="grp-otherUsers">${ps.map(profile).join('')}</div>` : ''}</div>`;
 }
 
 // References into the program's folder (docs/references.md): a report only, so no checkbox and no folder button anywhere in the card.
@@ -731,12 +731,12 @@ function referencesCard(plan) {
   const files = new Set(r.found.map(fileKey)).size;
   const gone = new Set(r.found.filter((x) => x.missing).map(fileKey)).size;
   const partial = r.unchecked.length > 0 || r.droppedKeys > 0 || !!r.error;
-  const head = `<div class="group-head" data-act="expand" data-group="references">
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="references" aria-expanded="${open}"${open ? ' aria-controls="grp-references"' : ''} aria-labelledby="gt-references">
     <span class="tile warn">${ic(S.refsIcon)}</span>
-    <span class="grow"><h3>${esc(S.refsTitle)}</h3><div class="desc">${esc(S.refsDesc)}</div></span>
+    <span class="grow"><span class="gname" id="gt-references">${esc(S.refsTitle)}</span><span class="desc">${esc(S.refsDesc)}</span></span>
     <span class="sizeval">${esc(S.refsSummary(r.found.length, files, gone, partial))}</span>
     <span class="badge call">${S.refsBadge}</span>
-    <span class="ic chev">${open ? '\uE70E' : '\uE70D'}</span></div>`;
+    <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></button></h3></div>`;
   if (!open) return `<div class="card">${head}</div>`;
   // One row per kind and file: a program can register a hundred ProgIDs for one exe.
   const rows = new Map();
@@ -762,7 +762,7 @@ function referencesCard(plan) {
     ...(r.droppedKeys ? [S.refDroppedKeys(r.droppedKeys)] : []),
     S.refSecurityLog,
   ].map((t) => `<div class="child"><span class="grow"><div class="s">${esc(t)}</div></span></div>`);
-  return `<div class="card">${head}<div class="children">${groups.map(row).join('')}${notes.join('')}</div></div>`;
+  return `<div class="card">${head}<div class="children" id="grp-references">${groups.map(row).join('')}${notes.join('')}</div></div>`;
 }
 
 views.review = () => {
@@ -789,7 +789,7 @@ views.review = () => {
     }
   }
   const head = `<div class="head"><div><p class="eyebrow">${esc(eyebrow)}</p>
-    <div class="big">${fmtSize(total)}<small>${S.leftovers}</small></div>
+    <h1 class="big">${fmtSize(total)}<small>${S.leftovers}</small></h1>
     <p class="subtitle">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
@@ -847,12 +847,22 @@ views.result = () => {
 };
 
 // ---------- popover, modal, toast, banner ----------
+// A redraw replaces nodes, so what the user sees must not depend on them: markup that did not change is not rewritten (keeps focus, scroll,
+// text selection and a running animation); returns whether it was.
+const setHtml = (el, html) => { if (el._html === html) return false; el.innerHTML = html; el._html = html; return true; };
+let popoverShown = false;
 function renderPopover() {
   const p = $('#popover');
-  p.hidden = !state.popover;
-  if (!state.popover) return;
+  const hadFocus = p.contains(document.activeElement);
+  if (!state.popover) {
+    p.hidden = true;
+    if (popoverShown && hadFocus) $('[data-act="settings"]').focus();
+    popoverShown = false;
+    return;
+  }
+  p.hidden = false;
   const i = state.info;
-  p.innerHTML = `<div class="card"><h3 style="margin-bottom:12px">${S.settings}</h3><dl class="kv">
+  const html = `<div class="card" role="dialog" aria-labelledby="pt"><h3 id="pt" style="margin-bottom:12px">${S.settings}</h3><dl class="kv">
     <dt>${S.version}</dt><dd><span>${esc(i.version)}</span></dd>
     <dt>${S.rights}</dt><dd><span>${i.elevated ? S.rightsAdmin : S.rightsUser}</span></dd>
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${esc(i.dataDir)}</span></dd>` : ''}
@@ -861,97 +871,121 @@ function renderPopover() {
     <dt>${S.dataFolder}</dt><dd><span class="mono">${esc(i.dataDir)}</span><button class="iconbtn" data-act="folder" data-path="${esc(i.dataDir)}">${ic('')}</button></dd></dl>
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
+  setHtml(p, html);
+  if (!popoverShown) { popoverShown = true; (p.querySelector('button, input') || p).focus(); }
 }
 
-function renderModal() {
-  const m = $('#modal');
-  if (!state.modal) { m.innerHTML = ''; return; }
+// One dialog shape for every confirmation. `go` is the confirming button; the cancel button gets the focus (nothing is done by Enter alone).
+const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '' }) => `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
+  <h2 id="mt">${title}</h2>${body}
+  <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
+  <button class="btn primary" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
+
+function modalHtml() {
   if (state.modal === 'system') {
     const n = selectedCands().filter((c) => isSystem(c.target)).length;
-    m.innerHTML = `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
-      <h2 id="mt">${esc(S.confirmSystemTitle(n))}</h2>
-      <div class="muted">${S.confirmSystemNote}</div>
-      <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
-      <button class="btn primary" data-act="modal-system-go">${S.proceed}</button></div></div></div>`;
-    $('#mcancel').focus();
-    return;
+    return dialogHtml({ title: esc(S.confirmSystemTitle(n)), body: `<div class="muted">${S.confirmSystemNote}</div>`, goAct: 'modal-system-go', goLabel: S.proceed });
   }
   if (state.modal === 'revert') {
     const n = selectedCands().filter(isRevert).length;
-    m.innerHTML = `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
-      <h2 id="mt">${esc(S.confirmRevertTitle(n))}</h2>
-      <div class="muted">${S.confirmRevertNote}</div>
-      <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
-      <button class="btn primary" data-act="modal-revert-go">${S.proceed}</button></div></div></div>`;
-    $('#mcancel').focus();
-    return;
+    return dialogHtml({ title: esc(S.confirmRevertTitle(n)), body: `<div class="muted">${S.confirmRevertNote}</div>`, goAct: 'modal-revert-go', goLabel: S.proceed });
   }
   if (state.modal === 'close') {
     const hs = state.closeList || [];
-    m.innerHTML = `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
-      <h2 id="mt">${esc(S.confirmCloseTitle(hs.length))}</h2>
-      <div class="cmd">${hs.map((h) => esc(`${holderName(h)}${h.image && h.image !== holderName(h) ? ` — ${h.image}` : ''}, PID ${h.pid}`)).join('<br>')}</div>
-      <div class="muted">${S.confirmCloseNote}</div>
-      <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
-      <button class="btn primary" data-act="modal-close-go">${S.closeGo}</button></div></div></div>`;
-    $('#mcancel').focus();
-    return;
+    return dialogHtml({
+      title: esc(S.confirmCloseTitle(hs.length)),
+      body: `<div class="cmd">${hs.map((h) => esc(`${holderName(h)}${h.image && h.image !== holderName(h) ? ` — ${h.image}` : ''}, PID ${h.pid}`)).join('<br>')}</div><div class="muted">${S.confirmCloseNote}</div>`,
+      goAct: 'modal-close-go', goLabel: S.closeGo,
+    });
   }
   if (state.modal === 'purge') {
-    m.innerHTML = `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
-      <h2 id="mt">${esc(S.purgeTitle)}</h2>
-      <div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>
-      <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
-      <button class="btn primary" data-act="modal-purge-go">${S.purgeGo}</button></div></div></div>`;
-    $('#mcancel').focus();
-    return;
+    return dialogHtml({ title: esc(S.purgeTitle), body: `<div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>`, goAct: 'modal-purge-go', goLabel: S.purgeGo });
   }
   const d = state.details;
   const cmd = d.launch ? [d.launch.exe, d.launch.args].filter(Boolean).join(' ') : '';
-  m.innerHTML = `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
-    <h2 id="mt">${esc(S.confirmTitle(d.app.displayName))}</h2>
-    <div class="muted">${S.willRun}</div><div class="cmd">${esc(cmd)}</div>
-    <div class="muted">${S.confirmNote}</div>
-    ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}
-    <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
-    <button class="btn primary" id="mrun" data-act="modal-run" ${d.app.hidden && !state.hiddenOk ? 'disabled' : ''}>${S.run}</button></div></div></div>`;
-  $('#mcancel').focus();
+  return dialogHtml({
+    title: esc(S.confirmTitle(d.app.displayName)),
+    body: `<div class="muted">${S.willRun}</div><div class="cmd">${esc(cmd)}</div><div class="muted">${S.confirmNote}</div>
+    ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
+    goAct: 'modal-run', goLabel: S.run, goId: 'mrun', goOff: !!d.app.hidden && !state.hiddenOk,
+  });
 }
 
-let toastTimer;
+// Everything behind an open dialog is inert (no Tab, no reader reach); focus goes to Cancel when it opens and back to the control that opened it when it closes.
+let shownModal = null, modalReturn = null;
+function renderModal(fk) {
+  const m = $('#modal');
+  const opened = state.modal && state.modal !== shownModal;
+  const closed = !state.modal && shownModal;
+  if (opened) modalReturn = fk;
+  setHtml(m, state.modal ? modalHtml() : '');
+  for (const sel of ['#titlebar', '#banner', '#main', '#bar']) $(sel).inert = !!state.modal;
+  shownModal = state.modal;
+  if (opened) $('#mcancel').focus();
+  if (closed) { const k = modalReturn; modalReturn = null; return k; }
+  return null;
+}
+
+// Messages for screen readers: a polite region for status, an assertive one for errors. The text is set after a tick so a repeated text is read again.
+function announce(text, assertive = false) {
+  const el = $(assertive ? '#alert' : '#live');
+  el.textContent = '';
+  if (text) setTimeout(() => { el.textContent = text; }, 50);
+}
+
+// The toast goes away after 9 s unless the pointer or the focus is on it; it is announced when it appears and can be closed.
+let toastShown = null, toastHold = false, toastTimer;
+const toastArm = () => { clearTimeout(toastTimer); if (state.toast && !toastHold) toastTimer = setTimeout(() => set({ toast: null }), 9000); };
 function renderToast() {
   const t = $('#toast');
-  t.innerHTML = state.toast ? `<div class="t"><span class="mono">${esc(state.toast.text)}</span>${state.toast.path ? `<button class="link" data-act="folder" data-path="${esc(state.toast.path)}">${S.openFolder}</button>` : ''}</div>` : '';
-  clearTimeout(toastTimer);
-  if (state.toast) toastTimer = setTimeout(() => set({ toast: null }), 9000);
+  setHtml(t, state.toast ? `<div class="t"><span class="mono">${esc(state.toast.text)}</span>${state.toast.path ? `<button class="link" data-act="folder" data-path="${esc(state.toast.path)}">${S.openFolder}</button>` : ''}<button class="iconbtn" data-act="toast-close" aria-label="${S.close}">${ic('\uE711')}</button></div>` : '');
+  if (state.toast !== toastShown) {
+    toastShown = state.toast;
+    toastHold = false;
+    if (toastShown) announce(toastShown.text);
+    toastArm();
+  }
+}
+{
+  const t = $('#toast');
+  const hold = (v) => () => { toastHold = v; toastArm(); };
+  t.addEventListener('pointerenter', hold(true));
+  t.addEventListener('pointerleave', () => { toastHold = t.contains(document.activeElement); toastArm(); });
+  t.addEventListener('focusin', hold(true));
+  t.addEventListener('focusout', () => { toastHold = t.matches(':hover'); toastArm(); });
 }
 
+let announcedBanner = '';
 function renderBanner() {
   const b = $('#banner');
+  let html = '';
   if (state.error) {
-    b.innerHTML = `<div class="strip danger"><span>${S.error}: ${esc(state.error)}</span><button class="btn secondary" data-act="dismiss-error">OK</button></div>`;
+    html = `<div class="strip danger"><span>${S.error}: ${esc(state.error)}</span><button class="btn secondary" data-act="dismiss-error">OK</button></div>`;
   } else if (state.updating) {
-    b.innerHTML = `<div class="strip info"><span>${S.updating}</span></div>`;
+    html = `<div class="strip info"><span>${S.updating}</span></div>`;
   } else if (state.update) {
     const off = state.busy || state.op?.status === 'running' ? 'disabled' : '';
-    b.innerHTML = `<div class="strip info"><span>${esc(S.updateAvailable(state.update))}</span><span><button class="btn secondary" data-act="update-install" ${off}>${S.updateNow}</button>
+    html = `<div class="strip info"><span>${esc(S.updateAvailable(state.update))}</span><span><button class="btn secondary" data-act="update-install" ${off}>${S.updateNow}</button>
       <button class="link" data-act="update-later" style="margin-left:10px">${S.later}</button></span></div>`;
   } else if (state.continuations.length && !state.contHidden) {
     const c = state.continuations;
-    b.innerHTML = `<div class="strip info"><span>${esc(S.rebootBanner(c[0].app.displayName, c.length - 1))}</span><span><button class="btn secondary" data-act="continue-op" ${dis()}>${S.continueOp}</button>
+    html = `<div class="strip info"><span>${esc(S.rebootBanner(c[0].app.displayName, c.length - 1))}</span><span><button class="btn secondary" data-act="continue-op" ${dis()}>${S.continueOp}</button>
       <button class="link" data-act="continue-later" style="margin-left:10px">${S.later}</button><button class="link" data-act="continue-off" style="margin-left:10px">${S.retryAfterRebootOff}</button></span></div>`;
   } else if (state.batchInterrupted.length && state.batch?.phase !== 'running' && !(state.view === 'batch' && state.batch?.record?.id === state.batchInterrupted[0].id)) {
     const n = state.batchInterrupted[0].items.filter((i) => !i.opId && !i.skipped).length;
-    b.innerHTML = `<div class="strip info"><span>${esc(S.batchBanner(n))}</span><span><button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button>
+    html = `<div class="strip info"><span>${esc(S.batchBanner(n))}</span><span><button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button>
       <button class="link" data-act="batch-int-close" style="margin-left:10px">${S.batchClose}</button></span></div>`;
   } else if (state.retention) {
     const { purged, failed } = state.retention;
     const bytes = purged.reduce((n, s) => n + s.backupBytes, 0);
     const text = [purged.length && S.retentionBanner(purged.slice(0, 3).map((s) => s.appName), purged.length - 3 > 0 ? purged.length - 3 : 0, bytes ? fmtSize(bytes) : ''),
       failed.length && S.retentionFailed(failed.length)].filter(Boolean).join(' ');
-    b.innerHTML = `<div class="strip info"><span>${esc(text)}</span><span><button class="btn secondary" data-act="tab" data-tab="history">${S.tabHistory}</button>
+    html = `<div class="strip info"><span>${esc(text)}</span><span><button class="btn secondary" data-act="tab" data-tab="history">${S.tabHistory}</button>
       <button class="link" data-act="retention-ok" style="margin-left:10px">OK</button></span></div>`;
-  } else b.innerHTML = '';
+  }
+  setHtml(b, html);
+  const text = b.querySelector('.strip > span')?.textContent || '';
+  if (text !== announcedBanner) { announcedBanner = text; announce(text, !!state.error); }
 }
 
 // ---------- batch uninstall (docs/batch.md) ----------
@@ -1087,13 +1121,39 @@ const withBatchBack = (v) => {
 for (const k of ['outcome', 'review', 'result']) { const f = views[k]; views[k] = () => withBatchBack(f()); }
 
 // ---------- rendering ----------
+// A redraw replaces every node, so the focused control is remembered by what it is (its root, id or data-* attributes, and its place among the matches)
+// and found again afterwards; the caret of a text field comes back with it.
+const attrEsc = (v) => String(v).replace(/["\\]/g, '\\$&');
+function focusKey(el) {
+  const root = el?.closest?.('#main, #bar, #popover, #modal, #banner, #toast');
+  if (!root || el === root) return null;
+  const ds = Object.entries(el.dataset).filter(([k]) => k !== 'indet'); // data-indet only marks a state, it changes with the redraw
+  if (!el.id && !ds.length) return null;
+  const sel = el.id ? `#${CSS.escape(el.id)}` : el.tagName.toLowerCase() + ds.map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}="${attrEsc(v)}"]`).join('');
+  const n = Math.max([...root.querySelectorAll(sel)].indexOf(el), 0);
+  return { root: `#${root.id}`, sel, n, range: typeof el.selectionStart === 'number' ? [el.selectionStart, el.selectionEnd] : null };
+}
+function refocus(k) {
+  if (!k) return false;
+  const all = [...document.querySelectorAll(`${k.root} ${k.sel}`)];
+  const el = all[k.n] || all[0];
+  if (!el || el.disabled) return false;
+  el.focus({ preventScroll: true });
+  if (k.range) { try { el.setSelectionRange(...k.range); } catch { /* not a text field */ } }
+  return true;
+}
+// After a change of screen the focus goes to its heading (a keyboard user then continues from the top of the new content, a reader says where it is).
+const focusHeading = () => { const h = $('#main h1'); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } };
+
 let shownScreen;
 function render() {
   const v = views[state.view]();
   const main = $('#main');
+  const fk = focusKey(document.activeElement);
   // the scroll position is kept while the same screen is redrawn; another screen starts at the top
   const screen = [state.view, state.tab, state.trace?.phase, state.force?.phase, state.batch?.phase].join();
-  const top = screen === shownScreen ? main.scrollTop : 0;
+  const same = screen === shownScreen, first = shownScreen === undefined;
+  const top = same ? main.scrollTop : 0;
   shownScreen = screen;
   main.innerHTML = v.html;
   main.scrollTop = top;
@@ -1105,8 +1165,13 @@ function render() {
     : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
   if (state.view === 'list') renderList();
-  renderPopover(); renderModal(); renderToast(); renderBanner();
+  renderPopover(); renderToast(); renderBanner();
+  const back = renderModal(fk);
   loadIcons();
+  if (state.modal) return;
+  if (back) { if (!refocus(back)) focusHeading(); return; }
+  if (!same && !first) { if (!state.popover) focusHeading(); return; }
+  if (fk && fk.root !== '#modal' && fk.root !== '#popover') refocus(fk);
 }
 
 // ---------- actions ----------
@@ -1395,6 +1460,7 @@ const actions = {
   restore: () => runOp('restore', { opId: state.op.id }),
   retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }),
   'dismiss-error': () => set({ error: null }),
+  'toast-close': () => set({ toast: null }),
   'retention-ok': () => set({ retention: null }),
   'check-update': () => checkUpdate(true),
   'update-later': () => set({ update: null }),
@@ -1467,8 +1533,29 @@ document.addEventListener('input', (e) => {
   }
 });
 
+// Tab stays inside an open dialog or the settings popover.
+function trapTab(e) {
+  const box = state.modal ? $('#modal .dialog') : state.popover && $('#popover').contains(document.activeElement) ? $('#popover .card') : null;
+  if (!box) return false;
+  const items = [...box.querySelectorAll('button, input, [href], [tabindex]')].filter((x) => !x.disabled && x.tabIndex >= 0 && x.offsetParent !== null);
+  if (!items.length) return false;
+  const i = items.indexOf(document.activeElement), next = items[(i + (e.shiftKey ? items.length - 1 : 1)) % items.length];
+  if (i === -1 || (e.shiftKey ? i === 0 : i === items.length - 1)) { e.preventDefault(); next.focus(); return true; }
+  return false;
+}
+
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') { trapTab(e); return; }
   if (e.key === 'Enter' && e.target.id === 'whopath' && state.who && !state.who.busy) { e.preventDefault(); whoFind(); return; }
+  // the tabs of the list: Left and Right move to the other tab and open it (automatic activation)
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target.getAttribute?.('role') === 'tab') {
+    const tabs = [...e.target.parentElement.querySelectorAll('[role=tab]')];
+    const to = tabs[(tabs.indexOf(e.target) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    e.preventDefault();
+    to.click();
+    $(`[role=tab][data-tab="${to.dataset.tab}"]`)?.focus();
+    return;
+  }
   if (e.key !== 'Escape') return;
   if (state.modal) set({ modal: null }); else if (state.popover) set({ popover: false });
 });

@@ -207,6 +207,12 @@ key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `m
   icon and a thick edge (danger thicker), pills and badges get a border, the selected tab and the primary button are `Highlight` with `HighlightText`, checkboxes are native.
   Chromium paints a Canvas plate behind text on a non-Canvas system colour, which hides `HighlightText`: those two elements use `forced-color-adjust: none` with their own pair.
   Check with the harness flag `--force-high-contrast` (see Screenshots), never by guessing.
+- **Redraw and focus:** `set()` redraws `#main` and `#bar` completely, so never keep a node across it. `render()` remembers the focused control by id or `data-*` attributes
+  (and the caret of a text field) and refocuses it; after a change of screen the focus goes to the new `h1`. The popover, dialog, toast and banner go through `setHtml`, which
+  skips markup that did not change (focus, scroll and a running fade survive). Every confirmation uses `dialogHtml` (focus on Cancel, the page behind is `inert`, Tab wraps,
+  Escape closes, focus returns to the control that opened it). A group of the review is `h3 > button[aria-expanded]` with its checkbox beside it, not inside it.
+  Status for screen readers goes through `announce()` (polite `#live`, assertive `#alert`); a toast is announced, stays while hovered or focused, and has a close button.
+  The harness self-test `?shot=focussb` (outside the repo) checks these rules.
 - **Cursor:** the arrow for buttons, the hand only for `.link`.
 - **Focus:** `:focus-visible` only, a 2 px `--focus` ring plus a 1 px ring in the window colour; never removed.
 - Status texts are stored in capitals in `strings.js` and shown as sentences by CSS.

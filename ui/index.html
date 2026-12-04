@@ -14,10 +14,10 @@
       <span id="modepill" data-tauri-drag-region></span>
     </div>
     <div class="chrome">
-      <button class="cbtn" data-act="settings" aria-label="Настройки"><span class="ic">&#xE713;</span></button>
-      <button class="cbtn" data-act="win-min" aria-label="Свернуть"><span class="ic">&#xE921;</span></button>
-      <button class="cbtn" data-act="win-max" aria-label="Развернуть"><span class="ic" id="maxglyph">&#xE922;</span></button>
-      <button class="cbtn close" data-act="win-close" aria-label="Закрыть"><span class="ic">&#xE8BB;</span></button>
+      <button class="cbtn" data-act="settings" aria-label="Настройки"><span class="ic" aria-hidden="true">&#xE713;</span></button>
+      <button class="cbtn" data-act="win-min" aria-label="Свернуть"><span class="ic" aria-hidden="true">&#xE921;</span></button>
+      <button class="cbtn" data-act="win-max" aria-label="Развернуть"><span class="ic" id="maxglyph" aria-hidden="true">&#xE922;</span></button>
+      <button class="cbtn close" data-act="win-close" aria-label="Закрыть"><span class="ic" aria-hidden="true">&#xE8BB;</span></button>
     </div>
   </header>
   <div id="popover" hidden></div>
@@ -26,6 +26,8 @@
   <footer id="bar" hidden></footer>
   <div id="modal"></div>
   <div id="toast"></div>
+  <div id="live" class="sr" role="status" aria-live="polite"></div>
+  <div id="alert" class="sr" role="alert" aria-live="assertive"></div>
   <script type="module" src="app.js"></script>
 </body>
 </html>

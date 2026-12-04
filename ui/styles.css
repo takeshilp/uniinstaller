@@ -72,12 +72,16 @@ button { font: inherit; color: inherit; cursor: default; border: 0; background: 
 .cbtn.close:hover { background: var(--close-hover); color: #fff; }
 .cbtn[data-act="settings"] { font-size: 16px; }
 
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* a heading that takes focus after a screen change is not a control: no ring */
+h1[tabindex="-1"]:focus-visible { outline: none; box-shadow: none; }
+
 /* layout */
 #main { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 24px 48px 96px; }
 .col { max-width: 1000px; margin: 0 auto; }
 .eyebrow { font-size: var(--fs-s); color: var(--muted); margin: 0 0 4px; }
 h1.display { font: 600 var(--fs-xl)/1.2 var(--font-display); margin: 0; letter-spacing: -0.01em; }
-.big { font: 600 var(--fs-xl)/1.2 var(--font-display); letter-spacing: -0.01em; }
+.big { margin: 0; font: 600 var(--fs-xl)/1.2 var(--font-display); letter-spacing: -0.01em; }
 .big small { font: 400 var(--fs-l) var(--font-display); color: var(--muted); margin-left: 8px; letter-spacing: 0; }
 .subtitle { font-size: var(--fs-m); color: var(--muted); margin: 8px 0 0; max-width: 720px; }
 .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 24px; }
@@ -188,11 +192,16 @@ input[type=checkbox]:disabled { opacity: .4; }
 .kv dd span { flex: 1; min-width: 0; }
 
 /* review */
-.group-head { display: flex; align-items: center; gap: 16px; cursor: default; }
-.group-head .desc { color: var(--muted); font-size: var(--fs-s); }
+.group-head { display: flex; align-items: center; gap: 16px; }
+/* the heading holds one button that opens and closes the group (the checkbox beside it is a separate control) */
+.group-title { flex: 1; min-width: 0; margin: 0; font: inherit; }
+.group-toggle { display: flex; align-items: center; gap: 16px; width: 100%; padding: 0; text-align: left; border-radius: var(--r-sm); }
+.group-toggle .grow > span { display: block; }
+.group-toggle .gname { font-weight: 600; }
+.group-head.nocheck .group-title { margin-left: 36px; }
+.group-head .desc { color: var(--muted); font-size: var(--fs-s); font-weight: 400; }
 /* one badge width so sizes line up between groups; a card without a checkbox keeps the tile column */
 .group-head .badge { width: 120px; flex: none; text-align: center; }
-.group-head > .tile:first-child { margin-left: 36px; }
 .children { margin: 16px -20px -16px; border-top: 1px solid var(--stroke); padding: 8px 20px; }
 .child { display: flex; align-items: center; gap: 16px; padding: 8px 0; }
 .child .t { overflow-wrap: anywhere; }
