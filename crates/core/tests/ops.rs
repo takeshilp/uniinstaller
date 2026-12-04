@@ -1152,3 +1152,24 @@ fn retention_skips_a_busy_operation() {
     drop(held);
     assert_eq!(ops::retention(&f.env, now).unwrap().purged.len(), 1, "the next sweep deletes it");
 }
+
+#[test]
+fn apply_at_ms_is_monotonic() {
+    // A record that is replaced never goes back to an `at_ms` a restore could have been bound to, even with the clock set back.
+    let f = Fixture::new();
+    let op = uninstalled(&f, NOTES);
+    let ini = notes_dir(&f.env).join("config.ini");
+    fs::remove_file(&ini).unwrap();
+    fs::write(&ini, b"a completely different file").unwrap();
+    let first = ops::apply(&f.env, &op.id, &selectable(&op)).unwrap();
+    assert_eq!(item(&first, "config.ini").status, ItemStatus::Changed);
+    let mut o = ops::load(&f.env, &op.id).unwrap();
+    let ahead = uni_core::now_ms() + 3_600_000;
+    for i in o.items.iter_mut().filter(|i| i.candidate_id.ends_with("config.ini")) {
+        i.at_ms = ahead; // the clock was an hour ahead when this was saved
+    }
+    ops::save(&f.env, &o).unwrap();
+    let second = ops::apply(&f.env, &op.id, &selectable(&op)).unwrap();
+    let rec = item(&second, "config.ini");
+    assert!(rec.at_ms > ahead, "{} must exceed {ahead}", rec.at_ms);
+}

@@ -659,6 +659,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         if op.items.iter().any(|i| i.candidate_id == c.id && is_final(i.status)) {
             continue;
         }
+        // A replaced record never keeps (or goes back to) an `at_ms` a restore could be bound to, even with the clock set back.
+        let old_at = op.items.iter().find(|i| i.candidate_id == c.id).map(|i| i.at_ms);
         let mut rec = ItemRecord {
             candidate_id: c.id.clone(),
             target: c.target.clone(),
@@ -669,7 +671,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             reg_backup: None,
             restore: None,
             restore_detail: None,
-            at_ms: now_ms(),
+            at_ms: old_at.map_or_else(now_ms, |o| now_ms().max(o + 1)),
+            restore_ms: None,
         };
         // Revalidate right before acting; fail closed.
         let refuse = |rec: &mut ItemRecord, status: ItemStatus, detail: String| {
@@ -762,7 +765,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             }
         }
         let settled = matches!(rec.status, ItemStatus::Removed | ItemStatus::Reverted) && !deferred;
-        rec.at_ms = now_ms();
+        rec.at_ms = now_ms().max(rec.at_ms + 1);
         op.items[idx] = rec;
         // A plain success rides on the next save (`recover_in_progress` closes it after a crash); any other outcome cannot be reconstructed.
         if !settled {
@@ -876,7 +879,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
     let op = load(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
-    if matches!(op.status, OpStatus::Restored | OpStatus::PartiallyRestored) {
+    if restore_done(&op) {
         return Err(Error("this operation was restored".into()));
     }
     let live = holders_of(&op);
@@ -910,7 +913,7 @@ pub fn remind_after_reboot(env: &Env, op_id: &str, on: bool) -> Result<Operation
     let mut op = load(env, op_id)?;
     not_purged(&op)?;
     if on {
-        if matches!(op.status, OpStatus::Restored | OpStatus::PartiallyRestored) {
+        if restore_done(&op) {
             return Err(Error("this operation was restored".into()));
         }
         if !op.items.iter().any(|i| matches!(i.status, ItemStatus::Locked | ItemStatus::AccessDenied)) {
@@ -936,6 +939,8 @@ fn restore_block(env: &Env, path: &Path, group: Group, install_dir: Option<&Path
     (!hit.is_empty()).then(|| format!("blocked: {}", first_block(&hit)))
 }
 
+/// The detail of a partly restored operation (some items restored one by one, the others still removed).
+pub const SOME_RESTORED: &str = "some items were restored; the others are still removed";
 pub const PURGE_NOTHING: &str = "this operation has no backup to delete";
 pub const PURGED: &str = "the backup of this operation was deleted";
 pub const BACKUP_ALIASED: &str = "the backup folder is not where it should be; nothing was deleted";
@@ -1029,11 +1034,13 @@ pub(crate) fn retention_due(op: &Operation, written_ms: u64, now: u64) -> bool {
         return has_backup(op);
     }
     let restorable = op.items.iter().any(|i| (i.quarantine.is_some() || i.reg_backup.is_some()) && i.restore != Some(RestoreStatus::Restored));
-    let in_flight = op.status == OpStatus::Running || op.continue_after_reboot.is_some() || op.items.iter().any(|i| i.status == ItemStatus::InProgress);
+    let in_flight = op.status == OpStatus::Running
+        || op.continue_after_reboot.is_some()
+        || op.items.iter().any(|i| i.status == ItemStatus::InProgress || restore_interrupted(i));
     if !restorable || in_flight || op.created_ms < CLOCK_FLOOR_MS {
         return false;
     }
-    let last = op.items.iter().map(|i| i.at_ms).fold(written_ms.max(op.created_ms), u64::max);
+    let last = op.items.iter().flat_map(|i| [i.at_ms, i.restore_ms.unwrap_or(0)]).fold(written_ms.max(op.created_ms), u64::max);
     last.checked_add(RETENTION_MS).is_some_and(|due| now > due)
 }
 
@@ -1243,11 +1250,22 @@ fn restore_registry(t: &Target, backup: &Ident, status: ItemStatus) -> (RestoreS
     }
 }
 
+/// Every item that lists a backup has a restore outcome (whatever it is): nothing is left to restore, retry or remind about. Pure.
+pub fn restore_done(op: &Operation) -> bool {
+    let mut backed = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some()).peekable();
+    backed.peek().is_some() && backed.all(|i| i.restore.is_some())
+}
+
+/// A restore of this item started and its outcome was never saved (a crash): marked before it was touched, no outcome, a backup listed.
+pub(crate) fn restore_interrupted(i: &ItemRecord) -> bool {
+    i.restore_ms.is_some() && i.restore.is_none() && (i.quarantine.is_some() || i.reg_backup.is_some())
+}
+
 /// Pure status rules, evaluated in order.
 pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
-    let restorable: Vec<&ItemRecord> = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some()).collect();
-    if !restorable.is_empty() && restorable.iter().all(|i| i.restore.is_some()) {
-        return if restorable.iter().all(|i| i.restore == Some(RestoreStatus::Restored)) {
+    if restore_done(op) {
+        let mut restorable = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some());
+        return if restorable.all(|i| i.restore == Some(RestoreStatus::Restored)) {
             (OpStatus::Restored, None)
         } else {
             (OpStatus::PartiallyRestored, Some("some items could not be restored".into()))
@@ -1276,6 +1294,10 @@ pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
     }
     if op.continue_after_reboot.is_some() && op.items.iter().any(|i| matches!(i.status, ItemStatus::Locked | ItemStatus::AccessDenied)) {
         return (OpStatus::PendingReboot, Some("waits for a restart to retry the locked items".into()));
+    }
+    // Some items were restored one by one and the others are still removed.
+    if op.items.iter().any(|i| i.restore.is_some()) {
+        return (OpStatus::PartiallyRestored, Some(SOME_RESTORED.into()));
     }
     if op.items.is_empty() {
         return (OpStatus::AwaitingReview, None);
@@ -1359,6 +1381,7 @@ mod tests {
             restore: None,
             restore_detail: None,
             at_ms: 0,
+            restore_ms: None,
         }
     }
 
@@ -1478,6 +1501,58 @@ mod tests {
         a.restore = Some(RestoreStatus::Restored);
         let o = marked(vec![a]);
         assert_eq!(st(&o), OpStatus::Restored);
+    }
+
+    /// An item with a quarantined payload and the given restore outcome.
+    fn backed(restore: Option<RestoreStatus>) -> ItemRecord {
+        let mut i = item(ItemStatus::Removed);
+        i.quarantine = Some(PathBuf::from(r"C:\q_a"));
+        i.restore = restore;
+        i
+    }
+
+    #[test]
+    fn overall_status_restore_table() {
+        use EntryState::*;
+        use RestoreStatus::*;
+        let o = |items: Vec<ItemRecord>| op(Some(run()), Some(Gone), items);
+        let mixed = (OpStatus::PartiallyRestored, Some(SOME_RESTORED.to_string()));
+        assert_eq!(overall_status(&o(vec![backed(None), backed(None)])).0, OpStatus::Completed, "none restored: the apply rules");
+        assert_eq!(overall_status(&o(vec![backed(Some(Restored)), backed(None)])), mixed);
+        assert_eq!(overall_status(&o(vec![backed(Some(Restored)), backed(Some(Restored))])), (OpStatus::Restored, None));
+        assert_eq!(overall_status(&o(vec![backed(Some(Restored)), backed(Some(Conflict))])), (OpStatus::PartiallyRestored, Some("some items could not be restored".into())));
+        // a Conflict alone is also "some restored" until every item has an outcome
+        assert_eq!(overall_status(&o(vec![backed(Some(Conflict)), backed(None)])), mixed);
+        // a restart request for a locked item wins over the mixed state
+        let mut locked = item(ItemStatus::Locked);
+        locked.target = Target::Path { path: PathBuf::from(r"C:\y"), kind: PathKind::File };
+        let mut m = o(vec![backed(Some(Restored)), backed(None), locked.clone()]);
+        assert_eq!(overall_status(&m), mixed);
+        m.continue_after_reboot = Some(5);
+        assert_eq!(overall_status(&m).0, OpStatus::PendingReboot);
+        // restore all, then one more item is removed and backed up: mixed again
+        assert_eq!(overall_status(&o(vec![backed(Some(Restored)), backed(Some(Restored)), backed(None)])), mixed);
+    }
+
+    #[test]
+    fn restore_done_table() {
+        use RestoreStatus::*;
+        let o = |items: Vec<ItemRecord>| op(None, None, items);
+        assert!(!restore_done(&o(vec![])), "no items");
+        assert!(!restore_done(&o(vec![item(ItemStatus::Removed)])), "no backups");
+        assert!(restore_done(&o(vec![backed(Some(Restored)), item(ItemStatus::Locked)])), "items without a backup do not count");
+        assert!(restore_done(&o(vec![backed(Some(Conflict)), backed(Some(Missing))])));
+        assert!(!restore_done(&o(vec![backed(Some(Restored)), backed(None)])), "one open item");
+        let mut interrupted = backed(None);
+        interrupted.restore_ms = Some(9);
+        assert!(restore_interrupted(&interrupted));
+        assert!(!restore_done(&o(vec![backed(Some(Restored)), interrupted.clone()])), "an interrupted restore is not done");
+        interrupted.restore = Some(Restored);
+        assert!(!restore_interrupted(&interrupted));
+        let mut gone = backed(None);
+        gone.restore_ms = Some(9);
+        gone.quarantine = None;
+        assert!(!restore_interrupted(&gone), "a purged item is not interrupted");
     }
 
     /// The rule that keeps an elevated process on the protected store: only a non-elevated process may use the user store.
@@ -1671,6 +1746,14 @@ mod tests {
         // a registry backup alone counts
         x.items[0].reg_backup = Some(Ident::None {});
         assert!(due(&x, t, now));
+        // an interrupted restore is never due; a restore time counts as a change of the item
+        let mut x = due_op();
+        x.items[0].restore_ms = Some(now - DAY);
+        assert!(!due(&x, t, now), "interrupted: a restore may be half done");
+        x.items[0].restore = Some(RestoreStatus::Conflict);
+        assert!(!due(&x, t, now), "restored a day ago: the age counts from it");
+        x.items[0].restore_ms = Some(t);
+        assert!(due(&x, t, now), "restored long ago and a conflict is left");
         // purged and unfinished
         let mut x = due_op();
         x.backup_deleted = Some(1);

@@ -624,6 +624,37 @@ pub struct ItemRecord {
     pub restore: Option<RestoreStatus>,
     pub restore_detail: Option<String>,
     pub at_ms: u64,
+    /// When the last restore of this item started (ms). Saved before the item is touched; with `restore` still None it marks an interrupted
+    /// restore. Absent on items never restored and in older records, so those manifests stay byte-identical and older builds ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_ms: Option<u64>,
+}
+
+/// An item the user chose to restore, as it was shown: the candidate id and the record's `at_ms` (binds the request to that record).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeenItem {
+    pub id: String,
+    pub at_ms: u64,
+}
+
+/// One dependency between two items of an operation, by candidate id (`ops::restore_links`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+}
+
+/// What restoring some items drags along; read-only, never stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreLinks {
+    /// Absent containers that must be restored with the chosen items, transitively (`from` is the chosen or needed item, `to` its container);
+    /// the containers are not among the chosen ids.
+    pub needs: Vec<Link>,
+    /// Path items holding the program file of a chosen service or task (`from` the service or task, `to` the path item); a hint only.
+    pub uses: Vec<Link>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

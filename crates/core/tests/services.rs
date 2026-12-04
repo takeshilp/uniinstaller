@@ -401,6 +401,7 @@ fn interrupted_service_item_recovers() {
         reg_backup: Some(c.ident.clone()),
         restore: None,
         restore_detail: None,
+        restore_ms: None,
         at_ms: 0,
     });
     ops::save(&f.env, &o).unwrap();
