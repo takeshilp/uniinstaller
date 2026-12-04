@@ -732,3 +732,8 @@ Object.assign(S.errors, {
   'the backup folder is not where it should be; nothing was deleted': 'Папка резервной копии оказалась не на своём месте (ссылка или другой путь). Ничего не удалено.',
   "access to part of the backup is denied; delete the operation's q folder by hand, then finish the deletion": 'Windows не даёт удалить часть копии. Удалите папку q этой операции вручную (для операции с правами — от имени администратора) и нажмите «Завершить удаление копии».',
 });
+
+// Another window is working on the same operation (the per-operation lock, ops::lock_op).
+Object.assign(S.errors, {
+  'another Uniinstaller window is working on this operation; try again when it finishes': 'Эту операцию сейчас меняет другое окно Uniinstaller. Попробуйте, когда оно закончит.',
+});

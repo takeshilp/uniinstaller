@@ -8,7 +8,7 @@
 // shortcut: the client-exe protected tree comes from the pipe client's image path, which is the GUI's own exe; there is no signature check
 // (releases are unsigned). Upgrade with Authenticode.
 // shortcut: one helper per GUI process and one client per helper (`rm::also_ours` is process-wide); a second GUI starts a second helper
-// on the same store and `OP_LOCK` is per process.
+// on the same store; `ops::lock_op`'s per-operation file lock serialises their changes to one operation.
 // shortcut: the helper has no idle timeout: it ends when the GUI drops the connection or exits, or 60 s after start without a valid Hello.
 use crate::env::Env;
 use crate::model::{Closed, ItemHolders, NativeRun, Operation};

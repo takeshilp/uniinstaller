@@ -19,12 +19,52 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
-// shortcut: OP_LOCK is per process, so two app instances could still race (a second instance's purge could delete a payload the first one just
-// moved); add a lock file when a second instance or a CLI apply exists.
+// shortcut: `OP_LOCK` is per process and `lock_op`'s file lock is per operation: a window that holds an operation's lock longer than
+// `OP_BUSY_WAIT` (an uninstaller run, a Restart Manager shutdown) makes another window answer `OP_BUSY` instead of waiting; what stays
+// unserialised across processes is the start-up sweep's own rule (`other_instance_running`) and batch records (one writer each); upgrade:
+// a wait with a cancel button if users hit it.
 static OP_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn lock() -> MutexGuard<'static, ()> {
     OP_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub const OP_BUSY: &str = "another Uniinstaller window is working on this operation; try again when it finishes";
+/// How long `lock_op` waits for another process that holds the operation before it answers `OP_BUSY`.
+const OP_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `OP_LOCK` plus an exclusive handle on `operations\<op>\lock`. Fields drop in order: the file first, so a waiting thread of this process
+/// finds it free the moment it gets the mutex.
+pub(crate) struct OpGuard {
+    _f: Option<fs::File>,
+    _m: MutexGuard<'static, ()>,
+}
+
+/// The per-operation lock: `OP_LOCK` first (inside one process), then the lock file (between processes, windows and helpers on one store). It is
+/// taken before `load`, so the copy a caller loads is the latest one. The handle is released when the guard drops or the process dies, so a
+/// lock is never stale. An operation folder that does not exist takes no file (the caller's `load` fails as it always did). Nothing is ever
+/// written to the file; it is opened as itself, never through a link.
+pub(crate) fn lock_op(env: &Env, op_id: &str) -> Result<OpGuard> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let m = lock();
+    let dir = op_dir(env, op_id);
+    if !dir.is_dir() {
+        return Ok(OpGuard { _f: None, _m: m });
+    }
+    let started = std::time::Instant::now();
+    loop {
+        // share_mode(0): no other handle at all; FILE_FLAG_OPEN_REPARSE_POINT: a planted link is opened as itself.
+        match fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).custom_flags(0x0020_0000).open(dir.join("lock")) {
+            Ok(f) => return Ok(OpGuard { _f: Some(f), _m: m }),
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
+                if started.elapsed() >= OP_BUSY_WAIT {
+                    return Err(Error(OP_BUSY.into()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// True while a mutating operation is running (used to refuse an update install).
@@ -356,7 +396,7 @@ fn native_runnable(op: &Operation) -> Result<()> {
 pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     let op = load(env, op_id)?;
     native_runnable(&op)?;
     let run = run_uninstaller(&op.launch, opts);
@@ -378,7 +418,7 @@ fn record_locked(env: &Env, mut op: Operation, run: NativeRun) -> Result<Operati
 pub fn record_native(env: &Env, op_id: &str, run: NativeRun) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     let op = load(env, op_id)?;
     native_runnable(&op)?;
     record_locked(env, op, run)
@@ -449,7 +489,7 @@ pub fn reboot_continuations(env: &Env) -> Result<Vec<Operation>> {
 pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     store_guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     let mut op = load(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
@@ -549,7 +589,7 @@ fn first_block(blocks: &[Block]) -> String {
 pub fn apply(env: &Env, op_id: &str, candidate_ids: &[String]) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     apply_locked(env, op_id, candidate_ids, None)
 }
 
@@ -569,7 +609,7 @@ fn path_id(i: &Ident) -> Option<FileId> {
 pub fn apply_seen(env: &Env, op_id: &str, plan_ms: u64, candidate_ids: &[String]) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     apply_locked(env, op_id, candidate_ids, Some(plan_ms))
 }
 
@@ -832,7 +872,7 @@ pub fn lock_holders(env: &Env, op_id: &str) -> Result<Vec<ItemHolders>> {
 pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<Closed> {
     guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     let op = load(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
@@ -866,7 +906,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
 pub fn remind_after_reboot(env: &Env, op_id: &str, on: bool) -> Result<Operation> {
     store_guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     let mut op = load(env, op_id)?;
     not_purged(&op)?;
     if on {
@@ -934,7 +974,7 @@ fn not_purged(op: &Operation) -> Result<()> {
 pub fn purge(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     let op = load(env, op_id)?;
     purge_loaded(env, op_id, op)
 }
@@ -1008,7 +1048,8 @@ pub fn retention(env: &Env, now: u64) -> Result<Retained> {
     let mut ids: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|id| valid_op_id(id).is_ok()).collect();
     ids.sort();
     for id in ids {
-        let _g = lock();
+        // Busy (another window works on it) or unreadable: skip it now; the next sweep decides.
+        let Ok(_g) = lock_op(env, &id) else { continue };
         let Ok(op) = load(env, &id) else { continue }; // Broken: History lists it
         // fail closed: no readable write time, no deletion
         let Some(written) = fs::metadata(manifest_path(env, &id))
@@ -1034,7 +1075,7 @@ pub fn retention(env: &Env, now: u64) -> Result<Retained> {
 pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
-    let _g = lock();
+    let _g = lock_op(env, op_id)?;
     let mut op = load(env, op_id)?;
     not_purged(&op)?;
     let install_dir: Option<PathBuf> = op.plan.as_ref().filter(|p| matches!(p.install_dir_status, DirStatus::Confirmed {})).and_then(|p| p.install_dir.clone());

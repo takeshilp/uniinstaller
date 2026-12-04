@@ -1063,3 +1063,92 @@ fn restore_of_a_run_value() {
     let r = item_of(&restored, &it.candidate_id);
     assert_eq!((r.restore, r.restore_detail.as_deref()), (Some(RestoreStatus::Conflict), Some("the value exists with different data")), "{r:?}");
 }
+
+// ---- the per-operation lock (ops::lock_op) ----
+
+/// What another process holds while it works on an operation: the lock file, opened without sharing.
+fn hold_lock(f: &Fixture, op: &Operation) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(ops_dir(f).join(&op.id).join("lock")).unwrap()
+}
+
+fn manifest_bytes(f: &Fixture, op: &Operation) -> Vec<u8> {
+    fs::read(ops_dir(f).join(&op.id).join("manifest.json")).unwrap()
+}
+
+fn applied_all(f: &Fixture) -> Operation {
+    let op = uninstalled(f, NOTES);
+    ops::apply(&f.env, &op.id, &selectable(&op)).unwrap()
+}
+
+#[test]
+fn op_lock_blocks_another_holder() {
+    let f = Fixture::new();
+    let op = applied_all(&f);
+    let (bytes, q) = (manifest_bytes(&f, &op), q_files(&f, &op));
+    let held = hold_lock(&f, &op);
+    let t = std::time::Instant::now();
+    let busy = |r: uni_core::Result<Operation>| assert_eq!(r.unwrap_err().0, ops::OP_BUSY);
+    busy(ops::restore(&f.env, &op.id));
+    assert!(t.elapsed() >= Duration::from_secs(2), "it waits before it refuses");
+    busy(ops::apply(&f.env, &op.id, &[]));
+    busy(ops::apply_seen(&f.env, &op.id, 1, &[]));
+    busy(ops::scan_leftovers(&f.env, &op.id));
+    busy(ops::purge(&f.env, &op.id));
+    busy(ops::remind_after_reboot(&f.env, &op.id, true));
+    assert_eq!(manifest_bytes(&f, &op), bytes, "nothing was saved");
+    assert_eq!(q_files(&f, &op), q, "nothing was moved");
+    drop(held);
+    assert_eq!(ops::restore(&f.env, &op.id).unwrap().status, OpStatus::Restored, "free again");
+}
+
+#[test]
+fn op_lock_is_taken_before_the_load() {
+    // Another process saves a record while it holds the lock; a window that waits then works on that copy, not on the one it would have read first.
+    let f = Fixture::new();
+    let op = applied_all(&f);
+    let held = hold_lock(&f, &op);
+    let env = f.env.clone();
+    let id = op.id.clone();
+    let h = std::thread::spawn(move || ops::restore(&env, &id));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!h.is_finished(), "the second window waits for the holder");
+    let mut other = ops::load(&f.env, &op.id).unwrap();
+    other.items[0].detail = Some("written by the holder".into());
+    ops::save(&f.env, &other).unwrap();
+    drop(held);
+    let done = h.join().unwrap().unwrap();
+    assert_eq!(done.items[0].detail.as_deref(), Some("written by the holder"), "the record saved meanwhile is not lost");
+    assert_eq!(ops::load(&f.env, &op.id).unwrap().items[0].detail.as_deref(), Some("written by the holder"));
+}
+
+#[test]
+fn op_lock_does_not_follow_a_link() {
+    let f = Fixture::new();
+    let op = applied_all(&f);
+    let outside = f.second_dir().join("outside.txt");
+    fs::write(&outside, b"keep me").unwrap();
+    let lock = ops_dir(&f).join(&op.id).join("lock");
+    fs::remove_file(&lock).unwrap();
+    if std::os::windows::fs::symlink_file(&outside, &lock).is_err() {
+        eprintln!("skipped: no privilege to create a file symlink");
+        return;
+    }
+    let before = fs::metadata(&outside).unwrap().modified().unwrap();
+    ops::remind_after_reboot(&f.env, &op.id, false).unwrap();
+    assert_eq!(fs::read(&outside).unwrap(), b"keep me");
+    assert_eq!(fs::metadata(&outside).unwrap().modified().unwrap(), before, "the link's target was not opened for writing");
+}
+
+#[test]
+fn retention_skips_a_busy_operation() {
+    let f = Fixture::new();
+    let op = applied_all(&f);
+    let now = uni_core::now_ms() + ops::RETENTION_MS + 24 * 60 * 60 * 1000;
+    let held = hold_lock(&f, &op);
+    let r = ops::retention(&f.env, now).unwrap();
+    assert!(r.purged.is_empty() && r.failed.is_empty(), "{r:?}");
+    assert!(!ops::load(&f.env, &op.id).unwrap().backup_deleted.is_some(), "untouched");
+    drop(held);
+    assert_eq!(ops::retention(&f.env, now).unwrap().purged.len(), 1, "the next sweep deletes it");
+}
