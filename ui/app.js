@@ -444,12 +444,12 @@ views.card = () => {
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
   const sub = [a.publisher, a.displayVersion, a.installDate && longYmd(a.installDate)].filter(Boolean).map(esc).join(' · ');
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn()
-    ? `${strip('warn', S.perMachineWarn, grantBtn())}` : '';
+    ? strip('warn', S.perMachineWarn, grantBtn()) : '';
   const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? `${strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))}`
       : `${strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}`) : '';
-  const hid = a.hidden ? `${strip('warn', S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden))}` : '';
+  const hid = a.hidden ? strip('warn', S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
   const html = `<div class="col">${back}
     <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
       ${appTile(a, 'lg')}
@@ -521,7 +521,7 @@ views.trace = () => {
     const failed = !!n.launchError;
     const title = failed ? S.traceNotStarted : n.exitCode ? S.traceExit(n.exitCode) : S.traceInstalled;
     const detail = failed ? `<div class="card mono muted pre" style="margin-top:12px">${esc(reasonText(n.launchError))}</div>` : '';
-    const warn = !failed && (n.stoppedByUser || n.timedOut) ? `${strip('warn', S.traceMayRun)}` : '';
+    const warn = !failed && (n.stoppedByUser || n.timedOut) ? strip('warn', S.traceMayRun) : '';
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="trace-cancel">${S.traceCancel}</button>
       ${failed ? '' : `<button class="btn primary" data-act="trace-done">${S.traceDone}</button>`}</div>`;
     return { html: `<div class="col"><div class="center" style="align-items:flex-start;text-align:left">${warn}
@@ -585,8 +585,8 @@ views.force = () => {
     const where = fd.forced.folder
       ? `<dt>${S.kFolder}</dt><dd><span class="mono">${esc(fd.forced.folder)}</span><button class="iconbtn" data-act="folder" data-path="${esc(fd.forced.folder)}" title="${S.showInFolder}">${ic('')}</button></dd>`
       : row(S.kFileOnly, esc(fd.forced.picked), true);
-    const strips = (fd.otherVolume ? `${strip('warn', S.forceOtherVolume)}` : '')
-      + (fd.outsideZones ? `${strip('warn', S.forceOutsideZones)}` : '');
+    const strips = (fd.otherVolume ? strip('warn', S.forceOtherVolume) : '')
+      + (fd.outsideZones ? strip('warn', S.forceOutsideZones) : '');
     const noUn = !fd.uninstallers.length;
     const radios = noUn ? `<div class="muted">${S.forceUnMissing}</div>`
       : fd.uninstallers.map((u, i) => `<label class="opt"><input type="radio" name="fun" data-act="force-un" data-i="${i}" ${f.un === i ? 'checked' : ''}>
@@ -609,7 +609,7 @@ views.force = () => {
   // pick
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceTitle}</h1><p class="subtitle">${S.forceSub}</p></div></div>
     ${strip('warn', S.forceNote)}
-    ${f.hint ? `${strip('info', S.forceHint(f.hint))}` : ''}
+    ${f.hint ? strip('info', S.forceHint(f.hint)) : ''}
     <div class="card"><div style="display:flex;gap:12px;flex-wrap:wrap">
       <button class="btn secondary" data-act="force-pick-file" ${dis()}>${S.forcePickFile}</button>
       <button class="btn secondary" data-act="force-pick-folder" ${dis()}>${S.forcePickFolder}</button></div>
@@ -742,8 +742,9 @@ function reviewGroupCard(g) {
   const size = cands.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
   const checked = toggleable.length && nSel === toggleable.length;
   const indet = nSel > 0 && nSel < toggleable.length;
-  const head = `<div class="group-head">
-    <input type="checkbox" data-act="toggle-group" data-group="${g}" ${checked ? 'checked' : ''} ${indet ? 'data-indet' : ''} ${!toggleable.length || state.preview ? 'disabled' : ''} aria-label="${esc(title)}">
+  // a preview selects nothing, so it has no checkboxes at all (a ticked but disabled box looked like a choice)
+  const head = `<div class="group-head${state.preview ? ' nocheck prev' : ''}">
+    ${state.preview ? '' : `<input type="checkbox" data-act="toggle-group" data-group="${g}" ${checked ? 'checked' : ''} ${indet ? 'data-indet' : ''} ${!toggleable.length ? 'disabled' : ''} aria-label="${esc(title)}">`}
     <h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="grp-${g}"` : ''} aria-labelledby="gt-${g}">
     <span class="tile ${allSafe ? '' : 'warn'}">${ic(S.groupIcon[g])}</span>
     <span class="grow"><span class="gname" id="gt-${g}">${esc(title)}</span><span class="desc">${esc(desc)}</span></span>
@@ -761,15 +762,16 @@ function reviewGroupCard(g) {
 function childRow(c) {
   const best = [...c.evidence].sort((a, b) => b.points - a.points)[0];
   const tip = [...c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`), S.score(c.score)].join('\n');
-  const why = c.tier === 'weak' ? S.weakMatch : best ? evText(best.code) : '';
+  const why = c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
+  const blockWhy = c.blocks.map((b) => b.detail).filter(Boolean).join('; ');
   const blocked = c.blocks.length
-    ? `<div class="bl" title="${esc(c.blocks.map((b) => b.detail).filter(Boolean).join('; '))}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}</div>` : '';
+    ? `<div class="bl" title="${esc(blockWhy)}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}${blockWhy ? `<span class="bldetail"> — ${esc(blockWhy)}</span>` : ''}</div>` : '';
   const folder = c.target.type === 'path'
     ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" tabindex="-1" title="${S.showInFolder} (Enter)" aria-label="${S.showInFolder}">${ic('')}</button>` : '';
   const was = c.target.type === 'regRevert' ? `<div class="s">${esc(S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)))}</div>` : '';
   const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
-  return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}">
-    <input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || state.preview || noRightsRow(c) ? 'disabled' : ''}>
+  return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}"` : ''}>
+    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || noRightsRow(c) ? 'disabled' : ''}>`}
     <span class="grow"><div class="t">${esc(candName(c))}${needsRights(c.target) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${esc(candWhere(c))}</div>${was}${sys}
       <div class="s">${esc(why)}</div>${blocked}</span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
@@ -849,18 +851,20 @@ function referencesCard(plan) {
   return `<div class="card">${head}<div class="children" id="grp-references">${groups.map(row).join('')}${notes.join('')}</div></div>`;
 }
 
+// The uninstaller of the program that was previewed can be started from the preview (its card is loaded, the command is usable).
+const canRunFromPreview = () => !!state.details && state.details.app.id === state.appId && !state.details.launchError;
 views.review = () => {
   const plan = state.plan, op = state.op;
   const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
   const eyebrow = state.preview ? S.previewEyebrow : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
   const strips = [];
-  if (plan.stillRunning?.length) strips.push(`${strip('warn', S.stillRunning(plan.stillRunning.join(', ')))}`);
-  if (plan.installDirStatus.type === 'rejected') strips.push(`${strip('warn', S.dirRejected(plan.installDirStatus.reason))}`);
+  if (plan.stillRunning?.length) strips.push(strip('warn', S.stillRunning(plan.stillRunning.join(', '))));
+  if (plan.installDirStatus.type === 'rejected') strips.push(strip('warn', S.dirRejected(plan.installDirStatus.reason)));
   const msiN = !state.preview && op?.msi ? op.msi.paths.length : 0;
-  if (plan.installDirStatus.type === 'notSet') strips.push(`${strip('warn', op?.forced ? S.forceFileOnly(op.forced.picked) : msiN ? S.dirNotSetMsi : S.dirNotSet)}`);
+  if (plan.installDirStatus.type === 'notSet') strips.push(strip('warn', op?.forced ? S.forceFileOnly(op.forced.picked) : msiN ? S.dirNotSetMsi : S.dirNotSet));
   if (op?.forced) {
-    strips.push(`${strip('info', S.forceReviewNote)}`);
-    if (!op.forced.searchNames.length) strips.push(`${strip('warn', S.forceNoNameSearch(op.app.displayName))}`);
+    strips.push(strip('info', S.forceReviewNote));
+    if (!op.forced.searchNames.length) strips.push(strip('warn', S.forceNoNameSearch(op.app.displayName)));
   }
   strips.push(...rightsStrips(op, plan.candidates.some((c) => needsRights(c.target))));
   const tu = plan.trace;
@@ -869,15 +873,19 @@ views.review = () => {
     if (tu.trusted) {
       { const [u0, u1] = S.traceUsed(when); strips.push(strip('info', [u0, tu.reported ? `${u1} ${S.traceReported(tu.reported)}` : u1])); }
     } else {
-      strips.push(`${strip('warn', S.traceNotUsed(when, S.distrust[tu.distrust] || tu.distrust))}`);
+      strips.push(strip('warn', S.traceNotUsed(when, S.distrust[tu.distrust] || tu.distrust)));
     }
   }
+  const selNow = selectedCands();
+  const bigLine = state.preview
+    ? `<h1 class="big">${fmtSize(total)}<small>${S.leftovers}</small></h1>`
+    : `<h1 class="big">${fmtSize(selNow.reduce((n, c) => n + c.size, 0))}<small>${S.toRemove}</small></h1><p class="count" style="margin:4px 0 0">${esc(S.ofFound(fmtSize(total), selNow.length))}</p>`;
   const head = `<div class="head"><div><p class="eyebrow">${esc(eyebrow)}</p>
-    <h1 class="big">${fmtSize(total)}<small>${S.leftovers}</small></h1>
+    ${bigLine}
     <p class="subtitle hideshort">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
-  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle]">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
+  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row]">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
     <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan)}</div>`;
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
@@ -885,7 +893,7 @@ views.review = () => {
   const selSize = sel.reduce((s, c) => s + c.size, 0);
   const bar = state.preview
     ? `<div></div><div class="acts"><button class="btn secondary" data-act="back-card">${S.back}</button>
-       <button class="btn primary" data-act="export-json">${S.exportJson}</button></div>`
+       ${canRunFromPreview() ? `<button class="btn primary" data-act="preview-run" ${dis()}>${S.runUninstaller}</button>` : ''}</div>`
     : `<div><div class="lbl">${S.selected}</div><div class="tot">${fmtSize(selSize)}${regN ? `<small>· ${S.registryRecords(regN)}</small>` : ''}${sysN ? `<small>· ${S.systemObjects(sysN)}</small>` : ''}</div></div>
        <div class="acts"><button class="btn secondary" data-act="scan-op" ${dis()}>${S.scanAgain}</button>
        <button class="btn primary" data-act="apply" ${dis()} ${sel.length ? '' : 'disabled'}>${ic('')} ${S.deleteSelected}</button></div>`;
@@ -898,17 +906,17 @@ views.result = () => {
   const verify = op.verify;
   const vLines = verify
     ? [verify.appStillListed ? S.verifyListed : S.verifyGone, verify.reappeared.length ? S.verifyReappeared(verify.reappeared.length) : S.verifyClean].slice(op.forced ? 1 : 0) : [];
-  const forcedStrip = op.forced ? `${strip('info', op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped)}` : '';
+  const forcedStrip = op.forced ? strip('info', op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped) : '';
   const verCard = vLines.length ? `<div class="card"><h3 style="margin-bottom:8px">${S.verification}</h3>${vLines.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}</div>` : '';
   const denied = op.items.some((i) => i.status === 'accessDenied' && i.target.type === 'path' && !lockFound(i)) && !state.info.elevated && !op.protected
-    ? `${strip('warn', S.deniedStrip)}` : '';
-  const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? `${strip('info', S.systemRestoredNote)}` : '';
+    ? strip('warn', S.deniedStrip) : '';
+  const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? strip('info', S.systemRestoredNote) : '';
   const rowsFor = (g) => op.items.filter((i) => itemGroup(op, i) === g).map((i) => {
     const p = i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
     const name = candName({ target: i.target, ident: i.regBackup });
     const where = candWhere({ target: i.target, ident: i.regBackup });
     const note = detailText(i.restoreDetail || i.detail);
-    return `<div class="child"><span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}${moreBlock(rawOf(note))}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span>${pill(p || ['muted', i.status])}</div>`;
+    return `<div class="child"><span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}${moreBlock(rawOf(note))}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span><span class="rowend">${pill(p || ['muted', i.status])}</span></div>`;
   }).join('');
   const groups = GROUPS.map((g) => {
     const r = rowsFor(g);
@@ -916,16 +924,20 @@ views.result = () => {
   }).join('');
   const nRest = restorable(op).length, nRetry = retryable(op).length;
   const scanLabel = !op.backupDeleted && (['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
+  const item = (act, label, cls = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()}>${label}</button>`;
+  const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
+    ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${nRest || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger') : ''}</div>` : ''}</div>`;
+  // per-item restore (roadmap) will add a button to the trailing slot of each row, and a count next to "Восстановить всё"
   const bar = `<div><div class="lbl">${S.canRestore(nRest)}</div></div>
-    <div class="acts">${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
+    <div class="acts">${moreMenu}
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
-    ${nRest || purgeLeft(op) ? `<button class="btn secondary" data-act="purge-ask" ${dis()}>${purgeLeft(op) ? S.purgeFinish : S.purgeBackup}</button>` : ''}
-    ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.toPrograms}</button>`}</div>`;
+    ${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
+    ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.done}</button>`}</div>`;
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
   const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(['restored', 'partiallyRestored'].includes(op.status) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.restore).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
-    <button class="link" data-act="export-report">${S.exportReport}</button></div>
+    </div>
     ${purgeStrip(op)}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${groups}</div>`;
   return { html, bar };
 };
@@ -960,10 +972,10 @@ function renderPopover() {
 }
 
 // One dialog shape for every confirmation. `go` is the confirming button; the cancel button gets the focus (nothing is done by Enter alone).
-const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '' }) => `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
+const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '', danger = false }) => `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
   <h2 id="mt">${title}</h2>${body}
   <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>
-  <button class="btn primary" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
+  <button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
 
 function modalHtml() {
   if (state.modal === 'system') {
@@ -983,7 +995,7 @@ function modalHtml() {
     });
   }
   if (state.modal === 'purge') {
-    return dialogHtml({ title: esc(S.purgeTitle), body: `<div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>`, goAct: 'modal-purge-go', goLabel: S.purgeGo });
+    return dialogHtml({ title: esc(S.purgeTitle), body: `<div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>`, goAct: 'modal-purge-go', goLabel: S.purgeGo, danger: true });
   }
   const d = state.details;
   const cmd = d.launch ? [d.launch.exe, d.launch.args].filter(Boolean).join(' ') : '';
@@ -1495,6 +1507,7 @@ const actions = {
   'who-find': () => whoFind(),
   'who-copy': () => whoCopy(),
   'who-export': () => whoExport(),
+  'preview-run': () => set({ view: 'card', preview: false, modal: 'uninstall', hiddenOk: false }),
   'back-card': () => (state.details?.app.id === state.appId ? set({ view: 'card', preview: false }) : openCard(state.appId)),
   'outcome-preview': () => { state.appId = state.op.app.id; doPreview(); },
   // shortcut: the install folder is only shown as a hint on the removal-by-path screen; the core picks the path through its own dialog, so it cannot be prefilled, upgrade: a command that takes a path
@@ -1563,7 +1576,7 @@ const actions = {
   'update-later': () => set({ update: null }),
   'update-install': () => installUpdate(),
   'pick-start': () => set({ pick: new Set() }),
-  'more-menu': () => { set({ menu: !state.menu }); (state.menu ? $('#toolsmenu .menuitem') : $('#moremenu'))?.focus(); },
+  'more-menu': () => { set({ menu: !state.menu }); (state.menu ? $('.menu .menuitem') : $('[data-act="more-menu"]'))?.focus(); },
   'pick-cancel': () => set({ pick: null }),
   pick: (el) => { if (el.checked) state.pick.add(el.dataset.id); else state.pick.delete(el.dataset.id); render(); },
   'batch-prepare': () => batchPrepare([...state.pick]),
@@ -1620,7 +1633,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('click', (e) => {
   // the path is taken at dispatch: a button inside the popover may be gone after its own re-render
   if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || n.dataset?.act === 'settings')) set({ popover: false });
-  if (state.menu && !e.composedPath().some((n) => n.id === 'toolsmenu' || n.dataset?.act === 'more-menu')) set({ menu: false });
+  if (state.menu && !e.composedPath().some((n) => n.classList?.contains('menu') || n.dataset?.act === 'more-menu')) set({ menu: false });
 });
 
 document.addEventListener('input', (e) => {
@@ -1696,7 +1709,7 @@ function goBack() {
 
 function escapeKey(e) {
   if (state.modal) return set({ modal: null });
-  if (state.menu) { set({ menu: false }); return $('#moremenu')?.focus(); }
+  if (state.menu) { set({ menu: false }); return $('[data-act="more-menu"]')?.focus(); }
   if (state.popover) return set({ popover: false });
   const box = searchBox();
   if (box?.value) return setSearch(box, '');
@@ -1753,7 +1766,7 @@ document.addEventListener('keydown', (e) => {
       if (g) { e.preventDefault(); groupOf(g).filter(groupable).forEach((c) => state.selected.add(c.id)); render(); }
       return;
     }
-    if (e.key === 'Enter' && t.matches?.('.child input[data-act=toggle]')) { e.preventDefault(); t.closest('.child').querySelector('[data-act=folder]')?.click(); return; }
+    if (e.key === 'Enter' && t.matches?.('.child input[data-act=toggle], .child[data-act=row]')) { e.preventDefault(); t.closest('.child').querySelector('[data-act=folder]')?.click(); return; }
   }
   if (state.view === 'list' && e.key === 'Delete' && !state.pick && t.matches?.('button[data-act=open]')) { e.preventDefault(); uninstallFromList(t.dataset.id); return; }
   // any letter on the list or the history goes to the search field (type to search)

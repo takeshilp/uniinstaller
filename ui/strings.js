@@ -205,6 +205,8 @@ export const S = {
   noLeftovers: 'Остатков не нашли.',
   done: 'Готово',
   selected: 'Выбрано',
+  toRemove: 'к удалению',
+  ofFound: (total, n) => `из ${total} найденного · отмечено: ${N(n)}`,
   registryRecords: (n) => `${N(n)} ${plural(n, ['запись реестра', 'записи реестра', 'записей реестра'])}`,
   scanAgain: 'Сканировать снова',
   back: 'Назад',
