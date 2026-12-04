@@ -22,9 +22,9 @@ export const S = {
   // settings popover
   settings: 'Настройки',
   version: 'Версия',
-  rights: 'Права',
-  rightsAdmin: 'администратор',
-  rightsUser: 'обычный пользователь',
+  rightsAdmin: 'есть: программа запущена от имени администратора',
+  themeTitle: 'Оформление',
+  themeOpts: [['system', 'Как в Windows'], ['light', 'Светлая'], ['dark', 'Тёмная']],
   sandboxPath: 'Песочница',
   dataFolder: 'Папка данных',
   checkUpdates: 'Проверить обновления',

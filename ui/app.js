@@ -106,6 +106,8 @@ function loadIcons() {
 const pill = ([kind, text]) => `<span class="pill ${kind}">${esc(text)}</span>`;
 const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'revert'];
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
+// a long path breaks after a backslash first, so a folder name stays in one piece
+const pathWbr = (p) => esc(p).replace(/\\/g, '\\<wbr>');
 const regDisplay = (k) => `${k.hive.toUpperCase()}\\${k.path} (${k.view})`;
 
 // The list order is kept between runs ({key: name | size | date, dir: asc | desc}).
@@ -122,7 +124,7 @@ const state = {
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
   selected: new Set(), expanded: new Set(),
-  busy: false, menu: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
+  busy: false, menu: false, keysOpen: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
   update: null, updating: false,
   trace: null,
@@ -268,7 +270,7 @@ const helperStrip = () => {
 // The popover row of the rights: hidden when this process is elevated already.
 const helperRow = () => {
   const h = state.helper;
-  if (state.info.elevated) return '';
+  if (state.info.elevated) return `<dt>${S.helperRow}</dt><dd><span>${S.rightsAdmin}</span></dd>`;
   const text = h.state === 'unavailable' && h.why === 'debug' ? S.helperDebug : S.helperState[h.state] || h.state;
   const btn = h.state === 'on' ? `<button class="btn secondary" data-act="drop" ${dis()}>${S.dropAdmin}</button>`
     : ['off', 'refused', 'lost', 'failed', 'otherAccount'].includes(h.state) ? grantBtn() : '';
@@ -958,13 +960,16 @@ function renderPopover() {
   }
   p.hidden = false;
   const i = state.info;
+  const theme = themePref();
+  const themeSet = `<fieldset class="themeset"><legend>${S.themeTitle}</legend><div class="seg">${S.themeOpts.map(([v, label]) => `<label class="segopt"><input class="sr" type="radio" name="theme" value="${v}" ${theme === v ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div></fieldset>`;
+  const keys = `<details class="more" id="keysd" ${state.keysOpen ? 'open' : ''}><summary>${S.keysTitle}</summary><div class="keylist">${S.keys.map(([k, t]) => `<div class="keyrow"><span class="keys">${esc(k)}</span><span class="muted">${esc(t)}</span></div>`).join('')}</div></details>`;
   const html = `<div class="card" role="dialog" aria-labelledby="pt"><h3 id="pt" style="margin-bottom:12px">${S.settings}</h3><dl class="kv">
     <dt>${S.version}</dt><dd><span>${esc(i.version)}</span></dd>
-    <dt>${S.rights}</dt><dd><span>${i.elevated ? S.rightsAdmin : S.rightsUser}</span></dd>
-    ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${esc(i.dataDir)}</span></dd>` : ''}
-    ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${esc(i.protectedDir)}</span></dd>` : ''}
     ${helperRow()}
-    <dt>${S.dataFolder}</dt><dd><span class="mono">${esc(i.dataDir)}</span><button class="iconbtn" data-act="folder" data-path="${esc(i.dataDir)}">${ic('')}</button></dd></dl>
+    ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span></dd>` : ''}
+    ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${pathWbr(i.protectedDir)}</span></dd>` : ''}
+    <dt>${S.dataFolder}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span><button class="btn secondary" data-act="folder" data-path="${esc(i.dataDir)}">${S.openFolder}</button></dd></dl>
+    ${themeSet}${keys}
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
   setHtml(p, html);
@@ -1635,6 +1640,10 @@ document.addEventListener('click', (e) => {
   if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || n.dataset?.act === 'settings')) set({ popover: false });
   if (state.menu && !e.composedPath().some((n) => n.classList?.contains('menu') || n.dataset?.act === 'more-menu')) set({ menu: false });
 });
+
+// the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
+document.addEventListener('change', (e) => { if (e.target.name === 'theme') setThemePref(e.target.value); });
+document.addEventListener('toggle', (e) => { if (e.target.id === 'keysd') state.keysOpen = e.target.open; }, true);
 
 document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { state.query = e.target.value; renderList(); }
