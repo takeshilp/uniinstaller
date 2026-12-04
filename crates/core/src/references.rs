@@ -184,17 +184,18 @@ pub fn user_dependent_block(hive: Hive, raw: &str) -> Option<Block> {
 }
 
 /// Why the `shell` key of a file type (`safety::handler_base` accepts it) may not be removed whole, if it may not (docs/handlers.md, rules 1 and 2).
-/// Rule 1: it has a verb, and every verb is one plain command line of a file inside `dir` that is gone. Rule 2: the same file type in every other
-/// Classes root has no verb or passes rule 1 too. Read only: keys are opened with KEY_READ, nothing is run, loaded or resolved, and the disk is
-/// probed only for paths inside `dir`, never through the last link.
+/// Rule 1: it has a verb, and every verb is one plain command line of a file inside `dir` that is gone; under HKLM the command must also mean the
+/// same for every user (`machine_text_block`), no key of the tree may be owned by TrustedInstaller, and the file may not lie in a Windows component
+/// folder. Rule 2: the same file type in every other Classes root has no verb or passes rule 1 too. Read only: keys are opened with KEY_READ,
+/// nothing is run, loaded or resolved, and the disk is probed only for paths inside `dir`, never through the last link.
 pub fn shell_problem(env: &Env, shell: &RegPath, dir: &Path) -> Option<Block> {
     let Some((i, base)) = crate::safety::handler_base(env, shell) else { return Some(blk(BlockCode::Unsupported, "not a file type's command shell")) };
-    if let Some(b) = verbs_problem(shell, dir, false) {
+    if let Some(b) = verbs_problem(env, shell, dir, false) {
         return Some(b);
     }
     let rel = format!(r"{base}\shell");
     env.classes.iter().enumerate().filter(|(j, _)| *j != i).find_map(|(_, other)| {
-        verbs_problem(&other.child(&rel), dir, true).map(|b| match b.code {
+        verbs_problem(env, &other.child(&rel), dir, true).map(|b| match b.code {
             BlockCode::Unverifiable => b,
             _ => blk(BlockCode::SharedWithOtherApp, format!("the same file type has other commands in {}: {}", other.display(), b.detail)),
         })
@@ -202,11 +203,36 @@ pub fn shell_problem(env: &Env, shell: &RegPath, dir: &Path) -> Option<Block> {
 }
 
 /// Rule 1 for one `shell` key. `absent_ok`: a missing key or one without a verb is fine (the other Classes roots). A read error is `Unverifiable`.
-fn verbs_problem(key: &RegPath, dir: &Path, absent_ok: bool) -> Option<Block> {
-    verbs_check(key, dir, absent_ok).unwrap_or_else(|e| Some(blk(BlockCode::Unverifiable, format!("cannot read {}: {e}", key.display()))))
+fn verbs_problem(env: &Env, key: &RegPath, dir: &Path, absent_ok: bool) -> Option<Block> {
+    verbs_check(env, key, dir, absent_ok).unwrap_or_else(|e| Some(blk(BlockCode::Unverifiable, format!("cannot read {}: {e}", key.display()))))
 }
 
-fn verbs_check(key: &RegPath, dir: &Path, absent_ok: bool) -> io::Result<Option<Block>> {
+/// Why a key of a shell tree may not be deleted because of who owns it: TrustedInstaller owns Windows' own file types; an owner that cannot be read
+/// is `Unverifiable`. Pure.
+pub fn owner_block(owner: io::Result<String>) -> Option<Block> {
+    match owner {
+        Ok(sid) if sid == crate::force::TRUSTED_INSTALLER => Some(blk(BlockCode::ProtectedRegistry, "the file type belongs to Windows (owned by TrustedInstaller)")),
+        Ok(_) => None,
+        Err(e) => Some(blk(BlockCode::Unverifiable, format!("cannot read the owner of a key: {e}"))),
+    }
+}
+
+/// Whether `p` lies in a Windows component folder: under the Windows folder, or directly under a Program Files root in `Windows *` (Windows NT,
+/// Defender, Mail, Media Player...), `WindowsPowerShell`, `WindowsApps` or `Internet Explorer`. Measured (docs/handlers.md): 130 of 140 HKLM shells
+/// whose command lies there are owned by SYSTEM, not TrustedInstaller, so the owner check alone would not see them.
+pub fn windows_component(env: &Env, p: &Path) -> bool {
+    if same_or_inside(p, &env.folders.windows_dir) {
+        return true;
+    }
+    let real = crate::safety::real_folders().as_ref().ok();
+    let low = norm(p);
+    env.folders.program_files.iter().chain(real.iter().flat_map(|r| &r.program_files)).any(|pf| {
+        let root = format!("{}\\", norm(pf).trim_end_matches('\\'));
+        low.strip_prefix(&root).and_then(|rest| rest.split('\\').next()).is_some_and(|c| c.starts_with("windows ") || ["internet explorer", "windowspowershell", "windowsapps"].contains(&c))
+    })
+}
+
+fn verbs_check(env: &Env, key: &RegPath, dir: &Path, absent_ok: bool) -> io::Result<Option<Block>> {
     let sk = match registry::open(key, KEY_READ) {
         Ok(k) => k,
         Err(e) if absent_ok && e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -218,9 +244,17 @@ fn verbs_check(key: &RegPath, dir: &Path, absent_ok: bool) -> io::Result<Option<
     if verbs.is_empty() {
         return Ok((!absent_ok).then(|| blk(BlockCode::Unsupported, "no command left")));
     }
+    // the owner of each key of the tree is read for the shell's own root only (the other roots are looked at for commands)
+    let owned = |k: &RegKey| if absent_ok { None } else { owner_block(registry::key_owner(k)) };
+    if let Some(b) = owned(&sk) {
+        return Ok(Some(b));
+    }
     verbs.sort_by_key(|v| v.to_lowercase());
     for verb in verbs {
         let vk = sk.open_subkey_with_flags(&verb, KEY_READ)?;
+        if let Some(b) = owned(&vk) {
+            return Ok(Some(b));
+        }
         let subs = subkeys(&vk)?;
         if value_names(&vk)?.iter().any(|n| COM_VERB_VALUES.iter().any(|c| c.eq_ignore_ascii_case(n))) || subs.iter().any(|s| !s.eq_ignore_ascii_case("command")) {
             return Ok(Some(blk(BlockCode::Unsupported, "a menu entry runs through a COM handler or a submenu")));
@@ -229,18 +263,29 @@ fn verbs_check(key: &RegPath, dir: &Path, absent_ok: bool) -> io::Result<Option<
             return Ok(Some(blk(BlockCode::Unsupported, "a menu entry has no command line")));
         }
         let ck = vk.open_subkey_with_flags("command", KEY_READ)?;
+        if let Some(b) = owned(&ck) {
+            return Ok(Some(b));
+        }
         if !subkeys(&ck)?.is_empty() || value_names(&ck)?.iter().any(|n| !n.is_empty()) {
             return Ok(Some(blk(BlockCode::Unsupported, "a command with extra values (a Windows Installer descriptor or a COM handler)")));
         }
-        let Some(cmd) = read_string(&ck, "", true).filter(|c| !c.trim().is_empty()) else {
+        // REG_SZ and REG_EXPAND_SZ alike; the raw text is judged first (HKLM: it must mean the same for every user), then expanded as the reader does
+        let Some(raw) = read_string(&ck, "", false).filter(|c| !c.trim().is_empty()) else {
             return Ok(Some(blk(BlockCode::Unsupported, "a menu entry has no command line")));
         };
+        if !absent_ok && let Some(b) = user_dependent_block(key.hive, &raw) {
+            return Ok(Some(b));
+        }
+        let cmd = expand_env(&raw);
         // The program test is the one `Finder::command` uses; only paths inside `dir` are probed, never through their last link.
         let found = |p: &Path| hits(p, dir, true) && fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
         let Some(p) = program_of(&cmd, &found) else { return Ok(Some(blk(BlockCode::SharedWithOtherApp, "a command runs no file"))) };
         let shown = clean(&p.to_string_lossy());
         if !hits(&p, dir, true) {
             return Ok(Some(blk(BlockCode::SharedWithOtherApp, format!("a command runs {shown} outside the program's folder"))));
+        }
+        if !absent_ok && windows_component(env, &p) {
+            return Ok(Some(blk(BlockCode::ProtectedPath, format!("a command runs {shown} in a Windows component folder"))));
         }
         if !matches!(fs::symlink_metadata(&p), Err(e) if e.kind() == io::ErrorKind::NotFound) {
             return Ok(Some(blk(BlockCode::AppStillInstalled, format!("a command runs {shown} of the program, which is still there"))));
@@ -610,5 +655,31 @@ mod tests {
         assert_eq!(code(Hive::Hklm, r#""C:\a\x.exe" "%1""#), None, "only %1: nothing depends on the user");
         assert_eq!(code(Hive::Hkcu, r"%LOCALAPPDATA%\x.exe"), None, "the user's own objects are judged in the user's environment");
         assert_eq!(code(Hive::Hku, "%TEMP%"), None);
+    }
+
+    #[test]
+    fn owner_decision() {
+        let ti = crate::force::TRUSTED_INSTALLER.to_string();
+        assert_eq!(owner_block(Ok(ti)).map(|b| b.code), Some(BlockCode::ProtectedRegistry));
+        for sid in ["S-1-5-18", "S-1-5-32-544", "S-1-5-21-1-2-3-1001"] {
+            assert!(owner_block(Ok(sid.into())).is_none(), "{sid}");
+        }
+        let b = owner_block(Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap();
+        assert_eq!(b.code, BlockCode::Unverifiable);
+    }
+
+    #[test]
+    fn windows_component_table() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(t.path(), "wc1");
+        let win = env.folders.windows_dir.clone();
+        let pf = env.folders.program_files[0].clone();
+        let real_pf = std::env::var("ProgramFiles").unwrap();
+        for p in [win.join(r"System32\x.exe"), win.join("x.exe"), pf.join(r"Windows Defender\x.exe"), pf.join(r"windows nt\Accessories\wordpad.exe"), pf.join(r"Internet Explorer\iexplore.exe"), pf.join(r"WindowsPowerShell\a.exe"), PathBuf::from(format!(r"{real_pf}\Windows Mail\wab.exe"))] {
+            assert!(windows_component(&env, &p), "{}", p.display());
+        }
+        for p in [pf.join(r"Lab Vendor\x.exe"), pf.join(r"Windowsfoo\x.exe"), pf.join(r"Vendor\Windows Tool\x.exe"), pf.join("Windows"), PathBuf::from(format!(r"{real_pf}\Lab\x.exe")), PathBuf::from(r"D:\Windows Mail\x.exe")] {
+            assert!(!windows_component(&env, &p), "{}", p.display());
+        }
     }
 }

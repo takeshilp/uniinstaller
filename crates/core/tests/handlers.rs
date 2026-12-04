@@ -330,3 +330,17 @@ fn file_only_forced_gets_none() {
     assert!(r.found.iter().any(|x| x.kind == RefKind::Handler && x.missing), "the handler dangles: {r:?}");
     assert!(handlers(&op).is_empty());
 }
+
+/// The owner of every key of a shell tree is read (docs/handlers.md, variant F): a test key belongs to the current user (or to Administrators when
+/// the shell is elevated), which blocks nothing, and the shell is still offered.
+#[test]
+fn owner_is_read() {
+    let f = Fixture::new();
+    let k = registry::open(&shell(&f.env, NOTE), winreg::enums::KEY_READ).unwrap();
+    let owner = registry::key_owner(&k).unwrap();
+    let me = uni_core::elevation::user_sid().unwrap();
+    assert!(owner == me || owner == "S-1-5-32-544", "owner {owner}");
+    assert!(references::owner_block(Ok(owner)).is_none());
+    let op = flow(&f.env, NOTES);
+    assert!(cand(&op, &f.env, NOTE).blocks.is_empty());
+}

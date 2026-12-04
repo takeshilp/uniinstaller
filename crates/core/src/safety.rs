@@ -74,13 +74,13 @@ const SHARED_BASES: [&str; 7] = ["*", "directory", "folder", "drive", "allfilesy
 
 /// The one registry shape of a handler shell (docs/handlers.md): `<Classes root>\<base>\shell`, where `<base>` is one name (a ProgID or a
 /// protocol, not an extension, not a shared Windows base) or `Applications\<name>`. Returns the index of the root in `env.classes` and the
-/// lower-case base. Only the 64-bit view qualifies, because `env.classes` lists only that one.
-// shortcut: only HKCU shells (variant H); HKLM shells stay report only until the elevated path and the lab scenario nsis-machine-svc prove them
-// (docs/handlers.md, variant F).
+/// lower-case base. Every root of `env.classes` qualifies, HKLM and HKCU alike (variant F, docs/handlers.md); only the 64-bit view, because
+/// `env.classes` lists only that one. What an HKLM shell needs on top (a machine-wide command that does not depend on the user, no Windows-owned
+/// key) is checked by `references::shell_problem`.
 // shortcut: shared Windows bases, SystemFileAssociations, Directory\Background and extension keys are no shape (0 dangling measured, their shells
 // hold Windows verbs); add per-verb candidates there if a measurement shows dangling ones.
 pub fn handler_base(env: &Env, key: &RegPath) -> Option<(usize, String)> {
-    let (i, c) = env.classes.iter().enumerate().filter(|(_, r)| r.hive == Hive::Hkcu).find_map(|(i, r)| key.below(r).map(|c| (i, c)))?;
+    let (i, c) = env.classes.iter().enumerate().find_map(|(i, r)| key.below(r).map(|c| (i, c)))?;
     if c.iter().any(String::is_empty) {
         return None;
     }
@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(code(weird), BlockCode::Unverifiable, "an unknown value type");
     }
 
-    /// The one shape of a handler shell (docs/handlers.md, variant H: HKCU only), in the sandbox root and in a clone with the real Classes roots.
+    /// The one shape of a handler shell (docs/handlers.md: HKLM and HKCU roots), in the sandbox root and in a clone with the real Classes roots.
     /// Blocked shapes keep the code they had before the shape existed: `ProtectedRegistry` on the real roots, `OutsideAllowedZone` in the sandbox.
     #[test]
     fn handler_shapes() {
@@ -696,7 +696,7 @@ mod tests {
         let key = |k: RegPath| Target::RegKey { key: k };
         let codes = |env: &Env, root: &RegPath, rel: &str| registry_blocks(env, &key(root.child(rel))).iter().map(|b| b.code).collect::<Vec<_>>();
         let revert = |root: &RegPath| Target::RegRevert { key: root.child(r"Foo.Doc\shell"), name: "x".into(), previous: RegVal { name: "x".into(), kind: 1, data: vec![] } };
-        for (env, root, blocked) in [(&sandbox, &sandbox.classes[0], BlockCode::OutsideAllowedZone), (&real, &hkcu, BlockCode::ProtectedRegistry)] {
+        for (env, root, blocked) in [(&sandbox, &sandbox.classes[0], BlockCode::OutsideAllowedZone), (&real, &hkcu, BlockCode::ProtectedRegistry), (&real, &hklm, BlockCode::ProtectedRegistry)] {
             for ok in [r"Foo.Doc\shell", r"FOO.doc\SHELL", r"zoommtg\shell", r"Applications\a.exe\shell", r"APPLICATIONS\A.EXE\Shell"] {
                 assert!(codes(env, root, ok).is_empty(), "{ok}");
             }
@@ -739,8 +739,17 @@ mod tests {
         assert_eq!(codes(&real, &hkcu, r"Directory\shell")[0], BlockCode::ProtectedRegistry);
         assert_eq!(codes(&sandbox, &sandbox.classes[0], r"Directory\shell")[0], BlockCode::OutsideAllowedZone);
         assert_eq!(codes(&sandbox, &sandbox.classes[0], r".txt\shell")[0], BlockCode::OutsideAllowedZone);
-        // HKLM shells and the 32-bit view are no shape in variant H
-        assert_eq!(codes(&real, &hklm, r"Foo.Doc\shell")[0], BlockCode::ProtectedRegistry);
+        // HKLM shells are a shape too (variant F); the 32-bit views, the WOW6432Node copy and HKU are not
+        assert!(codes(&real, &hklm, r"Foo.Doc\shell").is_empty());
+        assert_eq!(handler_base(&real, &hklm.child(r"Applications\a.exe\shell")), Some((0, r"applications\a.exe".to_string())));
+        assert_eq!(handler_base(&real, &hklm.child(r"Foo.Doc\shell")), Some((0, "foo.doc".to_string())));
+        for wow in [RegPath::new(Hive::Hklm, View::V32, r"SOFTWARE\Classes\Foo.Doc\shell"), RegPath::new(Hive::Hklm, View::V64, r"SOFTWARE\WOW6432Node\Classes\Foo.Doc\shell"), RegPath::new(Hive::Hklm, View::V32, r"SOFTWARE\WOW6432Node\Classes\Foo.Doc\shell")] {
+            assert!(handler_base(&real, &wow).is_none(), "{}", wow.display());
+            assert_eq!(registry_blocks(&real, &key(wow.clone()))[0].code, BlockCode::ProtectedRegistry, "{}", wow.display());
+        }
+        let hku = RegPath::new(Hive::Hku, View::V64, r"S-1-5-21-1_Classes\Foo.Doc\shell");
+        assert!(handler_base(&real, &hku).is_none());
+        assert!(!registry_blocks(&real, &key(hku)).is_empty());
         let v32 = RegPath::new(Hive::Hklm, View::V32, r"SOFTWARE\Classes\Foo.Doc\shell");
         assert_eq!(registry_blocks(&real, &key(v32.clone()))[0].code, BlockCode::ProtectedRegistry);
         assert!(handler_base(&real, &v32).is_none());
@@ -755,6 +764,9 @@ mod tests {
         assert_eq!(shell(r"Directory\Background\shell\x\command"), None);
         assert_eq!(shell(r"Directory\shell\x\command"), None);
         assert_eq!(shell(r"Foo.Doc\shell\command"), None, "no verb: the shell would be Foo.Doc");
+        let hklm_shell = |p: &str| handler_shell(&real, &hklm.child(p)).map(|k| k.path);
+        assert_eq!(hklm_shell(r"Foo.Doc\shell\open\command"), Some(r"SOFTWARE\Classes\Foo.Doc\shell".to_string()));
+        assert_eq!(hklm_shell(r"Directory\shell\x\command"), None);
     }
 
     #[test]
