@@ -189,6 +189,8 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   `Remove-Item -LiteralPath <that file> -Stream Zone.Identifier`. `ShellExecuteExW` runs with `SEE_MASK_FLAG_NO_UI`, so a prompt may be suppressed and
   the run may end with a launch error; record the observed behaviour in `docs/bugs.md`.
 
+- Window state (`tauri-plugin-window-state` 2.4.1, size, position and maximized only, Rust side, no capability needed; state in `%APPDATA%\io.github.takeshilp.uniinstaller\.window-state.json`, written at close): verified 2026-12-04 in `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set and Win32 calls on the window only (moved and resized to 210,130 1010x710, closed with WM_CLOSE, started again: the same rectangle; maximized, closed, started again: zoomed). The file was deleted afterwards, the sandbox cleaned. 2.5.x of the plugin pulls a newer `wry`, so the version stays on 2.4.1 until Tauri itself is updated.
+
 ## UI style
 Plain CSS in `ui/styles.css`, tokens in `:root` (dark, the default) and `html[data-theme=light]`. `app.js` sets `data-theme` from the stored choice (`localStorage`
 key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `matchMedia`). Never write a colour outside the tokens.

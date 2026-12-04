@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_window_state::StateFlags;
 use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
@@ -1036,6 +1037,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        // The window keeps its size, place and maximized state between runs (written at close to the app config folder). Decorations stay as the config says.
+        // shortcut: the custom maximize button has no Snap Layouts flyout (the system draws it only for the native maximize button), upgrade: when Tauri exposes HTMAXBUTTON hit-testing for undecorated windows.
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).build())
         .manage(env)
         .manage(other)
         .manage(StoreError(store_error))
