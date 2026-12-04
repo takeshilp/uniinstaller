@@ -180,18 +180,53 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
 
 /// Every other listed program, hidden ones included (an entry Apps & Features hides is still installed software that may own what we
 /// would remove): the app itself (same id or an intersecting source) is removed.
-fn others(env: &Env, app: &InstalledApp) -> Result<Vec<InstalledApp>> {
-    // shortcut: packages are not other apps yet (they become anchors with `Group::Package`, docs/store-apps.md D4); registry programs only here.
-    Ok(list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect())
+///
+/// Store and MSIX packages are other apps too (docs/store-apps.md, D4), except frameworks (they own no folder a program could touch) and a sparse
+/// package whose external folder is the target's own install or derived folder (a program's Windows 11 menu identity must not block that program's
+/// own settings). A package read that fails does not stop the scan: the registry list is returned with the error, which the plan records
+/// (`Plan.packages_unread`) and which preselects nothing.
+fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Option<String>)> {
+    // shortcut: every scan reads the whole package list again (about 180 ms warm, release; 293 previews took 137 s instead of 85 s); nothing is cached
+    // across scans; upgrade: cache the read for the length of a batch or an apply if scans get slow.
+    let mut v: Vec<InstalledApp> = list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect();
+    let own = crate::scan::own_folder(env, app);
+    let unread = match crate::msix::packages(env) {
+        Ok(pk) => {
+            v.extend(pk.into_iter().filter(|p| {
+                let pi = p.package.as_ref();
+                p.id != app.id
+                    && p.hidden != Some(HiddenReason::Framework)
+                    && !pi.and_then(|x| x.external_path.as_deref()).is_some_and(|e| own.as_deref().is_some_and(|o| paths::same_or_inside(e, o)))
+            }));
+            None
+        }
+        Err(e) => Some(e.0),
+    };
+    Ok((v, unread))
+}
+
+/// A plan made while the packages could not be read says so and preselects nothing (D4).
+fn note_unread(plan: &mut Plan, unread: Option<String>) {
+    if unread.is_some() {
+        plan.candidates.iter_mut().for_each(|c| c.selected = false);
+    }
+    plan.packages_unread = unread;
+}
+
+/// Whether an operation (or app id) is a Store or MSIX package removal. Derived from the id alone, so an operation re-saved by an older build
+/// (which drops `app.package` and `launch.packageFullName`) is still recognised.
+pub fn is_package_op(op: &Operation) -> bool {
+    crate::msix::family_of_id(&op.app.id).is_some()
 }
 
 /// Dry run, read-only.
 pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let d = describe(env, app_id)?;
-    let others = others(env, &d.app)?;
+    let (others, unread) = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);
     let mut plan = crate::scan::scan(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None)?;
     plan.trace = tr.map(|(_, u)| u);
+    note_unread(&mut plan, unread);
     Ok(plan)
 }
 
@@ -529,11 +564,12 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
         return Err(Error("the program is still installed".into()));
     }
     op.entry_after = Some(live);
-    let others = others(env, &op.app)?;
+    let (others, unread) = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
     let mut plan = crate::scan::scan(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref())?;
     plan.trace = tr.map(|(_, u)| u);
+    note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
     // An apply is bound to the plan it was shown (`apply_seen`): a rescan always makes a newer plan, even inside the same millisecond.
     if let Some(old) = &op.plan {
@@ -654,13 +690,15 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     if seen.is_some_and(|ms| plan.created_ms != ms) {
         return Err(Error(PLAN_CHANGED.into()));
     }
-    let others = others(env, &op.app)?;
+    // Blocks only add: a candidate blocked by a package anchor at scan time cannot have been chosen, and an unread package list is not an error here.
+    let (others, _) = others(env, &op.app)?;
     let anchors = anchors_of(env, &others);
     // Read once per call; `evaluate` checks every item against it right before acting.
     let live = op.msi.as_ref().map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
     let (app, launch) = (op.app.clone(), op.launch.clone());
-    let ctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
+    let pkg_root = crate::scan::package_root(&app);
+    let ctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), ref_dir: pkg_root.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
     recover_in_progress(env, &mut op);
 
     let mut chosen: Vec<&Candidate> = Vec::new();
@@ -1198,8 +1236,14 @@ pub fn restore_items(env: &Env, op_id: &str, items: &[SeenItem]) -> Result<Opera
     restore_locked(env, op, sel, false)
 }
 
-/// The group of a path item: from its candidate, else guessed from the extension (a record whose plan was replaced).
-fn restore_group(op: &Operation, id: &str, path: &Path) -> Group {
+/// The group of a path item: from its candidate, else guessed from the extension (a record whose plan was replaced); a package operation's data
+/// folder is the `Package` group with or without a candidate.
+fn restore_group(env: &Env, op: &Operation, id: &str, path: &Path) -> Group {
+    if let Some(f) = crate::msix::family_of_id(&op.app.id)
+        && crate::msix::data_folder(env, f).is_some_and(|d| norm(&d) == norm(path))
+    {
+        return Group::Package;
+    }
     op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == id)).map(|c| c.group).unwrap_or_else(|| {
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) { Group::Shortcuts } else { Group::ProgramFiles }
     })
@@ -1212,7 +1256,7 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
         Target::Path { path, .. } => match &item.quarantine {
             None => None,
             Some(q) => {
-                let group = restore_group(op, &item.candidate_id, path);
+                let group = restore_group(env, op, &item.candidate_id, path);
                 if q.exists() {
                     if !is_inside(q, q_root) || !q.parent().is_some_and(is_canonical) {
                         Some((RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into())))

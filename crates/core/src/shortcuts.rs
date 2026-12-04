@@ -9,7 +9,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::*;
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{IShellLinkW, SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING, ShellLink};
 use windows::core::{Interface, PCWSTR};
 
 /// Calls `CoUninitialize` on drop only if this guard's `CoInitializeEx` succeeded (RPC_E_CHANGED_MODE is fine).
@@ -103,6 +103,49 @@ pub fn link_command(lnk: &Path) -> Option<String> {
     }
 }
 
+/// The `shell:AppsFolder\<family>!<app id>` name a link opens, read only (never `Resolve()`): the parsing name of the link's ID list (what Windows
+/// writes for a link made from the Start menu or "Create shortcut"), else the argument of a link that runs `explorer.exe shell:AppsFolder\...` (the
+/// hand-made form, also what the sandbox stand-in creates). None for every other link. The text is untrusted: only matched, never opened.
+pub fn aumid(lnk: &Path) -> Option<String> {
+    let _com = ComGuard::new();
+    let w = wide(lnk);
+    // SAFETY: as in `resolve`; the ID list belongs to the link and is freed with CoTaskMemFree.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf = link.cast::<IPersistFile>().ok()?;
+        pf.Load(PCWSTR(w.as_ptr()), STGM(0)).ok()?;
+        const PREFIX: &str = "shell:appsfolder\\";
+        let is_aumid = |s: &str| s.to_lowercase().starts_with(PREFIX);
+        if let Ok(pidl) = link.GetIDList()
+            && !pidl.is_null()
+        {
+            let name = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING).ok();
+            CoTaskMemFree(Some(pidl as *const _));
+            if let Some(n) = name {
+                let s = n.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(n.0 as *const _));
+                if is_aumid(&s) {
+                    return Some(s);
+                }
+            }
+        }
+        let mut args = vec![0u16; 2048];
+        link.GetArguments(&mut args).ok()?;
+        let s = String::from_utf16_lossy(&args[..args.iter().position(|&c| c == 0).unwrap_or(args.len())]);
+        let s = s.trim().trim_matches('"');
+        is_aumid(s).then(|| s.to_string())
+    }
+}
+
+/// `(family, app id)` of a `shell:AppsFolder\<family>!<app id>` name; None for any other text, an invalid family or an unusual app id.
+pub fn aumid_parts(name: &str) -> Option<(String, String)> {
+    const PREFIX: &str = "shell:appsfolder\\";
+    let rest = name.get(PREFIX.len()..).filter(|_| name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX))?;
+    let (fam, app) = rest.split_once('!')?;
+    let app_ok = !app.is_empty() && app.len() <= 64 && app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    (crate::msix::valid_family(fam) && app_ok).then(|| (fam.to_string(), app.to_string()))
+}
+
 /// Creates a link (sandbox and tests only).
 pub fn create(lnk: &Path, target: &Path) -> Result<()> {
     create_args(lnk, target, "")
@@ -144,6 +187,25 @@ mod tests {
         assert_eq!(resolve(&lnk).unwrap(), target);
         assert_eq!(list_links(std::slice::from_ref(&root), 4), vec![lnk.clone()]);
         assert!(list_links(std::slice::from_ref(&root), 1).is_empty());
+    }
+
+    #[test]
+    fn aumid_names_are_read_and_checked() {
+        let fam = "Vendor.App_8wekyb3d8bbwe";
+        assert_eq!(aumid_parts(&format!(r"shell:AppsFolder\{fam}!App")), Some((fam.to_string(), "App".to_string())));
+        assert_eq!(aumid_parts(&format!(r"SHELL:APPSFOLDER\{fam}!Sub.App-1")).map(|x| x.1), Some("Sub.App-1".to_string()));
+        for bad in [format!(r"shell:AppsFolder\{fam}"), r"shell:AppsFolder\..\x_8wekyb3d8bbwe!App".to_string(), format!(r"shell:AppsFolder\{fam}!"), format!(r"shell:AppsFolder\{fam}!A B"), "shell:AppsFolder\\".into(), "ö".into(), format!(r"C:\{fam}!App")] {
+            assert_eq!(aumid_parts(&bad), None, "{bad}");
+        }
+        let t = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonical(t.path()).unwrap();
+        let hand_made = root.join("Store.lnk");
+        create_args(&hand_made, &root.join("explorer.exe"), &format!(r"shell:AppsFolder\{fam}!App")).unwrap();
+        assert_eq!(aumid(&hand_made).as_deref(), Some(format!(r"shell:AppsFolder\{fam}!App").as_str()));
+        let plain = root.join("Plain.lnk");
+        create_args(&plain, &root.join("p.exe"), "/x").unwrap();
+        assert_eq!(aumid(&plain), None);
+        assert_eq!(aumid(&root.join("missing.lnk")), None);
     }
 
     #[test]

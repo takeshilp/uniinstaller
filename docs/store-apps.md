@@ -84,6 +84,30 @@ docs/development.md is past its size limit, so the package notes live here.
 - Verified in the headless harness (dark, light, high contrast, 900x620) with mock states; self-tests focussb, keyssb, reskeyssb and the new pkgkeyssb pass.
   The private-use glyphs of `ui/app.js` and `ui/strings.js` were compared with the base commit: identical.
 
+## Safety and scan (S4)
+- `Group::Package` (JSON `package`, appended last): the exact data folder `%LOCALAPPDATA%\Packages\<family of the target>`, never preselected
+  (`default_selected`). `safety::protected_reason` lifts exactly one tree for it (rules in docs/safety.md); `scan::eval_path` allows only the target's
+  own family and adds `AppStillInstalled` while the family is registered (test `package_scan_offers_settings_shortcut_and_data_folder`; a registry
+  program or another family gets `ProtectedPath`, test `win32_app_never_gets_a_package_group_candidate`, unit test
+  `package_group_lifts_only_the_exact_data_folder`).
+- Reference root (`scan::package_root`) = `installed_path` unless development mode. `scan` takes it as a folder like a confirmed install folder for
+  shortcuts (C), Run and App Paths values (D), services and tasks (H), references and handler shells (K, K2) and passes it to `evaluate` as
+  `Ctx.ref_dir`; it is never an install dir: it is no zone, no removal anchor, and section A never runs. The scan for a package adds section P: the
+  shortcuts that open its app by name and its data folder. `shortcuts::aumid` reads the ID list's parsing name (`SHGetNameFromIDList`) or, for a
+  hand-made link, the `shell:AppsFolder\...` argument of an `explorer.exe` link; `shortcuts::aumid_parts` validates `<family>!<app>`. `eval_path` blocks an
+  AUMID shortcut of another family (`SharedWithOtherApp`) and an unreadable name (`Unverifiable`). Feature added to `windows`: `Win32_UI_Shell_Common`.
+- `ops::others` returns `(Vec, Option<String>)`: registry programs plus every package except frameworks and the target's own sparse identity
+  (external folder equal to or inside the target's install or derived folder, `scan::own_folder`), and the error text of a failed package read.
+  `ops::preview` and `scan_leftovers` store it in `Plan.packages_unread` and clear every `selected`; apply ignores it (blocks only add).
+  `anchors_of` adds a package's installed folder to the other apps' folders (the external folder of a sparse package is not an anchor: it can be a broad folder).
+  Tests `others_include_packages`, `own_sparse_package_is_not_another_app`, `packages_unread_scans_without_them`.
+- `ops::is_package_op(op)` is derived from the id; `restore_group` returns `Group::Package` for a package operation's data folder, with or without a candidate.
+- Measured effect on the owner's machine (2026-12-05, `real_system_preview_dump` with `UNI_PREVIEW_HIDDEN=1`, 293 programs, release, read only): the dump
+  before S4 and after S4 (packages as other apps, 141 packages read for each of the 293 previews) are identical: 3133 lines, no candidate, tier,
+  score, preselection or block changed, so no clearly false block (Q7). The previews took 137 s instead of 85 s, about 180 ms more per scan: the package
+  read, once per scan (shortcut in docs/shortcuts.md).
+- Prove by breaking (done): dropping the sparse exclusion fails `own_sparse_package_is_not_another_app`; lifting the tree for any group fails the unit test.
+
 ## Shortcuts
 Listed in docs/shortcuts.md under "Store and MSIX apps".
 

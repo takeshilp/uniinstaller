@@ -229,3 +229,139 @@ fn logo_and_sizes() {
     assert!(msix::data_size(&f.env, STORE_NOTES_FAMILY).is_some_and(|b| b >= "my notes".len() as u64));
     assert_eq!(msix::data_size(&f.env, "Absent.App_sbxtest3d8bbw"), None);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// S4: leftovers of a package, and packages as other apps.
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+fn has_block(c: &Candidate, code: BlockCode) -> bool {
+    c.blocks.iter().any(|b| b.code == code)
+}
+
+fn find<'a>(plan: &'a Plan, part: &str) -> Option<&'a Candidate> {
+    plan.candidates.iter().find(|c| c.id.to_lowercase().contains(&part.to_lowercase()))
+}
+
+/// A Store-app shortcut in the sandbox's Start Menu, in the hand-made form (`explorer.exe shell:AppsFolder\<family>!<app>`).
+fn aumid_link(f: &Fixture, name: &str, family: &str, app: &str) -> std::path::PathBuf {
+    let lnk = f.env.folders.start_menu[0].join(name);
+    uni_core::shortcuts::create_args(&lnk, &f.env.folders.windows_dir.join("explorer.exe"), &format!(r"shell:AppsFolder\{family}!{app}")).unwrap();
+    lnk
+}
+
+#[test]
+fn package_scan_offers_settings_shortcut_and_data_folder() {
+    let f = with_packages();
+    let id = msix::app_id(STORE_NOTES_FAMILY);
+    let lnk = aumid_link(&f, "Sandbox Store Notes.lnk", STORE_NOTES_FAMILY, "App");
+    let other_lnk = aumid_link(&f, "Other App.lnk", "Other.App_sbxtest3d8bbw", "App");
+
+    // Installed: the preview offers the settings folder and the vendor key (Review or Weak, never preselected), the shortcut by name, and the data
+    // folder in the Package group, blocked while the family is registered.
+    let app = find_app(&f.env, &id).unwrap();
+    let launch = ops::describe(&f.env, &id).unwrap().launch.unwrap();
+    let plan = ops::preview(&f.env, &id).unwrap();
+    let data = sandbox::package_data(&f.env, STORE_NOTES_FAMILY);
+    let c = plan.candidates.iter().find(|c| c.group == Group::Package).expect("the data folder is offered");
+    assert!(matches!(&c.target, Target::Path { path, .. } if uni_core::paths::norm(path) == uni_core::paths::norm(&data)));
+    assert!(has_block(c, BlockCode::AppStillInstalled) && c.tier == Tier::Blocked && !c.selected);
+    assert!(plan.candidates.iter().all(|c| !c.selected), "a package's leftovers are never preselected");
+    assert!(plan.candidates.iter().all(|c| !c.id.to_lowercase().contains("windowsapps")), "nothing inside the package's own folders");
+    let settings = plan.candidates.iter().find(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with("Sandbox Store Notes") && c.group == Group::Data)).expect("the settings folder");
+    assert!(settings.blocks.is_empty());
+    let key = plan.candidates.iter().find(|c| matches!(&c.target, Target::RegKey { key } if key.path.ends_with(r"Sandbox Store Vendor\Sandbox Store Notes"))).expect("the vendor key");
+    assert!(key.blocks.is_empty() && !key.selected);
+    let link = find(&plan, &uni_core::paths::norm(&lnk)).expect("the app shortcut");
+    assert_eq!((link.group, link.tier, link.selected), (Group::Shortcuts, Tier::Review, false), "{:?}", link.evidence);
+    assert!(link.blocks.is_empty(), "an AUMID shortcut of the package's own family is not blocked: {:?}", link.blocks);
+    assert!(find(&plan, &uni_core::paths::norm(&other_lnk)).is_none(), "another package's shortcut is not ours");
+
+    // After the removal (the stand-in key gone) the same scan, from the app as it was: the data folder that Windows left is Review 75, unblocked,
+    // still never preselected, and the shortcut gains the missing-target points.
+    registry::delete_key(&sandbox::package_key(&f.env, STORE_NOTES_FULL)).unwrap();
+    let others: Vec<InstalledApp> = list_apps(&f.env, true).unwrap();
+    let plan = uni_core::scan::scan(&f.env, &app, Some(&launch), &others, false, None, None, None).unwrap();
+    let c = plan.candidates.iter().find(|c| c.group == Group::Package).unwrap();
+    assert_eq!((c.score, c.tier, c.selected), (75, Tier::Review, false), "{:?}", c.evidence);
+    assert!(c.blocks.is_empty());
+    let link = find(&plan, &uni_core::paths::norm(&lnk)).unwrap();
+    assert_eq!((link.score, link.tier), (65, Tier::Review), "{:?}", link.evidence);
+    // the shape check at apply time: a tampered candidate in the Package group for any other path stays blocked
+    let ctx_app = app.clone();
+    let evil = f.env.folders.packages_data.clone().unwrap().join("Other.App_sbxtest3d8bbw");
+    std::fs::create_dir_all(&evil).unwrap();
+    let t = Target::Path { path: evil, kind: PathKind::Dir };
+    let others = list_apps(&f.env, true).unwrap();
+    let anchors = uni_core::scan::anchors_of(&f.env, &others);
+    let ctx = uni_core::scan::Ctx { env: &f.env, app: &ctx_app, launch: Some(&launch), install_dir: None, ref_dir: None, anchors: &anchors, data_volume: uni_core::scan::data_volume(&f.env), msi: None, theirs: Default::default() };
+    let e = uni_core::scan::evaluate(&ctx, Group::Package, &t);
+    assert!(e.blocks.iter().any(|b| b.code == BlockCode::ProtectedPath), "another family's data folder is never offered: {:?}", e.blocks);
+}
+
+#[test]
+fn win32_app_never_gets_a_package_group_candidate() {
+    let f = with_packages();
+    let app = find_app(&f.env, "HKCU64:SandboxNotes").unwrap();
+    let launch = ops::describe(&f.env, &app.id).unwrap().launch.unwrap();
+    let data = sandbox::package_data(&f.env, STORE_NOTES_FAMILY);
+    let anchors = uni_core::scan::anchors_of(&f.env, &[]);
+    let ctx = uni_core::scan::Ctx { env: &f.env, app: &app, launch: Some(&launch), install_dir: None, ref_dir: None, anchors: &anchors, data_volume: uni_core::scan::data_volume(&f.env), msi: None, theirs: Default::default() };
+    let e = uni_core::scan::evaluate(&ctx, Group::Package, &Target::Path { path: data.clone(), kind: PathKind::Dir });
+    assert!(e.blocks.iter().any(|b| b.code == BlockCode::ProtectedPath), "a registry program's plan cannot offer a package's data folder");
+    let e = uni_core::scan::evaluate(&ctx, Group::Data, &Target::Path { path: data, kind: PathKind::Dir });
+    assert!(e.blocks.iter().any(|b| b.code == BlockCode::ProtectedPath), "nor under another group");
+}
+
+/// The settings folder of the seeded "Sandbox Notes" program (`Roaming\Sandbox Soft\Sandbox Notes`).
+fn notes_settings(plan: &Plan) -> &Candidate {
+    plan.candidates.iter().find(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with(r"Sandbox Soft\Sandbox Notes"))).expect("the settings folder is offered")
+}
+
+#[test]
+fn others_include_packages() {
+    let f = with_packages();
+    let before = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    assert!(notes_settings(&before).blocks.is_empty());
+    // A package that names the same publisher and name owns that settings folder too: the Win32 scan blocks it.
+    sandbox::put_package(&f.env, "Sandbox.NotesTwin_1.0.0.0_x64__sbxtest3d8bbw", "Sandbox Notes", "store", &[("PublisherName", "Sandbox Soft")], &[("AppIds", &["App"])]).unwrap();
+    let after = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    assert!(has_block(notes_settings(&after), BlockCode::SharedWithOtherApp), "{:?}", notes_settings(&after).blocks);
+    assert!(after.packages_unread.is_none());
+    // A framework is no other app.
+    sandbox::put_package(&f.env, "Sandbox.FrameTwin_1.0.0.0_x64__sbxtest3d8bbw", "Sandbox Notes", "store", &[("PublisherName", "Sandbox Soft")], &[("Kinds", &["framework"])]).unwrap();
+    registry::delete_key(&sandbox::package_key(&f.env, "Sandbox.NotesTwin_1.0.0.0_x64__sbxtest3d8bbw")).unwrap();
+    let again = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    assert!(notes_settings(&again).blocks.is_empty(), "frameworks are not other apps");
+}
+
+#[test]
+fn own_sparse_package_is_not_another_app() {
+    let f = with_packages();
+    let twin = |full: &str, ext: &std::path::Path| {
+        sandbox::put_package(&f.env, full, "Sandbox Notes", "developer", &[("PublisherName", "Sandbox Soft"), ("ExternalPath", &ext.to_string_lossy())], &[("AppIds", &["App"])]).unwrap();
+    };
+    // the program's own sparse identity (its external folder is the program's install folder): its settings folder is still offered
+    let own = "Sandbox.OwnSparse_1.0.0.0_x64__sbxtest3d8bbw";
+    twin(own, &sandbox::notes_dir(&f.env));
+    let plan = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    assert!(notes_settings(&plan).blocks.is_empty(), "{:?}", notes_settings(&plan).blocks);
+    // the same identity pointing at another folder is another app's
+    registry::delete_key(&sandbox::package_key(&f.env, own)).unwrap();
+    twin("Sandbox.OtherSparse_1.0.0.0_x64__sbxtest3d8bbw", f.second_dir());
+    let plan = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    assert!(has_block(notes_settings(&plan), BlockCode::SharedWithOtherApp));
+}
+
+#[test]
+fn packages_unread_scans_without_them() {
+    let f = with_packages();
+    let healthy = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    assert!(healthy.packages_unread.is_none() && healthy.candidates.iter().any(|c| c.selected), "the program's own files are preselected as before");
+    // a stand-in that cannot be read: the scan runs on the registry list, says so, and preselects nothing
+    let broken = Env { packages: None, ..f.env.clone() };
+    let plan = ops::preview(&broken, "HKCU64:SandboxNotes").unwrap();
+    assert!(plan.packages_unread.as_deref().is_some_and(|e| e.contains("stand-in")), "{:?}", plan.packages_unread);
+    assert!(plan.candidates.iter().all(|c| !c.selected));
+    assert_eq!(plan.candidates.len(), healthy.candidates.len(), "the same candidates are found");
+    assert!(!serde_json::to_string(&healthy).unwrap().contains("packagesUnread"), "absent from a plan with no problem");
+}

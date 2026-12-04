@@ -148,6 +148,11 @@ pub fn anchors_of(env: &Env, others: &[InstalledApp]) -> Anchors {
         if let Some(i) = icon_path(o).filter(|i| is_local_abs(i)) {
             a.files.push(canon_if_exists(&i));
         }
+        // A Store or MSIX package owns its installed folder (docs/store-apps.md, D4): a registry text that points into it is another app's.
+        // The external folder of a sparse package is not an anchor: it can be a broad folder the owning program shares.
+        if let Some(d) = o.package.as_ref().and_then(|p| p.installed_path.as_deref()).filter(|d| is_local_abs(d)) {
+            a.dirs.push(canon_if_exists(d));
+        }
         // Another app's Uninstall entry is its key too: a trace could otherwise propose it.
         a.keys.extend(o.sources.iter().cloned());
         for (p, n) in name_pairs(o) {
@@ -156,6 +161,24 @@ pub fn anchors_of(env: &Env, others: &[InstalledApp]) -> Anchors {
         }
     }
     a
+}
+
+/// The folder a program is seen through when it has no confirmed install folder of its own: its InstallLocation, else its uninstaller's folder when
+/// the icon sits beside it (outside the Windows folder), as `anchors_of` derives it. Used by `ops::others` for the sparse-package exclusion.
+pub(crate) fn own_folder(env: &Env, app: &InstalledApp) -> Option<PathBuf> {
+    if let Some(d) = app.install_location.as_deref().filter(|d| !d.as_os_str().is_empty()) {
+        return is_local_abs(d).then(|| canon_if_exists(d));
+    }
+    let l = app.uninstall_string.as_deref().and_then(|s| parse_uninstall(s, &env.folders.system_dir, app.product_code.as_deref()).ok())?;
+    let p = l.exe.parent()?;
+    (icon_path(app).as_deref().and_then(Path::parent).is_some_and(|ip| norm(ip) == norm(p)) && is_local_abs(p) && !is_inside(p, &env.folders.windows_dir)).then(|| canon_if_exists(p))
+}
+
+/// The folder a package's references are looked for in (docs/store-apps.md, section 7): its installed folder, except for a development-mode package
+/// (that folder is the developer's own). Never a removal anchor: nothing inside a package's own folders is ever a candidate.
+pub(crate) fn package_root(app: &InstalledApp) -> Option<PathBuf> {
+    crate::msix::family_of_id(&app.id)?;
+    app.package.as_ref().filter(|p| !p.dev_mode).and_then(|p| p.installed_path.clone()).filter(|d| is_local_abs(d) && !is_drive_root(d))
 }
 
 struct Anchor {
@@ -251,6 +274,8 @@ pub struct Ctx<'a> {
     pub launch: Option<&'a Launch>,
     /// The confirmed install dir only.
     pub install_dir: Option<&'a Path>,
+    /// The folder a package's references are judged against (`package_root`); None for every registry program. Never a zone or a removal anchor.
+    pub ref_dir: Option<&'a Path>,
     pub anchors: &'a Anchors,
     pub data_volume: std::result::Result<u32, String>,
     /// The Windows Installer rule of an operation with a manifest (docs/msi.md); None for previews and other operations.
@@ -260,6 +285,11 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// The folder services, tasks and file-type shells must refer to: the confirmed install folder, else a package's reference folder.
+    fn refs_dir(&self) -> Option<&Path> {
+        self.install_dir.or(self.ref_dir)
+    }
+
     fn theirs(&self) -> &[(PathBuf, String)] {
         self.theirs.get_or_init(|| self.anchors.theirs(&self.env.folders, self.install_dir))
     }
@@ -298,7 +328,7 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
         Target::RegKey { key } => {
             let mut blocks = registry_blocks(ctx.env, target);
             if handler_base(ctx.env, key).is_some() {
-                match ctx.install_dir {
+                match ctx.refs_dir() {
                     Some(d) => blocks.extend(crate::references::shell_problem(ctx.env, key, d)),
                     None => blocks.push(block(BlockCode::OutsideAllowedZone, "no confirmed program folder")),
                 }
@@ -364,8 +394,8 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
 /// Blocks every service and task gets from its command lines (recomputed at apply): it must still refer to the program (a tampered plan
 /// cannot name another service), and it must not also name a Program Files place outside the program's folder.
 fn system_refs(ctx: &Ctx, text: &str) -> Vec<Block> {
-    let own = ctx.install_dir.map(Path::to_path_buf).or_else(|| icon_path(ctx.app));
-    let Some(own) = own.filter(|o| crate::force::names(text, ctx.install_dir, o)) else {
+    let own = ctx.refs_dir().map(Path::to_path_buf).or_else(|| icon_path(ctx.app));
+    let Some(own) = own.filter(|o| crate::force::names(text, ctx.refs_dir(), o)) else {
         return vec![block(BlockCode::OutsideAllowedZone, "no longer refers to the program's folder")];
     };
     let real = match real_folders() {
@@ -427,8 +457,30 @@ fn eval_task(ctx: &Ctx, path: &str) -> Eval {
 
 fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
     let mut blocks = path_blocks(ctx.env, path, group, ctx.install_dir, ctx.anchors);
+    // A shortcut that opens a Store app (`shell:AppsFolder\<family>!<app>`) belongs to that package: ours, or another app's (fail closed).
+    let aumid = (group == Group::Shortcuts).then(|| shortcuts::aumid(path)).flatten();
+    if let Some(name) = &aumid {
+        let ours = crate::msix::family_of_id(&ctx.app.id);
+        match shortcuts::aumid_parts(name) {
+            Some((fam, _)) if ours.is_some_and(|f| f.eq_ignore_ascii_case(&fam)) => {}
+            Some((fam, _)) => blocks.push(block(BlockCode::SharedWithOtherApp, format!("the shortcut opens another package: {fam}"))),
+            None => blocks.push(block(BlockCode::Unverifiable, "the shortcut's Store app name cannot be read")),
+        }
+    }
+    // The data folder of a package (D9): only the exact folder of the target's own family, and not while that family is registered.
+    if group == Group::Package {
+        let own = crate::msix::family_of_id(&ctx.app.id);
+        match own.and_then(|f| crate::msix::data_folder(ctx.env, f).map(|d| (f, d))) {
+            Some((f, d)) if norm(&d) == norm(path) => match crate::msix::registered(ctx.env, f) {
+                Ok(None) => {}
+                Ok(Some(full)) => blocks.push(block(BlockCode::AppStillInstalled, format!("the package {full} is still installed"))),
+                Err(e) => blocks.push(block(BlockCode::Unverifiable, format!("cannot tell whether the package is installed: {e}"))),
+            },
+            _ => blocks.push(block(BlockCode::ProtectedPath, "not the data folder of this package")),
+        }
+    }
     // A shortcut whose target is another app's file or folder belongs to that app (recomputed at apply too).
-    if group == Group::Shortcuts {
+    if group == Group::Shortcuts && aumid.is_none() {
         match shortcuts::resolve(path) {
             Some(t) => {
                 if let Some(why) = ctx.anchors.covering(&t, ctx.install_dir) {
@@ -679,7 +731,10 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated, never preselected.
     let corroborated = anchor.corroborated && forced.is_none();
     // References point into the confirmed folder, or at the picked file itself for a file-only forced target.
-    let refs: Option<PathBuf> = confirmed.clone().or_else(|| forced.filter(|f| f.folder.is_none()).map(|f| f.picked.clone()));
+    // A package's references are looked for under its installed folder (`package_root`): a folder, like a confirmed one, but never an anchor.
+    let pkg_root = package_root(app);
+    let ref_dir: Option<PathBuf> = confirmed.clone().or_else(|| pkg_root.clone());
+    let refs: Option<PathBuf> = ref_dir.clone().or_else(|| forced.filter(|f| f.folder.is_none()).map(|f| f.picked.clone()));
     // Section H reads every scheduled task (about 305 ms on the owner's machine): start that read now, on a second thread, so it runs while
     // sections A to D and the services read run here. Its result is used exactly as before (an error offers no task, a panic is raised again
     // at the join); the thread has its own COM apartment (`sysobj::tasks` holds a ComGuard).
@@ -695,7 +750,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     // reads and holds an Env clone.
     // shortcut: every scan reads every reference place again on its own thread; nothing is cached across scans.
     let refs_job = refs.clone().map(|t| {
-        let (env, folder) = (env.clone(), confirmed.is_some());
+        let (env, folder) = (env.clone(), ref_dir.is_some());
         std::thread::Builder::new().spawn(move || crate::references::find(&env, &t, folder)).ok()
     });
     let names = name_variants(&app.display_name);
@@ -826,7 +881,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     if let Some(d) = &refs {
         for s in sysobj::services(env).unwrap_or_default().into_iter().filter(|s| !s.marked) {
             let text = s.dll.iter().fold(s.image.clone(), |t, x| format!("{t}\n{x}"));
-            if !crate::force::names(&text, confirmed.as_deref(), d) {
+            if !crate::force::names(&text, ref_dir.as_deref(), d) {
                 continue;
             }
             let bin = sysobj::service_binary(&s, &env.folders.system_dir);
@@ -838,7 +893,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
             None => sysobj::tasks(env), // the thread could not be started
         };
         for t in tasks.unwrap_or_default() {
-            let Some(action) = t.actions.iter().find(|a| crate::force::names(a, confirmed.as_deref(), d)) else { continue };
+            let Some(action) = t.actions.iter().find(|a| crate::force::names(a, ref_dir.as_deref(), d)) else { continue };
             let missing = match split_command(action, &env.folders.system_dir, &|p| p.is_file()) {
                 Ok((exe, _)) => !exe.exists(),
                 Err(_) => true,
@@ -885,6 +940,46 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
                 evidence.extend(refers("a value points into the install folder".into(), false));
             }
             raw.push(Raw { group: Group::Data, target: Target::RegKey { key }, evidence });
+        }
+    }
+
+    // P. A Store or MSIX package (docs/store-apps.md, section 7): the shortcuts that open its app by name (`shell:AppsFolder\<family>!<app>`; the file
+    // shortcuts into its folder are section C), and its data folder when it still exists after the removal (keep-data off and Windows failed to delete
+    // it); never preselected, and blocked `AppStillInstalled` while the family is registered.
+    // shortcut: Start and taskbar pins, execution aliases, AppX ProgIDs and protocols, AppContainer firewall rules and packaged services and tasks are
+    // not scanned (Windows owns them and removes them with the package); a shortcut is found by the family name only, so one made for another
+    // package of the same family is the same package, and the data folder is the only package place offered (`MutablePath` is report only); upgrade:
+    // read the Start layout if users report leftover pins, offer `MutablePath` if a lab run shows Windows leaving it.
+    if let Some(family) = crate::msix::family_of_id(&app.id) {
+        let missing = matches!(crate::msix::registered(env, family), Ok(None));
+        let mut links = shortcuts::list_links(&env.folders.start_menu, 4);
+        links.extend(shortcuts::list_links(&env.folders.desktops, 1));
+        let _com = shortcuts::ComGuard::new();
+        for lnk in links {
+            let Some((fam, id)) = lnk.to_str().and_then(|_| shortcuts::aumid(&lnk)).and_then(|n| shortcuts::aumid_parts(&n)) else { continue };
+            let listed = app.package.as_ref().is_some_and(|p| p.app_ids.is_empty() || p.app_ids.iter().any(|a| a.eq_ignore_ascii_case(&id)));
+            if !fam.eq_ignore_ascii_case(family) || !listed {
+                continue;
+            }
+            let mut evidence = vec![ev(EvidenceCode::RefersToInstallDir, W_REFERS, format!("the shortcut opens the Store app {fam}!{id}"))];
+            if missing {
+                evidence.push(ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the package is no longer installed"));
+            }
+            let stem = lnk.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if eq_any(&stem, &names) {
+                evidence.push(ev(EvidenceCode::ExactName, W_EXACT_NAME, "shortcut name equals the app name"));
+            }
+            raw.push(Raw { group: Group::Shortcuts, target: Target::Path { path: lnk, kind: PathKind::File }, evidence });
+        }
+        if let Some(d) = crate::msix::data_folder(env, family)
+            && d.to_str().is_some()
+            && path_kind(&d) == Some(PathKind::Dir)
+        {
+            let mut evidence = vec![ev(EvidenceCode::ExactAnchor, W_EXACT_ANCHOR, "the package's own data folder")];
+            if missing {
+                evidence.push(ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the package is no longer installed"));
+            }
+            raw.push(Raw { group: Group::Package, target: Target::Path { path: d, kind: PathKind::Dir }, evidence });
         }
     }
 
@@ -988,7 +1083,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     raw.dedup_by(|a, b| target_key(&a.target) == target_key(&b.target));
 
     let live = msi.map(|m| crate::msi::Live::read(env, m)).transpose()?;
-    let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
+    let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), ref_dir: pkg_root.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
     let make = |r: Raw| -> Candidate {
         let e = evaluate(&ctx, r.group, &r.target);
         let mut evidence = r.evidence;
@@ -1034,7 +1129,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
             Some(job) => job.join().unwrap_or_else(|_| References { error: Some("the read failed".into()), ..Default::default() }),
             None => crate::references::find(env, t, confirmed.is_some()), // the thread could not be started
         };
-        if let Some(d) = &confirmed {
+        if let Some(d) = &ref_dir {
             let nested: Vec<&PathBuf> = anchors.dirs.iter().chain(&anchors.derived_dirs).filter(|o| is_inside(o, d)).collect();
             r.found.retain(|x| !nested.iter().any(|o| same_or_inside(&x.path, o)));
         }
@@ -1045,7 +1140,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
     // handler records the uninstall left dangling, judged by `evaluate` like every candidate, never preselected (group Handlers).
     // shortcut: only dangling commands are offered: a verb whose file still exists (a leftover this apply removes) is offered by a rescan
     // only, and a file-only forced target (no confirmed folder) gets none; seeds come from the capped, nested-filtered records.
-    if confirmed.is_some()
+    if ref_dir.is_some()
         && let Some(r) = &references
     {
         let mut shells: Vec<Raw> = vec![];
@@ -1075,6 +1170,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         trace: None,
         other_users,
         references,
+        packages_unread: None,
     })
 }
 

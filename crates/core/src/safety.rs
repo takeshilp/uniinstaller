@@ -64,7 +64,7 @@ pub fn tier(score: i32, has_blocks: bool) -> Tier {
 // shortcut: install-dir leftovers are never preselected unless a trace journal confirms them (they score at most Review otherwise),
 // the user ticks them.
 pub fn default_selected(tier: Tier, group: Group, user_data: bool) -> bool {
-    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers) && !user_data
+    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package) && !user_data
 }
 
 /// Top-level Classes keys that are no file type: never the base of a handler shell.
@@ -123,6 +123,12 @@ pub fn protected_reason(f: &Folders, path: &Path, group: Group) -> Option<String
             return Some(format!("equals or contains protected root {}", r.display()));
         }
     }
+    // The one exception (docs/store-apps.md, D9): the exact data folder of a package family, directly inside `Folders.packages_data`, lifts that one
+    // tree. Every root and every other tree is still checked, so a `packages_data` that lies inside another profile stays blocked by that profile's tree.
+    let lifted = (group == Group::Package)
+        .then_some(f.packages_data.as_deref())
+        .flatten()
+        .filter(|d| path.parent().is_some_and(|p| norm(p) == norm(d)) && path.file_name().and_then(|n| n.to_str()).is_some_and(crate::msix::valid_family));
     let is_lnk = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
     let lnk_exception = group == Group::Shortcuts
         && is_lnk
@@ -133,6 +139,9 @@ pub fn protected_reason(f: &Folders, path: &Path, group: Group) -> Option<String
         return None;
     }
     for t in &f.protected_trees {
+        if lifted.is_some_and(|d| norm(t) == norm(d)) {
+            continue;
+        }
         if same_or_inside(t, path) || is_inside(path, t) {
             return Some(format!("inside or around protected tree {}", t.display()));
         }
@@ -451,6 +460,30 @@ mod tests {
     }
 
     #[test]
+    fn package_group_lifts_only_the_exact_data_folder() {
+        let fam = "Vendor.App_8wekyb3d8bbwe";
+        let mut f = fake();
+        f.packages_data = Some(PathBuf::from(r"C:\Users\me\AppData\Local\Packages"));
+        f.protected_trees.push(PathBuf::from(r"C:\Users\me\AppData\Local\Packages"));
+        f.protected_roots.push(PathBuf::from(r"C:\Users\me\AppData\Local"));
+        f.protected_trees.push(PathBuf::from(r"C:\Users\Other")); // as `Folders::build`: another user's profile is a tree
+        let blocked = |f: &Folders, g: Group, p: &str| protected_reason(f, Path::new(p), g).is_some();
+        let data = format!(r"C:\Users\me\AppData\Local\Packages\{fam}");
+        assert!(!blocked(&f, Group::Package, &data), "the exact data folder passes");
+        assert!(blocked(&f, Group::Data, &data), "any other group stays blocked");
+        assert!(blocked(&f, Group::Package, r"C:\Users\me\AppData\Local\Packages"), "Packages itself");
+        assert!(blocked(&f, Group::Package, &format!(r"{data}\LocalState")), "inside the data folder");
+        assert!(blocked(&f, Group::Package, r"C:\Users\me\AppData\Local\Packages\not a family"), "an invalid leaf");
+        assert!(blocked(&f, Group::Package, r"C:\Users\Other\AppData\Local\Packages\Vendor.App_8wekyb3d8bbwe"), "another profile's Packages");
+        // A packages folder that lies inside another profile's tree is still blocked by that tree.
+        f.packages_data = Some(PathBuf::from(r"C:\Users\Other\AppData\Local\Packages"));
+        assert!(blocked(&f, Group::Package, r"C:\Users\Other\AppData\Local\Packages\Vendor.App_8wekyb3d8bbwe"), "even when it is the lifted tree's folder");
+        // Without packages_data nothing is lifted.
+        f.packages_data = None;
+        assert!(blocked(&f, Group::Package, &data));
+    }
+
+    #[test]
     fn anchors_settings_rules() {
         let k = |v: View, s: &str| RegPath::new(Hive::Hklm, v, s);
         let a = Anchors { data_dirs: vec![PathBuf::from(r"C:\R\Vendor\Editor")], keys: vec![k(View::V64, r"SOFTWARE\Vendor\Editor")], ..Default::default() };
@@ -516,6 +549,7 @@ mod tests {
         // So are file-type command shells.
         assert!(!default_selected(Tier::Safe, Group::Handlers, false));
         assert!(!default_selected(Tier::Review, Group::Handlers, false));
+        assert!(!default_selected(Tier::Safe, Group::Package, false));
     }
 
     fn svc(kind: u32) -> Svc {

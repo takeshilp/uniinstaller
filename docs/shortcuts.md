@@ -144,3 +144,6 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
   - The package read runs after the registry read, then the list is sorted again (190 ms warm, release). Upgrade: two threads if the list gets slower.
   - Package logos are PNG files inside the package only (the plain or the first scale-qualified file); another format or a missing file keeps the letter tile. Upgrade: render other formats.
   - Package sizes are lazy (one call after each load of the list): a sort by size puts packages with an unknown size last until it arrives. Upgrade: none needed unless the call gets slow.
+  - Every scan (preview, search for leftovers) reads the whole package list again, about 180 ms warm in a release build; nothing is cached across scans. Upgrade: cache it for the length of a batch or an apply.
+  - Not scanned (Windows owns them and removes them with the package): Start and taskbar pins, execution aliases, AppX ProgIDs and protocols, AppContainer firewall rules, packaged services and tasks. A package's shortcut is found by the family name only. Upgrade: read the Start layout if users report leftover pins.
+  - The data folder is the only package place offered; `MutablePath` (ModifiableWindowsApps) is report only. Upgrade: if a lab run shows Windows leaving it.

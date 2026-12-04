@@ -236,6 +236,9 @@ pub enum Group {
     /// The command shell of a file type whose every command runs a file of the program that is gone (docs/handlers.md); never preselected.
     /// Appended last: it sorts after every other group.
     Handlers,
+    /// The exact data folder `%LOCALAPPDATA%\Packages\<family>` of a removed Store or MSIX package (docs/store-apps.md, D9); never preselected.
+    /// Appended last: it sorts after every other group.
+    Package,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,6 +416,10 @@ pub struct Plan {
     /// and event sources (docs/references.md): report only, never candidates. None, and absent from the JSON, when the scan had neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<References>,
+    /// Why the Store and MSIX packages could not be read when this plan was made (docs/store-apps.md, D4): they are then not seen as other apps,
+    /// so nothing is preselected. None, and absent from the JSON, otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages_unread: Option<String>,
 }
 
 /// One other user's profile as the report sees it (docs/profiles.md). Nothing in it is ever removed, moved or restored.

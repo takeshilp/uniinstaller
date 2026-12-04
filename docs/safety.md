@@ -9,6 +9,13 @@ Protected trees (equal, ancestor or inside): Windows, Common Files (both), Windo
 `Roaming\Microsoft`, `Local\Microsoft`, `Local\Packages`, Documents, Pictures, Videos, Music, Downloads, Saved Games, Desktop, Public folders,
 OneDrive, every other plain folder in UserProfiles (other users' profiles and Default; not ours, not Public), the data dir and the current exe's dir. Exception: a Shortcuts-group `.lnk` directly on a desktop or inside a Start Menu.
 Checked against `env.folders` and the real system folders; if the real folders cannot be resolved every path is `Unverifiable`.
+Store and MSIX packages (docs/store-apps.md): `WindowsApps` stays a protected tree (nothing inside a package's own folders is ever a candidate) and
+`ModifiableWindowsApps` is a protected root. The one exception is `Group::Package`: `protected_reason` skips exactly the tree `Folders.packages_data`
+(`%LOCALAPPDATA%\Packages`, only when its canonical form lies inside the profile) for a path whose parent is that folder and whose name is a valid
+package family; every root and every other tree (other users' profiles included) is checked as usual. `scan::eval_path` then accepts it only when it is
+the data folder of the target's own family (else `ProtectedPath`), and adds `AppStillInstalled` while that family is registered (an `Unverifiable` when
+that cannot be read). So `Packages` itself, a file inside a family folder, another family's folder and a `Package` candidate of a registry program
+are all blocked. The group is never preselected.
 
 Registry: a key exactly one level below an Uninstall or App Paths root; a value directly inside a Run key (never the key);
 a key one or two levels below a software root whose first component is not Microsoft, Classes, Policies, Wow6432Node, Clients, RegisteredApplications;
@@ -34,6 +41,11 @@ see docs/services.md.
 SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan and an apply use the same rule):
 - Who counts as another app: every `list_apps(env, true)` entry except the target's own (`ops::others`), read live at scan and again at apply:
   visible programs and hidden (`SystemComponent`) ones; nameless entries, updates and `ParentKeyName` children are not seen.
+- Packages (D4): every listed Store or MSIX package is another app, hidden ones included, except frameworks and a sparse package whose external
+  folder equals or lies inside the target's own install or derived folder (`ops::others`; a program's Windows 11 menu identity must not block that
+  program's own settings). A package anchors like a program through its display name and publisher (settings folders and Software keys by name) and
+  through its installed folder (a registry text that points into it is another app's). A package read that fails does not stop the scan: the plan says
+  so (`Plan.packages_unread`) and preselects nothing.
 - Their anchors: install folder, uninstaller exe and icon, plus their existing settings folders (`<AppData>\[<publisher>\]<name>`) and
   Software keys, named by the same rule as the target's own settings candidates (`scan::name_pairs`, every name variant including the
   version-free one). An app without InstallLocation also gets a derived folder (its uninstaller's folder when the icon sits beside it,
@@ -63,7 +75,9 @@ TargetMissing +15, OwnUninstallEntry +60, ExactAnchor +60, ExactName +20, Publis
 Trace evidence (a trusted journal only, see docs/tracing.md): TraceCreated +100 (`W_TRACE_CREATED`) when the candidate is the confirmed install folder,
 holds it or lies inside it, or also has positive heuristic evidence; +50 (`W_TRACE_FAR`) otherwise; TraceModified +50 (`W_TRACE_MODIFIED`) on reverts.
 MsiComponent (docs/msi.md) only tops up: to 50 (`W_MSI`) for a registered file or a component folder named like the program, to 35 (`W_MSI_FOLDER`) for any other component folder, never above the other evidence; it never makes a candidate Safe.
-Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert, Services or Handlers group and without
+A package's own leftovers (docs/store-apps.md): its AUMID shortcuts (`shell:AppsFolder\<family>!<app>`, RefersToInstallDir +30, ExactName +20, TargetMissing +15
+once the family is gone) and, when Windows left it, its data folder (ExactAnchor +60, TargetMissing +15 = 75): Review, never preselected.
+Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert, Services, Handlers or Package group and without
 `UserDataLikely` (`default_selected`), so install-dir children (at most 45 without a trace) are never preselected. Expected values are asserted in
 `tests/scan.rs` and `tests/trace.rs`. The weights are calibrations, not measurements.
 
