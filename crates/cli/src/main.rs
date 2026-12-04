@@ -37,15 +37,16 @@ fn run() -> Result<(), String> {
             } else {
                 for a in &apps {
                     println!(
-                        "{}\t{}\t{}\t{}{}",
+                        "{}\t{}\t{}\t{}{}{}",
                         a.id,
                         a.display_name,
                         a.display_version.as_deref().unwrap_or("-"),
                         a.publisher.as_deref().unwrap_or("-"),
-                        if a.hidden.is_some() { "\thidden" } else { "" }
+                        if a.hidden.is_some() { "\thidden" } else { "" },
+                        if a.package.is_some() { "\tmsix" } else { "" }
                     );
                 }
-                eprintln!("{} programs{}{}", apps.len(), if hidden { " (hidden included)" } else { "" }, if env.sandbox { " (sandbox)" } else { "" });
+                eprintln!("{} programs ({} Store or MSIX packages){}{}", apps.len(), apps.iter().filter(|a| a.package.is_some()).count(), if hidden { " (hidden included)" } else { "" }, if env.sandbox { " (sandbox)" } else { "" });
             }
         }
         "show" => {

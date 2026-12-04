@@ -57,6 +57,15 @@ a new `HiddenReason` as `Broken`; do not open, rescan, restore or purge a packag
 - `msix::running` (Toolhelp plus `GetPackageFamilyName` per process, unopenable processes skipped and counted), `registered`, `servicing`,
   `other_users` (`FindUsers`, only when it can be read), `owner_of(path)` (install folder or data folder), `block_code` (D3).
 
+## Working on it (CLI, stand-in, real checks)
+docs/development.md is past its size limit, so the package notes live here.
+- `uni list` prints a trailing `msix` column for packages (after `hidden` when both apply) and counts them on stderr; `uni list --json` carries
+  `package`; `uni show msix:<family>` and `uni plan msix:<family>` are read only. `uni sandbox-seed` seeds the package stand-ins too
+  (`sandbox::seed_packages`), so the GUI walk (`npm run tauri dev` with `UNIINSTALLER_SANDBOX`) has packages.
+- Tests of package code use `sandbox::seed_packages(&f.env)` on a `Fixture` (it is not part of `seed`, so tests that count what `seed` made never see
+  packages). Real machine, read only: `cargo test --release -p uni-core --test real_system real_system_packages -- --ignored --nocapture`.
+- The lab needs the Windows SDK (`makeappx.exe`, `signtool.exe` under `Windows Kitsin\*d`) for the `msix-user` scenario (S6).
+
 ## Measurements (owner's machine, 2026-12-04, `real_system_packages`)
 - 141 packages of the current user listed (Main, Framework, Optional), 0 with an unusable identity (31 visible; hidden: 34 framework, 44 systemPackage,
   25 noAppEntry, 6 sparse, 1 stub; signatures: 81 Store, 44 System, 16 Developer; 1 with a status problem). `Folders.packages_data` is inside the profile.
