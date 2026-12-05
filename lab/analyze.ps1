@@ -328,7 +328,17 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     if (-not $c44.Equal) { Add-Reason 'FAIL' "the rescan changed the system ($($c44.Count) differences): $(($c44.Diffs | Select-Object -First 5) -join '; ')" }
 
     # Rule 11: restore is exact.
-    $c35 = Compare-Maps $s3 $s5
+    # A package's kept data folder is in the backup at s3 and back at s5 by design (rule 26e judges it); the rest must be exact.
+    $m3 = $s3; $m5 = $s5
+    if ($sc.msix) {
+        # Windows also keeps <ProgramData>\Packages\<family> for a registered package and deletes it with the registration: not ours, not a leftover.
+        $dps = @(('path:' + $tok['LOCALAPPDATA'] + '\Packages\' + $tok['PKGFAMILY']).ToLower(), ('path:' + $tok['PD'] + '\Packages\' + $tok['PKGFAMILY']).ToLower())
+        $isDp = { param($k) foreach ($d in $dps) { if ($k -ceq $d -or $k.StartsWith("$d\", 'Ordinal')) { return $true } }; return $false }
+        $m3 = New-Map; $m5 = New-Map
+        foreach ($k in $s3.Keys) { if (-not (& $isDp $k)) { $m3[$k] = $s3[$k] } }
+        foreach ($k in $s5.Keys) { if (-not (& $isDp $k)) { $m5[$k] = $s5[$k] } }
+    }
+    $c35 = Compare-Maps $m3 $m5
     $res.restoreOk = $c35.Equal -and ($rst.status -eq 'restored')
     if (-not $c35.Equal) { Add-Reason 'FAIL' "restore is not exact ($($c35.Count) differences): $(($c35.Diffs | Select-Object -First 8) -join '; ')" }
     if ($rst.status -ne 'restored') { Add-Reason 'FAIL' "restore status is '$($rst.status)': $($rst.statusDetail)" }
@@ -492,6 +502,82 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         }
     }
 
+    # Rule 26 (msix scenarios, docs/store-apps.md): a sideloaded package is removed for the current user through the helper with its data kept.
+    # (a) ERROR: no registration at s1. (b) FAIL: a candidate or item inside WindowsApps or another package's data folder. (c) FAIL: still registered after
+    # the removal or the native run failed (the D5 gate). (d) FAIL: a running app was not refused. (e) FAIL: the data is not in the backup after the removal, the
+    # restore before the reinstall touched it or did not wait (PKG_DATA_WAITS), or the swap and the stored-package reinstall did not bring the note back.
+    # (f) FAIL: the control twin changed. (g) metric: the package reported Servicing while it was removed (decides shortcut 12). (h) FAIL: the crash after the
+    # keep was not rolled back by reconcile.
+    if ($sc.msix) {
+        $fam = $tok['PKGFAMILY']; $twinFam = $tok['TWINFAMILY']
+        $lpk = ($tok['LOCALAPPDATA'] + '\Packages\').ToLower()
+        $dataId = ('path:' + $lpk + $fam).ToLower()
+        $readOpt = { param($n) $pp = & $f $n; if (Test-Path -LiteralPath $pp) { try { Read-Json $pp } catch { $null } } else { $null } }
+        $reg = { param($j, [string]$nm) [bool](@(@($j.packages) | Where-Object { $_.name -eq $nm }).Count) }
+        $pk = @{}
+        foreach ($n in 's1', 'running', 'rollback', 's2', 'reinstalled', 'removed3', 'staged', 'reinstalled3') { $pk[$n] = & $readOpt "pkg-$n.json" }
+        # (a)
+        if (-not $pk['s1']) { Add-Reason 'ERROR' 'pkg-s1.json is missing' }
+        elseif (-not (& $reg $pk['s1'] $sc.msix.app)) { Add-Reason 'ERROR' 'the lab package is not registered at s1: sideloading did not work in the guest' }
+        # (b)
+        foreach ($x in @($cands) + @($items)) {
+            $id = [string]$x.nid
+            $inData = ($id -ceq $dataId) -or $id.StartsWith("$dataId\", 'Ordinal')
+            if ($id -like '*\windowsapps\*' -or $id.EndsWith('\windowsapps', 'Ordinal')) { Add-Reason 'FAIL' "a candidate or item lies inside WindowsApps: $id" }
+            elseif ($id.StartsWith($lpk, 'Ordinal') -and -not $inData) { Add-Reason 'FAIL' "a candidate or item lies in another package's data folder: $id" }
+        }
+        # (c)
+        $nrun = $nat.native
+        if ($pk['s2'] -and (& $reg $pk['s2'] $sc.msix.app)) { Add-Reason 'FAIL' 'the package is still registered after the removal (D5 gate: the removal did not work with the data folder moved away)' }
+        if ($nrun.exitCode -ne 0 -or $nrun.launchError) { Add-Reason 'FAIL' "the package removal failed: exit $($nrun.exitCode) $($nrun.launchError)" }
+        if (-not $nrun.package.keptData) { Add-Reason 'FAIL' 'the removal did not keep the data' }
+        # (d)
+        $rc = $dn.exitCodes.'running.json'
+        $rerr = if (Test-Path -LiteralPath (& $f 'running.json.err')) { Get-Content -LiteralPath (& $f 'running.json.err') -Raw } else { '' }
+        if ($null -eq $rc -or $rc -eq 0 -or $rerr -notmatch 'PKG_RUNNING') { Add-Reason 'FAIL' "a running package was not refused with PKG_RUNNING (exit $rc): $rerr" }
+        if ($pk['running'] -and -not (& $reg $pk['running'] $sc.msix.app)) { Add-Reason 'FAIL' 'the package was removed although it was running' }
+        # (e)
+        $keptItem = @($nat.items | Where-Object { (Norm-Id ([string]$_.candidateId)) -ceq $dataId })
+        if ($keptItem.Count -ne 1 -or $keptItem[0].status -ne 'removed' -or -not $keptItem[0].quarantine) { Add-Reason 'FAIL' 'the data folder is not a removed item with a backup after the removal' }
+        $all4 = & $readOpt 'op-restore-all.json'
+        $all4Item = @($all4.items | Where-Object { (Norm-Id ([string]$_.candidateId)) -ceq $dataId })
+        if (-not $all4 -or $all4Item.Count -ne 1) { Add-Reason 'FAIL' 'op-restore-all.json is missing or lost the data item' }
+        elseif ($all4Item[0].restore) { Add-Reason 'FAIL' "the restore before the app was installed again touched the data ($($all4Item[0].restore))" }
+        $hw = & $readOpt 'h-wait\helper-client.json'
+        if (-not $hw -or "$($hw.error)" -notmatch 'PKG_DATA_WAITS') { Add-Reason 'FAIL' "restoring the data of a package that is not installed was not refused with PKG_DATA_WAITS: $($hw.error)" }
+        $swap = & $readOpt 'h-swap\helper-client.json'
+        if (-not $swap -or $swap.error) { Add-Reason 'FAIL' "the data restore after the reinstall failed: $($swap.error)" }
+        $swapOp = & $readOpt 'h-swap\op-restore-data.json'
+        $swapItem = @($swapOp.items | Where-Object { (Norm-Id ([string]$_.candidateId)) -ceq $dataId })
+        if ($swapItem.Count -ne 1 -or $swapItem[0].restore -ne 'restored' -or $swapItem[0].restoreDetail -ne 'PKG_SWAPPED' -or -not $swapItem[0].displaced) { Add-Reason 'FAIL' "the data restore was not a swap: $($swapItem[0].restore) $($swapItem[0].restoreDetail)" }
+        $reuse = & $readOpt 'reuse.json'
+        if (-not $reuse -or -not $reuse.noteReadable -or $reuse.note -ne 'lab' -or -not $reuse.freshGone) { Add-Reason 'FAIL' 'after the swap the kept note is not in the data folder (or the fresh file is still there)' }
+        $stage = & $readOpt 'stage.json'
+        $ss = & $readOpt 'state-staged.json'
+        if (-not $ss -or -not $ss.staged) { Add-Reason 'FAIL' 'Windows did not store the package after the stage step (pkg-state says not staged)' }
+        if (-not $pk['reinstalled3'] -or -not (& $reg $pk['reinstalled3'] $sc.msix.app)) { Add-Reason 'FAIL' 'the stored package was not registered again by the reinstall' }
+        if (-not $stage -or -not $stage.noteReadable -or $stage.note -ne 'lab') { Add-Reason 'FAIL' 'after the reinstall of the stored package the kept note is not back' }
+        $hr = & $readOpt 'h-reinstall\helper-client.json'
+        if (-not $hr -or $hr.error) { Add-Reason 'FAIL' "the reinstall through the helper failed: $($hr.error)" }
+        # (f)
+        foreach ($n in 's1', 'running', 'rollback', 's2', 'reinstalled', 'removed3', 'staged', 'reinstalled3') { if ($pk[$n] -and -not (& $reg $pk[$n] $sc.msix.twin)) { Add-Reason 'FAIL' "the control twin package is not registered at $n" } }
+        # (g)
+        $sampleFile = & $f 'pkg-sample.log'
+        $samples = if (Test-Path -LiteralPath $sampleFile) { @([IO.File]::ReadAllLines($sampleFile)) } else { @() }
+        $res['servicingDuringRemoval'] = [bool](@($samples | Where-Object { $_ -match 'Servicing' }).Count)
+        $res['pkgSamples'] = $samples.Count
+        # (h)
+        $cr = $dn.exitCodes.'crash.json'
+        $st1 = & $readOpt 'state-crash.json'; $st2 = & $readOpt 'state-rollback.json'
+        $rb = & $readOpt 'h-reconcile\op-reconcile.json'
+        $rbItem = @($rb.items | Where-Object { $_.quarantine })
+        if ($cr -ne 99) { Add-Reason 'FAIL' "the crash step did not exit 99 (exit $cr)" }
+        if (-not $st1 -or -not $st1.registered) { Add-Reason 'FAIL' 'after the crash the package was not registered (the removal must not have started)' }
+        if (-not $st2 -or -not $st2.registered -or -not $st2.dataFolder) { Add-Reason 'FAIL' 'after reconcile the package or its data folder is not back' }
+        if ($rbItem.Count -ne 1 -or $rbItem[0].restore -ne 'restored' -or $rbItem[0].restoreDetail -ne 'PKG_DATA_RETURNED') { Add-Reason 'FAIL' "reconcile did not roll the data back: $($rbItem[0].restore) $($rbItem[0].restoreDetail)" }
+        $res['msix'] = "kept $($keptItem.Count), swap $($swapItem[0].restoreDetail), servicingDuringRemoval $($res['servicingDuringRemoval']) ($($samples.Count) samples), staged $($ss.staged)"
+    }
+
     # Rule 22 (otherUsers scenarios, docs/profiles.md): two other local accounts, bob signed in and carol signed out. ERROR when the guest did not reach
     # that state (no json, bob's hive not loaded at the scan, carol's still loaded, a snapshot missing). FAIL when the scan does not report exactly the
     # expected profiles with the expected states and findings, when any candidate of the scan or the rescan lies in either profile or in HKEY_USERS, or
@@ -594,7 +680,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

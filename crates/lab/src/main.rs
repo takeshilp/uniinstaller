@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -222,7 +222,8 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     let (mut error, mut restored): (Option<String>, Option<uni_core::model::Operation>) = (None, None);
     let mut by_item: Option<uni_core::model::Operation> = None;
     let pkg = kinds.and_then(|k| package_request(k, op));
-    let chosen = match kinds.filter(|_| pkg.is_none()) {
+    let restore_data = kinds == Some("restore-data");
+    let chosen = match kinds.filter(|_| pkg.is_none() && !restore_data) {
         Some(k) => {
             // the newest copy of the operation the guest holds: the rescan after the apply, else the apply itself
             let dir = std::path::Path::new(out_dir);
@@ -246,7 +247,23 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                         Err(e) => error = Some(format!("connect: {}", e.0)),
                         Ok(mut c) => {
                             v["hello"] = c.version.clone().into();
-                            if let Some(req) = &pkg {
+                            if restore_data {
+                                // The kept data folder of a package, bound to the record the helper shows now (a settled operation's `Reconcile` changes nothing).
+                                match c.call(&Request::Reconcile { op_id: op.into() }) {
+                                    Ok(Reply::Op { op: shown }) => match data_seen(&shown) {
+                                        Some(items) => match c.call(&Request::RestoreItems { op_id: op.into(), items }) {
+                                            Ok(Reply::Op { op }) => by_item = Some(*op),
+                                            Ok(Reply::Error { message }) => error = Some(message),
+                                            Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
+                                            Err(e) => error = Some(format!("call: {e}")),
+                                        },
+                                        None => error = Some("no kept data item in the operation".into()),
+                                    },
+                                    Ok(Reply::Error { message }) => error = Some(message),
+                                    Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
+                                    Err(e) => error = Some(format!("call: {e}")),
+                                }
+                            } else if let Some(req) = &pkg {
                                 match c.call(req) {
                                     Ok(Reply::Op { op }) => by_item = Some(*op),
                                     Ok(Reply::Error { message }) => error = Some(message),
@@ -261,7 +278,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                                     Err(e) => error = Some(format!("call: {e}")),
                                 }
                             }
-                            if error.is_none() && pkg.is_none() {
+                            if error.is_none() && pkg.is_none() && !restore_data {
                                 match c.call(&Request::Restore { op_id: op.into() }) {
                                     Ok(Reply::Op { op }) => restored = Some(*op),
                                     Ok(Reply::Error { message }) => error = Some(format!("restore: {message}")),
@@ -279,7 +296,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     v["error"] = error.clone().into();
     let out = std::path::Path::new(out_dir);
     if let Some(op) = &by_item {
-        let name = if pkg.is_some() { format!("op-{}.json", kinds.unwrap_or("package")) } else { "op-restore-items.json".to_string() };
+        let name = if pkg.is_some() || restore_data { format!("op-{}.json", kinds.unwrap_or("package")) } else { "op-restore-items.json".to_string() };
         std::fs::write(out.join(name), pretty(op)?).map_err(|e| e.to_string())?;
     }
     if let Some(op) = &restored {
@@ -287,6 +304,13 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     }
     std::fs::write(out.join("helper-client.json"), pretty(&v)?).map_err(|e| e.to_string())?;
     Ok(if error.is_none() { 0 } else { 1 })
+}
+
+/// The kept data folder of a package operation as the user would have seen it: the item whose backup is a family folder.
+fn data_seen(op: &uni_core::model::Operation) -> Option<Vec<SeenItem>> {
+    let fam = uni_core::msix::family_of_id(&op.app.id)?;
+    let i = op.items.iter().find(|i| i.quarantine.is_some() && matches!(&i.target, uni_core::model::Target::Path { path, .. } if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(fam))))?;
+    Some(vec![SeenItem { id: i.candidate_id.clone(), at_ms: i.at_ms }])
 }
 
 /// The package request a `helper-client` kind stands for (`remove-package`, `remove-package-nokeep`, `reconcile`, `reinstall`,
@@ -438,10 +462,15 @@ fn run(args: &[String]) -> Result<i32, String> {
         // data folder is in the backup, like a crash in the middle of a removal; `reconcile` and `reinstall` as the GUI's buttons do.
         "remove-package" => {
             let id = arg(1)?;
-            let opts = RunOptions { timeout: Duration::from_secs(300), ..Default::default() };
+            let mut opts = RunOptions { timeout: Duration::from_secs(300), ..Default::default() };
             if args.iter().any(|a| a == "--crash-after-keep") {
-                ops::valid_op_id(id).map_err(core)?;
-                crash_after_first_move(&env, id);
+                // the hook runs right after the data folder is in the backup: no race with the removal that follows
+                opts.after_keep = Some(Box::new(|| {
+                    // SAFETY: terminates the current process immediately.
+                    unsafe {
+                        let _ = TerminateProcess(GetCurrentProcess(), CRASH_CODE);
+                    }
+                }));
             }
             pretty(&ops::remove_package(&env, id, !args.iter().any(|a| a == "--no-keep-data"), &opts).map_err(core)?)
         }
@@ -452,8 +481,12 @@ fn run(args: &[String]) -> Result<i32, String> {
             if !uni_core::msix::valid_family(family) {
                 return Err("not a package family name".into());
             }
-            let installed = uni_core::msix::family(&env, family).map_err(core)?;
-            let staged = installed.as_ref().and_then(|a| a.package.as_ref()).and_then(|p| p.installed_path.as_deref()).is_some_and(uni_core::msix::staged);
+            // while the package is not registered, the copy Windows still stores is found through the operation's record (the install folder)
+            let installed = match args.get(2) {
+                Some(op) => ops::load(&env, op).map_err(core)?.app.package,
+                None => uni_core::msix::family(&env, family).map_err(core)?.and_then(|a| a.package),
+            };
+            let staged = installed.as_ref().and_then(|p| p.installed_path.as_deref()).is_some_and(uni_core::msix::staged);
             pretty(&serde_json::json!({
                 "family": family,
                 "registered": uni_core::msix::registered(&env, family).map_err(core)?,

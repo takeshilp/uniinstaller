@@ -518,3 +518,30 @@ fn the_lock_is_taken_once() {
     // a second run of the same operation is refused, not repeated
     assert!(ops::remove_package(&g.env, &op.id, true, &opts()).unwrap_err().0.contains("already"));
 }
+
+/// An app that starts between the move and the removal: nothing is removed and the refusal says why. The data cannot go back under a running app
+/// (it may have made a folder of its own), so it waits in the backup, unsettled, until reconcile can put it back.
+#[test]
+fn running_after_the_move_refuses_and_reconcile_puts_the_data_back() {
+    let f = with_packages();
+    let op = ops::begin(&f.env, &id(), false).unwrap();
+    let env = f.env.clone();
+    let o = RunOptions {
+        after_keep: Some(Box::new(move || {
+            let k = registry::create(&sandbox::package_key(&env, STORE_NOTES_FULL), KEY_ALL_ACCESS).unwrap();
+            k.set_value("Running", &vec!["notes.exe".to_string()]).unwrap();
+        })),
+        ..opts()
+    };
+    let e = ops::run_native(&f.env, &op.id, &o).unwrap_err().0;
+    assert!(e.contains(ops::PKG_RUNNING), "{e}");
+    assert!(registered(&f), "nothing was removed");
+    let mid = ops::load(&f.env, &op.id).unwrap();
+    assert!(mid.native.is_none() && mid.removal_started.is_none());
+    assert!(ops::is_unsettled(&mid) && !data(&f).exists(), "the data waits in the backup while the app runs");
+    assert!(ops::reconcile_package(&f.env, &op.id).unwrap().items.len() == 1 && !data(&f).exists(), "still running: nothing moves");
+    key(&f).delete_value("Running").unwrap();
+    let r = ops::reconcile_package(&f.env, &op.id).unwrap();
+    assert_eq!(std::fs::read(data(&f).join(r"LocalState\notes.txt")).unwrap(), NOTES_TEXT, "the app closed: the data is back");
+    assert_eq!((r.status, r.entry_after), (OpStatus::Failed, Some(EntryState::Present)), "{:?}", r.status_detail);
+}

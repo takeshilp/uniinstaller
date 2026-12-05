@@ -61,6 +61,43 @@ foreach ($msi in $msis) {
     Invoke-Native $wix ($defs + @("$PSScriptRoot\apps\labmsi.wxs", '-o', "$build\$($msi.Out)"))
 }
 
+# Store-app stand-ins for the msix-user scenario (docs/store-apps.md): two small signed MSIX packages (the app and a control twin). The certificate
+# is made in memory for every build, its subject is the manifest's publisher, only its public part (.cer) goes into the build folder; the key and
+# its password stay in target\lab\tools\sign (never mapped into a guest, never in the repo).
+$sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending |
+    Where-Object { (Test-Path "$($_.FullName)\makeappx.exe") -and (Test-Path "$($_.FullName)\signtool.exe") } | Select-Object -First 1
+if (-not $sdk) { throw 'makeappx.exe and signtool.exe not found: install the Windows SDK (Windows Kits\10\bin\<version>\x64)' }
+$sign = "$tools\sign"
+Remove-Item $sign -Recurse -Force -ErrorAction SilentlyContinue
+New-Item $sign -ItemType Directory -Force | Out-Null
+$rsa = [Security.Cryptography.RSA]::Create(2048)
+$req = New-Object Security.Cryptography.X509Certificates.CertificateRequest('CN=Uniinstaller Lab', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($false, $false, 0, $true)))
+$req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509KeyUsageExtension([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature, $true)))
+$oids = New-Object Security.Cryptography.OidCollection
+[void]$oids.Add((New-Object Security.Cryptography.Oid('1.3.6.1.5.5.7.3.3')))
+$req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension($oids, $true)))
+$cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddYears(1))
+$pfxPass = [guid]::NewGuid().ToString('N')
+[IO.File]::WriteAllBytes("$sign\labstore.pfx", $cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $pfxPass))
+[IO.File]::WriteAllBytes("$build\labstore.cer", $cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+Add-Type -AssemblyName System.Drawing
+function New-LabPng([string]$Path, [int]$Size) {
+    $bmp = New-Object System.Drawing.Bitmap($Size, $Size)
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::FromArgb(45, 108, 223)); $g.Dispose()
+    $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
+foreach ($pkg in @(@{ Name = 'UniinstallerLab.StoreApp'; Display = 'Lab Store App'; Out = 'labstore.msix' }, @{ Name = 'UniinstallerLab.StoreTwin'; Display = 'Lab Store Twin'; Out = 'labtwin.msix' })) {
+    $layout = "$sign\layout-$($pkg.Name)"
+    New-Item "$layout\Assets" -ItemType Directory -Force | Out-Null
+    Add-Type -Path "$PSScriptRoot\apps\labstore.cs" -OutputAssembly "$layout\labstore.exe" -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms
+    New-LabPng "$layout\Assets\StoreLogo.png" 50; New-LabPng "$layout\Assets\Square150x150Logo.png" 150; New-LabPng "$layout\Assets\Square44x44Logo.png" 44
+    $xml = (Get-Content "$PSScriptRoot\apps\labstore\AppxManifest.xml" -Raw).Replace('@NAME@', $pkg.Name).Replace('@DISPLAY@', $pkg.Display)
+    [IO.File]::WriteAllText("$layout\AppxManifest.xml", $xml, (New-Object Text.UTF8Encoding($false)))
+    Invoke-Native "$($sdk.FullName)\makeappx.exe" @('pack', '/o', '/d', $layout, '/p', "$build\$($pkg.Out)")
+    Invoke-Native "$($sdk.FullName)\signtool.exe" @('sign', '/fd', 'SHA256', '/f', "$sign\labstore.pfx", '/p', $pfxPass, "$build\$($pkg.Out)")
+}
+
 # Static CRT: a clean guest may lack vcruntime140.dll. --target keeps RUSTFLAGS away from build scripts and proc macros.
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:RUSTFLAGS = '-C target-feature=+crt-static'

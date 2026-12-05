@@ -34,13 +34,15 @@ pub struct RunOptions {
     pub keep_data: bool,
     /// Called with the percent Windows reports while a package is removed.
     pub on_progress: Option<ProgressCallback>,
+    /// Called once the kept data folder is in the backup, before anything else happens (lab and tests: a crash or a race at that exact point).
+    pub after_keep: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 pub type ProgressCallback = Box<dyn Fn(u32) + Send + Sync>;
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None }
+        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None }
     }
 }
 

@@ -1,0 +1,46 @@
+{
+ "about": "A sideloaded MSIX package (a Store-app stand-in) and a control twin, removed for the current user through the helper with its data kept (docs/store-apps.md): a running app is refused, a crash after the keep rolls back, the removal leaves the settings folder, the vendor key and the desktop shortcut, the kept data waits for the app (restore skips it), a reinstall with a fresh folder swaps it back, and a package Windows still stores is registered again with its data.",
+ "install": [],
+ "msix": {
+  "cer": "labstore.cer",
+  "packages": [
+   "labstore.msix",
+   "labtwin.msix"
+  ],
+  "app": "UniinstallerLab.StoreApp",
+  "twin": "UniinstallerLab.StoreTwin"
+ },
+ "after_install": [
+  {
+   "file": "{LOCALAPPDATA}\\Packages\\{PKGFAMILY}\\LocalState\\notes.txt"
+  },
+  {
+   "file": "{LOCALAPPDATA}\\Lab Store App\\cache.txt"
+  },
+  {
+   "regval": "hkcu64:Software\\Lab Vendor\\Lab Store App|Theme",
+   "data": "dark"
+  },
+  {
+   "file": "{LOCALAPPDATA}\\Packages\\{TWINFAMILY}\\LocalState\\notes.txt"
+  },
+  {
+   "file": "{LOCALAPPDATA}\\Lab Store Twin\\cache.txt"
+  }
+ ],
+ "target": "Lab Store App",
+ "select": "unblocked",
+ "helper": true,
+ "owned": [
+  "{LOCALAPPDATA}\\Lab Store App",
+  "{DESKTOP}\\Lab Store App.lnk",
+  "key:hkcu64:software\\lab vendor",
+  "{LOCALAPPDATA}\\Packages\\{PKGFAMILY}"
+ ],
+ "userdoc": [],
+ "control": [
+  "{LOCALAPPDATA}\\Packages\\{TWINFAMILY}",
+  "{LOCALAPPDATA}\\Lab Store Twin"
+ ],
+ "gap": []
+}

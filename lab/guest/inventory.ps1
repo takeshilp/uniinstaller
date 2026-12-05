@@ -5,6 +5,7 @@
 # lab* prefix would catch Windows keys such as label) and of third-party services (image under {PF}/{PF86}/{PD}, no Windows*/Microsoft*
 # folder), tasks outside \Microsoft through the API, size|mtime for files; widen when a scenario needs more.
 # A running service, a custom security descriptor and password tasks are not exercised (the payload is not a service binary).
+$script:LabFamilies = @()   # the data folders of the lab packages (scenario key msix) are listed one by one: %LOCALAPPDATA%\Packages itself is skipped
 $script:Sha = [Security.Cryptography.SHA256]::Create()
 function Get-Hash([string]$s) { -join ($script:Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))[0..7] | ForEach-Object { $_.ToString('x2') }) }
 
@@ -110,6 +111,7 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     Add-Files $T.PD @("$pd\microsoft", "$pd\package cache", "$pd\uniinstaller") $L
     Add-Files $T.APPDATA @("$ap\microsoft") $L
     Add-Files $T.LOCALAPPDATA @("$lp\microsoft", "$lp\packages", "$lp\temp", "$lp\uniinstaller-data", "$lp\d3dscache", "$lp\connecteddevicesplatform") $L
+    foreach ($fam in $script:LabFamilies) { Add-Files "$lp\packages\$($fam.ToLower())" @() $L }
     Add-Files "$env:USERPROFILE\AppData\LocalLow" @() $L
     foreach ($r in 'PROGRAMS', 'COMMONPROGRAMS', 'DESKTOP', 'PUBDESKTOP', 'DOCS') { Add-Files $T[$r] @() $L }
     Add-Files 'C:\LabOutside' @() $L

@@ -135,6 +135,9 @@ pub(super) fn remove_locked(env: &Env, mut op: Operation, keep_data: bool, opts:
     let full = op.launch.package_full_name.clone().filter(|f| msix::family_of(f).as_deref() == Some(family.as_str())).ok_or_else(|| Error(PKG_CHANGED.into()))?;
     check_live(env, &family, &full)?;
     let kept = if keep_data { keep_step(env, &mut op, &family)? } else { false };
+    if kept && let Some(hook) = &opts.after_keep {
+        hook();
+    }
     // The running check again, after the move: an app started in between must find its data where it left it.
     let again = msix::running(env, &family).map(|(r, _)| r);
     if kept && !matches!(&again, Ok(r) if r.is_empty()) {

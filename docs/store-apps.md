@@ -115,8 +115,10 @@ Code: `crates/core/src/ops/package.rs` (a child module of `ops`, shares its stor
 - One call, one lock, one process (D11): `ops::run_native` of a package operation and the public `remove_package` run `package::remove_locked` (the lock is
   taken once; `Request::Native` and `record_native` refuse a package operation, so no client's word becomes the record). Order: version bound
   (`PKG_CHANGED`), not servicing, not running (`PKG_RUNNING`) -> keep the data folder (journal line `InProgress` first, the folder moved into the
-  operation's own backup by handle, then `Removed` with its size; any refusal is `PKG_KEEP_FAILED` and nothing moved) -> the running check again, a hit
-  puts the data back -> `removal_started` saved -> `msix::remove` -> `NativeRun` with `PackageRun`, `entry_after` from the live registration. Still
+  operation's own backup by handle, then `Removed` with its size; any refusal is `PKG_KEEP_FAILED` and nothing moved) -> `RunOptions.after_keep` (lab and tests
+  only) -> the running check again: a hit refuses with `PKG_RUNNING` and removes nothing, and the data goes back at once only when no process of the app runs (it
+  usually does, so it waits in the backup and the operation is unsettled until reconcile can put it back; plan 8.1 said "rolls back", 8.3 forbids rolling back
+  under a running app, the safer rule won) -> `removal_started` saved -> `msix::remove` -> `NativeRun` with `PackageRun`, `entry_after` from the live registration. Still
   registered and Windows done: the data goes back at once (rollback). Stopped or timed out while Windows may still be removing: the data stays in the
   backup and the operation is unsettled.
 - `msix::remove` waits on the calling thread, polling `opts.poll`, honours `opts.stop` and `opts.timeout` (nothing is cancelled: the deployment goes on
@@ -144,8 +146,8 @@ Code: `crates/core/src/ops/package.rs` (a child module of `ops`, shares its stor
 - uni-lab: `remove-package <op> [--no-keep-data] [--crash-after-keep]` (exit 99 as soon as the data is in the backup), `reconcile`, `reinstall [--with-data]`,
   `pkg-state <family>`; `helper-client` kinds `remove-package`, `remove-package-nokeep`, `reconcile`, `reinstall`, `reinstall-data`.
 - Prove by breaking (done, each fails a test): `PKG_CHANGED` check (`version_change_is_refused`), the rollback (`removal_failure_rolls_back`), the P1
-  order (`package_status_rows`), the unsettled purge refusal (`stop_waiting_leaves_it_unsettled`). Not covered by a deterministic test: the running check
-  after the move (a race between two calls; the code path is the same rollback).
+  order (`package_status_rows`), the unsettled purge refusal (`stop_waiting_leaves_it_unsettled`), the running check after the move
+  (`running_after_the_move_refuses_and_reconcile_puts_the_data_back`, through `after_keep`).
 - Test isolation: the in-flight set is per family name for the whole process and every fixture has the same family, so `msix_ops.rs` tests that remove a
   package take a per-thread turn (`Turn`).
 
@@ -155,3 +157,11 @@ Listed in docs/shortcuts.md under "Store and MSIX apps".
 ## Next slices
 Row 3a continues in the order of the roadmap: CLI, GUI read side, safety and scan (`Group::Package`, the one protected tree lifted for the exact data
 folder, packages as other apps), the operation (keep data, rollback, reconcile), the lab, GUI uninstall and reinstall, batch, force and who.
+
+## Lab results (S6, 2026-12-05)
+Scenario `msix-user` (docs/lab.md), runs 20261205-115210 (PASS, with `nsis-machine-svc` PASS as the regression) after 20261205-115002 and 20261205-115046 (scenario file and analyzer calibration).
+- Sideloading works in Windows Sandbox: a guest-trusted self-signed certificate in `LocalMachine\TrustedPeople`, `Add-AppxPackage`; no Store, no Developer Mode.
+- D5 gate (lab rule 26c): `RemovePackageWithOptionsAsync` succeeds with the data folder moved into the backup first; the package is gone afterwards and the folder is not recreated. Keep data stays the default.
+- Lab rule 26g, shortcut 12: `Status` of the package was `Ok`, then `DeploymentInProgress, Servicing` for two samples (the removal took 0.43 s), then absent. That says `Servicing` is set while Windows removes, but one run with a 200 ms sampling does not cover the instant between the call and the flag, nor a removal that a crashed process left queued. Decision: the 15 minute floor stays (`package.rs`, docs/shortcuts.md); upgrade only after a run that samples every 20 ms or a long removal.
+- Rule 26 held: a running app is refused (`PKG_RUNNING:labstore.exe`), the crash after the keep exits 99 and `reconcile` through the helper rolls the data back (`PKG_DATA_RETURNED`), the removal kept one data item, `restore` skipped it and `restore-data` refused `PKG_DATA_WAITS` while the app was absent, the swap after `Add-AppxPackage` (`PKG_SWAPPED`, fresh folder in the backup) brought the note back, and a staged package registered again with its data; nothing under WindowsApps or another package's data folder was offered; the control twin was untouched.
+- Deviations from the plan: the crash step uses a hook (`RunOptions.after_keep`) instead of a 1 ms poll of the backup folder (a race with the removal that follows); the note is checked by reading the file from the guest, not through `labstore.exe read`; the kept-data checks of rule 26 use the operation JSON of each helper session.

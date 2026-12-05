@@ -82,6 +82,26 @@ function Wait-Until([scriptblock]$Cond, [int]$Seconds, [string]$What) {
 }
 $bobProc = $null
 
+# Packages (scenario key msix, docs/store-apps.md): the registration of the lab packages as Windows reports it, as JSON (pkg-<name>.json).
+function Save-Pkg([string]$Name) {
+    $rows = @(Get-AppxPackage | Where-Object { $_.Name -like 'UniinstallerLab.*' } | ForEach-Object {
+        [ordered]@{ name = $_.Name; family = $_.PackageFamilyName; full = $_.PackageFullName; status = [string]$_.Status; partiallyStaged = [bool]$_.IsPartiallyStaged } })
+    [ordered]@{ packages = $rows } | ConvertTo-Json -Depth 6 | Set-Content "$out\pkg-$Name.json" -Encoding UTF8
+}
+# One request to the helper as its own session: a serving process (the elevated guest, the same exe and checks as the GUI's grant) and a
+# medium-integrity, non-administrator client of the same user. The result files land in $out\<Sub> (op-<kind>.json, helper-client.json).
+function Invoke-HelperKind([string]$Kind, [string]$OpId, [string]$Sub) {
+    $null = New-Item "$out\$Sub" -ItemType Directory -Force
+    $pipe = 'uniinstaller-helper-' + [guid]::NewGuid().ToString('N')
+    $nonce = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+    $srv = Start-Process "$bin\uni-lab.exe" -ArgumentList @('helper-serve', "`"$pipe`"", "`"$nonce`"") -NoNewWindow -PassThru `
+        -RedirectStandardOutput "$out\$Sub\helper-serve.out" -RedirectStandardError "$out\$Sub\helper-serve.err"
+    $null = $srv.Handle
+    $code = Lab "$Sub\client.out" @('helper-client', "`"$pipe`"", "`"$nonce`"", "`"$($srv.Id)`"", "`"$OpId`"", "`"$out\$Sub`"", $Kind)
+    $done.exitCodes["$Sub\helper-serve"] = Wait-Exit $srv 5 'helper-serve'
+    return $code
+}
+
 try {
     Set-Content "$out\started.txt" (Get-Date -Format o)
     $sc = Read-Json 'scenario.json'
@@ -126,7 +146,24 @@ try {
         Step "install $inst -> $code"
         if ($code -ne 0) { throw "install $inst failed with $code" }
     }
+    if ($sc.msix) {
+        # Sideloading in the guest: the lab's own certificate is trusted here only, then the packages are installed for this user.
+        $null = Import-Certificate -FilePath "$bin\$($sc.msix.cer)" -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+        foreach ($pk in $sc.msix.packages) { Add-AppxPackage -Path "$bin\$pk"; Step "Add-AppxPackage $pk" }
+        $T['PKGFAMILY'] = (Get-AppxPackage -Name $sc.msix.app).PackageFamilyName
+        $T['TWINFAMILY'] = (Get-AppxPackage -Name $sc.msix.twin).PackageFamilyName
+        $script:LabFamilies = @($T.PKGFAMILY, $T.TWINFAMILY)
+        $envj = Read-Json 'env.json'
+        foreach ($k in 'PKGFAMILY', 'TWINFAMILY') { $envj.tokens | Add-Member -NotePropertyName $k -NotePropertyValue $T[$k] -Force }
+        $envj | ConvertTo-Json -Depth 10 | Set-Content "$out\env.json" -Encoding UTF8
+    }
     foreach ($act in $sc.after_install) { Invoke-Action $act; Step "after_install $($act | ConvertTo-Json -Compress)" }
+    if ($sc.msix) {
+        # The shortcut a Store app gets on the desktop, in the hand-made form that the product reads by the app's name.
+        $ws = New-Object -ComObject WScript.Shell
+        $lnk = $ws.CreateShortcut((X '{DESKTOP}\Lab Store App.lnk'))
+        $lnk.TargetPath = "$env:SystemRoot\explorer.exe"; $lnk.Arguments = "shell:AppsFolder\$($T.PKGFAMILY)!App"; $lnk.Save()
+    }
     if ($sc.otherUsers) {
         # Two local accounts that exist only in this disposable guest: bob stays signed in (a process under his credentials keeps his hive loaded),
         # carol signs in once and out (her hive is unloaded). Each writes what the program would have left for it (lab/guest/other-user.ps1).
@@ -159,6 +196,7 @@ try {
             ConvertTo-Json -Depth 6 | Set-Content "$out\other-users.json" -Encoding UTF8
     }
     Save-Inventory $out 's1' $T; Step 's1'
+    if ($sc.msix) { Save-Pkg 's1' }
     if ($sc.otherUsers) { Save-OtherUsers 's1' }
 
     if ($sc.force) {
@@ -169,6 +207,26 @@ try {
         if ($sc.force.run) { $fargs += '--run' }
         $code = Lab 'op-begin.json' $fargs
     } else {
+        if ($sc.msix) {
+            # Step 1: a running package is never removed. Step 2: a crash right after the data was kept: the helper rolls it back. Both on a probe
+            # operation of their own (a rolled-back operation is final), the main operation follows.
+            $null = Lab 'apps0.json' @('list')
+            $app0 = @((Read-Json 'apps0.json') | Where-Object { $_.displayName -eq $sc.target })
+            if ($app0.Count -ne 1) { throw "expected one program named '$($sc.target)', found $($app0.Count)" }
+            if ((Lab 'probe-begin.json' @('begin', $app0[0].id)) -ne 0) { throw 'probe begin failed' }
+            $probe = (Read-Json 'probe-begin.json').id
+            $null = Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$($T.PKGFAMILY)!App"
+            Wait-Until { @(Get-Process labstore -ErrorAction SilentlyContinue).Count -gt 0 } 60 'the lab store app to start'
+            $null = Lab 'running.json' @('remove-package', $probe)   # must refuse (PKG_RUNNING), exit 1, in running.json.err
+            Save-Pkg 'running'
+            Get-Process labstore -ErrorAction SilentlyContinue | Stop-Process -Force
+            Wait-Until { @(Get-Process labstore -ErrorAction SilentlyContinue).Count -eq 0 } 30 'the lab store app to stop'
+            $null = Lab 'crash.json' @('remove-package', $probe, '--crash-after-keep')   # exit 99
+            $null = Lab 'state-crash.json' @('pkg-state', $T.PKGFAMILY)
+            $null = Invoke-HelperKind 'reconcile' $probe 'h-reconcile'
+            $null = Lab 'state-rollback.json' @('pkg-state', $T.PKGFAMILY)
+            Save-Pkg 'rollback'
+        }
         $null = Lab 'apps.json' @('list')
         $app = @((Read-Json 'apps.json') | Where-Object { $_.displayName -eq $sc.target })
         if ($app.Count -ne 1) { throw "expected one program named '$($sc.target)', found $($app.Count)" }
@@ -182,7 +240,16 @@ try {
         # An elevated process works only on the protected store (docs/elevation.md): <ProgramData>\uniinstaller\<user SID>.
         $q = "$env:ProgramData\uniinstaller\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\operations\$op\q"
         # A forced operation without --run has no native step (nothing was chosen to run).
-        if ((-not $sc.force) -or $sc.force.run) {
+        if ($sc.msix) {
+            # Step 3: the removal runs in the helper (keep data); the package's status is sampled while it runs (analyzer rule 26g).
+            $sampler = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$lab\guest\pkgsample.ps1", '-Name', $sc.msix.app, '-Log', "$out\pkg-sample.log"
+            Wait-Until { Test-Path "$out\pkg-sample.log" } 60 'the package sampler'   # sampling is under way before the removal starts
+            try { $code = Invoke-HelperKind 'remove-package' $op 'h-remove' } finally { Start-Sleep 1; Stop-Process -Id $sampler.Id -Force -ErrorAction SilentlyContinue }
+            Copy-Item "$out\h-remove\op-remove-package.json" "$out\op-native.json"
+            $done.exitCodes['op-native.json'] = $code
+            if ($code -ne 0) { throw 'remove-package through the helper failed' }
+            Save-Pkg 's2'
+        } elseif ((-not $sc.force) -or $sc.force.run) {
             $clicker = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$lab\guest\clicker.ps1", '-Log', "$out\clicks.log"
             try { $code = Lab 'op-native.json' @('native', $op) } finally { Stop-Process -Id $clicker.Id -Force -ErrorAction SilentlyContinue }
             if ($code -ne 0) { throw 'native failed' }
@@ -250,7 +317,38 @@ try {
             Step "helper-serve -> $($done.exitCodes['helper-serve'])"
             if ($code -ne 0) { throw 'restore through the helper failed' }
         } elseif ((Lab 'op-restore.json' @('restore', $op)) -ne 0) { throw 'restore failed' }
+        if ($sc.msix) {
+            # The standard restore above skipped the kept data: the app is not installed (step 4). Step 5: installed again with a fresh folder (what a
+            # Store reinstall does), the data restore swaps it. Step 6: removed again, Windows stores the package, reinstall brings everything back.
+            Copy-Item "$out\op-restore.json" "$out\op-restore-all.json"
+            $null = Invoke-HelperKind 'restore-data' $op 'h-wait'   # must refuse: PKG_DATA_WAITS
+            Add-AppxPackage -Path "$bin\$($sc.msix.packages[0])"; Step 'Add-AppxPackage again'
+            Save-Pkg 'reinstalled'
+            $dataDir = X '{LOCALAPPDATA}\Packages\{PKGFAMILY}'
+            New-Item "$dataDir\LocalState" -ItemType Directory -Force | Out-Null
+            Set-Content -LiteralPath "$dataDir\LocalState\fresh.txt" 'fresh'
+            $code = Invoke-HelperKind 'restore-data' $op 'h-swap'
+            $done.exitCodes['op-restore.json'] = $code
+            Copy-Item "$out\h-swap\op-restore-data.json" "$out\op-restore.json"
+            $note = Join-Path $dataDir 'LocalState\notes.txt'
+            [ordered]@{ noteReadable = (Test-Path -LiteralPath $note); note = $(if (Test-Path -LiteralPath $note) { (Get-Content -LiteralPath $note -Raw).Trim() } else { $null })
+                freshGone = -not (Test-Path -LiteralPath "$dataDir\LocalState\fresh.txt") } | ConvertTo-Json | Set-Content "$out\reuse.json" -Encoding UTF8
+        }
         Save-Inventory $out 's5' $T; Step 's5'
+        if ($sc.msix) {
+            $null = Lab 'op-begin3.json' @('begin', ((Read-Json 'apps.json') | Where-Object { $_.displayName -eq $sc.target }).id)
+            $op3 = (Read-Json 'op-begin3.json').id
+            $code = Invoke-HelperKind 'remove-package' $op3 'h-remove3'
+            Save-Pkg 'removed3'
+            Add-AppxPackage -Path "$bin\$($sc.msix.packages[0])" -Stage; Step 'Add-AppxPackage -Stage'
+            $null = Lab 'state-staged.json' @('pkg-state', $T.PKGFAMILY, $op3)
+            Save-Pkg 'staged'
+            $null = Invoke-HelperKind 'reinstall-data' $op3 'h-reinstall'
+            Save-Pkg 'reinstalled3'
+            $note = Join-Path (X '{LOCALAPPDATA}\Packages\{PKGFAMILY}') 'LocalState\notes.txt'
+            [ordered]@{ noteReadable = (Test-Path -LiteralPath $note); note = $(if (Test-Path -LiteralPath $note) { (Get-Content -LiteralPath $note -Raw).Trim() } else { $null }) } |
+                ConvertTo-Json | Set-Content "$out\stage.json" -Encoding UTF8
+        }
         if ($sc.otherUsers) { Save-OtherUsers 's5' }
         if ($sc.purge) {
             # Deleting a backup (docs/backups.md) needs payloads in quarantine: the restore above put them back, so a second forced operation of the
