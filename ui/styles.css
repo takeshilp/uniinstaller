@@ -187,6 +187,8 @@ input[type=checkbox]:disabled { opacity: .4; }
 .loading { animation: reveal 0s linear .2s both; }
 .bar { position: relative; height: 4px; border-radius: var(--r-sm); background: var(--stroke); overflow: hidden; margin: 8px 0 16px; }
 .bar::after { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; border-radius: var(--r-sm); background: var(--accent); animation: slide 1.4s ease-in-out infinite; }
+/* a bar with a known percent (a package removal): the fill grows from the left and does not slide */
+.bar.det::after { left: 0; width: var(--p, 0%); animation: none; transition: width .3s ease; }
 @keyframes reveal { from { opacity: 0; } }
 @keyframes slide { from { left: -30%; } to { left: 100%; } }
 
@@ -323,6 +325,7 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
   *, *::before, *::after { transition: none !important; }
   .spinner, .bar::after { animation: none !important; }
   .bar::after { width: 100%; opacity: .5; }
+  .bar.det::after { width: var(--p, 0%); opacity: 1; }
   @keyframes pop { from { opacity: 0; } }
 }
 

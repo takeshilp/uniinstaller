@@ -1706,6 +1706,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         backup_bytes: backup_bytes(op),
         has_backup: has_backup(op),
         backup_deleted: op.backup_deleted,
+        package: is_package_op(op),
     }
 }
 

@@ -545,3 +545,26 @@ fn running_after_the_move_refuses_and_reconcile_puts_the_data_back() {
     assert_eq!(std::fs::read(data(&f).join(r"LocalState\notes.txt")).unwrap(), NOTES_TEXT, "the app closed: the data is back");
     assert_eq!((r.status, r.entry_after), (OpStatus::Failed, Some(EntryState::Present)), "{:?}", r.status_detail);
 }
+
+#[test]
+fn reinstall_options_and_store_page() {
+    let f = with_packages();
+    let notes = uni_core::inventory::find_app(&f.env, &id()).unwrap();
+    assert_eq!(msix::store_uri(notes.package.as_ref().unwrap()).as_deref(), Some("ms-windows-store://pdp/?PFN=Sandbox.StoreNotes_sbxtest3d8bbw"));
+    let mut dev = notes.package.clone().unwrap();
+    dev.signature = PackageSignature::Developer;
+    assert_eq!(msix::store_uri(&dev), None, "only a Store app has a Store page");
+    dev.signature = PackageSignature::Store;
+    dev.family_name = "../x".into();
+    assert_eq!(msix::store_uri(&dev), None, "a family name that is not one never reaches a URI");
+    // installed now: registered, and "stored" is the install folder's manifest
+    let op = ops::begin(&f.env, &id(), false).unwrap();
+    let o = ops::reinstall_options(&f.env, &op).unwrap();
+    assert!(o.registered && o.staged && o.store_uri.is_some());
+    // removed without Staged: gone and not stored
+    let done = removed(&f);
+    let o = ops::reinstall_options(&f.env, &done).unwrap();
+    assert!(!o.registered && !o.staged);
+    // History marks a package operation (its pill) and no other
+    assert!(ops::summary(&done).package);
+}

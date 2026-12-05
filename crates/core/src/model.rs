@@ -999,6 +999,9 @@ pub struct OpSummary {
     pub has_backup: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_deleted: Option<u64>,
+    /// A Store or MSIX package operation (the History list shows its pill).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub package: bool,
 }
 
 /// What `ops::retention` did, for the start-up notice; never stored.

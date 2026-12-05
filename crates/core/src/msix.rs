@@ -963,6 +963,12 @@ mod live_write {
 
 }
 
+/// The Microsoft Store page of a Store-signed package (`ms-windows-store://pdp/?PFN=<family>`), for "open in the Store"; none for any other source.
+/// The family name was validated when the package was read, and is checked again here because it goes into a URI.
+pub fn store_uri(p: &crate::model::PackageInfo) -> Option<String> {
+    (p.signature == crate::model::PackageSignature::Store && valid_family(&p.family_name)).then(|| format!("ms-windows-store://pdp/?PFN={}", p.family_name))
+}
+
 /// Removes the package for the current user (`RemovePackageWithOptionsAsync`, no options: never all users, never `PreserveApplicationData`).
 /// Waits on this thread, polling every `opts.poll`; honours `opts.stop` and `opts.timeout` (nothing is cancelled: the deployment goes on in
 /// Windows and the family stays in `in_flight` until it completes); forwards the percent through `opts.on_progress`. The deployment runs on a

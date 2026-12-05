@@ -154,9 +154,37 @@ Code: `crates/core/src/ops/package.rs` (a child module of `ops`, shares its stor
 ## Shortcuts
 Listed in docs/shortcuts.md under "Store and MSIX apps".
 
+## GUI removal and reinstall (S7)
+- The card button "Удалить приложение" is enabled (not while the card says the app runs). The dialog names the full package name, says that Windows
+  removes it and that Uniinstaller then looks for leftovers outside the package, and offers "keep the data in the backup (size)", checked by default.
+  Clearing it shows a warning (the data goes with the package). After a refused keep (`PKG_KEEP_FAILED`, nothing moved) the next dialog on that card
+  says the data cannot be kept and needs "Понимаю: данные будут удалены без копии" before the button works. A hidden component keeps its confirmation.
+  Packages that depend on this one (`dependsOn` of the listed packages) are named. `keepData` goes to `uninstall` for packages only.
+- Running: a determinate bar from the `package-progress` event when this process runs the removal (local route), an indeterminate one when the helper
+  does (its answer comes at the end). "Не ждать дальше" and its note appear on the local route only; stopping leaves the operation unsettled.
+- Outcome (`pkgOutcome`): success goes to the leftover review. A refused removal shows "Windows не удалила приложение" with Windows' own error text, the
+  code in hex, the `Get-AppPackageLog -ActivityID` line and the `PKG_DATA_RETURNED` note. An unknown outcome (stopped waiting, process died) shows
+  "Исход удаления пока неизвестен" with "Проверить снова" (`package_reconcile`); the same strip is on the result screen. Purge is disabled with
+  `PKG_UNSETTLED` on such an operation (the check mirrors `ops::is_unsettled`).
+- Review: group `package` ("Данные приложения Store", never preselected by the core). `plan.packagesUnread` shows a warn strip; the core already
+  preselects nothing then.
+- Result and History: a package operation reads the live state once when it opens (`reinstall_options`, `package_left`, no rights needed). While the
+  family is not registered, a strip says only a new installation brings the app back and offers what exists: "Установить снова" when Windows still stores
+  the package (dialog "Вернуть данные и установить" / "Только установить" / "Отмена", focus on the first; `package_reinstall`), "Открыть в Microsoft
+  Store" for a Store-signed app (`open_store_page`, the URI is built in Rust), otherwise the text "Установите приложение тем же способом" and the App Installer
+  URI as plain text with a copy button. The data row says `PKG_DATA_WAITS`, has no checkbox and is left out of "Восстановить всё" until the family is
+  registered; then the pill "УСТАНОВЛЕНО СНОВА" and "Вернуть данные" (the per-item restore, swap) appear. A folder Windows left behind (`mutablePath`)
+  is reported with "Показать в папке" and never touched (`package_left`). History rows of packages carry a STORE pill (`OpSummary.package`).
+- Verified in the headless harness (dark, light, high contrast, 900x620, 1920x1080; contact sheets looked at) with mocks `pkgconfirm pkgconfirmcant
+  pkgprogress pkgprogressh pkgfailed pkgunsettled pkgunsettledres pkgreview pkgrevunread pkgresult pkgwaits pkgsource pkgback pkgleft pkgreinstall
+  pkghistory`; self-tests pkgguikeyssb and pkgresguikeyssb (19 checks: dialog focus and trap, Escape, safe defaults, keepData sent, reinstall dialog)
+  plus focussb, keyssb, reskeyssb and pkgkeyssb pass. Private-use glyphs of the GUI files compared with the base commit: identical (one new escape,
+  ``, the group icon).
+- Not verified: a real removal in the GUI window (never on the real machine), the progress percent on a real deployment (only the stand-in and the lab
+  helper route ran), the Store page of a real app, and the text of Windows' own error as the owner's Windows language shows it.
+
 ## Next slices
-Row 3a continues in the order of the roadmap: CLI, GUI read side, safety and scan (`Group::Package`, the one protected tree lifted for the exact data
-folder, packages as other apps), the operation (keep data, rollback, reconcile), the lab, GUI uninstall and reinstall, batch, force and who.
+Row 3a continues: batch, force and who (S8), then the docs sweep (S9).
 
 ## Lab results (S6, 2026-12-05)
 Scenario `msix-user` (docs/lab.md), runs 20261205-115210 (PASS, with `nsis-machine-svc` PASS as the regression) after 20261205-115002 and 20261205-115046 (scenario file and analyzer calibration).

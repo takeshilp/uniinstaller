@@ -468,6 +468,28 @@ pub fn reconcile_all(env: &Env) -> Result<Vec<OpSummary>> {
 // Reinstall
 // ----------------------------------------------------------------------------------------------------------------------------------------
 
+/// What the reinstall dialog needs, read only: whether the app is installed now, whether Windows still stores it (level 1 of D10), the source it
+/// was installed from (plain text, untrusted) and the Store page for a Store app.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReinstallOptions {
+    pub registered: bool,
+    pub staged: bool,
+    pub installer_uri: Option<String>,
+    pub store_uri: Option<String>,
+}
+
+pub fn reinstall_options(env: &Env, op: &Operation) -> Result<ReinstallOptions> {
+    let family = family_of(op)?;
+    let pkg = op.app.package.as_ref();
+    Ok(ReinstallOptions {
+        registered: msix::registered(env, &family)?.is_some(),
+        staged: pkg.and_then(|p| p.installed_path.as_deref()).is_some_and(msix::staged),
+        installer_uri: pkg.and_then(|p| p.installer_uri.clone()),
+        store_uri: pkg.and_then(msix::store_uri),
+    })
+}
+
 /// Registers the package again while Windows still stores it (D10, level 1) and, with `with_data`, brings the kept data back by swap. Never
 /// called "restore": it installs an app. Refused unless the package is staged and not registered.
 pub fn reinstall_package(env: &Env, op_id: &str, with_data: bool) -> Result<Operation> {

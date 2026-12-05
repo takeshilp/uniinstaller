@@ -643,6 +643,36 @@ async fn package_reinstall(app: AppHandle, env: State<'_, Env>, other: State<'_,
     }
 }
 
+/// What the reinstall dialog shows, read only (the live registration is read with this process's own rights).
+#[tauri::command]
+async fn reinstall_options(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<ops::ReinstallOptions> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || {
+        let op = read_op(&env, &other, &op_id)?.0;
+        s(ops::reinstall_options(&env, &op))
+    })
+    .await
+}
+
+/// The folder a removed package's mutable location left behind (report only: Uniinstaller never touches it), or None.
+#[tauri::command]
+async fn package_left(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Option<PathBuf>> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || Ok(read_op(&env, &other, &op_id)?.0.app.package.and_then(|p| p.mutable_path).filter(|p| p.is_dir()))).await
+}
+
+/// Opens the Store page of a Store-signed package. The URI is built here from the operation's validated family name, never taken from the page.
+#[tauri::command]
+async fn open_store_page(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<()> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || {
+        let op = read_op(&env, &other, &op_id)?.0;
+        let uri = op.app.package.as_ref().and_then(uni_core::msix::store_uri).ok_or("this app has no Store page")?;
+        std::process::Command::new("explorer.exe").arg(uri).spawn().map(|_| ()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// The report is written into this process's own store; an operation of the other store is read first (reading needs no rights).
 #[tauri::command]
 async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<PathBuf> {
@@ -666,6 +696,13 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
                 let _ = progress.emit("native-progress", p.to_vec());
             })),
             keep_data: keep_data.unwrap_or(true),
+            // the percent Windows reports while it removes a package (local route only; the helper's answer comes at the end)
+            on_progress: Some(Box::new({
+                let app = app.clone();
+                move |p| {
+                    let _ = app.emit("package-progress", p);
+                }
+            })),
             ..Default::default()
         };
         if helper.connected() {
@@ -1190,6 +1227,9 @@ fn main() {
             packages_reconcile,
             package_reconcile,
             package_reinstall,
+            reinstall_options,
+            open_store_page,
+            package_left,
             uninstall,
             stop_waiting,
             batch_prepare,

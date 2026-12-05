@@ -117,7 +117,7 @@ function loadIcons() {
   }
 }
 const pill = ([kind, text]) => `<span class="pill ${kind}">${esc(text)}</span>`;
-const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'revert'];
+const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'revert', 'package'];
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 // a long path breaks after a backslash first, so a folder name stays in one piece
 const pathWbr = (p) => esc(p).replace(/\\/g, '\\<wbr>');
@@ -143,6 +143,7 @@ const state = {
   trace: null,
   showHidden: false, hiddenOk: false,
   source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
+  pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null,
   force: null, who: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
@@ -168,7 +169,7 @@ function humanError(t) {
   return human || t;
 }
 const rawOf = (human) => rawByText.get(human) || '';
-const errText0 = (e) => { const s = String(e); return S.errors[s] || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('restore the folder or key that holds it too: ') ? S.restoreNeedsError : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
+const errText0 = (e) => { const s = String(e); return S.errors[s] || pkgText(s) || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('restore the folder or key that holds it too: ') ? S.restoreNeedsError : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
 const errText = (e) => { const t = errText0(e); return t === String(e) && !S.errors[t] ? humanError(t) : t; };
 const fail = (e) => set({ error: errText(e), busy: false, loading: null });
 
@@ -230,7 +231,8 @@ const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['acce
 // `restoreDone` mirrors ops::restore_done (every item with a backup has an outcome); `interrupted` marks a restore that started and never saved its outcome.
 const restoreDone = (op) => { const b = op.items.filter((i) => i.quarantine || i.regBackup); return b.length > 0 && b.every((i) => i.restore); };
 const interrupted = (op) => (op.backupDeleted ? [] : op.items.filter((i) => i.restoreMs && !i.restore && (i.quarantine || i.regBackup)));
-const rselOf = (op) => { const ok = new Set(restorable(op).map((i) => i.candidateId)); return new Set([...(state.rsel?.opId === op.id ? state.rsel.ids : [])].filter((id) => ok.has(id))); };
+const restorableNow = (op) => restorable(op).filter((i) => !pkgWaits(op, i));
+const rselOf = (op) => { const ok = new Set(restorableNow(op).map((i) => i.candidateId)); return new Set([...(state.rsel?.opId === op.id ? state.rsel.ids : [])].filter((id) => ok.has(id))); };
 const seen = (ids) => ids.map((id) => ({ id, atMs: state.op.items.find((i) => i.candidateId === id).atMs }));
 const purgeLeft = (op) => !!op.backupDeleted && op.items.some((i) => i.quarantine || i.regBackup); // a purge that did not finish
 // Locked files: `state.locks` is {opId, loading} | {opId, items} | {opId, error}; the holders come from the core, never from here.
@@ -242,7 +244,24 @@ const holderName = (h) => h.name || h.image;
 // core stores these English texts in manifests, so the UI translates them by exact text (unknown texts show as they are)
 // `Code: detail` and `blocked: Code: detail` (ops::first_block) show the block in Russian; the English detail stays in the report
 const blockedText = (d) => { const m = /^(?:blocked: )?([A-Z][A-Za-z]+): /.exec(d); const k = m && m[1][0].toLowerCase() + m[1].slice(1); return k && S.blockCode[k] ? S.blocked(S.blockCode[k]) : ''; };
-const detailText = (d) => (d && (S.statusDetail[d] || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
+const detailText = (d) => (d && (pkgText(d) || S.statusDetail[d] || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
+// A package message is a code: `PKG_X`, `PKG_X:arg` or `PKG_X: arg` (docs/store-apps.md); '' when the text is not one.
+const pkgText = (r) => {
+  const m = /^(PKG_[A-Z_]+)(?::\s*([\s\S]*))?$/.exec(String(r));
+  const t = m && S.pkgReasons[m[1]];
+  // the reason inside a keep or a rollback refusal is a core text: translated like any detail
+  const arg = ['PKG_KEEP_FAILED', 'PKG_ROLLBACK_CONFLICT'].includes(m?.[1]) ? detailText(m[2] || '') : m?.[2] || '';
+  return t ? (typeof t === 'function' ? t(arg) : t) : '';
+};
+// Package operations (ops/package.rs). The id says it is one; the kept data folder is the path item named like the family; the helpers below
+// mirror ops::is_unsettled (purge refuses such an operation) and the wait of the data item until the family is registered again.
+const isPkgOp = (op) => !!op && op.app.id.startsWith('msix:');
+const pkgDataItem = (op, i) => isPkgOp(op) && !!i.quarantine && i.target.type === 'path' && i.target.path.split(/[\\/]/).pop().toLowerCase() === op.app.id.slice(5).toLowerCase();
+// shortcut: the unsettled check is repeated here from ops::is_unsettled so the purge item can be disabled; the core still refuses, upgrade: the core sends the flag with the operation.
+const pkgUnsettled = (op) => isPkgOp(op) && !op.backupDeleted && op.entryAfter !== 'gone' && op.items.some((i) => pkgDataItem(op, i) && ['removed', 'inProgress'].includes(i.status) && !i.restore);
+// What Windows says now (`reinstall_options`, `package_left`), read when the result opens.
+const pkgLive = (op) => (state.pkgop?.opId === op.id ? state.pkgop : null);
+const pkgWaits = (op, i) => { const l = pkgLive(op); return !!l?.options && !l.options.registered && pkgDataItem(op, i) && !i.restore; };
 const lockLines = (i) => {
   if (i.target.type === 'service') return i.status === 'locked' ? [S.serviceLocked] : [];
   const l = lockOf(i.candidateId);
@@ -412,7 +431,7 @@ const historyRow = (h) => {
     <span class="tile letter sm">${letter(op.appName)}</span>
     <span class="grow"><div class="name">${esc(op.appName)}</div>
       <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op)].filter(Boolean).join(' · '))}</div></span>
-    ${op.protected ? pill(['muted', S.protectedPill]) : ''}
+    ${op.package ? pill(['muted', S.srcStore]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
     ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
 };
 
@@ -516,7 +535,7 @@ views.card = () => {
       </dl></details></div></div>`;
   const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : '—'}</div></div>
     <div class="acts"><button class="btn secondary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
-    ${a.package ? `<button class="btn primary" disabled title="${esc(S.pkgSoon)}">${S.pkgRun}</button>` : `<button class="btn primary" data-act="confirm" ${dis()} ${d.launchError ? 'disabled' : ''}>${S.runUninstaller}</button>`}</div>`;
+    <button class="btn primary" data-act="confirm" ${dis()} ${d.launchError || (a.package && state.pkg?.id === a.id && state.pkg.running.length) ? 'disabled' : ''}>${a.package ? S.pkgRun : S.runUninstaller}</button></div>`;
   return { html, bar };
 };
 
@@ -546,13 +565,29 @@ const pkgTech = (a, row) => {
 
 views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.loading)}</h1></div>`, bar: '' });
 
-views.running = () => runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub);
+views.running = () => (state.runPkg ? pkgRunningView() : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub));
 
 // A step the core does by itself (apply, restore, retry): what is happening and to which program. The core reports no progress, so the bar is indeterminate.
 views.working = () => {
   const w = state.working;
   return { html: `<div class="center" role="status"><h1 class="display">${esc(w.title)}</h1><p class="subtitle">${esc(w.sub)}</p><div class="bar" style="width:min(420px,100%)"></div></div>`, bar: '' };
 };
+
+// Windows removes the package: a determinate bar while it reports a percent (this process runs the removal), an indeterminate one otherwise (the
+// helper runs it and answers at the end). Stopping only stops the wait: Windows goes on.
+function pkgRunningView() {
+  const r = state.runPkg, p = r.percent;
+  const bar = p != null ? `<div class="bar det" id="pkgbar" role="progressbar" aria-label="${S.pkgRunning}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" style="--p:${p}%"></div>`
+    : `<div class="bar" id="pkgbar" role="progressbar" aria-label="${S.pkgRunning}"></div>`;
+  return {
+    html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.runName ? `${S.pkgRunning}: ${state.runName}` : S.pkgRunning)}</h1>
+      <p class="subtitle" style="max-width:560px">${S.pkgRunningSub}</p>
+      <div class="mono muted" id="elapsed">${fmtElapsed(state.elapsed)}</div>
+      <div style="width:min(420px,100%)">${bar}<div class="mono muted" id="pkgpct">${p != null ? S.pkgPercent(p) : ''}</div></div>
+      ${r.local ? `<button class="btn secondary" data-act="stop-wait">${S.stopWaiting}</button><div class="fine">${S.pkgStopNote}</div>` : ''}</div>`,
+    bar: '',
+  };
+}
 
 function runningView(title, subtitle, stopLabel = S.stopWaiting, stopNote = S.stopNote, extra = '') {
   const list = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
@@ -785,7 +820,7 @@ async function forceRun() {
 }
 
 // What can be done next after an uninstaller that did not finish the job: the actions are named by the case (afterNative), not guessed here.
-const outcomeBtn = { scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
+const outcomeBtn = { recheck: ['pkg-reconcile', 'recheck'], scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
 views.outcome = () => {
   const o = state.outcome, name = state.op?.app?.displayName;
   const btns = (o.next || ['home']).map((k, i) => `<button class="btn ${i === 0 ? 'primary' : 'secondary'}" data-act="${outcomeBtn[k][0]}" ${k === 'home' ? '' : dis()}>${S[outcomeBtn[k][1]]}</button>`).join('');
@@ -925,7 +960,7 @@ const canRunFromPreview = () => !!state.details && state.details.app.id === stat
 views.review = () => {
   const plan = state.plan, op = state.op;
   const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
-  const eyebrow = state.preview ? S.previewEyebrow : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
+  const eyebrow = state.preview ? S.previewEyebrow : isPkgOp(op) ? S.pkgRemovedEyebrow(op.app.displayName) : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
   const strips = [];
   if (plan.stillRunning?.length) strips.push(strip('warn', S.stillRunning(plan.stillRunning.join(', '))));
   if (plan.installDirStatus.type === 'rejected') strips.push(strip('warn', S.dirRejected(plan.installDirStatus.reason)));
@@ -936,6 +971,7 @@ views.review = () => {
     if (!op.forced.searchNames.length) strips.push(strip('warn', S.forceNoNameSearch(op.app.displayName)));
   }
   strips.push(...rightsStrips(op, plan.candidates.some((c) => needsRights(c.target))));
+  if (plan.packagesUnread) strips.push(strip('warn', S.packagesUnread));
   const tu = plan.trace;
   if (tu) {
     const when = fmtDate(tu.createdMs);
@@ -969,6 +1005,31 @@ views.review = () => {
   return { html: `<div class="col"><button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>${strips.join('')}${head}${body}</div>`, bar: plan.candidates.length || state.preview ? bar : '' };
 };
 
+// A removed package is back: Windows registers its family again for this user (live read, so an app installed by hand counts too).
+const pkgBack = (op) => isPkgOp(op) && op.entryAfter === 'gone' && !!pkgLive(op)?.options?.registered;
+// The strips of a package operation: what is not recoverable by Uniinstaller and the ways back (D10), the unsettled outcome, the folder Windows left.
+function pkgStrips2(op) {
+  if (!isPkgOp(op)) return '';
+  const l = pkgLive(op), o = l?.options, out = [];
+  if (pkgUnsettled(op)) out.push(strip('warn', S.pkgUnsettled(detailText(op.statusDetail)), `<button class="btn secondary" data-act="pkg-reconcile" ${dis()}>${S.recheck}</button>`));
+  if (op.entryAfter === 'gone' && o) {
+    const data = op.items.find((i) => pkgDataItem(op, i) && !i.restore && !op.backupDeleted);
+    if (o.registered) {
+      out.push(strip('info', S.reinstalledStrip, data ? `<button class="btn secondary" data-act="pkg-restore-data" ${dis()}>${S.restoreData}</button>` : ''));
+    } else {
+      const btns = (o.staged ? `<button class="btn secondary" data-act="pkg-reinstall-ask" ${dis()}>${S.reinstall}</button>` : '')
+        + (o.storeUri ? `<button class="btn secondary" data-act="pkg-open-store" ${dis()}>${S.openStore}</button>` : '');
+      out.push(strip('info', S.pkgGone, btns));
+      // shortcut: the App Installer source is shown as text only (untrusted, never a link), upgrade: AddPackageByAppInstallerFileAsync after an explicit confirmation.
+      if (!o.staged && !o.storeUri) {
+        const u = op.app.package?.installerUri;
+        out.push(strip('info', S.pkgReinstallSource, u ? `<span class="mono">${esc(u)}</span><button class="btn secondary" data-act="pkg-copy-uri">${S.copyText}</button>` : ''));
+      }
+    }
+  }
+  if (l?.left && op.entryAfter === 'gone') out.push(strip('info', S.pkgLeft(l.left), `<button class="btn secondary" data-act="folder" data-path="${esc(l.left)}">${S.showInFolder}</button>`));
+  return out.join('');
+}
 views.result = () => {
   const op = state.op;
   const failed = op.items.filter((i) => ['removed', 'notFound', 'reverted'].includes(i.status)).length;
@@ -980,14 +1041,14 @@ views.result = () => {
   const denied = op.items.some((i) => i.status === 'accessDenied' && i.target.type === 'path' && !lockFound(i)) && !state.info.elevated && !op.protected
     ? strip('warn', S.deniedStrip) : '';
   const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? strip('info', S.systemRestoredNote) : '';
-  const restSet = new Set(restorable(op).map((i) => i.candidateId));
+  const restSet = new Set(restorableNow(op).map((i) => i.candidateId));
   const pick = restSet.size >= 2, rsel = rselOf(op), intr = new Set(interrupted(op).map((i) => i.candidateId));
   // `lead` (the screen has checkboxes): a restorable row gets its checkbox, the others a gap of its width, so every card lines up
   const rowOf = (i, lead) => {
     const p = intr.has(i.candidateId) ? S.restoreInterruptedPill : i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
     const name = candName({ target: i.target, ident: i.regBackup });
     const where = candWhere({ target: i.target, ident: i.regBackup });
-    const note = detailText(i.restoreDetail || i.detail);
+    const note = pkgWaits(op, i) ? S.pkgReasons.PKG_DATA_WAITS : detailText(i.restoreDetail || i.detail);
     const box = !lead ? '' : restSet.has(i.candidateId)
       ? `<input type="checkbox" data-act="rtoggle" data-id="${esc(i.candidateId)}" aria-label="${esc(name)}" ${rsel.has(i.candidateId) ? 'checked' : ''}>` : '<span class="chkgap"></span>';
     return `<div class="child">${box}<span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}${moreBlock(rawOf(note))}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span><span class="rowend">${pill(p || ['muted', i.status])}</span></div>`;
@@ -1001,11 +1062,11 @@ views.result = () => {
       : `<div class="group-head rhead${ids.length < 2 ? ' nocheck' : ''}">${ids.length < 2 ? '' : `<input type="checkbox" data-act="rtoggle-group" data-group="${g}" ${nSel === ids.length ? 'checked' : ''} ${nSel && nSel < ids.length ? 'data-indet' : ''} aria-label="${title}">`}<h3 class="group-title">${title}</h3></div>`;
     return `<div class="card">${head}${its.map((i) => rowOf(i, lead)).join('')}</div>`;
   }).join('');
-  const nRest = restorable(op).length, nRetry = retryable(op).length;
+  const nRest = restorableNow(op).length, nRetry = retryable(op).length;
   const scanLabel = !op.backupDeleted && (['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
-  const item = (act, label, cls = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()}>${label}</button>`;
+  const item = (act, label, cls = '', off = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()} ${off ? `disabled title="${esc(off)}"` : ''}>${label}</button>`;
   const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
-    ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${nRest || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger') : ''}</div>` : ''}</div>`;
+    ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${restorable(op).length || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger', pkgUnsettled(op) ? S.purgeBlocked : '') : ''}</div>` : ''}</div>`;
   const bar = `<div><div class="lbl">${rsel.size ? S.restoreSelLabel(rsel.size, nRest) : S.canRestore(nRest)}</div></div>
     <div class="acts">${moreMenu}
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
@@ -1014,11 +1075,11 @@ views.result = () => {
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.done}</button>`}</div>`;
   const intrStrip = intr.size ? strip('warn', S.restoreInterrupted, `<button class="btn secondary" data-act="restore-resume" ${dis()}>${S.restoreResume}</button>`) : '';
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
-  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}</p>
+  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}${pkgBack(op) ? ` ${pill(['accent', S.reinstalledPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${purgeStrip(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
+    ${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 
@@ -1092,17 +1153,46 @@ function modalHtml() {
       alt: uses.length ? `<button class="btn secondary" data-act="rlinks-only">${S.restoreOnlyChosen(nOnly)}</button>` : '',
     });
   }
+  if (state.modal === 'reinstall') {
+    const op = state.op, withData = op.items.some((i) => pkgDataItem(op, i) && !i.restore && !op.backupDeleted);
+    return dialogHtml({
+      title: esc(S.reinstallTitle(op.app.displayName)), body: `<div class="muted">${S.reinstallNote}</div>`,
+      goAct: withData ? 'pkg-reinstall-data' : 'pkg-reinstall-only', goLabel: withData ? S.reinstallWithData : S.reinstallOnly, goId: 'mgo',
+      alt: withData ? `<button class="btn secondary" data-act="pkg-reinstall-only">${S.reinstallOnly}</button>` : '',
+    });
+  }
   if (state.modal === 'purge') {
     const op = state.op, extra = [op.items.some((i) => i.restore === 'restored') ? `<div class="muted" style="margin-top:8px">${S.purgeKeepsRestored}</div>` : '', interrupted(op).length ? strip('warn', S.purgeInterrupted) : ''].join('');
     return dialogHtml({ title: esc(S.purgeTitle), body: `<div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>${extra}`, goAct: 'modal-purge-go', goLabel: S.purgeGo, danger: true });
   }
   const d = state.details;
+  if (d.app.package) return pkgDialog(d);
   const cmd = d.launch ? [d.launch.exe, d.launch.args].filter(Boolean).join(' ') : '';
   return dialogHtml({
     title: esc(S.confirmTitle(d.app.displayName)),
     body: `<div class="muted">${S.willRun}</div><div class="cmd">${esc(cmd)}</div><div class="muted">${S.confirmNote}</div>
     ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
     goAct: 'modal-run', goLabel: S.run, goId: 'mrun', goOff: !!d.app.hidden && !state.hiddenOk,
+  });
+}
+
+// The removal of a package: Windows does it (no uninstaller runs), so the dialog names the package and asks about the data. The data folder is kept
+// in the backup unless the box is cleared; after a refused keep (PKG_KEEP_FAILED) it cannot be kept and the user must say so.
+const pkgGoOff = (d) => (!!d.app.hidden && !state.hiddenOk) || (!!state.keepFailed && !state.keepAck);
+function pkgDialog(d) {
+  const a = d.app, data = state.pkg?.id === a.id ? state.pkg.data : null;
+  // shortcut: dependents are the listed packages whose `dependsOn` names this one (hidden ones are not listed unless shown); whether Windows removes optional packages with their main one is not verified, upgrade: a lab package with an optional one.
+  const deps = (state.apps || []).filter((x) => x.package?.dependsOn?.includes(a.package.fullName)).map((x) => x.displayName);
+  const cant = state.keepFailed;
+  const keep = cant ? `${strip('warn', S.keepDataCant(cant))}<label class="check"><input type="checkbox" data-act="keep-ack" ${state.keepAck ? 'checked' : ''}> ${S.keepDataAck}</label>`
+    : data ? `<label class="check"><input type="checkbox" data-act="keep-data" ${state.keepData ? 'checked' : ''}> ${esc(S.keepData(data.size != null ? fmtSize(data.size) : ''))}</label>
+      <div id="keepoff" ${state.keepData ? 'hidden' : ''}>${strip('warn', S.keepDataOff)}</div>` : '';
+  return dialogHtml({
+    title: esc(S.pkgConfirmTitle(a.displayName)),
+    body: `<div class="muted">${S.pkgWill}</div><div class="cmd">${esc(a.package.fullName)}</div><div class="muted">${S.pkgThen}</div>
+    ${deps.length ? `<div class="muted">${esc(S.pkgDependents(deps.join(', ')))}</div>` : ''}${keep}
+    ${a.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
+    goAct: 'modal-run', goLabel: S.pkgRun, goId: 'mrun', goOff: pkgGoOff(d), danger: true,
   });
 }
 
@@ -1116,7 +1206,7 @@ function renderModal(fk) {
   setHtml(m, state.modal ? modalHtml() : '');
   for (const sel of ['#titlebar', '#banner', '#main', '#bar']) $(sel).inert = !!state.modal;
   shownModal = state.modal;
-  if (opened) $(state.modal === 'restore-links' ? '#mgo' : '#mcancel').focus();
+  if (opened) $(['restore-links', 'reinstall'].includes(state.modal) ? '#mgo' : '#mcancel').focus();
   if (closed) { const k = modalReturn; modalReturn = null; return k; }
   return null;
 }
@@ -1208,12 +1298,8 @@ const pickRow = (a) => `
     <span class="muted coldate">${fmtYmd(a.installDate)}</span>
     <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span></label>`;
 
-// A package's launch error is a code (`PKG_OWNED:<name>` carries its argument after the colon); other errors are core texts.
-const reasonText = (r) => {
-  const m = /^(PKG_[A-Z_]+)(?::(.*))?$/.exec(String(r));
-  const t = m && S.pkgReasons[m[1]];
-  return t ? (typeof t === 'function' ? t(m[2] || '') : t) : S.errors[r] || detailText(r);
-};
+// A package's launch error is a code (see pkgText); other errors are core texts.
+const reasonText = (r) => pkgText(r) || S.errors[r] || detailText(r);
 const cmdText = (l) => [l.exe, l.args].filter(Boolean).join(' ');
 const subLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
@@ -1435,7 +1521,7 @@ async function loadHistory() {
 }
 
 async function openCard(id) {
-  set({ view: 'card', appId: id, details: null, detailsError: null, pkg: null });
+  set({ view: 'card', appId: id, details: null, detailsError: null, pkg: null, keepFailed: null });
   try {
     const details = await invoke('describe_app', { id });
     set({ details });
@@ -1453,12 +1539,21 @@ async function doPreview() {
 
 let timer;
 async function startUninstall() {
-  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName });
+  const pkg = !!state.details?.app.package, keep = state.keepData && !state.keepFailed;
+  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runPkg: pkg ? { percent: null, local: !helperOn() } : null });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let op;
-  try { op = await invoke('uninstall', { id: state.appId, hiddenOk: state.hiddenOk }); } catch (e) { clearInterval(timer); set({ view: 'card', busy: false, error: errText(e) }); return; }
+  try { op = await invoke('uninstall', pkg ? { id: state.appId, hiddenOk: state.hiddenOk, keepData: keep } : { id: state.appId, hiddenOk: state.hiddenOk }); } catch (e) {
+    clearInterval(timer);
+    const error = errText(e);
+    // a refused keep moved nothing: the next dialog says the data cannot be kept; a running app is looked at again on the card
+    set({ view: 'card', busy: false, error, runPkg: null, keepFailed: pkg && /^PKG_KEEP_FAILED/.test(String(e)) ? detailText(String(e).replace(/^PKG_KEEP_FAILED:\s*/, '')) : null });
+    if (pkg && /^PKG_RUNNING/.test(String(e))) loadPkgCard(state.appId);
+    return;
+  }
   clearInterval(timer);
   state.busy = false;
+  state.runPkg = null;
   await afterNative(op);
 }
 
@@ -1472,6 +1567,7 @@ async function afterNative(op) {
   const o = { next: ['home'], detail: [n.exitCode ? S.exitCode(n.exitCode) : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n'),
     raw: [n.launchError, op.statusDetail].map((t) => rawOf(detailText(t))).filter(Boolean).join('\n') };
   const broken = !op.forced; // the program is still installed: a leftover preview and a removal by path are the ways on
+  if (isPkgOp(op)) return set({ view: 'outcome', outcome: pkgOutcome(op), op, busy: false });
   if (n.launchError) { o.title = S.outNotStarted; o.sub = S.outNotStartedSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else if (op.status === 'pendingReboot') { o.title = S.outReboot; o.sub = S.outRebootSub; }
   else if (forcedDoubt) { o.title = n.timedOut ? S.outTimeout : n.stoppedByUser ? S.outRunning : S.forceUnFailed(n.exitCode); o.sub = S.forceUnFailedSub; o.next = ['scan', 'home']; }
@@ -1479,6 +1575,24 @@ async function afterNative(op) {
   else if (op.status === 'failed') { o.title = S.outStillInstalled; o.sub = S.outStillInstalledSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else o.title = S.opStatus[op.status] || op.status;
   set({ view: 'outcome', outcome: o, op, busy: false });
+}
+
+// The outcome of a package removal that did not end in leftovers to review. Windows' own error text, its code and its log id stay visible; an
+// unknown outcome (we stopped waiting, or the process died) is settled by reconcile.
+function pkgOutcome(op) {
+  const n = op.native || {}, pr = n.package || {};
+  const o = { next: ['home'], title: S.opStatus[op.status] || op.status };
+  const hex = n.exitCode != null && n.exitCode !== 0 ? `0x${(n.exitCode >>> 0).toString(16).toUpperCase().padStart(8, '0')}` : '';
+  if (pkgUnsettled(op) || op.status === 'running') {
+    o.title = S.outPkgUnknown; o.sub = S.pkgUnsettled(detailText(op.statusDetail)); o.next = ['recheck', 'home'];
+    return o;
+  }
+  if (op.status === 'pendingReboot') { o.title = S.outReboot; o.sub = S.outRebootSub; return o; }
+  if (op.status === 'failed') {
+    o.title = S.outPkgFailed; o.sub = S.outPkgFailedSub;
+    o.detail = [n.launchError, hex && S.hresult(hex), pr.activityId && S.pkgLog(pr.activityId), detailText(op.statusDetail)].filter(Boolean).join('\n');
+  }
+  return o;
 }
 
 async function scanOp(opId) {
@@ -1536,16 +1650,38 @@ async function restoreWithLinks(withUses) {
   } catch (e) { set({ modal: null, rlinks: null }); fail(e); return; }
   restoreRun([...all]);
 }
+// Registers the removed package again while Windows still stores it; with the data, the kept folder comes back by swap (docs/store-apps.md, D10).
+async function pkgReinstall(withData) {
+  const opId = state.op.id;
+  set({ modal: null, busy: true, view: 'working', working: { title: S.reinstall, sub: state.op.app.displayName } });
+  try {
+    const op = await invoke('package_reinstall', { opId, withData });
+    set({ op, plan: op.plan, view: 'result', busy: false, working: null, closeInfo: null });
+    loadLocks(op);
+  } catch (e) {
+    const error = errText(e);
+    try { const op = await invoke('load_op', { opId }); set({ op, plan: op.plan, view: 'result', busy: false, working: null, error }); loadLocks(op); }
+    catch { set({ view: 'result', busy: false, working: null, error }); }
+  }
+}
 const setRsel = (ids, on) => { const s = rselOf(state.op); ids.forEach((id) => (on ? s.add(id) : s.delete(id))); set({ rsel: { opId: state.op.id, ids: s } }); };
-const restorableIn = (g) => restorable(state.op).filter((i) => itemGroup(state.op, i) === g).map((i) => i.candidateId);
+const restorableIn = (g) => restorableNow(state.op).filter((i) => itemGroup(state.op, i) === g).map((i) => i.candidateId);
 
 // Who holds the files of the locked items. An answer (or an error) that is not the latest request, or is for another operation, is dropped.
 let locksSeq = 0;
 // An operation of the other store is not looked at: the core refuses while the rights do not match its store (see rightsStrips). One made with
 // rights is looked at through the helper once rights are granted.
 const otherStore = (op) => (op.protected ? !state.info.elevated && !helperOn() : state.info.elevated && !state.info.sandbox);
+// What Windows says about a package operation's family now: whether it is registered again, whether the package is still stored, a Store page, a folder left.
+async function loadPkgOp(op) {
+  if (!isPkgOp(op)) { if (state.pkgop) set({ pkgop: null }); return; }
+  let live = { opId: op.id, options: null, left: null };
+  try { live = { opId: op.id, options: await invoke('reinstall_options', { opId: op.id }), left: await invoke('package_left', { opId: op.id }) }; } catch { /* unknown: the strips that need it stay away */ }
+  if (state.op?.id === op.id) set({ pkgop: live });
+}
 function loadLocks(op) {
   const seq = ++locksSeq;
+  loadPkgOp(op);
   if (!op || op.backupDeleted || restoreDone(op) || !op.items.some(lockedPath) || otherStore(op)) { set({ locks: null }); return; }
   set({ locks: { opId: op.id, loading: true } });
   const keep = () => seq === locksSeq && state.op?.id === op.id;
@@ -1664,8 +1800,21 @@ const actions = {
   reload: () => loadApps(),
   source: (el) => set({ source: el.dataset.source }),
   'pkg-recheck': () => loadPkgCard(state.appId),
+  'pkg-reconcile': async () => {
+    set({ busy: true });
+    try {
+      const op = await invoke('package_reconcile', { opId: state.op.id });
+      set({ busy: false });
+      if (state.view === 'outcome') await afterNative(op); else { set({ op, plan: op.plan }); loadLocks(op); }
+    } catch (e) { fail(e); }
+  },
+  'pkg-reinstall-ask': () => set({ modal: 'reinstall' }),
+  'pkg-reinstall-data': () => pkgReinstall(true),
+  'pkg-reinstall-only': () => pkgReinstall(false),
+  'pkg-restore-data': () => { const i = state.op.items.find((x) => pkgDataItem(state.op, x) && !x.restore); if (i) restoreAsk([i.candidateId]); },
+  'pkg-open-store': () => invoke('open_store_page', { opId: state.op.id }).catch(fail),
   'pkg-copy-uri': async () => {
-    const u = state.details?.app.package?.installerUri;
+    const u = (state.view === 'result' ? state.op : state.details)?.app.package?.installerUri;
     if (!u) return;
     try { await navigator.clipboard.writeText(u); set({ toast: { text: S.copied } }); } catch { set({ toast: { text: S.copyManual } }); }
   },
@@ -1704,14 +1853,16 @@ const actions = {
   'who-find': () => whoFind(),
   'who-copy': () => whoCopy(),
   'who-export': () => whoExport(),
-  'preview-run': () => set({ view: 'card', preview: false, modal: 'uninstall', hiddenOk: false }),
+  'preview-run': () => { set({ view: 'card', preview: false }); openUninstall(); },
   'back-card': () => (state.details?.app.id === state.appId ? set({ view: 'card', preview: false }) : openCard(state.appId)),
   'outcome-preview': () => { state.appId = state.op.app.id; doPreview(); },
   // shortcut: the install folder is only shown as a hint on the removal-by-path screen; the core picks the path through its own dialog, so it cannot be prefilled, upgrade: a command that takes a path
   'outcome-force': () => set({ view: 'force', force: { phase: 'pick', hint: state.op.app.installLocation || null }, popover: false }),
-  confirm: () => set({ modal: 'uninstall', hiddenOk: false }),
+  confirm: () => openUninstall(),
   'show-hidden': (el) => { state.showHidden = el.checked; loadApps(); },
-  'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = !el.checked; },
+  'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = state.details?.app.package ? pkgGoOff(state.details) : !el.checked; },
+  'keep-data': (el) => { state.keepData = el.checked; const w = $('#keepoff'); if (w) w.hidden = el.checked; },
+  'keep-ack': (el) => { state.keepAck = el.checked; $('#mrun').disabled = pkgGoOff(state.details); },
   'modal-cancel': () => set({ modal: null }),
   'modal-cancel-overlay': (el, e) => { if (e.target === el) set({ modal: null }); },
   'modal-run': () => startUninstall(),
@@ -1758,7 +1909,7 @@ const actions = {
     if (op.status === 'pendingReboot' && !op.items.length) { set({ continuations: rest, op }); scanOp(op.id); }
     else { set({ continuations: rest, op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
   },
-  restore: () => restoreRun(restorable(state.op).map((i) => i.candidateId)),
+  restore: () => restoreRun(restorableNow(state.op).map((i) => i.candidateId)),
   'restore-sel': () => restoreAsk([...rselOf(state.op)]),
   'restore-resume': () => restoreAsk(interrupted(state.op).map((i) => i.candidateId)),
   'rlinks-all': () => restoreWithLinks(true),
@@ -1928,10 +2079,12 @@ function escapeKey(e) {
 }
 
 // Delete on a program of the list asks for the same confirmation as the card does.
+// The uninstall dialog starts with its choices at the safe defaults: the data of a package is kept, nothing is confirmed yet.
+const openUninstall = () => set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false });
 async function uninstallFromList(id) {
   await openCard(id);
   const d = state.details;
-  if (state.view === 'card' && state.appId === id && d && !state.detailsError && !d.launchError) set({ modal: 'uninstall', hiddenOk: false });
+  if (state.view === 'card' && state.appId === id && d && !state.detailsError && !d.launchError) openUninstall();
 }
 
 document.addEventListener('keydown', (e) => {
@@ -2006,6 +2159,19 @@ T.event.listen('native-progress', (ev) => {
   state.procs = ev.payload;
   const el = $('#procs');
   if (el) el.innerHTML = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
+});
+
+T.event.listen('package-progress', (ev) => {
+  const r = state.runPkg;
+  if (!r) return;
+  const had = r.percent != null;
+  r.percent = Math.max(0, Math.min(100, Number(ev.payload) || 0));
+  const bar = $('#pkgbar');
+  if (!had || !bar) { render(); return; }
+  bar.style.setProperty('--p', `${r.percent}%`);
+  bar.setAttribute('aria-valuenow', r.percent);
+  const el = $('#pkgpct');
+  if (el) el.textContent = S.pkgPercent(r.percent);
 });
 
 T.event.listen('helper-state', (ev) => set({ helper: ev.payload }));

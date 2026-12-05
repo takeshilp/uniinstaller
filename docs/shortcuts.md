@@ -152,3 +152,4 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
   - The start-up sweep of unsettled package removals reads the own store only; a protected one waits for the helper and for the card to be opened, its data safe in the backup (`main.rs`). Upgrade: a sweep through the helper.
   - `backup_bytes` does not count the fresh folder a package swap moved aside (`ops.rs`). Upgrade: walk `q`.
   - Bundles are removed by the main package's full name; not lab-proven (`msix.rs`). Upgrade: a bundle lab package.
+  - The GUI repeats `ops::is_unsettled` to disable the purge item (the core still refuses); the App Installer source of a package is plain text with a copy button, never opened; dependents in the dialog come from the listed packages only (`app.js`). Upgrade: the core sends the flag; `AddPackageByAppInstallerFileAsync` after a confirmation; a lab package with an optional package.
