@@ -497,7 +497,10 @@ fn services_and_tasks_expand_by_their_principal() {
     assert!(find(&p, r"task:\lab\nouser").is_none(), "a task of another principal has no per-user expansion");
     assert!(find(&p, r"task:\lab\sys").is_none(), "SYSTEM has no per-user expansion");
     let default_temp = Path::new(&profile).join(r"AppData\Local\Temp");
-    let is_default = uni_core::paths::canonical(&default_temp).is_ok_and(|d| d == temp);
+    // the same text comparison as expand::for_me_with: an 8.3 TEMP (C:\Users\RUNNER~1\..., GitHub runners) is not the default text and fails closed
+    let raw_temp = std::env::var("TEMP").unwrap();
+    let is_default = raw_temp.trim_end_matches('\\').eq_ignore_ascii_case(&default_temp.to_string_lossy())
+        && uni_core::paths::canonical(&default_temp).is_ok_and(|d| d == temp);
     if is_default {
         assert!(find(&p, r"task:\lab\mine").is_some(), "a task of this user sees the profile's temp folder");
     } else {
