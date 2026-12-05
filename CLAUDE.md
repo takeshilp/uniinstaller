@@ -50,6 +50,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
 - `docs/store-apps.md`: Store and MSIX packages (row 3a): the package read, kinds hidden or blocked, the sandbox stand-in, keep data, restore and reinstall, facts and guesses, measurements.
 - `docs/roadmap.md`: the owner's goal (no compromises, 2026-12-04) and every planned item in order, rejected and deferred ones included.
+- `docs/next-plan.md`: the detailed plan after 0.4.1: housekeeping, then releases 0.5 to 1.0 item by item, budget notes, owner decisions.
 - `docs/competitors.md`: what Revo, BCU, Geek, IObit, HiBit and Wise do that we don't (roadmap rows 3a to 3r) and what was not taken, with reasons.
 - `docs/research.md`: research on speed and detection (2026-11): measurements, junction protection, installer file lists, rejected ideas, staged plan.
 - `docs/bugs.md`: verified pitfalls and fixed bugs.

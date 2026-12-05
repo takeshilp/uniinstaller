@@ -1,0 +1,356 @@
+# Next plan (after release 0.4.1, written 2026-12-05)
+
+The detailed plan for the open rows of docs/roadmap.md, grouped into releases. It is written so a later session can start any item
+without this conversation: what to build, the design decisions already known, risks (the dev cycle's critic keys), tests, lab, docs and
+the owner's decisions it needs. The roadmap stays the list of record; this file is the how. When an item is done, mark its roadmap row and
+delete its section here.
+
+Rules that apply to every item:
+- **Workflow.** The `dev` cycle (planner → critic for dataLoss, irreversible, security, storedFormat → coder), one branch `claude/<item>`
+  per item, commit per slice.
+- **Lab.** Only the scenarios the item needs (docs/lab.md); a full lab run before each release.
+- **UI.** Strings Russian in `ui/strings.js`. The private-use glyphs in `app.js` and `strings.js` are never retyped.
+- **Shortcuts.** Every known limit is a `// shortcut:` with a line in docs/shortcuts.md.
+- **Docs size.** A doc past ~30 KB is split before it grows.
+
+## Budget notes (weekly limits are tight)
+Rough cost per item in agent work, measured on 2026-12-04/05:
+- **Small** (one or two files, no stored format): done directly without agents, under 5% of a week.
+- **Medium** (4 to 6 slices, one lab scenario): planner, critic and coder, about 10 to 15%. Per-item restore was one.
+- **Large** (9 or more slices, new module, new lab scenario): 20 to 30%, often across a rate-limit pause. Store apps was one.
+- **Ways to save:**
+  - one critic round only;
+  - planner and critic on Opus, coder on Sonnet;
+  - no harness screenshots beyond dark, light, hc and narrow;
+  - run the lab once at the end of an item, not per slice;
+  - resume a stopped agent with SendMessage instead of starting a new one.
+
+Sizes below use S, M, L in that sense.
+
+## Before 0.5: owner checks and housekeeping (do first, all small)
+1. **Owner's manual checks of 0.4.1** (only the owner can do them; an agent must not elevate on this machine):
+   - **Rights.** "Выдать права администратора" through a real UAC prompt: the helper starts, the title pill appears,
+     `C:\ProgramData\uniinstaller\<SID>` exists with the admin-only DACL (docs/elevation.md checklist).
+   - **OneDrive.** The OneDrive operation's strip and the rights hint on HKLM shell rows.
+   - **GUI walk-through** of the new interface on the real window:
+     - Mica, the light system theme, "transparency effects" off;
+     - a Store app's card (read only: never remove a real package to test);
+     - keyboard only, with Narrator once.
+   - **Windows 10.** If a friend has it: start, list, theme fallback without Mica.
+   - Write the results into docs/development.md "Manual checks" (after its split, item 3).
+2. **Release workflow:**
+   - **Release notes.** `releaseBody` is "See the commit history" and `latest.json` carries the same English text. Take the body from a
+     file in the repo (`.github/release-notes.md`, Russian, updated per release) so the GitHub page and the updater get the same notes.
+     Check whether the updater banner shows `notes`; if it does, keep them short.
+   - **Pre-tag check.** Add a CI test step on pull requests or pushes to `main` (same `cargo test --workspace --locked` on
+     `windows-latest`), so runner-only failures like the 8.3 `TEMP` one show before a tag is pushed.
+   - **The dangling `v0.4.0` tag** has no release. The owner decides: leave it, or delete it on GitHub (`git push origin :v0.4.0`).
+3. **Docs debt.** Split before anything else is added:
+   - `docs/development.md` (39 KB): setup and commands / sandbox and lab / screenshots and harness / release and keys / manual checks.
+   - `docs/bugs.md` (29 KB): by area, like `bugs-operations.md`.
+   - Near the limit: `docs/elevation.md` (29 KB) and `docs/shortcuts.md` (29 KB). Split them when next touched.
+   - Update the CLAUDE.md index.
+4. **Keep the UI harness in the repo.** `mock.js`, `shoot.py`, `sets.sh`, `sheet.py` and the self-tests live only in a session scratchpad
+   and will be lost. Move them to `tools/ui-harness/` (dev only, never shipped), with a short README in docs/development.md. Without this
+   every UI item must rebuild the harness. **S, but important.**
+
+## Release 0.5: quick wins and safety nets
+### 3m Export the program list (S)
+- "Ещё" menu on the list: "Экспорт списка" → save dialog, CSV (UTF-8 with BOM for Excel) or HTML (one self-contained file, escaped).
+- Columns: name, publisher, version, source (program, Store, hidden), install date, size, install folder.
+- `uni list --csv` in the CLI.
+- **Risks:** none beyond escaping (CSV formula injection: prefix `=+-@` cells with `'`).
+- **Tests:** escaping, BOM, hidden entries only when shown.
+
+### 4 Backups: switch, period, totals (M)
+- Settings popover gets "Резервные копии":
+  - automatic deletion on/off;
+  - period 30, 90, 180 or 365 days;
+  - the total size, with "Открыть в Истории".
+- Stored per store in a small settings file written through `store_guard` (protected store: helper request). Older builds ignore it.
+- History: the total backup size on top; operations older than the period are marked "скоро удалится" before retention runs.
+- **Risks:** storedFormat (new settings file), dataLoss (a shorter period deletes sooner: confirm when shortening; never shorter than 7 days).
+- **Tests:**
+  - the period is respected;
+  - "off" means nothing is deleted;
+  - shortening asks first;
+  - protected-store write goes through the helper.
+- **Lab:** none, retention is covered by tests; one `force-portable` run if the purge path changes.
+
+### 3h Restore point before an uninstall (M)
+- Optional checkbox on the uninstall confirmation, "Создать точку восстановления Windows" (default off; remembered).
+- `SRSetRestorePoint` (BEGIN_SYSTEM_CHANGE / END) through the helper (needs admin); without rights the box shows "нужны права".
+- Honest about Windows rules:
+  - System Protection off on the system drive → "защита системы выключена";
+  - Windows skips a point within 24 h of the last one unless `SystemRestorePointCreationFrequency` is set, which we do not change;
+  - show what Windows answered.
+- Recorded in the operation (`restore_point: {seq, created_ms}`) and shown on the result: "откатить можно в «Восстановлении системы»"
+  (we never roll back a restore point ourselves).
+- **Risks:** security (new helper request, id-only), storedFormat (additive field).
+- **Lab:** Windows Sandbox has no System Restore, so test the "unavailable" path there. The real path is the owner's manual check.
+
+### 3f Launcher games: Steam first (M)
+- **Detection.** `UninstallString` `steam://uninstall/<appid>` (and `"...steam.exe" steam://...`).
+- **Problem.** steam.exe hands off to the running Steam and exits, so our process-tree wait ends at once and the scan runs before the
+  game is gone.
+- **Fix.** A launcher-aware wait:
+  - poll the library's own state: `steamapps\appmanifest_<appid>.acf` gone, plus the game folder gone or empty;
+  - libraries come from `libraryfolders.vdf`, with its own small parser and hostile-input tests;
+  - a timeout with "Steam ещё удаляет?" and a "Проверить снова" button.
+- **Leftovers:**
+  - `steamapps\common\<installdir>` remnants;
+  - `steamapps\shadercache\<appid>`, `compatdata`;
+  - saves in Documents/AppData found by the usual name anchors (never pre-ticked).
+- **Then the other launchers**, each the same pattern with its own state file:
+  - Epic: `.item` manifests in `ProgramData\Epic\EpicGamesLauncher\Data\Manifests`;
+  - GOG Galaxy;
+  - EA app;
+  - Ubisoft Connect;
+  - Battle.net.
+  Each is a slice.
+- **Risks:** untrusted input (VDF/ACF parsers), concurrency (waiting on an outside process).
+- **Lab:** a fake "launcher" that hands off and deletes later (no real Steam in the sandbox).
+- **Owner decision:** should a game's saves be offered at all, or reported only? Default: report only, unchecked.
+
+## Release 0.6: find and act on what users point at
+### 3b Uninstall by window (M)
+- A "Найти по окну" button on the list toolbar (and in "Ещё"). The cursor becomes a crosshair; it is captured with `SetCapture`, and
+  Esc cancels.
+- **Hover.** The window under the cursor is outlined with a top-level layered frame and the process name is shown.
+- **Release:**
+  - window → `GetWindowThreadProcessId` → process image;
+  - for UWP hosts (`ApplicationFrameHost`), the real app comes from `GetApplicationUserModelId`;
+  - tray icons: `Shell_TrayWnd` notification area through UI Automation, best effort.
+- **Mapping.** Image path → the existing owner lookup:
+  - who-references / `anchors_of` match to a listed program;
+  - for a package, `msix::owner_of`;
+  - no match: offer forced removal by the image's folder.
+- **Also.** Drag a shortcut or exe onto the window (drop target) → the same mapping.
+- **Never acts without the card.** It only opens the program's card.
+- **Risks:** security (reading other processes: only `PROCESS_QUERY_LIMITED_INFORMATION`); elevated processes' paths may be unreadable
+  without rights (say so).
+- **Tests:** mapping from paths (unit); the capture UI in the harness.
+
+### 3c Startup manager (L)
+- **A new "Автозагрузка" tab** next to Программы and История. One list, grouped by kind:
+  - HKCU/HKLM `Run`, `RunOnce` (32 and 64 bit);
+  - Startup folders (user and common);
+  - logon and boot scheduled tasks;
+  - auto-start services (non-Microsoft by default; "показать системные");
+  - Explorer-loaded items later.
+- **Each row:**
+  - the command, the resolved file, its signature (reuse 5c when it is done);
+  - the owning program (anchors), last start time where Windows records it;
+  - state on or off.
+- **Disable is reversible:**
+  - Run keys and Startup folders: the same `StartupApproved` values Task Manager uses (`Explorer\StartupApproved\Run`, `Run32`,
+    `StartupFolder`, binary 12 bytes), so Task Manager agrees;
+  - tasks: `IRegisteredTask::put_Enabled(false)`;
+  - services: start type to Manual, with the old value journalled.
+- **HKLM rows and services** go through the helper.
+- **Delete** only for entries whose file is gone ("битая запись"), into the existing quarantine/registry backup with restore.
+- **Risks:** security (helper requests), storedFormat (new operation kind "startup change"), dataLoss (delete).
+- **Tests:**
+  - StartupApproved encoding;
+  - round trip disable/enable;
+  - broken-entry delete and restore;
+  - Microsoft-signed entries hidden by default.
+- **Lab:** one scenario with a Run key, a Startup shortcut, a logon task and a service, toggled off and on through the helper.
+
+### 3d Browser extensions (L)
+- **Two parts.**
+- **Part 1 (more valuable): leftovers.** Extensions a program force-installed become findings of that program, through:
+  - `Software\Google\Chrome\Extensions\<id>` and the same for Edge, Brave, Opera, Vivaldi (HKCU and HKLM, both views);
+  - `ExtensionInstallForcelist` policies;
+  - Firefox `distribution\` folders and `extensions` in the install folder.
+  Each is evidence-scored and never pre-ticked when the extension is also user-installed.
+- **Part 2: a manager.**
+  - Per browser and profile it lists extensions read only: Chromium `Preferences` / `Secure Preferences`, Firefox `extensions.json`.
+  - Removal goes through the browser's own path:
+    - open the extension's page (`chrome://extensions/?id=`) for user-installed ones;
+    - for registry/policy-installed ones, remove the key with backup.
+  - We never edit a profile file while the browser runs. Editing `Preferences` would trip Chromium's MAC check, so we never do it.
+- **Risks:**
+  - untrusted input (JSON from profiles: size limits);
+  - security (policy keys in HKLM through the helper);
+  - dataLoss (policy removal affects all users: block when the policy came from a domain, `Software\Policies` with a GPO marker).
+- **Lab:** a fake program that writes an external-extension key; Chrome is not in the sandbox, so part 2 is tested with fixture
+  profiles.
+
+### 3g Explorer context menu (M)
+- "Удалить через Uniinstaller" on `.lnk`, `.exe` and folders.
+- **Stage 1.** `HKCU\Software\Classes\{lnkfile,exefile,Directory}\shell\Uniinstaller` with `command` → `uniinstaller.exe --open-path "%1"`.
+  It shows under "Показать дополнительные параметры" on Windows 11.
+- **Stage 2.** The top-level Windows 11 menu needs an `IExplorerCommand` COM server in a sparse package with identity (signed).
+  That is the same signing question as a per-machine install, so it waits for the owner.
+- **Behaviour.** The app opens (or the running instance gets the path over its single-instance channel) at the 3b mapping: card or forced
+  removal.
+- **Settings.** An on/off switch; registered at install by NSIS, removed at uninstall; written only to HKCU.
+- **Risks:** security (`--open-path` is untrusted input: it only opens a view, never acts).
+- **Tests:**
+  - argument parsing;
+  - single-instance hand-off;
+  - NSIS hooks checked in the lab `nsis-user`-like install of our own setup.
+
+## Release 0.7: unattended and more sources
+### 3e Quiet uninstall (L)
+- **Opt-in "Без окон деинсталлятора"** per uninstall and for a batch.
+- **Order of trust:**
+  - `QuietUninstallString`;
+  - MSI `msiexec /x {GUID} /qn /norestart` (exit 3010 = reboot needed);
+  - detected installer types:
+    - NSIS (`/S`, with `_?=` for a wait-friendly run);
+    - Inno (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`; the Inno log of item 7 helps detect it);
+    - InstallShield (`-s` only with a response file: skip);
+    - WiX burn (`/quiet /uninstall`);
+  - unknown types are never guessed: the normal UI.
+- **Detection.** Version resources, `.nsi` markers, the `unins000.dat` header, burn bundle registry values. Each detection is shown
+  ("тип: NSIS") on the card.
+- **Batch.** A truly unattended queue:
+  - one confirmation;
+  - quiet runs in order;
+  - any program that cannot run quietly is listed before the start as "покажет своё окно".
+- **Safety.** A timeout per run with "ещё работает" and no kill by default. Reboot requests are collected and shown once at the end.
+- **Risks:** irreversible (no wizard to cancel in), concurrency.
+- **Lab:** NSIS and Inno test installers in quiet mode, plus an unknown type falling back to its UI. Add `batch-quiet`.
+
+### 3i Package managers (M)
+- **Scoop.** `~\scoop\apps\<name>\current` (and `SCOOP`, `SCOOP_GLOBAL`).
+  - These apps have no uninstall entry: list them as their own source;
+  - uninstall = `scoop uninstall <name>`, run hidden, with output captured into the operation report;
+  - leftovers: `~\scoop\persist\<name>`, never pre-ticked.
+- **Chocolatey.** `%ChocolateyInstall%\lib\<id>`.
+  - Map to the registry entry it created when there is one;
+  - uninstall through `choco uninstall <id> -y` when the package has an uninstall script, else the registry uninstaller.
+- **winget.** Read the source and id through `winget export` or the COM API (`Microsoft.Management.Deployment`) and show "winget: id" on
+  the card. Upgrades are out of scope for an uninstaller unless the owner wants an "Обновить" button.
+- **Risks:**
+  - running outside tools (the paths come from the user's own environment: trust rules like `expand_for_me`);
+  - untrusted input (manifest JSON).
+- **Lab:** Scoop can be installed offline in the guest from a bundled copy; Chocolatey likewise; winget is absent in the sandbox
+  (read-only part tested with fixtures).
+- **Owner decision:** winget upgrades yes or no.
+
+### 3k Installed together (M)
+- On the uninstall confirmation and on the result: "Установлено вместе" lists programs whose install date (and, when present, a trace
+  journal of the same session) falls within N minutes of this one's, the same publisher or a known bundler excluded. N defaults to 10.
+- Never pre-ticked; choosing them turns the uninstall into a batch (existing batch code).
+- **Risks:** a false grouping is only a suggestion. Quality is measured on the real machine (read only: how many groups, how many look
+  wrong), and the result is written in docs before shipping.
+
+### 3j Leftovers with no program (L, report only first)
+- Folders in `Program Files`, `Program Files (x86)`, `ProgramData`, `%APPDATA%`, `%LOCALAPPDATA%` that no listed program anchors.
+- **Excluded:**
+  - Windows, driver and runtime folders (an allow list from real machines);
+  - folders written in the last N days;
+  - folders with running processes;
+  - folders referenced by services, tasks, Run keys, shortcuts or file associations (the reference machinery exists).
+- **Shown** as a report with size, last write and evidence ("ни одна программа не ссылается").
+- **Removal** only in a later stage, after measuring false positives on real machines (read only) and the owner's word.
+- **Risks:** this is the false-positive risk the roadmap rules guard against. A measured false-positive rate is a ship condition.
+
+## Release 0.8: security and evidence depth
+- **6 / 5c Authenticode (M).**
+  - `WinVerifyTrust` with `WTD_REVOKE_NONE` (no network) on the file in "who references" and later in 3c.
+  - Signer name, timestamp, "подпись повреждена" or "нет подписи".
+  - Cache by file id and size.
+  - **Risks:** security (untrusted files, run on a thread with a timeout).
+- **7 Stage 4: Inno uninstall logs (M).**
+  - Our own parser for `unins000.dat` records: a bounded reader, a fuzz-style hostile-input test set, no allocation from file lengths
+    without limits.
+  - The logged files, folders and registry entries become evidence (weight like MSI key paths).
+  - The research said the gain was small; with the no-compromise rule it comes back, and its weight stays the measured one.
+  - **Lab:** an Inno scenario.
+- **8 Firewall rules removable (M).**
+  - Rules into a removed program's folder (already reported) become removable through `INetFwPolicy2` in the helper.
+  - The full rule is serialized for restore; rules from group policy are blocked.
+  - **Lab:** a rule added by the test installer, removed and restored.
+- **9 / 2b RedirectionGuard (S to M).**
+  - `ProcessRedirectionTrustPolicy` in the helper and `uni-lab`, with the conditions in docs/research.md section 7.
+  - **Risks:** security; it must not break the helper's own file moves (lab `crash-resume` and `force-portable`).
+
+## Release 0.9: all users
+- **3a2 Provisioned packages (L).** As the roadmap row says:
+  - deprovisioning through the helper as its own operation kind;
+  - `provisionedOnly` hidden kind;
+  - the `AppxAllUserStore` read (measure readability without rights first);
+  - re-provisioning while Windows keeps the package.
+  - Older builds must not show the new kind as an ordinary operation: a new `SCHEMA` or a marker they refuse. The critic flagged this.
+- **10 A2: signed-out users' hives (L).**
+  - `offreg.dll` in a restricted child process: low integrity, a job with memory and time limits, a crash marker.
+  - Reads only, never loads a hive; replaces "нет доступа" in the other-users report.
+- **11 Profiles B: removing other users' leftovers (L).**
+  - Only after A2.
+  - Through the helper, per user, with that user's own quarantine inside the protected store.
+  - Never touching a signed-in user's live files.
+  - The prerequisites list in docs/profiles.md is the checklist.
+
+## Release 1.0: polish and the rest
+- **12 Speed (M).**
+  - Start the scheduled-tasks read before `anchors_of`.
+  - `anchors_of` per program on threads.
+  - A per-request snapshot for batch previews.
+  - Measure cold and warm on the real machine before and after (docs/research.md section 9 numbers).
+- **13 Rejected ideas re-evaluated (M each, report only first):**
+  - **Everything SDK.** Optional; used only if Everything runs.
+  - **Usage traces.** UserAssist, MuiCache, BAM as an opt-in clean-up.
+  - **`winapp2.ini` rules.** Licence first.
+  - **Fuzzy name matching.** Only unchecked low-confidence findings.
+  - **`jwalk`.** Measure again.
+- **14 Known shortcuts (ongoing).** Triage docs/shortcuts.md by user impact; each upgrade is an S or M item. Do the ones that block other
+  items first (for example the package bundle and dependency shortcuts before 3a2).
+- **15 Not checked yet:**
+  - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
+  - cold-cache timings;
+  - what MSI tables add over key paths.
+- **3l Shared install logs (M).**
+  - Export a trace as a signed-by-nobody JSON file.
+  - Import treats it as untrusted: schema check, size limits, matched to a program by name, publisher and version, evidence weight
+    below our own trace, shown as "из журнала друга".
+- **3n Windows updates (M).**
+  - List: `Win32_QuickFixEngineering` plus the CBS packages through DISM API.
+  - Remove only what `wusa /uninstall` or DISM allows (LCUs usually cannot be removed: say so).
+  - Through the helper; lab only.
+- **3o Windows optional features (M).**
+  - DISM API through the helper; on/off; fully reversible, so no quarantine.
+  - The "requires restart" state shown.
+- **3p Portable mode (M).**
+  - `uniinstaller.exe` next to a `portable` marker file keeps its data folder beside the exe.
+  - Updater off.
+  - The protected store still used for elevated work (the rules do not change).
+- **3q Continuous install monitor (L).**
+  - A tray watcher: uninstall-key change notifications plus USN journal summaries.
+  - It offers to keep a snapshot of new installs.
+  - Privacy and cost are their own design; the owner decides whether a resident process is wanted at all.
+- **3r Uninstall from the command line.**
+  - The owner decides first: the CLI is read only by design.
+  - If yes: `uni uninstall <id> --plan <file>` needs the same plan binding as the GUI (show, then apply the shown plan only).
+
+## Order and why
+1. **Housekeeping first** (owner checks, CI step, docs split, harness into the repo): cheap, and every later item depends on it.
+2. **0.5** gives visible value at small cost:
+   - export;
+   - backup settings;
+   - restore point;
+   - Steam, which is a correctness bug today: the scan runs too early.
+3. **0.6 and 0.7** close the competitor gaps users notice most:
+   - by window;
+   - startup;
+   - extensions;
+   - context menu;
+   - quiet;
+   - Scoop and Chocolatey.
+4. **0.8 and 0.9** deepen safety and evidence, then reach other users, which needs A2 first.
+5. **1.0** is speed, re-evaluations, the remaining gaps and the Windows 10 check.
+
+## Owner decisions collected
+| Item | Question | Default if no answer |
+|---|---|---|
+| housekeeping | Delete the `v0.4.0` tag on GitHub? | leave it |
+| 3f | Offer games' saves for removal, or report only? | report only, unchecked |
+| 3g | Stage 2 (top-level Windows 11 menu) needs a signed sparse package: do it with a per-machine signed install? | stage 1 only |
+| 3i | winget upgrades ("Обновить") in an uninstaller? | no |
+| 3j | Allow removal after the report-only stage, once false positives are measured? | report only |
+| 3q | A resident tray process at all? | no |
+| 3r | A write CLI? | no |
+| 4 | Shortest allowed retention period | 7 days |

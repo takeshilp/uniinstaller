@@ -15,6 +15,8 @@ Two things still decide:
 Every item goes through the `dev` cycle (planner, critic, coder). Each item runs every lab scenario it needs, and only those (docs/lab.md).
 
 ## Order
+How each open row is built, grouped into releases 0.5 to 1.0: docs/next-plan.md.
+
 | # | Item | Source | State |
 |---|---|---|---|
 | 1 | **Stage 6 variant F:** dangling HKLM file-type command shells become removable (elevated apply, protected store) | docs/handlers.md "Next" | done (branch `claude/handlers-hklm`, lab run 20261204-140212); the owner's manual check of the rights hint is open |
