@@ -7,8 +7,13 @@ Everything removed goes to a quarantine with a structured registry backup, so it
 Included: native uninstall, conservative leftover review (files, shortcuts, registry, settings, Windows services and scheduled tasks),
 install tracing, forced removal by path, hidden programs on request, program icons, and locked files (it shows which programs hold them
 and, after your confirmation, closes those window programs through Restart Manager and retries; it can also remind you after a restart),
-and batch uninstall (one confirmation for several programs, their uninstallers one at a time, leftovers reviewed per program).
-Not included: MSIX packages, other users' profiles.
+batch uninstall (one confirmation for several programs, their uninstallers one at a time, leftovers reviewed per program),
+Store and MSIX apps (listed next to programs; removed by Windows with the app's data kept in the backup first, reinstall from the Store),
+Windows Installer evidence, dangling file-type command shells (per user and machine-wide), restore of a whole operation or of single items,
+deleting an operation's backup by hand or automatically after 90 days, and two report-only views: other users' leftovers and
+"who references this file". The interface follows the Windows light or dark theme and accent, works fully from the keyboard and supports
+contrast themes.
+Not included yet: removing other users' leftovers, provisioned (all-users) Store packages; see `docs/roadmap.md`.
 
 ## Safety model
 - Nothing is removed without your confirmation; the uninstaller itself is started only after a confirmation dialog.
