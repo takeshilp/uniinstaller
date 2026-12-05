@@ -42,8 +42,9 @@ Sizes below use S, M, L in that sense.
    - **Release notes.** `releaseBody` is "See the commit history" and `latest.json` carries the same English text. Take the body from a
      file in the repo (`.github/release-notes.md`, Russian, updated per release) so the GitHub page and the updater get the same notes.
      Check whether the updater banner shows `notes`; if it does, keep them short.
-   - **Pre-tag check.** Add a CI test step on pull requests or pushes to `main` (same `cargo test --workspace --locked` on
-     `windows-latest`), so runner-only failures like the 8.3 `TEMP` one show before a tag is pushed.
+   - **Pre-tag check.** `.github/workflows/ci.yml` already runs `cargo test --workspace --locked` on every push. 0.4.0 failed only
+     because `main` and the tag were pushed together. The release step becomes: push `main`, wait for `ci` to pass
+     (`gh run watch`), then push the tag. Write that into the Release section of docs/development.md.
    - **The dangling `v0.4.0` tag** has no release. The owner decides: leave it, or delete it on GitHub (`git push origin :v0.4.0`).
 3. **Docs debt.** Split before anything else is added:
    - `docs/development.md` (39 KB): setup and commands / sandbox and lab / screenshots and harness / release and keys / manual checks.
