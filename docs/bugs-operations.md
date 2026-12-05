@@ -22,3 +22,16 @@ Entries of this topic since 2026-12-04; older ones of the same area are in docs/
 - Cause: `msix::IN_FLIGHT` is per process and per family name (right for the real machine, where a family is one package), and every test fixture uses the same family.
 - Fix: the removal tests of `tests/msix_ops.rs` take a per-thread turn (`Turn`); production code is unchanged.
 - Verified: 17 tests pass repeatedly in parallel.
+
+## The lab reported Windows' own per-package folder as a leftover
+- Symptom: lab run 20261205-115046 FAILED rule 11 on `<ProgramData>\Packages\<family>` after the package was removed (run 115210 passed after the fix).
+- Cause: Windows keeps that folder for every registered package and deletes it with the registration; the analyzer compared the before and after snapshots and treated its appearance and later disappearance as ours.
+- Fix: `lab/analyze.ps1` ignores `<ProgramData>\Packages\<family>` next to the data folder of the family; Uniinstaller itself never offers or touches it.
+- Verified: run 20261205-115210 PASS; any other new path still fails rule 11 (the filter names the one folder).
+
+## Restore all sent a data item that must wait
+- Symptom: found reading the GUI before it shipped, not in the field: the result screen of a removed package sent every restorable item to `restore`, including the kept data folder while its family was not registered, and the core refuses a bound request that names such an item with `PKG_DATA_WAITS` (all or nothing), so "Восстановить всё" would have failed for the whole operation.
+- Cause: the screen counted restorable items from the manifest alone; whether an item can come back now depends on the live registration.
+- Fix: `app.js` `pkgWaits` and `restorableNow`: the waiting data row has no checkbox and is left out of the ids of "restore all" and of the group tick; the strip offers "Вернуть данные" once `reinstall_options` says the family is registered. Purge still counts it (its backup exists).
+- Verified: harness shots `pkgresult` (no checkbox, wait note) and `pkgback` (checkbox, strip button), self-test `pkgresguikeyssb`. The core refusal is covered by `tests/msix_ops.rs` `reinstall`. Not tried against a real Windows registration.
+

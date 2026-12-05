@@ -2,7 +2,7 @@
 
 Windows uninstaller in Rust: runs a program's own uninstaller, waits for its process tree, then lists evidence-scored leftovers
 (files, shortcuts, registry, settings) for review. Removals go to a quarantine with a registry backup and can be restored.
-Stage 1 plus install tracing (stage 2): core crate (`uni-core`), read-only CLI (`uni`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
+Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core crate (`uni-core`), read-only CLI (`uni`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
 
 ## Layout
 - `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|sandbox-seed|sandbox-clean`.

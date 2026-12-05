@@ -191,8 +191,11 @@ Listed in docs/shortcuts.md under "Store and MSIX apps".
   carries the name). Harness shots `pkgbatch pkgbatchoff pkgbatchdone pkgforce pkgwho`, self-test pkgbatchkeyssb (7 checks); all self-tests pass.
 - Tests: `batch_with_packages`, `force_refuses_package_paths`, `who_names_the_package` (`tests/msix_ops.rs`).
 
-## Next slices
-The docs sweep (S9): shortcuts, CLAUDE.md, roadmap (3a done, 3a2 added), competitors, bugs.
+## Next: row 3a2 (provisioned packages)
+Its own `dev` cycle (docs/roadmap.md). The provisioned list needs the API elevated; the `AppxAllUserStore` registry read may work without rights (to be measured). Deprovisioning
+for new users goes through the helper as a separate operation kind, and its reversibility depends on Windows still staging the package (the reinstall levels of D10 apply). An older
+build would list such an operation as a normal one with an empty launch: the new kind needs a variant an older build rejects (a `Group` or `HiddenReason` value only it uses), so
+that it shows as `Broken` there. The `provisionedOnly` hidden kind and a lab scenario `msix-provisioned` belong to it. Rows 3b and later are untouched.
 
 ## Lab results (S6, 2026-12-05)
 Scenario `msix-user` (docs/lab.md), runs 20261205-115210 (PASS, with `nsis-machine-svc` PASS as the regression) after 20261205-115002 and 20261205-115046 (scenario file and analyzer calibration).
