@@ -4290,6 +4290,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows",
+ "windows-collections",
+ "windows-future",
  "winreg",
 ]
 

@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -221,7 +221,8 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     let mut v = serde_json::json!({ "user": token_user() });
     let (mut error, mut restored): (Option<String>, Option<uni_core::model::Operation>) = (None, None);
     let mut by_item: Option<uni_core::model::Operation> = None;
-    let chosen = match kinds {
+    let pkg = kinds.and_then(|k| package_request(k, op));
+    let chosen = match kinds.filter(|_| pkg.is_none()) {
         Some(k) => {
             // the newest copy of the operation the guest holds: the rescan after the apply, else the apply itself
             let dir = std::path::Path::new(out_dir);
@@ -245,7 +246,14 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                         Err(e) => error = Some(format!("connect: {}", e.0)),
                         Ok(mut c) => {
                             v["hello"] = c.version.clone().into();
-                            if let Some(items) = chosen {
+                            if let Some(req) = &pkg {
+                                match c.call(req) {
+                                    Ok(Reply::Op { op }) => by_item = Some(*op),
+                                    Ok(Reply::Error { message }) => error = Some(message),
+                                    Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
+                                    Err(e) => error = Some(format!("call: {e}")),
+                                }
+                            } else if let Some(items) = chosen {
                                 match c.call(&Request::RestoreItems { op_id: op.into(), items }) {
                                     Ok(Reply::Op { op }) => by_item = Some(*op),
                                     Ok(Reply::Error { message }) => error = Some(format!("restore items: {message}")),
@@ -253,7 +261,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                                     Err(e) => error = Some(format!("call: {e}")),
                                 }
                             }
-                            if error.is_none() {
+                            if error.is_none() && pkg.is_none() {
                                 match c.call(&Request::Restore { op_id: op.into() }) {
                                     Ok(Reply::Op { op }) => restored = Some(*op),
                                     Ok(Reply::Error { message }) => error = Some(format!("restore: {message}")),
@@ -271,13 +279,28 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     v["error"] = error.clone().into();
     let out = std::path::Path::new(out_dir);
     if let Some(op) = &by_item {
-        std::fs::write(out.join("op-restore-items.json"), pretty(op)?).map_err(|e| e.to_string())?;
+        let name = if pkg.is_some() { format!("op-{}.json", kinds.unwrap_or("package")) } else { "op-restore-items.json".to_string() };
+        std::fs::write(out.join(name), pretty(op)?).map_err(|e| e.to_string())?;
     }
     if let Some(op) = &restored {
         std::fs::write(out.join("op-restore.json"), pretty(op)?).map_err(|e| e.to_string())?;
     }
     std::fs::write(out.join("helper-client.json"), pretty(&v)?).map_err(|e| e.to_string())?;
     Ok(if error.is_none() { 0 } else { 1 })
+}
+
+/// The package request a `helper-client` kind stands for (`remove-package`, `remove-package-nokeep`, `reconcile`, `reinstall`,
+/// `reinstall-data`); any other kind is a list of item types for `RestoreItems`.
+fn package_request(kind: &str, op: &str) -> Option<Request> {
+    let op_id = op.to_string();
+    Some(match kind {
+        "remove-package" => Request::RemovePackage { op_id, keep_data: true },
+        "remove-package-nokeep" => Request::RemovePackage { op_id, keep_data: false },
+        "reconcile" => Request::Reconcile { op_id },
+        "reinstall" => Request::Reinstall { op_id, with_data: false },
+        "reinstall-data" => Request::Reinstall { op_id, with_data: true },
+        _ => return None,
+    })
 }
 
 /// `default`: the product's preselection. `default+reverts`: the preselection plus every unblocked revert, like a user who also
@@ -410,6 +433,35 @@ fn run(args: &[String]) -> Result<i32, String> {
         "native" => {
             let opts = RunOptions { timeout: Duration::from_secs(300), ..Default::default() };
             pretty(&ops::run_native(&env, arg(1)?, &opts).map_err(core)?)
+        }
+        // Packages (docs/store-apps.md): the removal for the current user, with `--crash-after-keep` the process is killed (exit 99) as soon as the
+        // data folder is in the backup, like a crash in the middle of a removal; `reconcile` and `reinstall` as the GUI's buttons do.
+        "remove-package" => {
+            let id = arg(1)?;
+            let opts = RunOptions { timeout: Duration::from_secs(300), ..Default::default() };
+            if args.iter().any(|a| a == "--crash-after-keep") {
+                ops::valid_op_id(id).map_err(core)?;
+                crash_after_first_move(&env, id);
+            }
+            pretty(&ops::remove_package(&env, id, !args.iter().any(|a| a == "--no-keep-data"), &opts).map_err(core)?)
+        }
+        "reconcile" => pretty(&ops::reconcile_package(&env, arg(1)?).map_err(core)?),
+        "reinstall" => pretty(&ops::reinstall_package(&env, arg(1)?, args.iter().any(|a| a == "--with-data")).map_err(core)?),
+        "pkg-state" => {
+            let family = arg(1)?;
+            if !uni_core::msix::valid_family(family) {
+                return Err("not a package family name".into());
+            }
+            let installed = uni_core::msix::family(&env, family).map_err(core)?;
+            let staged = installed.as_ref().and_then(|a| a.package.as_ref()).and_then(|p| p.installed_path.as_deref()).is_some_and(uni_core::msix::staged);
+            pretty(&serde_json::json!({
+                "family": family,
+                "registered": uni_core::msix::registered(&env, family).map_err(core)?,
+                "servicing": uni_core::msix::servicing(&env, family).map_err(core)?,
+                "running": uni_core::msix::running(&env, family).map_err(core)?.0,
+                "staged": staged,
+                "dataFolder": uni_core::msix::data_folder(&env, family).map(|d| d.exists()),
+            }))
         }
         "scan" => pretty(&ops::scan_leftovers(&env, arg(1)?).map_err(core)?),
         "apply" => {

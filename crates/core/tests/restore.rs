@@ -72,6 +72,7 @@ fn rec(target: Target, quarantine: Option<PathBuf>, backup: Option<Ident>, at: u
         restore_detail: None,
         at_ms: at,
         restore_ms: None,
+        displaced: None,
     }
 }
 

@@ -19,6 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
+mod package;
+pub use package::*;
+
 // shortcut: `OP_LOCK` is per process and `lock_op`'s file lock is per operation: a window that holds an operation's lock longer than
 // `OP_BUSY_WAIT` (an uninstaller run, a Restart Manager shutdown) makes another window answer `OP_BUSY` instead of waiting; what stays
 // unserialised across processes is the start-up sweep's own rule (`other_instance_running`) and batch records (one writer each); upgrade:
@@ -328,7 +331,7 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     guard(env)?;
     let _g = lock();
     if app_id.starts_with(crate::msix::ID_PREFIX) {
-        return Err(Error("removing a Store or MSIX package is not available yet".into()));
+        return package::begin_package(env, app_id, hidden_ok);
     }
     let d = describe(env, app_id)?;
     // shortcut: every hidden entry gets the same single confirmation; there is no publisher or bundle check (Visual C++ and .NET runtimes,
@@ -376,6 +379,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         status_detail: None,
         forced,
         continue_after_reboot: None,
+        removal_started: None,
         msi,
         protected: false,
         backup_deleted: None,
@@ -451,6 +455,10 @@ pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
     let op = load(env, op_id)?;
+    // A package is removed through Windows' package manager, not by running a command (docs/store-apps.md, D11).
+    if is_package_op(&op) {
+        return package::remove_locked(env, op, opts.keep_data, opts);
+    }
     native_runnable(&op)?;
     let run = run_uninstaller(&op.launch, opts);
     record_locked(env, op, run)
@@ -473,6 +481,10 @@ pub fn record_native(env: &Env, op_id: &str, run: NativeRun) -> Result<Operation
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
     let op = load(env, op_id)?;
+    // The record of a package removal is never a client's word: the removal runs and is recorded in one place (D11).
+    if is_package_op(&op) {
+        return Err(Error("a package removal is recorded only by the process that runs it".into()));
+    }
     native_runnable(&op)?;
     record_locked(env, op, run)
 }
@@ -546,6 +558,10 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let mut op = load(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
+    // An unsettled package removal is worked out first (the data may have to go back before anything is searched).
+    if is_package_op(&op) {
+        op = package::reconcile_locked(env, op)?;
+    }
     let native = op.native.clone();
     match &native {
         Some(n) => {
@@ -559,7 +575,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
         None if skips_native(&op) => {}
         None => return Err(Error("the uninstaller has not run yet".into())),
     }
-    let live = entry_state(&op.app, &op.launch, native.as_ref().and_then(|n| n.exit_code), &env.folders.windows_dir);
+    let live = if is_package_op(&op) { package::live_entry(env, &op)? } else { entry_state(&op.app, &op.launch, native.as_ref().and_then(|n| n.exit_code), &env.folders.windows_dir) };
     if live == EntryState::Present {
         return Err(Error("the program is still installed".into()));
     }
@@ -731,6 +747,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             restore_detail: None,
             at_ms: old_at.map_or_else(now_ms, |o| now_ms().max(o + 1)),
             restore_ms: None,
+            displaced: None,
         };
         // Revalidate right before acting; fail closed.
         let refuse = |rec: &mut ItemRecord, status: ItemStatus, detail: String| {
@@ -855,12 +872,17 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     }
 
     // Verify.
-    let listed = list_apps(env, true)?;
-    let app_still_listed = listed.iter().any(|a| a.id == op.app.id || a.sources.iter().any(|s| op.app.sources.iter().any(|x| x.same(s))));
+    // A package is judged by the live registration; an unreadable state fails the apply instead of recording "removed".
+    let app_still_listed = if is_package_op(&op) {
+        package::live_entry(env, &op)? == EntryState::Present
+    } else {
+        let listed = list_apps(env, true)?;
+        listed.iter().any(|a| a.id == op.app.id || a.sources.iter().any(|s| op.app.sources.iter().any(|x| x.same(s))))
+    };
     let reappeared = op.items.iter().filter(|i| i.status == ItemStatus::Removed && target_exists(env, &i.target)).map(|i| i.candidate_id.clone()).collect();
     op.verify = Some(Verify { app_still_listed, reappeared });
     if let Some(n) = &op.native {
-        op.entry_after = Some(entry_state(&op.app, &op.launch, n.exit_code, &env.folders.windows_dir));
+        op.entry_after = Some(if is_package_op(&op) { package::live_entry(env, &op)? } else { entry_state(&op.app, &op.launch, n.exit_code, &env.folders.windows_dir) });
     }
     assoc_changed(env, &op);
     (op.status, op.status_detail) = overall_status(&op);
@@ -1014,6 +1036,7 @@ pub fn has_backup(op: &Operation) -> bool {
 /// What the payloads still listed take: their scan sizes (no disk access), for items moved into quarantine and not restored.
 // shortcut: a record written before `ItemRecord.size` falls back to the current plan's size (0 after a rescan replaced the plan), and a
 // payload changed in quarantine or partly merged back by a restore is counted whole; walk `q` if exact numbers matter.
+// shortcut: the fresh data folder a package swap moved into the backup (`displaced`) is not counted; walk `q` if exact numbers matter.
 pub fn backup_bytes(op: &Operation) -> u64 {
     let planned = |id: &str| op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == id)).map_or(0, |c| c.size);
     op.items.iter().filter(|i| i.quarantine.is_some() && i.restore != Some(RestoreStatus::Restored)).map(|i| i.size.unwrap_or_else(|| planned(&i.candidate_id))).sum()
@@ -1045,6 +1068,10 @@ pub fn purge(env: &Env, op_id: &str) -> Result<Operation> {
 /// The body of `purge` after the load. The caller holds `lock()` (a std `Mutex` is not reentrant: never call `lock()` here) and has run
 /// `guard` and `valid_op_id`.
 fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> {
+    // The kept data of a removal whose outcome is not known is the only copy: never deleted, never aged out.
+    if package::is_unsettled(&op) {
+        return Err(Error(package::PKG_UNSETTLED.into()));
+    }
     let q = op_dir(env, op_id).join("q");
     let on_disk = fs::symlink_metadata(&q).is_ok();
     if !has_backup(&op) && !on_disk {
@@ -1066,6 +1093,7 @@ fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> 
     }
     for i in &mut op.items {
         i.quarantine = None;
+        i.displaced = None;
         i.reg_backup = None;
         strip_target(&mut i.target);
     }
@@ -1096,7 +1124,7 @@ pub(crate) fn retention_due(op: &Operation, written_ms: u64, now: u64) -> bool {
     let in_flight = op.status == OpStatus::Running
         || op.continue_after_reboot.is_some()
         || op.items.iter().any(|i| i.status == ItemStatus::InProgress || restore_interrupted(i));
-    if !restorable || in_flight || op.created_ms < CLOCK_FLOOR_MS {
+    if !restorable || in_flight || op.created_ms < CLOCK_FLOOR_MS || package::is_unsettled(op) {
         return false;
     }
     let last = op.items.iter().flat_map(|i| [i.at_ms, i.restore_ms.unwrap_or(0)]).fold(written_ms.max(op.created_ms), u64::max);
@@ -1225,6 +1253,12 @@ pub fn restore_items(env: &Env, op_id: &str, items: &[SeenItem]) -> Result<Opera
     if sel.is_empty() {
         return Ok(op);
     }
+    // The data of a package comes back only into an installed app that is not running: the whole call is refused, nothing is touched.
+    if sel.iter().any(|&i| package::is_data_item(&op, i))
+        && let Some(why) = package::data_waits(env, &op)
+    {
+        return Err(Error(why));
+    }
     let ids: Vec<String> = sel.iter().map(|&i| op.items[i].candidate_id.clone()).collect();
     let needs = restore_links(env, &op, &ids).needs;
     if !needs.is_empty() {
@@ -1345,6 +1379,10 @@ fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> R
     let interrupted: Vec<usize> = (0..op.items.len()).filter(|&i| restore_interrupted(&op.items[i])).collect();
     recover_interrupted(&mut op);
     let mut sel: Vec<usize> = sel.into_iter().filter(|&i| op.items[i].restore != Some(RestoreStatus::Restored)).collect();
+    // The data item of a package that is not installed (or runs) is skipped, not marked: it stays open until the app is back (D5).
+    if sel.iter().any(|&i| package::is_data_item(&op, i)) && package::data_waits(env, &op).is_some() {
+        sel.retain(|&i| !package::is_data_item(&op, i));
+    }
     sel.sort_by_key(|&i| (restore_rank(&op.items[i].target), std::cmp::Reverse(i)));
     let now = now_ms();
     if !sel.is_empty() {
@@ -1372,7 +1410,8 @@ fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> R
     }
 
     for &idx in &sel {
-        let Some((st, mut detail)) = restore_one(env, &op, idx, &q_root, install_dir.as_deref()) else { continue };
+        let one = if package::is_data_item(&op, idx) { Some(package::restore_data(env, &mut op, idx)) } else { restore_one(env, &op, idx, &q_root, install_dir.as_deref()) };
+        let Some((st, mut detail)) = one else { continue };
         if st == RestoreStatus::Restored && interrupted.contains(&idx) && matches!(detail.as_deref(), None | Some("was not moved")) {
             detail = Some(RESTORE_RECOVERED.into());
         }
@@ -1588,6 +1627,10 @@ pub(crate) fn restore_interrupted(i: &ItemRecord) -> bool {
 
 /// Pure status rules, evaluated in order.
 pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
+    // P1 to P3 (docs/store-apps.md, 8.2): before `restore_done`, so a data item that was put back never turns a failed removal into `Restored`.
+    if let Some(s) = package::package_status(op) {
+        return s;
+    }
     if restore_done(op) {
         let mut restorable = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some());
         return if restorable.all(|i| i.restore == Some(RestoreStatus::Restored)) {
@@ -1615,6 +1658,10 @@ pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
         }
         if n.reboot_required && op.items.is_empty() {
             return (OpStatus::PendingReboot, None);
+        }
+        // P4: the removal is done, the leftovers were not looked at yet; the kept data item alone does not make the operation complete.
+        if is_package_op(op) && op.verify.is_none() {
+            return (OpStatus::AwaitingReview, None);
         }
     }
     if op.continue_after_reboot.is_some() && op.items.iter().any(|i| matches!(i.status, ItemStatus::Locked | ItemStatus::AccessDenied)) {
@@ -1707,6 +1754,7 @@ mod tests {
             restore_detail: None,
             at_ms: 0,
             restore_ms: None,
+            displaced: None,
         }
     }
 
@@ -1720,6 +1768,7 @@ mod tests {
             protected: false,
             backup_deleted: None,
             backup_bytes: 0,
+            removal_started: None,
         }
     }
 
@@ -1736,6 +1785,74 @@ mod tests {
 
     fn st(o: &Operation) -> OpStatus {
         overall_status(o).0
+    }
+
+    /// A package operation (id `msix:<family>`) with its kept data item (`restore` as given) and the recorded run.
+    fn pkg_op(entry: Option<EntryState>, run: Option<NativeRun>, kept: Option<RestoreStatus>) -> Operation {
+        let fam = "Sandbox.StoreNotes_sbxtest3d8bbw";
+        let mut item = item(ItemStatus::Removed);
+        item.target = Target::Path { path: PathBuf::from(format!(r"C:\Users\x\AppData\Local\Packages\{fam}")), kind: PathKind::Dir };
+        item.quarantine = Some(PathBuf::from(r"C:\q\1_pkg"));
+        item.restore = kept;
+        let mut o = op(run, entry, vec![item]);
+        o.app.id = format!("msix:{fam}");
+        o
+    }
+
+    fn pkg_run(f: impl Fn(&mut NativeRun)) -> NativeRun {
+        let mut n = NativeRun { exit_code: Some(0), package: Some(PackageRun { kept_data: true, ..Default::default() }), ..Default::default() };
+        f(&mut n);
+        n
+    }
+
+    #[test]
+    fn package_status_rows() {
+        use EntryState::*;
+        // P1: still registered after the run. The data item that came back never turns this into `Restored`.
+        let back = pkg_op(Some(Present), Some(pkg_run(|n| n.exit_code = Some(0x8007_3CFA))), Some(RestoreStatus::Restored));
+        assert_eq!(overall_status(&back), (OpStatus::Failed, Some(package::PKG_DATA_RETURNED.to_string())));
+        let still = pkg_op(Some(Present), Some(pkg_run(|_| {})), None);
+        assert_eq!(st(&still), OpStatus::Failed);
+        for stop in [|n: &mut NativeRun| n.timed_out = true, |n: &mut NativeRun| n.stopped_by_user = true] {
+            assert_eq!(st(&pkg_op(Some(Present), Some(pkg_run(stop)), None)), OpStatus::Running, "Windows may still be removing it");
+        }
+        // P2: the mark is saved, no run is recorded
+        let mut crashed = pkg_op(None, None, None);
+        crashed.removal_started = Some(5);
+        assert_eq!(st(&crashed), OpStatus::Running);
+        // P3 and P4: the app is gone
+        let pending = pkg_op(Some(Gone), Some(pkg_run(|n| n.package.as_mut().unwrap().pending = true)), None);
+        assert_eq!(st(&pending), OpStatus::PendingReboot);
+        let gone = pkg_op(Some(Gone), Some(pkg_run(|_| {})), None);
+        assert_eq!(st(&gone), OpStatus::AwaitingReview, "the kept data item alone does not complete the operation");
+        // the rows of a Win32 program are untouched
+        assert_eq!(st(&op(Some(run()), Some(Gone), vec![])), OpStatus::AwaitingReview);
+    }
+
+    #[test]
+    fn unsettled_is_the_kept_data_with_an_open_outcome() {
+        use EntryState::*;
+        let kept = |entry, run: Option<NativeRun>, restore| package::is_unsettled(&pkg_op(entry, run, restore));
+        assert!(kept(None, None, None), "removed item, nothing recorded");
+        assert!(kept(Some(Present), Some(pkg_run(|n| n.timed_out = true)), None), "still registered, stopped");
+        assert!(!kept(Some(Gone), Some(pkg_run(|_| {})), None), "the app is gone: the data is simply kept");
+        assert!(!kept(Some(Present), Some(pkg_run(|_| {})), Some(RestoreStatus::Restored)), "rolled back");
+        let mut purged = pkg_op(None, None, None);
+        purged.backup_deleted = Some(9);
+        assert!(!package::is_unsettled(&purged));
+        // a Win32 program is never unsettled, and a package without a kept item has nothing to protect
+        assert!(!package::is_unsettled(&op(None, None, vec![item(ItemStatus::Removed)])));
+        let mut bare = pkg_op(None, None, None);
+        bare.items.clear();
+        assert!(!package::is_unsettled(&bare));
+        // purge and retention refuse it
+        let mut due = pkg_op(None, None, None);
+        due.created_ms = CLOCK_FLOOR_MS + DAY;
+        due.status = OpStatus::AwaitingReview; // not `Running`: only the unsettled rule may refuse
+        let t = CLOCK_FLOOR_MS + DAY;
+        assert!(!retention_due(&due, t, t + RETENTION_MS + 1), "an unsettled removal is never aged out");
+        due.entry_after = Some(Gone);
+        assert!(retention_due(&due, t, t + RETENTION_MS + 1), "settled, it is an ordinary backup");
     }
 
     #[test]

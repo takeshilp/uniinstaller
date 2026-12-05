@@ -212,6 +212,28 @@ pub struct NativeRun {
     pub launch_error: Option<String>,
     pub reboot_required: bool,
     pub processes: Vec<ProcInfo>,
+    /// Only for a Store or MSIX package removal (docs/store-apps.md, D7); absent otherwise, so other manifests stay byte-identical and older
+    /// builds ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<PackageRun>,
+}
+
+/// What a package removal adds to its `NativeRun`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageRun {
+    /// The deployment's activity id, for the Windows event log (None for the stand-in and for an outcome reconstructed by reconcile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_id: Option<String>,
+    /// The data folder was moved into the backup before the removal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kept_data: bool,
+    /// Windows says the removal waits for a restart (`IsPackageRemovalPending`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pending: bool,
+    /// The outcome was not seen by the process that started the removal: reconcile worked it out afterwards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -704,6 +726,11 @@ pub struct ItemRecord {
     /// restore. Absent on items never restored and in older records, so those manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_ms: Option<u64>,
+    /// A package's data folder that a swap moved aside (the fresh folder Windows or the app made, docs/store-apps.md, D5): its slot in the backup,
+    /// named and saved before the move. Absent on every other item, so other manifests stay byte-identical; an older build ignores it (the payload
+    /// stays in `q` and is deleted with it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displaced: Option<PathBuf>,
 }
 
 /// An item the user chose to restore, as it was shown: the candidate id and the record's `at_ms` (binds the request to that record).
@@ -779,6 +806,10 @@ pub struct Operation {
     /// one. Absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_after_reboot: Option<u64>,
+    /// When a package removal started (ms), saved right before `RemovePackage`: with no recorded run it marks a removal whose outcome is unknown
+    /// ("unsettled", docs/store-apps.md, 8.4). Only on package operations; absent otherwise, so other manifests stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_started: Option<u64>,
     /// What Windows Installer registered for the program, read by `ops::begin` before the uninstaller ran (docs/msi.md). Only on operations
     /// whose uninstaller is msiexec; absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

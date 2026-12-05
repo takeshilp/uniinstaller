@@ -811,6 +811,239 @@ pub fn block_code(env: &Env, app: &InstalledApp) -> Result<Option<String>> {
     Ok(None)
 }
 
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// The write side (docs/store-apps.md, section 8): removal and registration. Never called without `ops::guard` and the operation lock; each
+// function refuses a real system in a debug build by itself. The stand-in does the same things to registry keys and sandbox folders.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+/// How a package removal ended, as the process that waited for it saw it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PackageOutcome {
+    /// The HRESULT of the deployment, 0 when it succeeded.
+    pub hresult: u32,
+    pub error_text: Option<String>,
+    pub activity_id: Option<String>,
+    /// Windows says the removal waits for a restart.
+    pub pending: bool,
+    /// The caller stopped waiting (nothing is cancelled: the deployment goes on in Windows).
+    pub stopped: bool,
+    pub timed_out: bool,
+    /// The deployment may still be running: its outcome is not known yet.
+    pub in_flight: bool,
+}
+
+/// Families whose removal this process started and whose deployment has not completed yet, even after the caller stopped waiting.
+static IN_FLIGHT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn in_flight_set() -> std::sync::MutexGuard<'static, Vec<String>> {
+    IN_FLIGHT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether a removal started by this process is still running for the family.
+pub fn in_flight(family: &str) -> bool {
+    in_flight_set().iter().any(|f| f.eq_ignore_ascii_case(family))
+}
+
+struct FlightGuard(String);
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        in_flight_set().retain(|f| f != &self.0);
+    }
+}
+
+fn debug_guard(env: &Env) -> Result<()> {
+    if cfg!(debug_assertions) && !env.sandbox {
+        return Err(Error("debug build: package changes run only in sandbox mode".into()));
+    }
+    Ok(())
+}
+
+/// The stand-in's copies of packages that a removal left staged (`Staged` = 1): a sibling key of the registered ones.
+fn staged_root(root: &crate::model::RegPath) -> crate::model::RegPath {
+    crate::model::RegPath::new(root.hive, root.view, format!("{}Staged", root.path))
+}
+
+/// Whether Windows still stores the package after a removal: its manifest is readable in the installed folder (docs/store-apps.md, lab rule 26e).
+pub fn staged(installed_path: &Path) -> bool {
+    is_local_abs(installed_path) && std::fs::metadata(installed_path.join("AppxManifest.xml")).is_ok_and(|m| m.is_file())
+}
+
+const E_NOT_FOUND: u32 = 0x8007_0490;
+
+fn remove_stand_in(env: &Env, root: &crate::model::RegPath, full: &str, family: &str, pct: &std::sync::atomic::AtomicU32) -> PackageOutcome {
+    use std::sync::atomic::Ordering::Relaxed;
+    let key = root.child(full);
+    let Ok(k) = registry::open(&key, KEY_READ) else { return PackageOutcome { hresult: E_NOT_FOUND, error_text: Some("the package is not installed".into()), ..Default::default() } };
+    let (fail, slow, keeps, pending, stage) = (read_dword(&k, "FailWith"), read_dword(&k, "Slow"), read_dword(&k, "KeepsData") == Some(1), read_dword(&k, "Pending") == Some(1), read_dword(&k, "Staged") == Some(1));
+    let installed = read_string(&k, "InstalledPath", false).and_then(|p| clean_path(&p));
+    drop(k);
+    pct.store(10, Relaxed);
+    let mut left = slow.unwrap_or(0);
+    while left > 0 {
+        let step = left.min(25);
+        std::thread::sleep(std::time::Duration::from_millis(step as u64));
+        left -= step;
+    }
+    pct.store(50, Relaxed);
+    if let Some(code) = fail.filter(|c| *c != 0) {
+        return PackageOutcome { hresult: code, error_text: Some("the stand-in package manager failed the removal".into()), ..Default::default() };
+    }
+    if stage && let Ok(node) = registry::capture(&key) {
+        let _ = registry::restore_node(&staged_root(root).child(full), &node);
+    }
+    if registry::delete_key(&key).is_err() {
+        return PackageOutcome { hresult: 0x8000_4005, error_text: Some("the stand-in package could not be removed".into()), ..Default::default() };
+    }
+    // Only inside the sandbox folder: a hostile stand-in value cannot aim this at a real folder.
+    let wipe = |p: &Path| {
+        if crate::force::in_sandbox(env, p) {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    };
+    if !keeps && let Some(d) = data_folder(env, family) {
+        wipe(&d);
+    }
+    if !stage && let Some(i) = installed {
+        wipe(&i);
+    }
+    pct.store(100, Relaxed);
+    PackageOutcome { pending, ..Default::default() }
+}
+
+mod live_write {
+    use super::*;
+    use windows_future::AsyncOperationProgressHandler;
+    use windows::Management::Deployment::{DeploymentOptions, DeploymentProgress, DeploymentResult, PackageManager, RemovalOptions};
+    use windows::core::HSTRING;
+
+    fn judge(r: windows::core::Result<DeploymentResult>) -> PackageOutcome {
+        match r {
+            Ok(res) => {
+                let code = res.ExtendedErrorCode().map(|h| h.0 as u32).unwrap_or(0);
+                let text = res.ErrorText().map(|t| t.to_string()).ok().filter(|t| !t.is_empty());
+                PackageOutcome { hresult: code, error_text: if code != 0 { text.or_else(|| Some("Windows reported an error without text".into())) } else { None }, activity_id: res.ActivityId().ok().map(|g| format!("{g:?}")), ..Default::default() }
+            }
+            Err(e) => PackageOutcome { hresult: e.code().0 as u32, error_text: Some(e.message()), ..Default::default() },
+        }
+    }
+
+    pub fn remove(full: &str, pct: &std::sync::Arc<std::sync::atomic::AtomicU32>) -> PackageOutcome {
+        let h = HSTRING::from(full);
+        let started = (|| -> windows::core::Result<_> {
+            let m = PackageManager::new()?;
+            let op = m.RemovePackageWithOptionsAsync(&h, RemovalOptions::None)?;
+            let p = pct.clone();
+            op.SetProgress(&AsyncOperationProgressHandler::new(move |_, progress: windows::core::Ref<DeploymentProgress>| {
+                if let Some(x) = progress.as_ref() {
+                    p.store(x.percentage, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(())
+            }))?;
+            Ok((m, op))
+        })();
+        match started {
+            Err(e) => PackageOutcome { hresult: e.code().0 as u32, error_text: Some(e.message()), ..Default::default() },
+            Ok((m, op)) => {
+                let mut out = judge(op.join());
+                if out.hresult == 0 {
+                    out.pending = m.IsPackageRemovalPending(&h).unwrap_or(false);
+                }
+                out
+            }
+        }
+    }
+
+    pub fn register(full: &str) -> Result<()> {
+        let m = PackageManager::new()?;
+        let none: Option<&windows_collections::IIterable<HSTRING>> = None;
+        let r = m.RegisterPackageByFullNameAsync(&HSTRING::from(full), none, DeploymentOptions::None)?.join();
+        let out = judge(r);
+        if out.hresult == 0 { Ok(()) } else { Err(Error(out.error_text.unwrap_or_else(|| format!("registration failed (0x{:08X})", out.hresult)))) }
+    }
+
+}
+
+/// Removes the package for the current user (`RemovePackageWithOptionsAsync`, no options: never all users, never `PreserveApplicationData`).
+/// Waits on this thread, polling every `opts.poll`; honours `opts.stop` and `opts.timeout` (nothing is cancelled: the deployment goes on in
+/// Windows and the family stays in `in_flight` until it completes); forwards the percent through `opts.on_progress`. The deployment runs on a
+/// worker thread of the multithreaded apartment. A package that is already being removed by this process is refused.
+// shortcut: bundles are removed by the main package's full name; not lab-proven. Upgrade: a bundle lab package.
+pub fn remove(env: &Env, full_name: &str, opts: &crate::native::RunOptions) -> Result<PackageOutcome> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    debug_guard(env)?;
+    let family = family_of(full_name).ok_or_else(|| Error("invalid package full name".into()))?;
+    let stand = stand_in(env)?.cloned();
+    {
+        let mut set = in_flight_set();
+        if set.iter().any(|f| f.eq_ignore_ascii_case(&family)) {
+            return Err(Error("a removal of this package is already running".into()));
+        }
+        set.push(family.clone());
+    }
+    let pct = Arc::new(AtomicU32::new(0));
+    let (tx, rx) = std::sync::mpsc::channel::<PackageOutcome>();
+    {
+        let (env, full, fam, pct, guard) = (env.clone(), full_name.to_string(), family.clone(), pct.clone(), FlightGuard(family.clone()));
+        std::thread::spawn(move || {
+            let _guard = guard;
+            let out = match &stand {
+                Some(root) => remove_stand_in(&env, root, &full, &fam, &pct),
+                None => in_mta(|| live_write::remove(&full, &pct)),
+            };
+            let _ = tx.send(out);
+        });
+    }
+    let started = std::time::Instant::now();
+    let mut shown = u32::MAX;
+    loop {
+        match rx.recv_timeout(opts.poll) {
+            Ok(out) => {
+                if let Some(cb) = &opts.on_progress {
+                    cb(pct.load(Relaxed));
+                }
+                return Ok(out);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let p = pct.load(Relaxed);
+                if p != shown {
+                    shown = p;
+                    if let Some(cb) = &opts.on_progress {
+                        cb(p);
+                    }
+                }
+                let stopped = opts.stop.load(Relaxed);
+                if stopped || started.elapsed() >= opts.timeout {
+                    return Ok(PackageOutcome { stopped, timed_out: !stopped, in_flight: true, ..Default::default() });
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Ok(PackageOutcome { hresult: 0x8000_4005, error_text: Some("the removal thread failed".into()), in_flight: true, ..Default::default() });
+            }
+        }
+    }
+}
+
+/// Registers a package Windows still stores (`RegisterPackageByFullNameAsync`), for the current user. The stand-in needs the copy a staged
+/// removal left behind.
+pub fn register(env: &Env, full_name: &str) -> Result<()> {
+    debug_guard(env)?;
+    let family = family_of(full_name).ok_or_else(|| Error("invalid package full name".into()))?;
+    if registered(env, &family)?.is_some() {
+        return Err(Error("the package is already installed".into()));
+    }
+    match stand_in(env)? {
+        Some(root) => {
+            let staged_key = staged_root(root).child(full_name);
+            let node = registry::capture(&staged_key).map_err(|_| Error("Windows no longer stores this package".into()))?;
+            registry::restore_node(&root.child(full_name), &node)?;
+            let _ = registry::delete_key(&staged_key);
+            Ok(())
+        }
+        None => on_mta(|| live_write::register(full_name))?,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

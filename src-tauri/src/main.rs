@@ -614,6 +614,35 @@ async fn retention_run(env: State<'_, Env>) -> Res<Retained> {
     .await
 }
 
+/// The start-up sweep of unsettled package removals (docs/store-apps.md, 8.4): works out, from Windows' own state, what a crashed or abandoned
+/// removal did, and puts kept data back when the app is still installed. Own store only; an operation another process holds is skipped.
+// shortcut: the start-up sweep works on this process's own store only; a protected unsettled operation waits until the helper is connected and the card is opened (`package_reconcile`), its data safe in the backup; upgrade: a sweep through the helper when it connects.
+#[tauri::command]
+async fn packages_reconcile(env: State<'_, Env>) -> Res<Vec<OpSummary>> {
+    let env = env.inner().clone();
+    blocking(move || s(ops::reconcile_all(&env))).await
+}
+
+/// Works out one unsettled package operation now (the "check now" button), in its own store.
+#[tauri::command]
+async fn package_reconcile(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::reconcile_package(&env, &op_id)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Reconcile { op_id })).await,
+    }
+}
+
+/// Registers a removed package again while Windows still stores it; the kept data comes back by swap when asked (D10, level 1).
+#[tauri::command]
+async fn package_reinstall(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, with_data: bool) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::reinstall_package(&env, &op_id, with_data)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Reinstall { op_id, with_data })).await,
+    }
+}
+
 /// The report is written into this process's own store; an operation of the other store is read first (reading needs no rights).
 #[tauri::command]
 async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<PathBuf> {
@@ -623,7 +652,7 @@ async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: Stri
 
 /// begin + run_native in one blocking call; progress goes out as `native-progress` events.
 #[tauri::command]
-async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, id: String, hidden_ok: bool) -> Res<Operation> {
+async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>) -> Res<Operation> {
     let env = env.inner().clone();
     let protected = env.protected;
     let helper = helper.inner().clone();
@@ -636,11 +665,16 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             on_poll: Some(Box::new(move |p| {
                 let _ = progress.emit("native-progress", p.to_vec());
             })),
+            keep_data: keep_data.unwrap_or(true),
             ..Default::default()
         };
         if helper.connected() {
             // The operation lives in the protected store, so the helper creates it; the uninstaller runs here, unelevated, and its result goes back.
             let op = helper.op(&app, &Request::Begin { app_id: id, hidden_ok })?;
+            // A package is removed by the helper itself, in one request that also moves its data aside (docs/store-apps.md, D11).
+            if uni_core::ops::is_package_op(&op) {
+                return helper.op(&app, &Request::RemovePackage { op_id: op.id, keep_data: opts.keep_data });
+            }
             let run = s(ops::run_launch(&env, &op.launch, &opts))?;
             return helper.report_native(&app, op.id, run);
         }
@@ -1153,6 +1187,9 @@ fn main() {
             load_op,
             purge_backup,
             retention_run,
+            packages_reconcile,
+            package_reconcile,
+            package_reinstall,
             uninstall,
             stop_waiting,
             batch_prepare,

@@ -396,3 +396,37 @@ fn restore_items_through_the_pipe() {
     drop(c);
     s.thread.join().unwrap().unwrap();
 }
+
+/// A package removal runs inside the helper, rolls its data back there, and the client can never record a package's result itself.
+#[test]
+fn remove_package_through_the_pipe() {
+    use uni_core::sandbox::{STORE_NOTES_FAMILY, STORE_NOTES_FULL};
+    let f = Fixture::new();
+    uni_core::sandbox::seed_packages(&f.env).unwrap();
+    let id = uni_core::msix::app_id(STORE_NOTES_FAMILY);
+    let data = uni_core::sandbox::package_data(&f.env, STORE_NOTES_FAMILY).join(r"LocalState\notes.txt");
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = op_of(call(&mut c, Request::Begin { app_id: id.clone(), hidden_ok: false }));
+    assert!(f.root.join("pstore").join("operations").join(&op.id).join("manifest.json").is_file(), "a protected operation");
+    // the result of a package is never taken from the client
+    let e = error_of(call(&mut c, Request::Native { op_id: op.id.clone(), run: NativeRun { exit_code: Some(0), ..Default::default() } }));
+    assert!(e.contains("only by the process that runs it"), "{e}");
+    // a failing removal: the data comes back inside the helper
+    let k = uni_core::registry::create(&uni_core::sandbox::package_key(&f.env, STORE_NOTES_FULL), winreg::enums::KEY_ALL_ACCESS).unwrap();
+    uni_core::registry::set_dword(&k, "FailWith", 0x8007_3CFA).unwrap();
+    let failed = op_of(call(&mut c, Request::RemovePackage { op_id: op.id.clone(), keep_data: true }));
+    assert_eq!((failed.status, failed.entry_after), (OpStatus::Failed, Some(EntryState::Present)), "{:?}", failed.status_detail);
+    assert!(data.is_file(), "the kept data was put back");
+    assert!(failed.items.iter().all(|i| i.restore == Some(RestoreStatus::Restored)));
+    // a second removal of the same operation is refused; reconcile of a settled operation changes nothing
+    assert!(error_of(call(&mut c, Request::RemovePackage { op_id: op.id.clone(), keep_data: true })).contains("already"));
+    let same = op_of(call(&mut c, Request::Reconcile { op_id: op.id.clone() }));
+    assert_eq!(same.status, OpStatus::Failed);
+    // reinstall of an app that is still installed is refused
+    assert!(error_of(call(&mut c, Request::Reinstall { op_id: op.id, with_data: true })).contains("already installed"));
+    // a package id that is not one
+    assert!(error_of(call(&mut c, Request::RemovePackage { op_id: "../x".into(), keep_data: true })).len() > 1);
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}

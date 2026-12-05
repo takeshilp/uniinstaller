@@ -108,6 +108,47 @@ docs/development.md is past its size limit, so the package notes live here.
   read, once per scan (shortcut in docs/shortcuts.md).
 - Prove by breaking (done): dropping the sparse exclusion fails `own_sparse_package_is_not_another_app`; lifting the tree for any group fails the unit test.
 
+## The operation (S5)
+Code: `crates/core/src/ops/package.rs` (a child module of `ops`, shares its store, lock and item journal), the write side of `msix.rs`
+(`remove`, `register`, `PackageOutcome`, `IN_FLIGHT`). Tests `crates/core/tests/msix_ops.rs` (16), `helper.rs::remove_package_through_the_pipe`, unit tests
+`ops::tests::package_status_rows` and `unsettled_is_the_kept_data_with_an_open_outcome`.
+- One call, one lock, one process (D11): `ops::run_native` of a package operation and the public `remove_package` run `package::remove_locked` (the lock is
+  taken once; `Request::Native` and `record_native` refuse a package operation, so no client's word becomes the record). Order: version bound
+  (`PKG_CHANGED`), not servicing, not running (`PKG_RUNNING`) -> keep the data folder (journal line `InProgress` first, the folder moved into the
+  operation's own backup by handle, then `Removed` with its size; any refusal is `PKG_KEEP_FAILED` and nothing moved) -> the running check again, a hit
+  puts the data back -> `removal_started` saved -> `msix::remove` -> `NativeRun` with `PackageRun`, `entry_after` from the live registration. Still
+  registered and Windows done: the data goes back at once (rollback). Stopped or timed out while Windows may still be removing: the data stays in the
+  backup and the operation is unsettled.
+- `msix::remove` waits on the calling thread, polling `opts.poll`, honours `opts.stop` and `opts.timeout` (nothing is cancelled: the deployment goes on
+  and the family stays in `IN_FLIGHT`, so no second removal, no rollback and no restore of that family starts meanwhile) and reports the percent through
+  `opts.on_progress`. The deployment runs on an MTA worker. `RunOptions.keep_data` (default true) is the user's choice; the helper uses a 15 minute timeout.
+- Statuses (`overall_status`, `package::package_status`, before `restore_done`): P1 registered after the run -> `Failed` ("the app is still
+  installed" or `PKG_DATA_RETURNED`; `Running` when stopped or timed out), P2 mark saved and no run -> `Running`, P3 `pending` -> `PendingReboot`, P4 gone and
+  not yet scanned -> `AwaitingReview` (the kept data item alone does not complete the operation).
+- Unsettled (`ops::is_unsettled`, pure): a kept data item still `Removed` with no restore while `entry_after` is not `Gone`. Purge and retention refuse it
+  (`PKG_UNSETTLED`); `ops::reconcile_package` / `reconcile_all` settle it from the live registration: gone -> `PackageRun.interrupted`, `Gone`;
+  registered -> rollback, but not within 15 minutes of `removal_started` (a removal this process did not see finish may still run; lab rule 26g decides
+  whether `Servicing` alone could tell) and never while servicing, in flight, or an app process runs. A journal line whose move never happened is dropped.
+  `scan_leftovers` reconciles first. `reconcile_all` is the start-up sweep (own store).
+- Restore of the data item (`restore_data_item`): only into a registered family that is not servicing, not in flight and not running. Not registered: `restore`
+  (all) leaves the item open (it is skipped before anything is saved) and `restore_items` of it refuses the whole call with `PKG_DATA_WAITS`. A folder already there
+  is swapped, never overwritten or deleted: its name is saved in `ItemRecord.displaced` first, it is moved into the backup, then the kept folder moves back
+  (`PKG_SWAPPED`); a failure of either move puts the fresh folder back and ends `Conflict` (`PKG_ROLLBACK_CONFLICT`). Purge deletes `displaced` with the rest.
+- `ops::reinstall_package(op, with_data)`: only while Windows still stores the package (`msix::staged`: `AppxManifest.xml` readable in the installed folder)
+  and the family is not registered: `msix::register`, then the data restore above. Never called "restore". Without a stored copy: `NOT_STORED`.
+  Pulled into S5 from S7 because the lab's `reinstall` step needs it; the GUI comes in S7.
+- Helper (`PROTO` stays 1, `deny_unknown_fields`): `RemovePackage { opId, keepData }`, `Reconcile { opId }`, `Reinstall { opId, withData }`: ids and a flag, no
+  path, URI or family. A same-user client can make the helper remove the current user's package of an operation the helper began, move that user's own
+  data folder of it, or register a package Windows still stores; nothing else. Tauri: `uninstall(.., keep_data)` routes a package to the helper's
+  `RemovePackage` when connected, `packages_reconcile` (sweep), `package_reconcile`, `package_reinstall`.
+- uni-lab: `remove-package <op> [--no-keep-data] [--crash-after-keep]` (exit 99 as soon as the data is in the backup), `reconcile`, `reinstall [--with-data]`,
+  `pkg-state <family>`; `helper-client` kinds `remove-package`, `remove-package-nokeep`, `reconcile`, `reinstall`, `reinstall-data`.
+- Prove by breaking (done, each fails a test): `PKG_CHANGED` check (`version_change_is_refused`), the rollback (`removal_failure_rolls_back`), the P1
+  order (`package_status_rows`), the unsettled purge refusal (`stop_waiting_leaves_it_unsettled`). Not covered by a deterministic test: the running check
+  after the move (a race between two calls; the code path is the same rollback).
+- Test isolation: the in-flight set is per family name for the whole process and every fixture has the same family, so `msix_ops.rs` tests that remove a
+  package take a per-thread turn (`Turn`).
+
 ## Shortcuts
 Listed in docs/shortcuts.md under "Store and MSIX apps".
 

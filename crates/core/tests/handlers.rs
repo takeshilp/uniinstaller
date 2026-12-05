@@ -383,6 +383,7 @@ fn shell_needs_an_absent_file_type() {
         restore_detail: None,
         at_ms: at,
         restore_ms: None,
+        displaced: None,
     });
     ops::save(&f.env, &stored).unwrap();
     let seen = vec![SeenItem { id: id(&f.env, NOTE), at_ms: item(&applied, &id(&f.env, NOTE)).at_ms }];

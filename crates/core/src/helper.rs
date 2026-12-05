@@ -12,6 +12,7 @@
 // shortcut: the helper has no idle timeout: it ends when the GUI drops the connection or exits, or 60 s after start without a valid Hello.
 use crate::env::Env;
 use crate::model::{Closed, ItemHolders, NativeRun, Operation, SeenItem};
+use crate::native::RunOptions;
 use crate::{Error, Result, elevation, ops, paths, rm, store};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -70,6 +71,13 @@ pub enum Request {
     /// nothing else.
     RestoreItems { op_id: String, items: Vec<SeenItem> },
     Purge { op_id: String },
+    /// Removes a package of the operation for the current user (`ops::remove_package`): the one request that runs a removal in the helper; the
+    /// GUI never sends a package's result through `Native`.
+    RemovePackage { op_id: String, keep_data: bool },
+    /// Works out an unsettled package removal from the live state (`ops::reconcile_package`).
+    Reconcile { op_id: String },
+    /// Registers a removed package again while Windows still stores it (`ops::reinstall_package`).
+    Reinstall { op_id: String, with_data: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -388,6 +396,10 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::Restore { op_id } => op_reply(ops::restore(env, &op_id)),
         Request::RestoreItems { op_id, items } => op_reply(ops::restore_items(env, &op_id, &items)),
         Request::Purge { op_id } => op_reply(ops::purge(env, &op_id)),
+        // shortcut: the helper waits 15 minutes for a package removal and the client cannot stop it; upgrade: a stop request on the pipe.
+        Request::RemovePackage { op_id, keep_data } => op_reply(ops::remove_package(env, &op_id, keep_data, &RunOptions { timeout: Duration::from_secs(15 * 60), ..Default::default() })),
+        Request::Reconcile { op_id } => op_reply(ops::reconcile_package(env, &op_id)),
+        Request::Reinstall { op_id, with_data } => op_reply(ops::reinstall_package(env, &op_id, with_data)),
     };
     r.unwrap_or_else(|e| Reply::Error { message: e.0 })
 }
@@ -515,6 +527,16 @@ mod tests {
             Request::RestoreItems { op_id: "op-1".into(), items: vec![SeenItem { id: "a".into(), at_ms: 5 }] }
         );
         assert_eq!(parse_request(br#"{"type":"purge","opId":"op-1"}"#).unwrap(), Request::Purge { op_id: "op-1".into() });
+        assert_eq!(parse_request(br#"{"type":"removePackage","opId":"op-1","keepData":true}"#).unwrap(), Request::RemovePackage { op_id: "op-1".into(), keep_data: true });
+        assert_eq!(parse_request(br#"{"type":"reinstall","opId":"op-1","withData":false}"#).unwrap(), Request::Reinstall { op_id: "op-1".into(), with_data: false });
+        for body in [
+            r#"{"type":"removePackage","opId":"op-1","keepData":true,"family":"X_1"}"#,
+            r#"{"type":"removePackage","opId":"op-1"}"#,
+            r#"{"type":"reconcile","opId":"op-1","path":"C:\x"}"#,
+            r#"{"type":"reinstall","opId":"op-1","withData":true,"package":"X"}"#,
+        ] {
+            assert!(parse_request(body.as_bytes()).is_err(), "{body}");
+        }
         assert_eq!(parse_request(br#"{"type":"apply","opId":"op-1","planMs":5,"ids":["a"]}"#).unwrap(), Request::Apply { op_id: "op-1".into(), plan_ms: 5, ids: vec!["a".into()] });
         let native = Request::Native { op_id: "op-2".into(), run: NativeRun { exit_code: Some(0), started_ms: 1, ..Default::default() } };
         assert_eq!(parse_request(&serde_json::to_vec(&native).unwrap()).unwrap(), native, "a native run round-trips");

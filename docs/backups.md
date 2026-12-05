@@ -142,3 +142,5 @@ A size policy, a grace period with a notice before the deletion, an off switch (
 open, marking a deletion as automatic in the record, deleting a whole record, purging a Broken operation (its manifest cannot be read: delete the folder by
 hand), purging several operations at once, exact on-disk sizes, cleaning `plans\`, `reports\`, batch records and trace journals, dropping the Windows
 Installer list of a purged record, a purge through the real pipe in the lab.
+
+- Package operations (docs/store-apps.md, "The operation (S5)"): purge and the 90-day retention refuse an operation whose kept data is the only copy (`PKG_UNSETTLED`, `ops::is_unsettled`); purge also deletes the `displaced` folder of a data swap with the rest of `q`.

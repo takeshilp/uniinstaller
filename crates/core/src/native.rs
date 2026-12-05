@@ -30,11 +30,17 @@ pub struct RunOptions {
     pub stop: Arc<AtomicBool>,
     /// Called after every poll with the live tracked processes.
     pub on_poll: Option<PollCallback>,
+    /// A package removal keeps the app's data (moves its data folder into the backup first, docs/store-apps.md, D5); other operations ignore it.
+    pub keep_data: bool,
+    /// Called with the percent Windows reports while a package is removed.
+    pub on_progress: Option<ProgressCallback>,
 }
+
+pub type ProgressCallback = Box<dyn Fn(u32) + Send + Sync>;
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None }
+        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None }
     }
 }
 

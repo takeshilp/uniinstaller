@@ -147,3 +147,8 @@ It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file w
   - Every scan (preview, search for leftovers) reads the whole package list again, about 180 ms warm in a release build; nothing is cached across scans. Upgrade: cache it for the length of a batch or an apply.
   - Not scanned (Windows owns them and removes them with the package): Start and taskbar pins, execution aliases, AppX ProgIDs and protocols, AppContainer firewall rules, packaged services and tasks. A package's shortcut is found by the family name only. Upgrade: read the Start layout if users report leftover pins.
   - The data folder is the only package place offered; `MutablePath` (ModifiableWindowsApps) is report only. Upgrade: if a lab run shows Windows leaving it.
+  - A package removal this process did not record is treated as possibly still running for 15 minutes after `removal_started`, so its kept data is not rolled back sooner (`package.rs`). Upgrade: drop the floor if lab rule 26g shows `Servicing` alone tells.
+  - The helper waits 15 minutes for a package removal and the client cannot stop it (`helper.rs`). Upgrade: a stop request on the pipe.
+  - The start-up sweep of unsettled package removals reads the own store only; a protected one waits for the helper and for the card to be opened, its data safe in the backup (`main.rs`). Upgrade: a sweep through the helper.
+  - `backup_bytes` does not count the fresh folder a package swap moved aside (`ops.rs`). Upgrade: walk `q`.
+  - Bundles are removed by the main package's full name; not lab-proven (`msix.rs`). Upgrade: a bundle lab package.

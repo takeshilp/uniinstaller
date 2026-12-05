@@ -58,3 +58,5 @@ Built in slices on the branch `claude/per-item-restore`: the per-operation lock,
 5. `restore`: the unbound restore-all stays for the lab and `Request::Restore`. Upgrade: drop it once the lab uses `RestoreItems`.
 6. `restore_system`: a service restored while its program file is still in quarantine skips the owner check; elevated restores read only the protected store. Upgrade: keep the owner SID in the backup.
 7. `restore_locked`: every save rewrites the whole manifest (two saves per call at best). Upgrade: with the journal-size shortcut in docs/shortcuts.md.
+
+- The data folder a package removal kept (`ItemRecord` of the family folder) is restored only into an installed, idle app: not installed, `restore` leaves it open and `restore_items` of it refuses with `PKG_DATA_WAITS`; a folder already there is swapped aside (`ItemRecord.displaced`), never overwritten (docs/store-apps.md, "The operation (S5)"). Reinstalling the app is `ops::reinstall_package`, not a restore.

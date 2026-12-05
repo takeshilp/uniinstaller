@@ -262,6 +262,7 @@ mod tests {
             protected: false,
             backup_deleted: None,
             backup_bytes: 0,
+            removal_started: None,
         }
     }
 

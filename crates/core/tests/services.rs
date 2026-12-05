@@ -402,6 +402,7 @@ fn interrupted_service_item_recovers() {
         restore: None,
         restore_detail: None,
         restore_ms: None,
+        displaced: None,
         at_ms: 0,
     });
     ops::save(&f.env, &o).unwrap();
