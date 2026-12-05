@@ -183,8 +183,16 @@ Listed in docs/shortcuts.md under "Store and MSIX apps".
 - Not verified: a real removal in the GUI window (never on the real machine), the progress percent on a real deployment (only the stand-in and the lab
   helper route ran), the Store page of a real app, and the text of Windows' own error as the owner's Windows language shows it.
 
+## Batch, force and who (S8)
+- Batch (docs/batch.md): package rows are tickable (a framework or a part of Windows is not), the confirmation shows `Windows удалит пакет: <full name>`, a Store pill and one
+  keep-data box for the queue; the helper route removes a package with `Request::RemovePackage`; a running app is skipped. `batch_run` takes `keepData`.
+- Force (docs/force.md): `ForceRefusal::Package`, rule 3b. Who (docs/who-references.md): `WhoSource::Package`, listed last, read only for paths under WindowsApps or a data folder.
+- GUI: "Это файлы приложения «…» из пакета: удалите его из списка программ" with "Открыть приложение"; the who card "Пакет приложения" (a fixed label: the hit
+  carries the name). Harness shots `pkgbatch pkgbatchoff pkgbatchdone pkgforce pkgwho`, self-test pkgbatchkeyssb (7 checks); all self-tests pass.
+- Tests: `batch_with_packages`, `force_refuses_package_paths`, `who_names_the_package` (`tests/msix_ops.rs`).
+
 ## Next slices
-Row 3a continues: batch, force and who (S8), then the docs sweep (S9).
+The docs sweep (S9): shortcuts, CLAUDE.md, roadmap (3a done, 3a2 added), competitors, bugs.
 
 ## Lab results (S6, 2026-12-05)
 Scenario `msix-user` (docs/lab.md), runs 20261205-115210 (PASS, with `nsis-machine-svc` PASS as the regression) after 20261205-115002 and 20261205-115046 (scenario file and analyzer calibration).

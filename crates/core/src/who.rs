@@ -902,6 +902,24 @@ impl Who {
     }
 
     // shortcut: AppCompat: the value names of `Layers` and of `Compatibility Assistant\Store` (a record that a program ran); the other AppCompatFlags keys are not read.
+    /// The package that owns the target, when it lies under WindowsApps or in a package's data folder (docs/store-apps.md). The package list is read
+    /// only then: it costs about 180 ms.
+    fn package(&mut self, env: &Env, s: &Subject) {
+        let under_packages = env.folders.packages_data.as_deref().is_some_and(|d| same_or_inside(&s.long, d))
+            || s.long.components().any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"));
+        if !s.local || !under_packages {
+            return;
+        }
+        match crate::msix::owner_of(env, &s.long) {
+            Ok(Some(a)) => {
+                let (family, full) = a.package.as_ref().map(|p| (p.family_name.clone(), p.full_name.clone())).unwrap_or_default();
+                self.push(WhoSource::Package, &family, &a.display_name, &full, false);
+            }
+            Ok(None) => {}
+            Err(e) => self.unread(WhoSource::Package, "Windows packages", &io::Error::other(e.0)),
+        }
+    }
+
     fn app_compat(&mut self, env: &Env) {
         for key in &env.app_compat {
             let Some(k) = self.reg_open(WhoSource::AppCompat, key) else { continue };
@@ -1090,6 +1108,7 @@ pub fn find(env: &Env, input: &str) -> Result<WhoReport> {
     who.app_paths(env);
     who.stage5(env, &s, bare);
     who.app_compat(env);
+    who.package(env, &s);
     // the hash is read last: reading may make the antivirus scan and quarantine the file, and the report is complete by then
     let mut facts = FileFacts { exists: s.exists, ..FileFacts::default() };
     if let Some(i) = s.info {

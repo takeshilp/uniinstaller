@@ -634,6 +634,8 @@ pub enum WhoSource {
     Com,
     EventSource,
     AppCompat,
+    /// The file or folder lies in an installed Store or MSIX package (its installed folder or its data folder).
+    Package,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -952,6 +954,8 @@ pub enum ForceRefusal {
     OtherPrograms,
     Installed,
     Service,
+    /// The pick is inside an installed Store or MSIX package: the app is removed from the program list.
+    Package,
 }
 
 /// What `force::check` found for a usable path: shown on the confirm screen, never stored.

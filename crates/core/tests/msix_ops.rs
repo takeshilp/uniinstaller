@@ -568,3 +568,68 @@ fn reinstall_options_and_store_page() {
     // History marks a package operation (its pill) and no other
     assert!(ops::summary(&done).package);
 }
+
+#[test]
+fn batch_with_packages() {
+    let f = with_packages();
+    let runtime = msix::app_id("Sandbox.Runtime_sbxtest3d8bbw");
+    let system = msix::app_id("Sandbox.SystemApp_sbxtest3d8bbw");
+    let entries = uni_core::batch::prepare(&f.env, &[runtime.clone(), id(), system.clone()]);
+    let excluded: Vec<(&str, Option<&str>)> = entries.iter().map(|e| (e.app_id.as_str(), e.excluded.as_deref())).collect();
+    assert_eq!(excluded, [(runtime.as_str(), Some("PKG_FRAMEWORK")), (id().as_str(), None), (system.as_str(), Some("PKG_SYSTEM"))]);
+    let entry = entries.iter().find(|e| e.app_id == id()).unwrap();
+    assert!(entry.launch.as_ref().and_then(|l| l.package_full_name.as_deref()) == Some(STORE_NOTES_FULL), "the confirmation binds the full name");
+    let ids = vec![id()];
+    let confirmed = uni_core::batch::confirmed(Some(entries.clone()), &ids).unwrap();
+    // a running package is skipped with its code, the queue goes on and ends
+    key(&f).set_value("Running", &vec!["notes.exe".to_string()]).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut b = uni_core::batch::create(&f.env, &confirmed).unwrap();
+    let run = |b: &mut Batch| {
+        uni_core::batch::run(&f.env, b, &stop, &stop, |it| ops::begin(&f.env, &it.app_id, false), |op| ops::run_native(&f.env, &op.id, &opts()), |_, _| {})
+    };
+    run(&mut b).unwrap();
+    assert!(b.items[0].skipped.as_deref().is_some_and(|s| s.starts_with(ops::PKG_RUNNING)), "{:?}", b.items[0]);
+    assert!(registered(&f) && b.stopped.is_none() && b.ended_ms.is_some());
+    // idle: removed through remove_package with its data kept, ready for the review
+    key(&f).delete_value("Running").unwrap();
+    let mut b = uni_core::batch::create(&f.env, &confirmed).unwrap();
+    run(&mut b).unwrap();
+    assert_eq!(b.items[0].status, Some(OpStatus::AwaitingReview), "{:?}", b.items[0]);
+    assert!(!registered(&f) && b.stopped.is_none());
+    let op = ops::load(&f.env, b.items[0].op_id.as_deref().unwrap()).unwrap();
+    assert!(data_item(&op).quarantine.is_some(), "the batch keeps the data like a single removal");
+}
+
+#[test]
+fn force_refuses_package_paths() {
+    let f = with_packages();
+    let (code, detail) = match uni_core::force::check(&f.env, &sandbox::package_dir(&f.env, STORE_NOTES_FULL)).unwrap() {
+        ForceCheck::Refused { code, detail } => (code, detail),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((code, detail.as_str()), (ForceRefusal::Package, "Sandbox Store Notes"));
+    // its data folder is the package's too
+    match uni_core::force::check(&f.env, &sandbox::package_data(&f.env, STORE_NOTES_FAMILY)).unwrap() {
+        ForceCheck::Refused { code, .. } => assert_eq!(code, ForceRefusal::Package),
+        other => panic!("{other:?}"),
+    }
+    // a framework package's folder is a package's folder as well
+    match uni_core::force::check(&f.env, &sandbox::package_dir(&f.env, sandbox::RUNTIME_FULL)).unwrap() {
+        ForceCheck::Refused { code, .. } => assert_eq!(code, ForceRefusal::Package),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn who_names_the_package() {
+    let f = with_packages();
+    let r = uni_core::who::find(&f.env, &sandbox::package_data(&f.env, STORE_NOTES_FAMILY).join(r"LocalState\notes.txt").to_string_lossy()).unwrap();
+    let hits: Vec<_> = r.found.iter().filter(|h| h.source == WhoSource::Package).collect();
+    assert_eq!(hits.len(), 1, "{:#?}", r.found);
+    assert_eq!((hits[0].name.as_str(), hits[0].place.as_str(), hits[0].text.as_str()), ("Sandbox Store Notes", STORE_NOTES_FAMILY, STORE_NOTES_FULL));
+    // a file outside any package gets no package row, and the package list is not read for it
+    let other = f.env.folders.program_files[0].join("nothing.txt");
+    let r = uni_core::who::find(&f.env, &other.to_string_lossy()).unwrap();
+    assert!(r.found.iter().all(|h| h.source != WhoSource::Package));
+}

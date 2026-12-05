@@ -55,6 +55,7 @@ All keys are opened with `KEY_READ`; a missing key is empty, any other failure i
 | `appPaths` | default value and `Path` of every App Paths key | the value | key denied |
 | `firewall`, `handler`, `com`, `eventSource` | stage 5 (`references::find_no_disk`, docs/references.md) | as there | as there |
 | `appCompat` | the value **names** of `AppCompatFlags\Layers` and `Compatibility Assistant\Store` | the name | key denied |
+| `package` | `msix::owner_of`: the package whose installed folder or data folder holds the target, read only when the target lies under `WindowsApps` or `%LOCALAPPDATA%\Packages` (the list costs about 180 ms). `place` is the family name, `name` the display name, `text` the full name | the path | package read failed |
 
 A hit holds: `place` (key display plus ` → <value>` where the value name matters, a file path, a task path, a namespace, `PID <n>`), `name` (what a
 person recognises), `text` (environment expanded, control characters dropped, at most 1,000 characters), and the flags `decoded`, `byName`,
@@ -166,6 +167,7 @@ tasks the real reader skipped and `Task.dirs` holds each exec action's working f
 - `tests/who.rs` (sandbox, `sandbox::seed_who`): every seeded place for `suspect\agent.exe` (15 hits), a missing file, a folder target, the sandbox
   is equal before and after (`snapshot`), refused inputs, the running test binary and its folder, JSON round trip, a file in System32,
   `find_no_disk` marks nothing missing.
+- `tests/msix_ops.rs` `who_names_the_package`: a file in a package's data folder gets one `package` hit (family, name, full name); a file outside any package none.
 - `seed_who` is separate from `seed` on purpose: `tests/services.rs` asserts that the seeded sandbox has no task once Notes' task is removed.
   `uni sandbox-seed` runs both.
 - Read-only on the real machine: `cargo test -p uni-core --test real_system real_system_who -- --ignored --nocapture` (counts and milliseconds only).

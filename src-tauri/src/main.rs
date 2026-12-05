@@ -738,7 +738,8 @@ async fn batch_prepare(env: State<'_, Env>, slot: State<'_, BatchSlot>, ids: Vec
 /// The confirmed queue: each program's `begin` and uninstaller one after another (`batch::run`); progress goes out as `batch-progress` and
 /// the uninstaller's processes as `native-progress`. Only ids come back from the UI; they must be exactly the runnable ids that were shown.
 #[tauri::command]
-async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool) -> Res<Batch> {
+#[allow(clippy::too_many_arguments)]
+async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>) -> Res<Batch> {
     let entries = s(batch::confirmed(lock(&slot.shown).take(), &ids))?;
     if slot.running.swap(true, Ordering::SeqCst) {
         return Err(batch::RUNNING.into());
@@ -760,6 +761,8 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             on_poll: Some(Box::new(move |p| {
                 let _ = poll.emit("native-progress", p.to_vec());
             })),
+            // a package of the queue keeps its data unless the confirmation said otherwise
+            keep_data: keep_data.unwrap_or(true),
             ..Default::default()
         };
         let mut b = s(batch::create(&env, &entries))?;
@@ -771,7 +774,10 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             }
         };
         let native = |op: &Operation| {
-            if via_helper {
+            if via_helper && ops::is_package_op(op) {
+                // a package is removed by the helper itself, in one request (docs/store-apps.md, D11)
+                helper.op(&app, &Request::RemovePackage { op_id: op.id.clone(), keep_data: opts.keep_data }).map_err(uni_core::Error)
+            } else if via_helper {
                 let run = ops::run_launch(&env, &op.launch, &opts)?;
                 helper.report_native(&app, op.id.clone(), run).map_err(uni_core::Error)
             } else {

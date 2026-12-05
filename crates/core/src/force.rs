@@ -336,6 +336,12 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
         }
     }
 
+    // Rule 3b: the installed folder or the data folder of a package: the app is removed from the program list (docs/store-apps.md). A failed package
+    // read is not a refusal here; the protected roots refuse these places below.
+    if let Ok(Some(a)) = crate::msix::owner_of(env, &picked) {
+        return refuse(Package, a.display_name);
+    }
+
     // Rule 4: a listed program's folder (hidden ones included) owns the pick.
     let apps = list_programs(env, true)?;
     let owners: Vec<(&InstalledApp, PathBuf)> = apps.iter().filter_map(|a| program_folder(env, a, &rootish).map(|d| (a, d))).filter(|(_, d)| same_or_inside(&anchor, d)).collect();

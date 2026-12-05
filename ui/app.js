@@ -670,11 +670,14 @@ views.force = () => {
   }
   if (f.phase === 'refused') {
     const c = f.check;
+    const why = S.forceRefused[c.code];
+    // a package's files: the app is removed from the program list, so the card of the package (found by its name) is one click away
+    const pkgApp = c.code === 'package' ? (state.apps || []).find((a) => a.package && a.displayName === c.detail) : null;
     return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceRefusedTitle}</h1></div></div>
-      ${strip('danger', S.forceRefused[c.code] || c.code)}
+      ${strip('danger', typeof why === 'function' ? why(c.detail) : why || c.code)}
       <p class="count">${S.forceRefusedDetail}</p><div class="card mono muted pre">${esc(c.detail)}</div></div>`,
       bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-cancel">${S.toPrograms}</button>
-        <button class="btn primary" data-act="force-other">${S.forceOther}</button></div>` };
+        <button class="btn ${pkgApp ? 'secondary' : 'primary'}" data-act="force-other">${S.forceOther}</button>${pkgApp ? `<button class="btn primary" data-act="force-open-app" data-id="${esc(pkgApp.id)}">${S.openApp}</button>` : ''}</div>` };
   }
   if (f.phase === 'listed') {
     const c = f.check;
@@ -725,7 +728,7 @@ views.force = () => {
 // goes through vis(): bidi and invisible characters become visible labels, then HTML is escaped. There is no file dialog: it resolves shortcuts itself
 // and loads shell extensions into our process, and the folder may be the suspicious one.
 // shortcut: the window keeps one report (a new search replaces it); compare two exports for a before/after.
-const WHO_SOURCES = ['process', 'run', 'startup', 'service', 'task', 'wmi', 'ifeo', 'winlogon', 'appInit', 'appPaths', 'firewall', 'handler', 'com', 'eventSource', 'appCompat'];
+const WHO_SOURCES = ['process', 'run', 'startup', 'service', 'task', 'wmi', 'ifeo', 'winlogon', 'appInit', 'appPaths', 'firewall', 'handler', 'com', 'eventSource', 'appCompat', 'package'];
 const vis = (s) => esc(String(s ?? '').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, (c) => `\u27E8U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}\u27E9`));
 
 function whoHit(h) {
@@ -1287,9 +1290,11 @@ const pickBar = () => {
     <button class="btn primary" data-act="batch-prepare" ${n && !state.busy ? '' : 'disabled'}>${S.batchNext(n)}</button></div>`;
 };
 // A selection row is a label around its checkbox (no data-act on the label itself, or one click would fire twice).
+// Why a row cannot be ticked, or '': a program needs an uninstall command; a package is blocked when it is a framework or a part of Windows.
+const pickOff = (a) => (a.package ? (a.hidden === 'framework' ? S.pkgReasons.PKG_FRAMEWORK : a.hidden === 'systemPackage' ? S.pkgReasons.PKG_SYSTEM : '') : a.uninstallString ? '' : S.pickNoCommand);
 const pickRow = (a) => `
-  <label class="card row" ${a.uninstallString ? '' : `title="${esc(S.pickNoCommand)}"`}>
-    <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${a.uninstallString ? '' : 'disabled'}>
+  <label class="card row" ${pickOff(a) ? `title="${esc(pickOff(a))}"` : ''}>
+    <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${pickOff(a) ? 'disabled' : ''}>
     <span class="ordbadge ${state.pick.has(a.id) ? '' : 'off'}">${state.pick.has(a.id) ? `${[...state.pick].indexOf(a.id) + 1}<span class="sr"> ${S.orderOf}</span>` : ''}</span>
     ${appTile(a, 'sm')}
     <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
@@ -1301,13 +1306,15 @@ const pickRow = (a) => `
 // A package's launch error is a code (see pkgText); other errors are core texts.
 const reasonText = (r) => pkgText(r) || S.errors[r] || detailText(r);
 const cmdText = (l) => [l.exe, l.args].filter(Boolean).join(' ');
+// A queue item skipped because the app was running says so briefly (the card's text asks the user to close it).
+const skipText = (r) => (/^PKG_RUNNING/.test(String(r)) ? S.skipRunning : reasonText(r));
 const subLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
 async function batchPrepare(ids) {
   set({ view: 'loading', loading: S.batchPreparing, busy: true });
   try {
     const entries = await invoke('batch_prepare', { ids });
-    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false }, busy: false, loading: null });
+    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true }, busy: false, loading: null });
   } catch (e) { set({ view: 'list', tab: 'programs', batch: null, busy: false, loading: null, error: errText(e) }); }
 }
 
@@ -1326,19 +1333,21 @@ function batchConfirm(b) {
     const mv = (dir, label, glyph, off) => `<button class="iconbtn" tabindex="-1" data-act="batch-move" data-dir="${dir}" data-id="${esc(e.appId)}" title="${label} (Alt+${dir < 0 ? '↑' : '↓'})" aria-label="${label}" ${off || state.busy ? 'disabled' : ''}>${ic(glyph)}</button>`;
     return `<div class="card row" tabindex="-1" data-act="brow" data-id="${esc(e.appId)}" aria-label="${esc(S.batchRowLabel(e.app.displayName, n, ready.length))}"><span class="sizeval muted" style="min-width:28px;text-align:center">${n}</span>${appTile(e.app, 'sm')}
       <span class="grow"><div class="name">${esc(e.app.displayName)}</div><div class="muted">${subLine(e.app)}</div>
-        <div class="mono muted" style="word-break:break-all">${esc(cmdText(e.launch))}</div></span>
-      ${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}
+        <div class="mono muted" style="word-break:break-all">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : cmdText(e.launch))}</div></span>
+      ${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}
       <span class="rowend">${mv(-1, S.moveUp, '\uE70E', n === 1)}${mv(1, S.moveDown, '\uE70D', n === ready.length)}</span></div>`;
   }).join('');
   const hiddenBox = hidden.length
     ? `<label class="check" style="white-space:normal;color:var(--warn);margin-bottom:12px"><input type="checkbox" data-act="batch-hidden-ok" ${b.hiddenOk ? 'checked' : ''}> ${esc(S.batchHiddenConfirm(hidden.map((e) => e.app.displayName).join(', ')))}</label>` : '';
+  const keepBox = ready.some((e) => e.app.package)
+    ? `<label class="check" style="white-space:normal;margin-bottom:12px"><input type="checkbox" data-act="batch-keep-data" ${b.keepData ? 'checked' : ''}> ${S.batchKeepData}</label>${b.keepData ? '' : strip('warn', S.keepDataOff)}` : '';
   const ok = ready.length > 0 && (!hidden.length || b.hiddenOk) && !state.busy;
   const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="batch-back">${S.cancel}</button>
     <button class="btn primary" data-act="batch-run" ${ok ? '' : 'disabled'}>${S.batchRun(ready.length)}</button></div>`;
   const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
     <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
     ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
-    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${hiddenBox}</div>`;
+    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${keepBox}${hiddenBox}</div>`;
   return { html, bar };
 }
 
@@ -1367,7 +1376,7 @@ async function batchRun() {
   set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false }, busy: true, elapsed: 0, procs: [] });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let record;
-  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk }); }
+  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk, keepData: b.keepData !== false }); }
   catch (e) {
     clearInterval(timer);
     set({ view: 'list', tab: 'programs', batch: null, pick: null, busy: false, error: errText(e) });
@@ -1383,7 +1392,7 @@ function batchRunning(b) {
   const items = b.record.items, n = items.length, i = Math.min(b.current ?? 0, n - 1);
   const stopAfter = `<button class="btn secondary" data-act="batch-stop-after" ${b.stopAfter ? 'disabled' : ''}>${S.batchStopAfter}</button>${b.stopAfter ? `<div class="muted">${S.batchStopAfterSet}</div>` : ''}`;
   const rows = items.map((it, k) => {
-    const note = it.skipped ? S.batchSkipped(reasonText(it.skipped)) : it.status ? '' : k === i ? S.batchNow : S.batchQueued;
+    const note = it.skipped ? S.batchSkipped(skipText(it.skipped)) : it.status ? '' : k === i ? S.batchNow : S.batchQueued;
     return `<div class="child"><span class="grow"><div class="t">${esc(it.name)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}</span>${it.status ? pill(S.opStatusPill[it.status] || ['muted', it.status]) : ''}</div>`;
   }).join('');
   return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
@@ -1402,7 +1411,7 @@ function batchSummary(b) {
     const op = live(it);
     const status = it.status ? (op?.status || it.status) : null; // a run that was never recorded shows as interrupted, not as the live "running" status
     let note = '', pl = '';
-    if (it.skipped) note = S.batchSkipped(reasonText(it.skipped));
+    if (it.skipped) note = S.batchSkipped(skipText(it.skipped));
     else if (status) pl = pill(S.opStatusPill[status] || ['muted', status]);
     else if (it.opId) note = S.batchBroke;
     else note = S.batchNotStarted;
@@ -1937,6 +1946,7 @@ const actions = {
   'batch-move': (el) => batchMove(el.dataset.id, +el.dataset.dir),
   'batch-back': () => set({ view: 'list', tab: 'programs', batch: null }),
   'batch-hidden-ok': (el) => { state.batch.hiddenOk = el.checked; render(); },
+  'batch-keep-data': (el) => { state.batch.keepData = el.checked; render(); },
   'batch-run': () => batchRun(),
   'batch-stop-after': () => { invoke('batch_stop_after').catch(() => {}); state.batch.stopAfter = true; render(); },
   'batch-show': () => { set({ view: 'batch' }); loadHistory(); },
@@ -1946,7 +1956,7 @@ const actions = {
     let op;
     try { op = await invoke('load_op', { opId: el.dataset.id }); } catch { if (seq === openSeq) set({ error: S.batchOpMissing }); return; }
     if (seq !== openSeq) return;
-    if (op.items.length) { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); } else afterNative(op);
+    if (op.items.length && op.status !== 'awaitingReview') { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); } else afterNative(op);
   },
   'batch-continue': async () => {
     const r = state.batch.record;

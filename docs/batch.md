@@ -67,7 +67,15 @@ program afterwards, with the existing review and result screens. Core: `crates/c
 | success | `status` AwaitingReview | continue |
 
 Excluded before the queue (confirmation screen, never in the record): no uninstall command, an unparsable command, Uniinstaller itself
-(`ops::is_self`, shared with `begin`), an id that is no longer listed. MSIX packages are not listed at all.
+(`ops::is_self`, shared with `begin`), an id that is no longer listed. Store and MSIX packages are queue items like any program
+(docs/store-apps.md): a blocked one (framework, part of Windows, owned by a program, being serviced) is excluded with its `PKG_*` code, the others carry
+the package's full name in the `Launch` the confirmation binds, so a version change between confirmation and start skips the item (`CHANGED`).
+A package is not "run": the native step is `ops::run_native`, which dispatches a package operation to `remove_package` (local route) or, through the helper,
+to `Request::RemovePackage { op_id, keep_data }` (`Request::Native` refuses a package, `main.rs` `batch_run`). `keep_data` is one setting for the whole
+queue (checked by default; the confirmation has "Сохранять данные приложений Store в резервной копии" and the warning when cleared). An app that runs
+when its turn comes is skipped with `PKG_RUNNING:<names>` (the summary says "приложение было запущено"), the queue goes on. A removal whose wait was
+stopped or timed out stops the queue like any `StillRunning`; its package operation stays unsettled until reconcile. Test: `batch_with_packages`
+(`tests/msix_ops.rs`: exclusions, bound full name, running skip, removal with kept data).
 
 ## The record
 `<own data_dir>\batches\b-<ms>.json` (sandbox: `<root>\data\batches`; an elevated GUI: the protected store). Ids `^b-[0-9]{1,20}$`, pretty JSON,

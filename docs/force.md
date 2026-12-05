@@ -3,6 +3,11 @@
 Removing a program by a path the user picks: the checks that refuse or allow it, the scan rules for a forced target, the GUI and the lab scenarios.
 
 ## Forced removal (`force.rs`, `ops::begin_forced`)
+Store and MSIX packages (docs/store-apps.md): rule 3b, after the profile rule, asks `msix::owner_of` whether the pick is inside a package's installed folder or
+its data folder `%LOCALAPPDATA%\Packages\<family>`; if so the check is `Refused` with `ForceRefusal::Package` and the app's name as the detail. The GUI says
+the files belong to a package and offers "Открыть приложение" (the card, found by the name in the loaded list). A failed package read does not refuse here:
+the protected roots refuse those places further down. Test: `force_refuses_package_paths` (`tests/msix_ops.rs`).
+
 Purpose: remove a program the program list does not know (portable drops, broken installs, leftovers of a failed uninstall) by a path the user picks, without ever
 treating a path as a program that something else owns. The GUI entry is "Удалить по пути" (file dialog for an exe or a folder; shortcuts are resolved by the dialog itself).
 - Target. A stand-in `InstalledApp` (`force::app_for`: id `force:<norm(picked)>`, no sources, `install_location` = the folder, the picked exe as `display_icon` for a
