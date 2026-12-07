@@ -1017,7 +1017,7 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
                 continue; // not attributable: report only
             }
             protect.push(key.clone());
-            // Windows shares App Paths between views (docs/bugs.md): the 64-bit copy is the same value.
+            // Windows shares App Paths between views (docs/bugs-scan.md): the 64-bit copy is the same value.
             if key.view == View::V32
                 && env.app_paths_roots.iter().any(|r| r.view == View::V32 && key.below(r).is_some())
                 && env.app_paths_roots.iter().any(|r| r.hive == key.hive && r.view == View::V64)

@@ -1,0 +1,74 @@
+# Bugs and pitfalls: the lab, Windows Sandbox and PowerShell
+
+The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry template: symptom, cause, fix, how it was verified.
+
+## Windows Sandbox `.wsb` `<Command>` breaks on `&` and `<`
+- Symptom: the sandbox refuses the configuration ("Line 12, position 31").
+- Cause: the LogonCommand text is XML, so an inline command line with `&` or `<` is not well-formed.
+- Fix: the command is a bare script path (`C:\lab\guest\run.cmd`, which launches `run.ps1`); `lab.ps1` XML-escapes the two host paths.
+- Verified: smoke test and every lab run.
+
+## Launching the sandbox with `cmd /c start` from an agent shell
+- Symptom: a `WindowsSandboxServer` process without a client window, and no guest.
+- Cause: `cmd /c start ... WindowsSandbox.exe x.wsb` from a non-interactive shell.
+- Fix: `Start-Process <file>.wsb`, plus the pre-launch check in `lab.ps1` that refuses while any sandbox is listed.
+- Verified: all lab runs; `wsb list` and the `WindowsSandboxRemoteSession` process both show a `.wsb`-launched sandbox.
+
+## One sandbox at a time, nothing persists
+- Only one instance runs; a second launch attaches to the first. `shutdown /s /t 5` in the guest closes it. Nothing survives except the
+  mapped output folder, so every scenario is a fresh machine (about 30 s boot).
+
+## Lab observations in the guest (first runs)
+- The LogonCommand token is elevated (`check.elevated: true`, admin role), UAC is disabled there (`EnableLUA=0`,
+  `ConsentPromptBehaviorAdmin=5`). Per-machine installs run without a prompt; UAC behaviour is not testable in the lab.
+- A `<ReadOnly>true</ReadOnly>` mapping is enforced: writing `C:\lab\.probe` fails, `env.json` records `labWritable: false`.
+- `wsb list` prints the GUID of a sandbox launched from a `.wsb`; `wsb list --raw` gives JSON. The running guest has the processes
+  `WindowsSandboxRemoteSession`, `vmmemWindowsSandbox` and `WindowsSandboxServer` (the server stays after the guest closes; there was
+  no `WindowsSandboxClient`).
+- `Add-MpPreference -ExclusionPath` fails in the guest (localized message); installers still run, so it is only logged.
+- Inventory noise: unreadable `en-us` / `ru-ru` language folders and one Defender policy key throw in the inventory (`e` lines, listed
+  as `inventoryErrors`); they are stable across snapshots and do not affect comparisons.
+- Guest `Add-Content` without `-Encoding` writes localized text in ANSI; the lab logs use UTF-8.
+
+## PowerShell 5.1 traps hit while writing the lab
+- A scriptblock created in a function and called after the function returned does not see the function's variables: use `.GetNewClosure()`
+  (`analyze.ps1` class lookup failed with "cannot call a method on a null-valued expression").
+- `$false` cannot be reused as a variable name (read-only automatic variable).
+- Lab files must be ASCII-only (no BOM, read as ANSI) and must not use two variable names that differ only in case.
+
+## Lab manifests: files of the app inside a folder that is "control" because of a neighbour
+- Symptom: `shared-suite` and `two-versions` ERROR "control/userdoc object missing after the native uninstaller".
+- Cause: `{PF}\Lab Vendor\Lab Suite` is `control` (it holds the plugin), so the suite's own `labsuite.exe`, `uninstall.exe` and the Start Menu
+  link `Lab Vendor\Lab Suite.lnk` inherited the class, although the native uninstaller legitimately deletes them (same for `Lab Editor 1.lnk`).
+- Fix: explicit longer `owned` patterns for those objects. The `control` entries (the plugin, Editor 2, shared folders, keys) are unchanged.
+
+## `lab.ps1 -File ... -Scenario a,b` arrives as one string
+- `powershell -File` does not split the comma list; `lab.ps1` now splits it itself.
+
+## PowerShell 5.1: `@($a, $b + 1)` is `@(($a, $b) + 1)`
+- The comma binds tighter than `+`: with `$a = 1; $b = 2` the expression yields `1, 2, 1`, not `1, 3`. Hit while measuring snapshot sizes with ad-hoc
+  PowerShell; write `@($a, ($b + 1))`. Verified in 5.1.26100.
+
+## Order of the "Applied items" table changed in two lab scenarios
+- Symptom: `nsis-user` and `two-versions` Applied items tables list one registry key at another position than in run `20261118-141622` (statuses and
+  Candidates tables are identical).
+- Cause: `ops::target_rank` now applies registry keys shallow first (a revert first, then values, then keys, then paths), so a nested key ends `notFound`
+  instead of depending on the order the ids were passed. Not a finding.
+
+## Scenario files and 5.1 scripts: PowerShell reads a script without a BOM as ANSI
+- Symptom: a helper script with Russian button names failed to parse (`Unexpected token`), the names showed up as mojibake.
+- Fix: save helper scripts with non-ASCII text as UTF-8 with a BOM (the lab scripts stay ASCII-only, so they do not need one).
+
+## Scenario JSON written through a shell heredoc loses its backslashes
+- Symptom: the first lab run of the four `force-*` scenarios ended ERROR for all of them: "analyzer failed: Unrecognized escape sequence" while reading `scenario.json`.
+- Cause: the files had been created with `cat <<EOF` from an agent shell that halves every double backslash, so the JSON string `"{LOCALAPPDATA}\\Programs"` became `"{LOCALAPPDATA}\Programs"` (an invalid escape); the guests ran against the broken copy and did nothing useful.
+- Fix: write scenario files with a file-writing tool and check them with `python -c "import json,sys; json.load(open(sys.argv[1]))" <file>` before a lab run.
+- Seen again while adding services: Rust and Python source pasted through a heredoc lost its double backslashes (`'\\'` became `'\'`, `"\\Microsoft"` became `"\Microsoft"`). Most of it failed to compile, but
+  a char literal that still compiled would have changed behaviour silently. Write source edits with the file tool (or a script file written by it) and read the diff for every `\`.
+
+## `runas /trustlevel:0x20000` in the Windows Sandbox guest is not a standard-user token
+- Symptom: the lab's restricted-token store probe (rule 20) reported `elevated: true`, `integrity: 12288`, `adminEnabled: false`, so `nsis-machine-svc` was ERROR in run 20261125-053514 (the other 14 scenarios PASS).
+- Cause: SAFER "Basic User" only makes the Administrators group deny-only and removes privileges; the guest's UAC is off, so the token stays "elevated" at High integrity. It is not the medium-integrity token of a standard user.
+- Second finding on the way to the fix: a token built in-process with `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE, Administrators disabled)` plus the integrity level set to Medium had `integrity: 8192` and `adminEnabled: false`, but `elevated` was still `true` (run 20261125-061235): `TokenIsElevated` is a flag the restricted copy inherits from the elevated source and the integrity level does not change it.
+- Fix: `uni-lab store-probe` builds the token itself (`lowtoken::restricted`: `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN`, Administrators deny-only, `DuplicateTokenEx` as an impersonation token, integrity set to 8192, never above the process's) and runs the probe on its own thread under `SetThreadToken`, recording `elevated`, `integrity` and `adminEnabled` from that token; `run.ps1` no longer uses `runas`. Rule 20 is unchanged and also refuses a probe whose integrity is missing or at least 12288.
+- Verified: the guest probe measured `elevated: false`, `integrity: 8192`, `adminEnabled: false`, every writable flag false, `manifestReadable: true` (run 20261125-061335, `nsis-machine-svc` PASS; full run 20261125-061421). Host unit test `medium_token_builder_only_lowers` in `crates/lab/src/main.rs`; with the integrity step removed it fails ("the requested level is applied", left 8192 right 4096).

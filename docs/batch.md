@@ -145,7 +145,7 @@ Verified on 2026-11-25:
 - F. Notes hidden (`SystemComponent=1`, both views): the confirmation shows the hidden pill and the checkbox; "Запустить деинсталляторы" is disabled
   until it is ticked; then both ran (ЖДЁТ ПРОВЕРКИ).
 - Not done: the optional read-only look at the real system's selection and confirmation screens. A `tauri dev` start now and then gives a blank
-  window (the WebView2 crash of `docs/bugs.md`, "Black window"); closing it and starting again worked.
+  window (the WebView2 crash of `docs/bugs-ui.md`, "Black window"); closing it and starting again worked.
 
 ## Preview dump
 `real_system_preview_dump` (100 programs, 2315 lines) before and after the core change: byte-identical (`cmp`). The scan code is untouched.

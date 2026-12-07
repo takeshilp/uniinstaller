@@ -5,7 +5,7 @@ Checks only a person can do on the real machine (an agent never elevates here). 
 - Elevation (owner only, release build; this machine elevates WITHOUT a UAC prompt, so an agent never does this): the checklist is in `docs/elevation.md` (grant rights and watch the helper process, `icacls C:\ProgramData\uniinstaller` and `<SID>`, the popover's protected folder, the OneDrive operation's strip, another account, close the app). Before the helper, "Перезапустить от имени администратора" was verified on
   2026-11-18 with release 0.1.1 on the owner's machine: from the 7-Zip card the app restarted elevated (title pill, warning strip gone,
   token elevated). The owner has to click and confirm UAC; Windows Sandbox runs with UAC off and cannot test it.
-- Launch the installed app from the Start menu, never from an agent shell (see `docs/bugs.md`, black window).
+- Launch the installed app from the Start menu, never from an agent shell (see `docs/bugs-ui.md`, black window).
 - Updater: verified end to end on 2026-11-18 in Windows Sandbox with networking on: published 0.1.0 installed silently (`/S`),
   the banner offered 0.1.1 about 6 s after start, the update button (pressed through UI Automation) downloaded, verified and
   installed 0.1.1 in about 5 s. Repeat at a release that changes the updater config, the signing key or the NSIS install mode.
@@ -22,7 +22,7 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   `BM_CLICK`) -> `...\Local\Programs\Sandbox Portable\portable.exe`. The confirm screen suggests "portable" (no version info), shows `unins000.cmd` unselected and the run button
   disabled until it or "Не запускать" is chosen; run, review (forced strip, nothing ticked), tick the groups (Weak rows need their own tick), "Удалить выбранное", the result
   with the ПРИНУДИТЕЛЬНО pill, "Восстановить всё". Also: the folder dialog on the same folder, `pf\Sandbox Soft\Shared Tool` (Listed folder, "Открыть программу" opens its card),
-  Sandbox Notes' `resources` (Listed inside, no open button), `pf` and the sandbox root (refused). Verified on 2026-11-19, see `docs/bugs.md`. UI Automation names of buttons with an icon glyph start with the glyph: match by suffix.
+  Sandbox Notes' `resources` (Listed inside, no open button), `pf` and the sandbox root (refused). Verified on 2026-11-19, see `docs/bugs-ui.md`. UI Automation names of buttons with an icon glyph start with the glyph: match by suffix.
 - Deleting an operation's backup in the GUI (sandbox only, ПЕСОЧНИЦА pill; docs/backups.md): Sandbox Notes -> uninstall -> "Удалить выбранное" -> the result bar shows "Удалить резервную копию" ->
   the dialog (size, "Отменить удаление копии нельзя", Cancel focused; Escape cancels) -> confirm: the info strip, no restore button, History row "копия удалена", `<root>\data\operations\<op>\q` gone and
   `manifest.json` still there. The unfinished state: before confirming, hold a payload (`[IO.File]::Open(<q>\3_Sandbox_Notes.lnk,'Open','Read','Read')` from a PowerShell you started; kill it afterwards): the
@@ -55,9 +55,9 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   `Set-Content -LiteralPath "<sandbox>\installers\sandbox-traced-setup.cmd" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"`, trace the
   installer again and note whether a security prompt appears, whether the run fails or waits, and what the result screen shows; then
   `Remove-Item -LiteralPath <that file> -Stream Zone.Identifier`. `ShellExecuteExW` runs with `SEE_MASK_FLAG_NO_UI`, so a prompt may be suppressed and
-  the run may end with a launch error; record the observed behaviour in `docs/bugs.md`.
+  the run may end with a launch error; record the observed behaviour in `docs/bugs-ui.md`.
 
 - Window state (`tauri-plugin-window-state` 2.4.1, size, position and maximized only, Rust side, no capability needed; state in `%APPDATA%\io.github.takeshilp.uniinstaller\.window-state.json`, written at close): verified 2026-12-04 in `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set and Win32 calls on the window only (moved and resized to 210,130 1010x710, closed with WM_CLOSE, started again: the same rectangle; maximized, closed, started again: zoomed). The file was deleted afterwards, the sandbox cleaned. 2.5.x of the plugin pulls a newer `wry`, so the version stays on 2.4.1 until Tauri itself is updated.
 
-- Mica (Windows 11): `transparent: true` in `tauri.conf.json`, `set_effects(Mica)` in the setup of `main.rs`; the result is `appInfo.backdrop`. The page lets its window colour show through (`html.mica`, `--bg: transparent`) only when the core reported success, Windows' transparency is on, no contrast theme is active and the app theme equals the system theme; otherwise it stays solid. Verified 2026-12-04 on Windows 11 (build 26300) in `npm run tauri dev` started through WMI (see `docs/bugs.md`, black window) with `UNIINSTALLER_SANDBOX` set: the list renders over a tinted Mica, no black or see-through window. Not verified: "Transparency effects" switched off, Windows 10 (the failure path), a light system theme.
+- Mica (Windows 11): `transparent: true` in `tauri.conf.json`, `set_effects(Mica)` in the setup of `main.rs`; the result is `appInfo.backdrop`. The page lets its window colour show through (`html.mica`, `--bg: transparent`) only when the core reported success, Windows' transparency is on, no contrast theme is active and the app theme equals the system theme; otherwise it stays solid. Verified 2026-12-04 on Windows 11 (build 26300) in `npm run tauri dev` started through WMI (see `docs/bugs-ui.md`, black window) with `UNIINSTALLER_SANDBOX` set: the list renders over a tinted Mica, no black or see-through window. Not verified: "Transparency effects" switched off, Windows 10 (the failure path), a light system theme.
 

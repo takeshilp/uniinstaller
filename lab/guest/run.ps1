@@ -295,7 +295,7 @@ try {
         if ($sc.storeProbe) {
             # A standard user's token (Medium integrity, Administrators deny-only, no privileges) must not be able to write to the protected store
             # the elevated flow just used. uni-lab builds that token in-process and probes on a thread under it (runas /trustlevel keeps the
-            # guest's elevated flag and High integrity, docs/bugs.md); the result is store-probe.json in $out. A failure is the analyzer's ERROR.
+            # guest's elevated flag and High integrity, docs/bugs-lab.md); the result is store-probe.json in $out. A failure is the analyzer's ERROR.
             $null = Lab 'store-probe.out' @('store-probe', $op, $out)
         }
         if ((Lab 'op-rescan.json' @('scan', $op)) -ne 0) { throw 'rescan failed' }

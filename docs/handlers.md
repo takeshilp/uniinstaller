@@ -189,7 +189,7 @@ open a program whose uninstaller left an HKLM shell, check that the row shows th
 3. "Восстановить всё": both "Восстановлено"; `reg query /s` of the sandbox `Classes` key is identical (29 lines) to the one before the uninstall.
 
 Verified on 2026-12-03 with UI Automation, posted clicks and `PrintWindow` screenshots (`handlers-*.png`, kept outside the repo): all of the above; the dev
-window was started through WMI (docs/bugs.md "Black window"). Not seen in the window: the two restore conflict texts (the tests cover the strings'
+window was started through WMI (docs/bugs-ui.md "Black window"). Not seen in the window: the two restore conflict texts (the tests cover the strings'
 sources), a blocked handler row, the group in the history view. The card text "Ссылки в системе" was corrected to say that nothing is removed in the card and that dangling shells are offered in the group "Связи с файлами" (2f7dbec).
 
 ## Tests

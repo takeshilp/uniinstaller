@@ -125,7 +125,7 @@ Every other scenario passing proves `store::open` accepted the exact DACL in a r
 ### Lab results (2026-11-25)
 - Every scenario ran its whole flow (begin, native, scan, apply, rescan, restore) on the real protected store in the guest's ProgramData, so `store::open` accepted the exact DACL there.
 - First attempt, `runas /trustlevel:0x20000` (runs 20261125-053403 and 20261125-053514): the token was `elevated` true, High integrity 12288, Administrators deny-only, so rule 20 was ERROR by design (writes were refused,
-  manifest readable). SAFER "Basic User" keeps the guest's elevated flag; see docs/bugs.md. Second attempt, an in-process token without `LUA_TOKEN` (run 20261125-061235): `integrity` 8192, `adminEnabled` false, but
+  manifest readable). SAFER "Basic User" keeps the guest's elevated flag; see docs/bugs-lab.md. Second attempt, an in-process token without `LUA_TOKEN` (run 20261125-061235): `integrity` 8192, `adminEnabled` false, but
   `elevated` still true, ERROR again.
 - **Final probe** (`LUA_TOKEN`; run 20261125-061335 `nsis-machine-svc` alone: PASS; full run 20261125-061421, 15 scenarios, every row equal to 20261119-233732 and 20261125-053514, `nsis-machine-svc` PASS):
   `elevated` false, `adminEnabled` false, `integrity` 8192, `rootWritable`, `userDirWritable`, `manifestWritable`, `manifestDacWritable` all false, `manifestReadable` true, `manifestOwner` `S-1-5-32-544`, `error` null.

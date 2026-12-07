@@ -232,14 +232,14 @@ base run after it all three digests were equal.
 - **Rename call:** `NtSetInformationFile(FileRenameInformation)` with `RootDirectory`, no replace. The `SetFileInformationByHandle` fallback was
   not needed.
 - **Measurements (unit tests in `paths.rs`, unelevated).** M1: with a junction, and again with a real folder, put in place of the opened folder,
-  the file lands in the opened folder. The first run failed with 24 for a one-character name only: a buffer-length bug (docs/bugs.md). M2: after a
+  the file lands in the opened folder. The first run failed with 24 for a one-character name only: a buffer-length bug (docs/bugs-operations.md). M2: after a
   junction or a real folder swap `move_checked` returns Ok(false) and nothing moves; a folder item and a junction item move. M3: only the folder
   itself, when empty, is removed. M4: a redirected parent is refused, the payload stays. M5: onto an existing name 183, held without delete sharing
   32 (Locked), a folder with an open file 5 (AccessDenied).
 - **Compared once with `MoveFileExW`** (17 cases, a throwaway test): the same code in 16, among them the four collisions (183), another volume (17),
   a folder that is a process's current folder (32), a running exe and a read-only file (both move). Only a missing destination folder differs (2
   instead of 3, both NotFound); both callers create or open that folder first.
-- **Folder removal** needs the POSIX disposition to behave like `fs::remove_dir` while another program holds the folder (docs/bugs.md).
+- **Folder removal** needs the POSIX disposition to behave like `fs::remove_dir` while another program holds the folder (docs/bugs-operations.md).
 - The preview dump (100 programs, 2400 lines) is byte-identical before and after.
 - **Full lab run 20261126-205830** (also the first full run since the threaded walk of stage 1): 16 of 16 PASS. Every result and table equals run
   20261125-224954 except the `crash-resume` resume cell: the kill landed "after the move, before the journal update" instead of "between items", so one

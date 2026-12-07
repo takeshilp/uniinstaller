@@ -1,6 +1,77 @@
 # Bugs and pitfalls: operations, restore and the store
 
-Entries of this topic since 2026-12-04; older ones of the same area are in docs/bugs.md.
+Uninstall runs, applying removals, locked files, restore and the store. Entry template: symptom, cause, fix, how it was verified.
+
+## `start /b <file>.bat` leaves a `cmd /K` behind (test fixture)
+- Symptom: `tests/native.rs::waits_for_child_after_root_exits` never finished.
+- Cause: `cmd /c start "" /b child.bat` runs the batch file through `cmd /K`, which stays open forever.
+- Fix: launch `start "" /b cmd /c "<bat>"`.
+- Verified: the native test suite passes in about 5 s.
+
+## windows-rs hides `ShellExecuteExW` behind a feature
+- Symptom: `unresolved imports SHELLEXECUTEINFOW, ShellExecuteExW`.
+- Cause: they need `Win32_System_Registry` as well as `Win32_UI_Shell`.
+- Fix: add the feature to `crates/core/Cargo.toml`.
+
+## The msiexec uninstall confirmation is not a plain `IDYES` message box
+- Symptom: `msi-*` scenarios ended `native.timedOut` after 300 s; `clicks.log` only said "seen 'Windows Installer' (#32770)".
+- Cause: `command::parse_with` rewrites msiexec to `/X{GUID}` without `/quiet`, so Windows Installer shows its own confirmation dialog
+  ("Are you sure you want to uninstall this product?"). Its buttons are controls 3001 (Yes) and 3002 (No), there is no control 6, and the
+  texts follow the UI language (here Russian).
+- Fix: `lab/guest/clicker.ps1` posts `WM_COMMAND` for control 6, or 3001 when 6 is absent, and logs the children of every dialog it does not answer.
+- Verified: `msi-located` and `msi-bare-x86` finish; `clicks.log` shows "posted Yes (id 3001)". Note for the product: a real user sees this dialog too,
+  and the running screen has no way to answer it for them.
+
+## RmGetList fails with error 5 when a folder is registered
+- Symptom: a Restart Manager query for a locked folder item, alone or next to a held file, returned error 5 and the whole answer was lost.
+- Cause: `RmRegisterResources` accepts a folder but `RmGetList` then fails with ERROR_ACCESS_DENIED (measured on the owner's machine with the current folder and with Discord's `leveldb` folder).
+- Fix: folders are never registered. `rm::blockers` probes each file and folder with a DELETE open and `rm::holders` is given the blocking files only; a held folder is reported as "a folder is open" without a name.
+- Verified: read-only probe on 2026-11-19; `tests/locked.rs` and the `rm` unit tests register files only.
+
+## Restart Manager takes about 240 ms per file under Program Files
+- Symptom: asking about every file of a program folder under `C:\Program Files` took 25 s for 100 files; a file outside Program Files takes 1 to 14 ms.
+- Cause: measured, linear, for 7-Zip and Git files, held or not (an unheld file in the profile is fast, a held one costs about 0.5 s).
+- Fix: probe first (`CreateFile` with DELETE access is microseconds per file), register only the files that failed with 32 or 33, at most 64 per item.
+- Verified: read-only RM calls on the owner's machine, 2026-11-19; `real_system_lock_holders` prints the timings (`UNI_LOCK_PATHS` adds files of your choice).
+
+## A folder move fails with error 5 when any file inside is open, even with every share flag
+- Symptom: moving a folder into quarantine ended `AccessDenied`, not `Locked`, although the open handle in it shared read, write and delete.
+- Cause: the move of a folder fails with ERROR_ACCESS_DENIED as long as any file below it is open; only the folder's own handle conflicts through share flags.
+- Fix: `rm::held` opens entries below a folder item with no sharing (any open handle then fails with 32), and the item itself with full sharing.
+- Verified: `rm::tests::open_file_inside_stops_a_folder_move` (a share-all handle, `fs::rename` returns os error 5) and `rm::tests::blockers_probe`.
+
+## Restart Manager closes console programs with Ctrl+C to the whole console
+- Symptom: none in the product (found in planning): a PowerShell holder in a console is reported as type 5 (Console).
+- Cause: to stop a console program the Restart Manager attaches to its console from inside the calling process and sends a control signal, which every program in that console receives; the RstrtMgr imports and the documented guidelines say the same.
+- Fix: console holders are refused (`HolderBlock::Console`, no close button); the test and lab holder is a compiled window program (`lab/apps/lockholder.cs`), which RM reports as a main-window program and closes with a window message.
+- Verified: `tests/locked.rs::console_holder_is_refused` (kind Console, the child untouched) and `close_and_retry_closes_only_the_confirmed_holder` (window holder closed in about 0.6 s, a bystander copy and the test harness untouched).
+
+## Restart Manager returns " " as the name of an exe without a version resource
+- Symptom: the holder list shows an empty name.
+- Cause: `RM_PROCESS_INFO.strAppName` is a single space for such an exe (the compiled lock holder is one).
+- Fix: `rm::holders` trims the name and falls back to the image name.
+- Verified: `tests/locked.rs` asserts a non-blank name for the holder; the GUI shows `lockholder.exe`.
+
+## Restore reported Failed for items that were never removed
+- Symptom: "Восстановить всё" on an operation whose HKLM items ended `AccessDenied` (no administrator rights) showed `Failed` for each of them, although nothing had been deleted; a Run value whose
+  key had been removed in the meantime was written back by creating the key.
+- Cause: `restore_registry` merged the backup into the key first and reported the write error; `registry::restore_value` created the key with its parents.
+- Fix: compare first (`ops::restore_registry`): an equal key or value is `Restored` with the detail "was not removed" and no write; a partial key is merged and compared; `registry::restore_value`
+  returns `ValueRestore` (`Written`, `Equal`, `Differs`, `KeyGone`) and a missing key is a `Conflict`, never recreated.
+- Verified: 2026-12-04, `tests/ops.rs`: a deny-write ACL on a key (the old code ends `Failed` with os error 5 when the early return is switched off: negative control), a partial key, a Run value,
+  a Run value whose key is gone; lab run 20261204-140212 (`nsis-machine-svc`, `nsis-user`, `crash-resume`): every restore ok, no item restored as "was not removed".
+
+## `NtSetInformationFile(FileRenameInformation)` refuses a one-character name with error 24
+- Symptom: the first measurement of the handle-relative rename failed with os error 24 (`ERROR_BAD_LENGTH`); names of two or more characters worked.
+- Cause: the buffer length was `offset_of(FileName) + 2 * name length` (22 bytes for one character), and the call refuses a length below `sizeof(FILE_RENAME_INFORMATION)` (24 on x64).
+- Fix: `paths::rename_into` passes at least `size_of::<FILE_RENAME_INFO>()`.
+- Verified: 2026-11-26, one source file renamed under names of 1, 2, 3, 4 and 13 characters with the short length: only the first failed. `rename_into_stays_in_the_opened_folder` and `move_never_overwrites_and_restore_merges` use one-character names.
+
+## A folder deleted with `FileDispositionInfo` stays listed while another program holds it, so its parent cannot be removed
+- Symptom: found before release, by comparing the new handle-based removal with `fs::remove_dir`: with a second handle open with delete sharing (as Explorer, an indexer or an antivirus opens folders, or an open `read_dir`) the call succeeded, the name stayed, and the parent was "not empty".
+- Cause: `SetFileInformationByHandle(FileDispositionInfo)` only marks the folder for deletion until the last handle closes; `RemoveDirectoryW` on this build removes the name at once (POSIX semantics).
+- Fix: `paths::delete_on_close` uses `FileDispositionInfoEx` with `FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS` and falls back to `FileDispositionInfo` where that is refused. The fallback is not exercised by a test.
+- Verified: 2026-11-26, seven cases (plain, read-only, hidden and system, handle with share 7, open `read_dir`, handle with share 3, current folder of a process) give the same outcome as `fs::remove_dir`; `remove_empty_dir_only_removes_itself` holds a listing handle while it removes the folder and its parent.
 
 ## Two windows saved over each other's records of one operation
 - Symptom: found while planning per-item restore, not seen in the field. A window (or a helper) that loaded an operation, acted and saved could overwrite what another window had saved in between: a restored item came back as

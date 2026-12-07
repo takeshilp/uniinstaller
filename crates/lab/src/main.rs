@@ -57,7 +57,7 @@ fn lab_env() -> Result<Env, String> {
 }
 
 /// A standard user's view of this process's token, built in-process (no `runas`: SAFER "Basic User" keeps the guest's elevated flag and High
-/// integrity, docs/bugs.md): a copy with the Administrators group deny-only, every privilege removed and the integrity level set to `rid`
+/// integrity, docs/bugs-lab.md): a copy with the Administrators group deny-only, every privilege removed and the integrity level set to `rid`
 /// (Medium is 8192). It only ever lowers: a result above the source's level is refused. Guest-only tool; the host never runs it outside
 /// the unit test, which lowers privileges and writes nothing.
 mod lowtoken {

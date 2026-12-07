@@ -55,5 +55,6 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/next-plan.md`: the detailed plan after 0.4.1: housekeeping, then releases 0.5 to 1.0 item by item, budget notes, owner decisions.
 - `docs/competitors.md`: what Revo, BCU, Geek, IObit, HiBit and Wise do that we don't (roadmap rows 3a to 3r) and what was not taken, with reasons.
 - `docs/research.md`: research on speed and detection (2026-11): measurements, junction protection, installer file lists, rejected ideas, staged plan.
-- `docs/bugs.md`: verified pitfalls and fixed bugs.
-- `docs/bugs-operations.md`: verified pitfalls and fixed bugs about operations, restore and the store (newer entries; older ones are in `docs/bugs.md`).
+- `docs/bugs.md`: index of the verified pitfalls and fixed bugs, split by area:
+  `docs/bugs-operations.md` (operations, locked files, restore, the store), `docs/bugs-scan.md` (detection and scanning),
+  `docs/bugs-lab.md` (the lab, Windows Sandbox, PowerShell 5.1), `docs/bugs-ui.md` (the GUI).

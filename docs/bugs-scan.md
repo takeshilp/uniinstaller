@@ -1,0 +1,91 @@
+# Bugs and pitfalls: detection and scanning
+
+Finding leftovers, judging them, forced removal scans and reading other profiles. Entry template: symptom, cause, fix, how it was verified.
+
+## Name variants ending with a dot are dropped
+- `Acme, Inc.` is not usable as a folder-name variant (trailing dot is an alias vector); only the stripped `Acme` is kept. This is intended.
+
+## `HKLM\...\CurrentVersion\App Paths` is mirrored between registry views (lab analysis)
+- Symptom: `nsis-machine-svc` FAIL "apply report does not match reality": two ids vanished that no item reported, plus an "unclassified" hklm32 object.
+- Cause: the guest inventory lists the key in both the 64-bit and the 32-bit view with identical content, because Windows mirrors App Paths.
+  The product offers both views as separate candidates; removing the 32-bit one removes the 64-bit one too, and the second item ends
+  `notFound` ("already gone"). The Run key is not mirrored.
+- Fix: `analyze.ps1` folds `hklm32:...\app paths\...` ids onto `hklm64` (inventory, manifest, candidates, items). The duplicate offer itself is harmless and not a finding.
+- Verified: `nsis-machine-svc` PASS after the change; the other scenarios unchanged.
+
+## Registry of a nested app offered with the suite (lab `shared-suite`)
+- Symptom: lab run `20261118-021251` ended RISK with 5 false deletions: the host suite's scan offered `HKLM\SOFTWARE\Lab Vendor\Lab Suite`
+  (its tree holds a `Plugin` subkey with `InstallDir`), `App Paths\labplugin.exe` and the `Run|LabSuitePlugin` value without a block, and the
+  `unblocked` policy removed the plugin's registry entries while the plugin was still installed.
+- Cause: `scan::evaluate` checked registry targets only by shape (`registry_blocks`) plus `AppStillInstalled`. Nothing looked at what a key tree or
+  a Run value points to, so entries that reference another installed app's folder passed. The shortcut-target check lived only in `scan()`
+  (not in `evaluate`), so apply never recomputed it.
+- Fix: `Anchors::referenced_in` (`safety.rs`) checks every REG_SZ, REG_EXPAND_SZ and REG_MULTI_SZ text of a key tree and of a Run value against other
+  apps' install dirs, in `scan::evaluate`, so scan and apply share it. Exemptions: the target's own Uninstall entry (a launcher's uninstaller
+  may live in another app's folder; the real-machine check showed Visual Studio Build Tools hit this), an app whose folder holds ours, and drive
+  or protected roots. Other apps without InstallLocation are seen through a derived folder (uninstaller's folder when the icon sits beside it); using
+  their file anchors instead would block Steam's own key. The shortcut-target check moved into `eval_path` and fails closed (`Unverifiable`)
+  when the link cannot be read.
+- Verified: tests `nested_app_registry_is_shared`, `nested_app_without_install_location_is_shared` and `broad_install_location_does_not_claim_references`
+  (`tests/scan.rs`) and `apply_recomputes_shared_blocks` (`tests/ops.rs`: two apps registered between scan and apply, the offered key and link
+  ended `Removed` before the fix and `Blocked` after). Before the fix the first two failed at their first assert with `[]` (no blocks) and the ops
+  test with `left: Removed, right: Blocked`; the third guards the root exemption (it fails when the exemption is removed). Read-only run of every real
+  app's preview before and after (92 apps, about 2250 candidates): no candidate changed. Lab runs `20261118-141244` (`shared-suite,two-versions`)
+  and `20261118-141622` (all eight): `shared-suite` PASS, 0 false deletions, 4 found, 1 missed (the key's own `InstallDir` value, inside a key that is
+  now blocked as a whole), 4 removed; the other six rows and their Candidates tables equal run `20261118-021251`.
+
+## Version-neutral settings offered while another version is installed (lab `two-versions`)
+- Symptom: lab run `20261118-021251` ended RISK with 4 false deletions: for "Lab Editor 1" the scan offered `%APPDATA%\Lab Vendor\Lab Editor` and
+  `HKCU\Software\Lab Vendor\Lab Editor`, which "Lab Editor 2" uses, and the `unblocked` policy removed them.
+- Cause: `scan::name_variants` strips the version, so "Lab Editor 1" and "Lab Editor 2" both derive the name `Lab Editor`, and sections E/F turn it into
+  a settings folder and key. `anchors_of` only knew other apps' install folders, uninstaller exes and icons, so nothing said that another installed app
+  derives the same location.
+- Fix: `anchors_of` adds every other app's existing settings folders and Software keys, derived with the target's own rule (`scan::name_pairs`,
+  shared by sections E/F). `covering` blocks a path that equals or holds such a folder, `Anchors::key_holding` a key that equals or holds such a key.
+- Verified: tests `version_neutral_settings_are_shared` (`tests/scan.rs`, failed at `shared(neutral)` with `[]` before the fix), `anchors_settings_rules`
+  (`safety.rs`) and the key part of `apply_recomputes_shared_blocks`; no real candidate changed (see above); lab run `20261118-141622`:
+  `two-versions` PASS, 0 false deletions, 5 found, 2 missed (files and a value inside the now-blocked shared folder and key), 5 removed.
+
+## Hidden programs were not other apps (lab `shared-suite-hidden`)
+- Symptom: with the nested plugin registered as `SystemComponent=1`, lab run `20261118-235415` ended FAIL: the suite's scan offered the plugin's Run value, its
+  App Paths key, both links and the suite key holding `Plugin` without a block, and the `unblocked` policy removed them (7 RISK lines), plus the emptied
+  `Lab Vendor` Start Menu folder.
+- Cause: `ops::others` used the Apps & Features list, so `list_apps` never showed hidden entries and their folders, settings and Uninstall keys were no anchors.
+- Fix: `list_apps(env, true)` in `ops::others` (scan and apply); hidden entries are listed on request and need `hidden_ok` to be uninstalled.
+- Verified: `hidden_app_is_another_app` (`tests/scan.rs`) failed at its first `shared(...)` assert with `[]` and `apply_sees_hidden_apps` (`tests/ops.rs`) with
+  `left: Removed, right: Blocked` before the fix. Real data before and after (94 programs, 2228 lines): one candidate changed, PowerToys' settings folder Weak to
+  Blocked. Lab run 20261119-000039: `shared-suite-hidden` PASS and its Candidates table equal to `shared-suite`.
+
+## Forced removal: the language folders of Windows components appear and vanish right after an MSI install (lab `force-msi-bare`)
+- Symptom: the first run of `force-msi-bare` (a scenario that must change nothing, the force check says `listed:installer`) was FAIL "a failed begin changed the system (6 differences)":
+  `...\Windows Media Player\en-us`, `...\Windows NT\TableTextService\ru-ru`, `...\Windows Defender Advanced Threat Protection\en-us`, `...\Common Files\Microsoft Shared\MSInfo\ru-ru`
+  (both Program Files folders). It repeated on a second run (runs 20261119-124815 and the single-scenario rerun); a later full run (20261119-125520) did not show it.
+- Cause: not the product (`uni-lab force` exits 3 right after the read-only check). These are the unreadable language folders the guest inventory already lists as `e` lines (see "Lab observations");
+  right after an MSI install the inventory lists them as folders in `s1` and not at all in `s5`.
+- Fix: the s1/s5 comparison of an `expect_force` scenario (`analyze.ps1`, rule 16e) skips ids the inventory reported as unreadable. Re-analysing the same run: PASS.
+- Verified: `lab/analyze.ps1 -RunDir` on the failing run gave PASS; the other three `force-*` scenarios were unaffected.
+
+## Forced removal: the component scan is slow in a debug build
+- Symptom: the read-only probe took 9 to 14 s per check that reached the Windows Installer rule (budget 3 s) on the owner's machine (25,087 component keys, 25,418 values).
+- Cause: `winreg` and `windows` are unoptimised in the dev profile; the same code takes 1.8 s in a release build (2.3 to 2.7 s for a whole check). Opening the component keys with `KEY_QUERY_VALUE` instead of `KEY_READ`
+  and decoding the enumerated values instead of reading each one again saved about 15 %.
+- Fix: none beyond that; the shipped app is a release build. The GUI shows a spinner while it checks. Cache the scan per session if it ever matters (shortcut 6 of "Forced removal").
+- Verified: `real_system_force_probe` on `C:\Program Files\nodejs` and `...\MSBuild`, debug 9.5 s, release 1.9 s.
+
+## Machine-wide commands were judged in the user's environment
+- Symptom: found by the planner and the critic before the HKLM shells were built, not reported by a user: an HKLM file-type command such as `"%ProgramFiles%\Vendor\app.exe" "%1"`
+  was expanded with the process environment, so a `ProgramFiles` (or any other name) set in `HKCU\Environment` could make a live command look dangling, and a per-user variable
+  (`%LOCALAPPDATA%`) meant a different file for each user. The same held for service images, task actions, HKLM Run values and App Paths.
+- Cause: `registry::val_text`, `expand_env` and `sysobj::image_text` all used the process environment.
+- Fix: `expand.rs`: the system environment block (`CreateEnvironmentBlock` without a token, minus `USERPROFILE` and `USERNAME`, which hold the Default profile and SYSTEM) for machine-wide
+  text, the principal for a task, and `expand_agreed` for a removal decision (a variable whose value depends on the user is `Unsupported`); the store's `env_mismatch` also checks the six Program
+  Files names against HKLM. Windows' expansion rule was measured with a test: an undefined `%name%` stays as typed and its closing `%` may open the next pair (`%nosuch%SystemRoot%` expands
+  `SystemRoot`).
+- Verified: 2026-12-04, unit tests (the table of expansions, agreement with `ExpandEnvironmentStringsW`, the Program Files rows), `services_and_tasks_expand_by_their_principal`, and the read-only
+  `real_system_expansion` on the owner's machine: 0 of 1,054 service texts and 0 of 172 task texts expand differently, 441 HKLM shells with a command, `expand_agreed` failed on none (docs/handlers.md).
+
+## An application hive refuses a copy of a real NTUSER.DAT
+- Symptom: `RegLoadAppKey` returned os error 1009 (`ERROR_BADDB`) on a byte-exact copy of a signed-out user's `NTUSER.DAT`; hives the tests made the same way loaded fine.
+- Cause: confirmed only by exclusion: not the zero-length logs, not a damaged file (healthy base block, `offreg.dll` reads it); most likely the one-security-descriptor rule of application hives.
+- Fix: none shipped; the feature (A2) was abandoned, see docs/profiles.md. A fixture hive is no proof that a real hive loads: measure on a real one in the lab first.
+- Verified: lab guest runs 20261126-000810 and 20261126-145938.

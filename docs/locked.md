@@ -15,7 +15,7 @@ Code: `crates/core/src/rm.rs`, `ops.rs` (`lock_holders`, `close_and_retry`, `rem
 | What is probed | Share mode | Why |
 |---|---|---|
 | a file item, or a folder item's own handle | all (7) | conflicts only with handles that do not share delete, which is what stops the move; an Explorer or watcher handle on the root is not a false "folder open" |
-| an entry below a folder item | none (0) | any open handle below a folder stops the folder's move (error 5, measured, `bugs.md`), so any open handle must fail the probe |
+| an entry below a folder item | none (0) | any open handle below a folder stops the folder's move (error 5, measured, `bugs-operations.md`), so any open handle must fail the probe |
 Only failing files go to RM (at most 64 per item); folders are counted ("a folder is open") and never registered; reparse points are neither probed nor followed; at most 20,000 entries are probed.
 Side effect: for that instant another program's open can fail with 32 and an oplock can break; a handle opened only for attributes is not seen.
 
