@@ -4,3 +4,4 @@ src-tauri/gen/
 *.key
 *.key.password
 .env
+__pycache__/
