@@ -1,0 +1,9 @@
+{ "about": "Per-user Electron-style app (the shapes left on the owner's machine by Termius and Antigravity, 2026-12-07): its own URL protocol, a taken-over ssh protocol, a file type, Electron's userData folder in Roaming, files its uninstaller misses, and usage traces (MuiCache, Compatibility Assistant). The protocol and file-type shells are found by reference and removed by unblocked; known gaps: the protocol keys, the extension and file-type keys, and the usage traces.",
+  "install": ["labtrail.exe"], "after_install": [], "target": "Lab Trail", "select": "unblocked",
+  "owned": ["{LOCALAPPDATA}\\Programs\\Lab Trail", "{DESKTOP}\\Lab Trail.lnk", "{PROGRAMS}\\Lab Vendor", "{APPDATA}\\Lab Vendor", "{APPDATA}\\Lab Trail",
+    "key:hkcu64:software\\lab vendor", "value:hkcu64:software\\microsoft\\windows\\currentversion\\run|labtrail", "key:hkcu64:software\\microsoft\\windows\\currentversion\\app paths\\labtrail.exe", "key:hkcu64:software\\microsoft\\windows\\currentversion\\uninstall\\labtrail",
+    "key:hkcu64:software\\classes\\labtrail\\shell", "key:hkcu64:software\\classes\\ssh\\shell", "key:hkcu64:software\\classes\\labtrail.file\\shell"],
+  "userdoc": [], "control": [],
+  "gap": ["key:hkcu64:software\\classes\\labtrail", "key:hkcu64:software\\classes\\ssh", "key:hkcu64:software\\classes\\.labtrail", "key:hkcu64:software\\classes\\labtrail.file",
+    "key:hkcu64:software\\classes\\local settings\\software\\microsoft\\windows\\shell\\muicache",
+    "key:hkcu64:software\\microsoft\\windows nt\\currentversion\\appcompatflags\\compatibility assistant\\store"] }

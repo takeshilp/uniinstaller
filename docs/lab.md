@@ -69,6 +69,17 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   holder's or the bystander's pid, when the holder is still running, when the bystander exited, or when an item that holds the locked file is not `removed`; rules 6 to 11 read the operation `close-retry` returned. Metric `closed`.
   PASS in the run 20261119-233620 (`nsis-user` alone) and in the full run 20261119-233732 (15 scenarios PASS, every other row equal to run 20261119-180600): `holders` named `lockholder.exe` (type `mainWindow`, reasons 0), `closed: 1`, the holder exited, the bystander alive, 8 of 8 removed, restore ok, `shutdownError` and
   `restartError` null; the gap `locked file left in place` no longer shows. Not exercised: Explorer, services, elevated holders, an app that refuses to close and a real restart (the console refusal is in `tests/locked.rs`).
+- Registry traces of an Electron-style app (`registry-trail`, NSIS define `TRAIL`, added 2026-12-07 for the owner's check of 0.4.1): a per-user app
+  with its own URL protocol `HKCU\Software\Classes\labtrail` (`URL:labtrail`, `URL Protocol`, `DefaultIcon`, `shell\open\command`), a taken-over
+  `HKCU\Software\Classes\ssh`, a file type (`.labtrail` -> `LabTrail.File`), MuiCache values (`<exe>.FriendlyAppName`, `.ApplicationCompany`), a
+  `Compatibility Assistant\Store` value, Electron's `%APPDATA%\Lab Trail` and install-folder files its uninstaller misses (`resources`, `locales`): the
+  shapes Termius and Antigravity left on the owner's machine (docs/next-plan.md "Registry recall gaps"). The inventory lists the full keys of those four
+  Classes entries and, from the two usage-trace keys, only the values naming `\lab trail\` (`Add-LabValues`: the keys hold every program Windows ran).
+  Policy `unblocked`; `gap`: the protocol, extension and file-type keys and both usage-trace keys. Run 20261207-164338 (0.4.1 code): PASS, 12 leftovers
+  found of 12, 0 false deletions, 11 items removed, restore `ok`. Preselected only the desktop shortcut, Run and App Paths; the three `shell` keys are
+  `handlers` Safe 80, the vendor key `data` Safe 95, `%APPDATA%\Lab Trail` Weak 20, the install-folder leftovers Review 45, none of them preselected.
+  Left behind (16 gap lines): both protocol keys with `URL Protocol` and their defaults, `labtrail\DefaultIcon`, `.labtrail`, `LabTrail.File` with its
+  `DefaultIcon`, both MuiCache values and the Compatibility Assistant value. As the "Registry recall gaps" items land, these move from `gap` to `owned`.
 - Store probe (`nsis-machine-svc`, scenario key `storeProbe`, rule 20, docs/elevation.md): the guest's elevated flow runs on the real protected store (`lab_env()` opens it; `$q` in `run.ps1` is under
   `%ProgramData%\uniinstaller\<SID>`; `inventory.ps1` skips `{PD}\uniinstaller` and rule 17 forbids an item covering it). After `s4`, `uni-lab store-probe <op> $out` builds a standard user's token in-process (`CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN`, Administrators deny-only, integrity
   8192, impersonation token; `runas /trustlevel:0x20000` is not used because it keeps the guest's elevated flag and High integrity, docs/bugs-lab.md) and probes on a thread under it, then writes `store-probe.json`

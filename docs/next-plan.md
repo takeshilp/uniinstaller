@@ -81,7 +81,8 @@ The owner reported "0 registry findings" after every real uninstall.
      is not a Windows component (an allow list built from the real machine, read only), never preselected.
   3. **Firewall rules** (row 8) moved up to here.
   4. **Usage traces** for the removed exe paths, from row 13: an opt-in group "Следы использования", values only, exact path match.
-- **Lab.** An Electron-style NSIS test app that registers a protocol and takes over `ssh`, run through `nsis-user`.
+- **Lab.** Done 2026-12-07 as the scenario `registry-trail` (docs/lab.md): 0.4.1 removes the three `shell` keys, leaves the protocol,
+  extension and file-type keys and the usage traces (run 20261207-164338, PASS). Its `gap` list turns into `owned` as items 1 and 4 land.
 
 ## Release 0.5: quick wins and safety nets
 ### 3m Export the program list (S)

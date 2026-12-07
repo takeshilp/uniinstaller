@@ -1,7 +1,7 @@
 # Independent inventory for the lab (does not use the product's scanner). Read-only. Keep this file ASCII-only.
 # One TSV line per object: <kind>`t<id>`t<fingerprint>. kind: d dir, f file, l link, k key, v value, e error.
 # Ids use the product's target_key form in lowercase: path:<full path>, key:<hive><view>:<path>, value:<key>|<name>.
-# shortcut: scoped roots, depth-1 names for Classes and Services plus the full keys of the two lab Classes keys (.labsvc, LabSvcTool.File: a
+# shortcut: scoped roots, depth-1 names for Classes and Services plus the full keys of the lab Classes keys (.labsvc, LabSvcTool.File; HKCU labtrail, ssh, .labtrail, LabTrail.File; a
 # lab* prefix would catch Windows keys such as label) and of third-party services (image under {PF}/{PF86}/{PD}, no Windows*/Microsoft*
 # folder), tasks outside \Microsoft through the API, size|mtime for files; widen when a scenario needs more.
 # A running service, a custom security descriptor and password tasks are not exercised (the payload is not a service binary).
@@ -70,6 +70,19 @@ function Add-Reg([string]$Hive, [string]$View, [string]$Path, [string[]]$Skip, [
     }
 }
 
+# Usage-trace keys of HKCU hold values of every program Windows ever ran: only the values naming a lab install folder are listed.
+function Add-LabValues([string]$Path, $Lines) {
+    $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64).OpenSubKey($Path)
+    if ($null -eq $k) { return }
+    foreach ($n in $k.GetValueNames()) {
+        if ($n.ToLower() -notlike '*\lab trail\*') { continue }
+        $data = $k.GetValue($n, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $text = if ($data -is [byte[]]) { [BitConverter]::ToString($data) } else { "$data" }
+        $Lines.Add("v`tvalue:hkcu64:$($Path.ToLower())|$($n.ToLower())`t$($k.GetValueKind($n))|$(Get-Hash $text)")
+    }
+    $k.Close()
+}
+
 # Full keys (values and subkeys) of third-party services only: the image lies under {PF}, {PF86} or {PD} and in no folder named Windows* or
 # Microsoft* (Defender, Media Player, ATP and Edge are Windows'; their keys change with platform updates and would break unrelated scenarios).
 function Add-Services($T, $Lines) {
@@ -126,6 +139,9 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     Add-Reg 'hklm' '64' 'SOFTWARE\Classes' @() $true $L
     foreach ($b in '.labsvc', 'LabSvcTool.File') { Add-Reg 'hklm' '64' "SOFTWARE\Classes\$b" @() $false $L }
     Add-Reg 'hkcu' '64' 'Software\Classes' @() $true $L
+    foreach ($b in 'labtrail', 'ssh', '.labtrail', 'LabTrail.File') { Add-Reg 'hkcu' '64' "Software\Classes\$b" @() $false $L }
+    Add-LabValues 'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache' $L
+    Add-LabValues 'Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store' $L
     Add-Reg 'hklm' '64' 'SYSTEM\CurrentControlSet\Services' @() $true $L
     Add-Services $T $L
     $L.Sort([StringComparer]::Ordinal)

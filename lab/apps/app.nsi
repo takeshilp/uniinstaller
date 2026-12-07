@@ -138,6 +138,30 @@ Section
   WriteRegStr HKCU "Software\Lab Shared" "Handler" "$INSTDIR\${EXE}"
   WriteRegStr HKLM "SOFTWARE\Lab Shared" "Handler" "$INSTDIR\${EXE}"
 !endif
+!ifdef TRAIL
+  ; Electron-style registry traces (measured on the owner's machine after real uninstalls, 2026-12-07): its own URL protocol, a taken-over
+  ; ssh protocol, a file type, Electron's userData folder, files the uninstaller misses, and usage traces Windows writes after a first run.
+  CreateDirectory "$INSTDIR\resources"
+  !insertmacro Text "$INSTDIR\resources\app.asar" "asar"
+  CreateDirectory "$INSTDIR\locales"
+  !insertmacro Text "$INSTDIR\locales\en-US.pak" "pak"
+  CreateDirectory "$APPDATA\${NAME}\Cache"
+  !insertmacro Text "$APPDATA\${NAME}\Local State" "{}"
+  !insertmacro Text "$APPDATA\${NAME}\Cache\data_0" "cache"
+  WriteRegStr HKCU "Software\Classes\labtrail" "" "URL:labtrail"
+  WriteRegStr HKCU "Software\Classes\labtrail" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\labtrail\DefaultIcon" "" '"$INSTDIR\${EXE}",1'
+  WriteRegStr HKCU "Software\Classes\labtrail\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  WriteRegStr HKCU "Software\Classes\ssh" "" "URL:ssh"
+  WriteRegStr HKCU "Software\Classes\ssh" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\ssh\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  WriteRegStr HKCU "Software\Classes\.labtrail" "" "LabTrail.File"
+  WriteRegStr HKCU "Software\Classes\LabTrail.File\DefaultIcon" "" '"$INSTDIR\${EXE}",0'
+  WriteRegStr HKCU "Software\Classes\LabTrail.File\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  WriteRegStr HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "$INSTDIR\${EXE}.FriendlyAppName" "${NAME}"
+  WriteRegStr HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "$INSTDIR\${EXE}.ApplicationCompany" "Lab Vendor"
+  WriteRegBin HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store" "$INSTDIR\${EXE}" 534143500000
+!endif
 !ifdef BACKGROUND
   ; Stands in for a background writer during the trace (the trace cannot tell writers apart): unrelated to this program,
   ; so the product must neither preselect it nor offer a revert.
