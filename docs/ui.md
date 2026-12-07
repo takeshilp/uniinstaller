@@ -10,7 +10,18 @@ Driving the sandbox GUI without touching the mouse: UI Automation (`System.Windo
 not). The expandable group headers are plain `div`s without a pattern: post `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` and `WM_LBUTTONUP` (or `WM_MOUSEWHEEL`) to
 the `Chrome_RenderWidgetHostHWND` child with `PostMessage` (client coordinates of the screenshot).
 Real-system screenshots: list, card, confirmation modal (opened and cancelled) and preview only.
-Design checks of the UI (outside the repo, kept by the owner of the work): a headless-Edge harness with a mocked Tauri IPC renders any screen from `ui/` by name (`?shot=<name>&theme=dark|light`), in five sets: dark and light at 1280x860, forced colors (`--force-high-contrast`), narrow 900x620 (the window minimum) and wide 1920x1080. Three self-test shots (`focussb`, `keyssb`, `reskeyssb` for the result screen of per-item restore, with the mocks `rsel0 rsel1 rsel2 rlinks rmixed rintr rpurgeintr rbusy rhist`) press keys and print PASS/FAIL lines for focus, dialogs, the keyboard model, the menus, batch order and Mica; run them after any change of `render()`, `set()` or the keyboard block. Mica is not drawn by `PrintWindow`: capture it with `CopyFromScreen` of the window rect while the window is topmost, and discard the image if anything else shows at its edges.
+Design checks of the UI: the headless-Edge harness in `tools/ui-harness/` (see "UI harness" below) with a mocked Tauri IPC renders any screen from `ui/` by name (`?shot=<name>&theme=dark|light`), in five sets: dark and light at 1280x860, forced colors (`--force-high-contrast`), narrow 900x620 (the window minimum) and wide 1920x1080. Three self-test shots (`focussb`, `keyssb`, `reskeyssb` for the result screen of per-item restore, with the mocks `rsel0 rsel1 rsel2 rlinks rmixed rintr rpurgeintr rbusy rhist`) press keys and print PASS/FAIL lines for focus, dialogs, the keyboard model, the menus, batch order and Mica; run them after any change of `render()`, `set()` or the keyboard block. Mica is not drawn by `PrintWindow`: capture it with `CopyFromScreen` of the window rect while the window is topmost, and discard the image if anything else shows at its edges.
+
+## UI harness
+`tools/ui-harness/` (dev only, never shipped, Python 3 and Microsoft Edge): renders the real `ui/` in headless Edge with a mocked Tauri IPC.
+Output and scratch go to `target/ui-harness/`. Run from Git Bash in that folder:
+- `python shoot.py <name> [w h] [shots...]` -> `target/ui-harness/<name>-<shot>.png`; env `THEME=dark|light`, `EDGE_FLAGS=--force-high-contrast`.
+- `./sets.sh <tag> <shots...>` -> the five sets (dark, light, forced colors, narrow 900x620, wide 1920x1080) in `target/ui-harness/shots/`.
+- `python selftest.py focussb keyssb reskeyssb` -> the PASS/FAIL lines of the keyboard, focus and dialog self-tests (101 PASS on 2026-12-07).
+- `python evalshot.py <shot>` -> console errors of one screen; `python sheet.py <out.png> <cols> <png>...` -> a contact sheet.
+- `python contrast.py` -> WCAG ratios of the palette; exit 1 when a pair is below its minimum.
+`mock.js` holds the screens: `?shot=<name>` clicks through to one; a name ending in `sb` runs in sandbox mode. Test data only, no real names or paths.
+When `app.js` gains a command, add its mock there, or the screen that calls it renders an error.
 
 ## UI style
 Plain CSS in `ui/styles.css`, tokens in `:root` (dark, the default) and `html[data-theme=light]`. `app.js` sets `data-theme` from the stored choice (`localStorage`
@@ -42,7 +53,7 @@ key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `m
   skips markup that did not change (focus, scroll and a running fade survive). Every confirmation uses `dialogHtml` (focus on Cancel, the page behind is `inert`, Tab wraps,
   Escape closes, focus returns to the control that opened it). A group of the review is `h3 > button[aria-expanded]` with its checkbox beside it, not inside it.
   Status for screen readers goes through `announce()` (polite `#live`, assertive `#alert`); a toast is announced, stays while hovered or focused, and has a close button.
-  The harness self-test `?shot=focussb` (outside the repo) checks these rules.
+  The harness self-test `?shot=focussb` (`tools/ui-harness/selftest.py focussb`) checks these rules.
 - **Keyboard:** a list is one Tab stop (roving tabindex, `data-rove` holds the item selector, `data-before` the field above): the program list (`#list`), the history
   (`#hlist`) and the review (`#revlist`: group checkbox, group button, row checkbox). The shortcuts live in one place, the block "keyboard" of `app.js`, and are
   listed to the user in `S.keys` (the settings popover): Ctrl+F or any letter (search on the list and the history), arrows, Home, End, PgUp, PgDn, Enter (open; on a
@@ -53,7 +64,7 @@ key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `m
 - **Cursor:** the arrow for buttons, the hand only for `.link`.
 - **Focus:** `:focus-visible` only, a 2 px `--focus` ring plus a 1 px ring in the window colour; never removed.
 - Status texts are stored in capitals in `strings.js` and shown as sentences by CSS.
-- **Contrast (measured with the harness script, WCAG ratios; text needs 4.5, control borders and UI 3):** dark: text/bg 15.5, muted/surface 5.9, muted/surface2 5.3,
+- **Contrast (measured with `tools/ui-harness/contrast.py`, which reads the tokens from `styles.css`; WCAG ratios; text needs 4.5, control borders and UI 3):** dark: text/bg 15.5, muted/surface 5.9, muted/surface2 5.3,
   faint/surface2 4.8, on-accent/accent (green) 11.6, `--stroke-strong`/surface 4.4 and /surface2 3.9, success/info/warn/danger text on surface 8.9/7.2/9.0/5.5, and on
   their tints 6.8/5.7/6.8/4.5 (lowest). Light: text/bg 15.5, muted/surface 6.6, muted/bg 6.0, faint/bg 5.1, on-accent/accent (green) 6.3, `--stroke-strong`/bg 4.6,
   success/info/warn/danger on surface 6.3/6.1/5.9/6.6 and on their tints over bg 5.0/4.8/4.7/5.1 (lowest). `--stroke` is decorative (1.3 to 1.5 against its surface).

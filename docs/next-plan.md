@@ -53,7 +53,7 @@ Sizes below use S, M, L in that sense.
    - Update the CLAUDE.md index.
 4. **Keep the UI harness in the repo.** `mock.js`, `shoot.py`, `sets.sh`, `sheet.py` and the self-tests live only in a session scratchpad
    and will be lost. Move them to `tools/ui-harness/` (dev only, never shipped), with a short README in docs/ui.md. Without this
-   every UI item must rebuild the harness. **S, but important.**
+   every UI item must rebuild the harness. **S, but important.** Done 2026-12-07: `tools/ui-harness/`, docs/ui.md "UI harness".
 
 ## Registry recall gaps (measured 2026-12-07 on the owner's machine, read only)
 The owner reported "0 registry findings" after every real uninstall.

@@ -1,0 +1,14 @@
+# usage: selftest.py <shot>...  (focussb, keyssb, reskeyssb) -> prints the PASS/FAIL lines the page writes into its <pre>.
+# Bundles the page first through shoot.py (one throwaway screenshot), then dumps the DOM.
+import html, re, subprocess, sys, tempfile
+from common import HERE, WORK, EDGE
+
+subprocess.run([sys.executable, str(HERE / 'shoot.py'), 'st', '200', '200', 'list'], capture_output=True, check=True)
+for shot in sys.argv[1:]:
+    prof = tempfile.mkdtemp(prefix='edge-', dir=WORK)
+    r = subprocess.run([EDGE, '--headless=new', '--disable-gpu', '--no-first-run', f'--user-data-dir={prof}', '--virtual-time-budget=12000', '--dump-dom',
+                        (WORK / 'run-st' / 'index.html').as_uri() + '?shot=' + shot + '&theme=dark'],
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
+    m = re.search(r'<pre[^>]*>(.*?)</pre>', r.stdout, re.S)
+    print('==', shot)
+    print(html.unescape(re.sub(r'<br>', '\n', m.group(1))) if m else 'NO SELFTEST OUTPUT')

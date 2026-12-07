@@ -1,0 +1,692 @@
+// Test data only: a stand-in for window.__TAURI__ so the real UI renders in headless Edge. No real names or paths.
+// ?shot=<name> clicks through to a screen. A name ending in "sb" runs in sandbox mode.
+(() => {
+  { const th = new URLSearchParams(location.search).get('theme'); if (th) try { localStorage.setItem('uni-theme', th); } catch {} }
+  const shotName = new URLSearchParams(location.search).get('shot') || 'list';
+  const is = (...names) => names.includes(shotName);
+  const never = () => new Promise(() => {});
+  const P = 'C:\\Users\\user\\AppData';
+  const app = (i, name, pub, ver, kb, perUser, hidden) => ({ id: 'HKCU64:' + i, displayName: name, publisher: pub, displayVersion: ver, installDate: '20261012', estimatedSizeKb: kb, perUser, hidden: hidden || null, sources: [{ hive: 'hkcu', view: 64, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + i }], installLocation: 'C:\\Program Files\\' + name, displayIcon: null, uninstallString: '"C:\\Program Files\\' + name + '\\unins000.exe"', quietUninstallString: null, productCode: null });
+  const apps = [app('a', 'Audio Studio', 'Northwind Audio', '4.2.1', 812000, false), app('b', 'Blue Notes', 'Contoso', '1.8', 96500, true), app('c', 'Cloud Sync Client', 'Fabrikam Inc.', '23.4.0.12', 340200, false), app('d', 'Diagram Maker Professional Edition', 'Adventure Works', '2025.1', 1523000, false), app('e', 'Fast Zip', 'Tailspin', '7.0', 5400, true), app('f', 'Game Launcher', 'Litware', '3.11.2', null, true), app('g', 'Media Converter', 'Proseware', '5.5', 224800, false), app('h', 'Photo Viewer', 'Contoso', '10.2', 61000, true), app('i', 'Runtime Component', 'Fabrikam Inc.', '14.40', 25000, false, 'systemComponent'), app('j', 'Video Editor', 'Northwind Audio', '18.0.3', 2890000, false)];
+  if (is('many', 'keyssb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
+
+  // PKG-MOCK-BEGIN
+  const isPkg = shotName.startsWith('pkg');
+  const BSL = String.fromCharCode(92);
+  const pk = (name, display, pub, sig, extra) => {
+    const fam = name + '_8wekyb3d8bbwe';
+    const full = name + '_1.4.0.0_x64__8wekyb3d8bbwe';
+    const dir = 'C:' + BSL + 'Program Files' + BSL + 'WindowsApps' + BSL + full;
+    return { id: 'msix:' + fam, keyName: fam, sources: [], displayName: display, displayVersion: '1.4.0.0', publisher: pub, installLocation: null, displayIcon: null, uninstallString: null,
+      quietUninstallString: null, modifyPath: null, installDate: '20261120', estimatedSizeKb: null, windowsInstaller: false, productCode: null, perUser: true, hidden: null,
+      package: { fullName: full, familyName: fam, name, publisher: 'CN=' + pub, version: '1.4.0.0', arch: 'x64', signature: sig, installedPath: dir, appIds: ['App'], ...(extra || {}) } };
+  };
+  const pkgs = [
+    pk('Contoso.Notes', 'Contoso Заметки', 'Contoso Ltd', 'store', { otherUsers: 1 }),
+    pk('Fabrikam.Weather', 'Погода', 'Fabrikam, Inc.', 'store'),
+    pk('Litware.Viewer', 'Litware Viewer', 'Litware', 'developer', { installerUri: 'https://example.invalid/apps/viewer.appinstaller' }),
+    pk('Northwind.DevTool', 'Northwind DevTool', 'Northwind', 'none', { devMode: true }),
+    pk('Adventure.Works', 'Adventure Works Game Launcher', 'Adventure Works', 'store', { status: 'modified,tampered' }),
+  ];
+  const pkgHidden = [pk('Contoso.Runtime', 'Contoso Runtime', 'Contoso Ltd', 'store', { framework: true }), pk('Contoso.Sparse', 'Contoso Identity', 'Contoso Ltd', 'developer', { externalPath: 'C:' + BSL + 'Program Files' + BSL + 'Contoso' })];
+  pkgHidden[0].hidden = 'framework'; pkgHidden[1].hidden = 'sparse';
+  if (isPkg) { apps.push(...pkgs, ...pkgHidden); }
+  const pkgSizes = { [pkgs[0].id]: 48234496, [pkgs[1].id]: 9437184, [pkgs[2].id]: 212860928, [pkgs[3].id]: 1572864 };
+  const pkgLaunch = (a) => ({ raw: '', exe: '', args: '', argv: [], msiProduct: null, packageFullName: a.package.fullName });
+  const pkgDescribe = (a) => ({ app: a, launch: is('pkgblocked') ? null : pkgLaunch(a), launchError: is('pkgblocked') ? 'PKG_FRAMEWORK' : is('pkgowned') ? 'PKG_OWNED:Contoso Suite' : null, trace: null });
+  // PKG-MOCK-END
+  const ev = (code, points) => ({ code, points, detail: '' });
+  const c = (id, group, target, tier, score, size, selected, evidence, ident) => ({ id, group, target, tier, score, size, selected, blocks: [], evidence, ident: ident || null });
+  const path = (p, kind) => ({ type: 'path', path: p, kind });
+  const key = (p, hive) => ({ hive: hive || 'hkcu', view: 64, path: p });
+  const u16 = (s) => { const b = []; for (const ch of s + '\0') { const n = ch.charCodeAt(0); b.push(n & 255, n >> 8); } return b; };
+  const sz = (name, s) => ({ name, kind: 1, data: u16(s) });
+  const dw = (name, n) => ({ name, kind: 4, data: [n & 255, (n >> 8) & 255, 0, 0] });
+  const plan = { appId: 'HKCU64:b', dryRun: false, createdMs: 1795000000000, installDirStatus: { type: 'confirmed' }, stillRunning: [], trace: null, candidates: [
+    c('1', 'programFiles', path('C:\\Program Files\\Blue Notes\\cache.db', 'file'), 'review', 45, 48234496, false, [ev('inInstallDir', 45)]),
+    c('2', 'programFiles', path('C:\\Program Files\\Blue Notes\\plugins', 'dir'), 'review', 45, 3145728, false, [ev('inInstallDir', 45)]),
+    c('3', 'shortcuts', path(P + '\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Blue Notes.lnk', 'file'), 'safe', 90, 1946, true, [ev('refersToInstallDir', 60), ev('exactName', 20)]),
+    c('4', 'shortcuts', path('C:\\Users\\user\\Desktop\\Blue Notes.lnk', 'file'), 'safe', 90, 1946, true, [ev('refersToInstallDir', 60), ev('exactName', 20)]),
+    c('5', 'registry', { type: 'regValue', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Run'), name: 'BlueNotes' }, 'safe', 90, 0, true, [ev('refersToInstallDir', 60)]),
+    c('6', 'registry', { type: 'regKey', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bluenotes.exe') }, 'safe', 80, 0, true, [ev('refersToInstallDir', 60)]),
+    c('7', 'data', path(P + '\\Roaming\\Contoso\\Blue Notes', 'dir'), 'weak', 20, 12582912, false, [ev('exactName', 20)]),
+  ] };
+  // every group, the two report cards and a trace strip
+  if (is('reviewall', 'reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewallnarrow', 'focussb', 'keyssb')) {
+    plan.candidates.push(
+      c('20', 'services', { type: 'service', name: 'BlueNotesSvc' }, 'review', 65, 0, false, [ev('refersToInstallDir', 60)],
+        { node: { name: 'BlueNotesSvc', values: [sz('DisplayName', 'Blue Notes Update Service'), sz('ImagePath', '"C:\\Program Files\\Blue Notes\\svc.exe"'), dw('Start', 2)], keys: [] }, running: true }),
+      c('21', 'services', { type: 'task', path: '\\Contoso\\Blue Notes Update' }, 'review', 65, 0, false, [ev('refersToInstallDir', 60)], { actions: ['"C:\\Program Files\\Blue Notes\\update.exe" /check'], enabled: true }),
+      c('22', 'handlers', { type: 'regKey', key: key('Software\\Classes\\BlueNotes.note\\shell') }, 'review', 60, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+      c('23', 'revert', { type: 'regRevert', key: key('Software\\Classes\\.txt'), name: '', previous: sz('', 'txtfile') }, 'review', 60, 0, false, [ev('traceModified', 50)], { val: sz('', 'BlueNotes.note') }),
+      c('24', 'data', key('Software\\Contoso\\Blue Notes').path ? { type: 'regKey', key: key('Software\\Contoso\\Blue Notes') } : null, 'review', 40, 0, false, [ev('exactName', 20), ev('publisherMatch', 20)]),
+    );
+    plan.trace = { createdMs: 1794000000000, trusted: true, reported: 2 };
+    plan.otherUsers = [
+      { path: 'C:\\Users\\bob', sid: 'S-1-5-21-1-1001', folders: 'read', registry: 'notLoaded', ownCopy: null, detail: null, found: [{ target: path('C:\\Users\\bob\\AppData\\Roaming\\Contoso\\Blue Notes', 'dir'), size: 2400000, evidence: [ev('exactName', 20)] }] },
+      { path: 'C:\\Users\\carol', sid: 'S-1-5-21-1-1002', folders: 'noAccess', registry: 'notLoaded', ownCopy: null, detail: null, found: [] },
+    ];
+    const exe = 'C:\\Program Files\\Blue Notes\\bluenotes.exe';
+    plan.references = { found: [
+      { kind: 'firewall', path: exe, missing: false, label: 'Blue Notes (TCP-In)', key: key('SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules', 'hklm'), value: '{A1}' },
+      { kind: 'firewall', path: exe, missing: false, label: 'Blue Notes (UDP-In)', key: key('SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules', 'hklm'), value: '{A2}' },
+      { kind: 'com', path: 'C:\\Program Files\\Blue Notes\\shellext.dll', missing: true, label: '{0000-1111}', key: key('Software\\Classes\\CLSID\\{0000-1111}\\InprocServer32'), value: null },
+    ], unchecked: [], droppedKeys: 0, dropped: 0, error: null };
+  }
+  if (is('blocked')) { plan.candidates[6].blocks = [{ code: 'sharedWithOtherApp', detail: 'another program uses this folder: Contoso Suite' }]; plan.candidates[6].tier = 'review'; }
+  if (is('reviewempty')) plan.candidates = [];
+  if (is('reviewwarn')) { plan.stillRunning = ['unins000.exe', 'au_.exe']; plan.installDirStatus = { type: 'notSet' }; }
+  const items = plan.candidates.filter((x) => x.selected).map((x) => ({ candidateId: x.id, target: x.target, status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null }));
+  const op = { id: 'op-1', createdMs: 1795000000000, app: apps[1], status: 'completed', statusDetail: null, plan, items, native: { exitCode: 0 }, forced: null, protected: false, launch: { exe: 'x', args: '' }, verify: { appStillListed: false, reappeared: [] }, backupBytes: 52428800 };
+  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewallnarrow', 'focussb', 'keyssb')) { op.status = 'awaitingReview'; op.items = []; }
+  if (is('restored')) { op.status = 'restored'; op.items.forEach((i, k) => { i.restore = k === 0 ? 'conflict' : 'restored'; }); }
+  if (is('resultlocked', 'modalclose')) {
+    op.status = 'partiallyCompleted'; op.statusDetail = 'some items were not removed';
+    op.items.push({ candidateId: '1', target: plan.candidates[0].target, status: 'locked', detail: null, quarantine: null, regBackup: null, restore: null, restoreDetail: null });
+    op.items.push({ candidateId: '2', target: plan.candidates[1].target, status: 'accessDenied', detail: null, quarantine: null, regBackup: null, restore: null, restoreDetail: null });
+  }
+  if (is('resultfail')) { op.status = 'failed'; op.statusDetail = 'nothing could be removed'; op.items.forEach((i, k) => { i.status = 'failed'; i.detail = ['cannot move C:/Temp/x: Access is denied. (os error 5)', 'The process cannot access the file because it is being used by another process. (os error 32)', 'weird failure in quarantine', 'Не удаётся найти файл. (os error 2)'][k % 4]; i.quarantine = null; }); }
+  // per-item restore: an operation with seven items in four groups (a folder with a file and a folder inside it, a service that runs from another folder)
+  const RS = ['rsel0', 'rsel1', 'rsel2', 'rlinks', 'rmixed', 'rintr', 'rpurgeintr', 'rbusy', 'rhist', 'reskeyssb'];
+  if (is(...RS)) {
+    const BS = String.fromCharCode(92), w = (p) => p.split('/').join(BS);
+    const it = (id, target, extra) => ({ candidateId: id, target, status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null, atMs: 1795000000100 + Number(id), ...extra });
+    const svc = { node: { name: 'BlueNotesSvc', values: [sz('DisplayName', 'Blue Notes Update Service'), sz('ImagePath', '"' + w('C:/Program Files/Blue Notes Update/svc.exe') + '"'), dw('Start', 2)], keys: [] }, running: true };
+    op.items = [
+      it('8', path(w('C:/Program Files/Blue Notes'), 'dir')),
+      it('1', path(w('C:/Program Files/Blue Notes/cache.db'), 'file')),
+      it('2', path(w('C:/Program Files/Blue Notes/plugins'), 'dir')),
+      it('9', path(w('C:/Program Files/Blue Notes Update'), 'dir')),
+      it('3', plan.candidates[2].target),
+      it('5', plan.candidates[4].target, { quarantine: null, regBackup: { node: { name: 'BlueNotes', values: [sz('', 'x')], keys: [] } } }),
+      it('20', { type: 'service', name: 'BlueNotesSvc' }, { quarantine: null, regBackup: svc }),
+    ];
+    const by = (id) => op.items.find((i) => i.candidateId === id);
+    const mixed = () => { op.status = 'partiallyRestored'; op.statusDetail = 'some items were restored; the others are still removed'; };
+    if (is('rmixed', 'rhist')) {
+      mixed();
+      ['8', '1', '2', '3'].forEach((id) => { by(id).restore = 'restored'; });
+      by('5').restore = 'restored'; by('5').restoreDetail = 'came back with its key';
+      by('9').restore = 'conflict'; by('9').restoreDetail = 'something is already at the original location; not overwritten';
+    }
+    if (is('rintr', 'rpurgeintr')) {
+      mixed();
+      by('8').restore = 'restored';
+      ['1', '2'].forEach((id) => { by(id).restoreMs = 1795000000500; });
+    }
+  }
+  if (shotName.startsWith('rights')) {
+    const e1 = [ev('refersToInstallDir', 60)];
+    plan.candidates = [
+      c('11', 'registry', { type: 'regValue', key: key('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', 'hklm'), name: 'BlueNotes' }, 'safe', 90, 0, true, e1),
+      c('12', 'registry', { type: 'regKey', key: key('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bluenotes.exe', 'hklm') }, 'safe', 80, 0, true, e1),
+      c('13', 'registry', { type: 'regValue', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Run'), name: 'BlueNotesTray' }, 'safe', 90, 0, true, e1),
+      c('14', 'services', { type: 'service', name: 'BlueNotesSvc' }, 'review', 65, 0, false, e1),
+      c('15', 'handlers', { type: 'regKey', key: key('SOFTWARE\\Classes\\BlueNotes.note\\shell', 'hklm') }, 'safe', 80, 0, false, e1),
+      c('16', 'handlers', { type: 'regKey', key: key('Software\\Classes\\BlueNotes.old\\shell') }, 'safe', 80, 0, false, e1),
+      c('17', 'programFiles', path('C:\\Program Files\\Blue Notes\\cache.db', 'file'), 'review', 45, 48234496, false, [ev('inInstallDir', 45)]),
+    ];
+    if (is('rightsop', 'rightsopsb', 'rightsresult')) { op.status = shotName !== 'rightsresult' ? 'awaitingReview' : 'partiallyCompleted'; op.entryAfter = 'gone'; op.items = []; }
+    if (is('rightsresult')) {
+      const st = (i, status, restore, restoreDetail) => ({ candidateId: plan.candidates[i].id, target: plan.candidates[i].target, status, detail: null, quarantine: null, regBackup: { type: 'key', node: { name: 'x', values: [], keys: [] } }, restore, restoreDetail });
+      op.items = [st(2, 'removed', null, null), st(0, 'accessDenied', 'restored', 'was not removed'), st(1, 'removed', 'conflict', 'the key no longer exists; not recreated')];
+      op.items.push({ candidateId: '17', target: plan.candidates[6].target, status: 'accessDenied', detail: null, quarantine: null, regBackup: null, restore: null, restoreDetail: null });
+    }
+  }
+  const summary = (id, name, status, extra) => ({ id, createdMs: 1795000000000, appName: name, status, itemCount: 4, forced: false, protected: false, backupBytes: 52428800, hasBackup: true, backupDeleted: null, ...extra });
+  const history = is('historyempty') ? [] : [
+    { type: 'ok', op: summary('op-1', 'Blue Notes', 'completed') },
+    { type: 'ok', op: summary('op-2', 'Audio Studio', 'awaitingReview', { itemCount: 0, backupBytes: 0 }) },
+    { type: 'ok', op: summary('op-3', 'Portable Tool', 'completedWithWarnings', { forced: true }) },
+    { type: 'ok', op: summary('op-4', 'Cloud Sync Client', 'restored', { protected: true }) },
+    { type: 'ok', op: summary('op-5', 'Fast Zip', 'completed', { backupDeleted: 1796000000000, hasBackup: false }) },
+    { type: 'broken', id: 'op-6', path: P + '\\Local\\uniinstaller-data\\operations\\op-6', error: 'bad json' },
+  ];
+  const exe = 'C:\\Program Files\\Blue Notes\\unins000.exe';
+  if (is('rhist')) history.splice(1, 0, { type: 'ok', op: summary('op-7', 'Blue Notes', 'partiallyRestored') });
+  const listeners = {};
+  const native = () => (is('outreboot') ? { ...op, status: 'pendingReboot', items: [] } : is('outfail', 'outfailos', 'outforce') ? { ...op, status: 'failed', items: [], native: { launchError: is('outfailos') ? 'Access is denied. (os error 5)' : 'executable not found' } } : op);
+  const fpath = P + '\\Local\\Programs\\Portable Tool';
+  const forceCheck = () => (is('forcechecking') ? never()
+    : is('forcerefused') ? { type: 'refused', code: 'otherPrograms', detail: 'C:\\Program Files\\Common holds files of: Audio Studio, Video Editor' }
+    : is('forcelisted') ? { type: 'listed', how: 'folder', app: apps[1] }
+    : { type: 'ok', found: { name: 'Portable Tool', publisher: '', product: 'Portable Tool', publisher2: null, fileVersion: '2.1.0', forced: { folder: fpath, picked: fpath + '\\portable.exe' }, uninstallers: [fpath + '\\unins000.exe'], shortcuts: [P + '\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Portable Tool.lnk'], otherVolume: false, outsideZones: false } });
+  const whoReport = { target: 'C:\\Users\\user\\AppData\\Roaming\\Blue Notes\\helper.exe', folder: false, spellings: ['C:\\Users\\user\\AppData\\Roaming\\BLUENO~1\\helper.exe'], createdMs: 1795000000000,
+    facts: { size: 482304, createdMs: 1790000000000, modifiedMs: 1791000000000, hidden: true, system: false, sha256: '3f9a1c0e7b5d2a48c6e1f0b9d8a7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9', hashSkipped: null, hashDetail: null },
+    notes: [], found: [
+      { source: 'run', name: 'BlueHelper', place: 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', text: '"C:\\Users\\user\\AppData\\Roaming\\Blue Notes\\helper.exe" --tray', byName: false, decoded: false, disabled: false },
+      { source: 'task', name: 'Blue Helper Update', place: '\\Blue Helper Update', text: 'powershell -enc ...', byName: false, decoded: true, disabled: false },
+      { source: 'process', name: 'helper.exe', place: 'PID 4242', text: null, byName: false, decoded: false, disabled: false },
+    ], unchecked: [{ source: 'task', why: 'rights', count: 3, place: null, detail: null }], dropped: 0, droppedUnchecked: 0 };
+  const batchRecord = { id: 'b-1', endedMs: 1795000100000, stopped: null, items: [
+    { appId: 'HKCU64:b', name: 'Blue Notes', opId: 'op-1', status: 'completed' },
+    { appId: 'HKCU64:a', name: 'Audio Studio', opId: 'op-2', status: 'awaitingReview' },
+    { appId: 'HKCU64:e', name: 'Fast Zip', skipped: 'the program is no longer in the list' },
+  ] };
+  const handlers = {
+    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: is('mica', 'focussb') }),
+    helper_state: () => ({ state: 'off' }),
+    list_apps: (a) => (is('listloading') ? never() : is('listerr') ? Promise.reject('Access is denied. (os error 5)') : is('listempty') ? [] : apps.filter((x) => a?.includeHidden || !x.hidden)),
+    app_icon: () => null,
+    history: () => (is('historyloading') ? never() : history),
+    reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
+    batch_interrupted: () => (is('bannerbatch', 'bannerstack') ? [{ ...batchRecord, endedMs: null, items: [batchRecord.items[0], { appId: 'HKCU64:a', name: 'Audio Studio' }, { appId: 'HKCU64:c', name: 'Cloud Sync Client' }] }] : []),
+    update_check: () => (is('bannerupdate', 'bannerstack') ? '0.4.0' : null),
+    describe_app: () => (is('cardloading') ? never() : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
+      : is('cardmachine') ? { app: apps[0], launch: { exe: 'C:\\Program Files\\Audio Studio\\unins000.exe', args: '/SILENT' }, launchError: null, trace: null }
+      : is('cardhidden', 'confirmhidden') ? { app: apps[8], launch: { exe: 'MsiExec.exe', args: '/X{00000000-1111-2222-3333-444444444444}' }, launchError: null, trace: null }
+      : { app: apps[1], launch: { exe, args: '' }, launchError: null, trace: is('cardtrace') ? { trusted: true, createdMs: 1794000000000 } : null }),
+    preview_plan: () => (is('previewloading') ? never() : is('bannerros') ? Promise.reject('cannot read the plan: Access is denied. (os error 5)') : is('bannererror') ? Promise.reject('the plan changed since it was shown; look at it again') : plan),
+    scan_leftovers: () => op,
+    uninstall: () => (is('running', 'runningsb') ? never() : native()),
+    load_op: () => op,
+    apply: () => (is('applying') ? never() : op),
+    restore: (a) => { window.__restoreArgs = a; return is('restoring') ? never() : is('rbusy') ? Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes') : op; },
+    restore_links: () => (is('rlinks') || window.__links ? { needs: [{ from: '1', to: '8' }], uses: [{ from: '20', to: '9' }] } : { needs: [], uses: [] }),
+    purge_backup: () => op,
+    lock_holders: () => [{ candidateId: '1', files: 1, folders: 0, reasons: 0, truncated: false, error: null, holders: [{ pid: 4242, name: 'Blue Notes', image: 'bluenotes.exe', kind: 'mainWindow', block: null }] }],
+    helper_start: () => ({ state: 'on', version: '0.3.0' }),
+    batch_prepare: (args) => {
+      const all = {
+        'HKCU64:b': { appId: 'HKCU64:b', app: apps[1], launch: { exe, args: '' }, excluded: null },
+        'HKCU64:a': { appId: 'HKCU64:a', app: apps[0], launch: { exe: 'C:\\Program Files\\Audio Studio\\unins000.exe', args: '/SILENT' }, excluded: null },
+        'HKCU64:c': { appId: 'HKCU64:c', app: apps[2], launch: { exe: 'C:\\Program Files\\Cloud Sync\\unins000.exe', args: '' }, excluded: null },
+        'HKCU64:f': { appId: 'HKCU64:f', app: apps[5], launch: null, excluded: 'no uninstall command' },
+      };
+      const ids = args && args.ids && args.ids.length ? args.ids : ['HKCU64:b', 'HKCU64:a', 'HKCU64:f'];
+      return ids.filter((i) => all[i]).map((i) => all[i]);
+    },
+    batch_run: () => (is('batchrunning') ? never() : batchRecord),
+    pick_installer: () => 'C:\\Users\\user\\Downloads\\BlueNotesSetup-1.8.exe',
+    trace_begin: () => (is('tracebefore') ? never() : null),
+    trace_install: () => (is('tracerunning') ? never() : { exitCode: 0 }),
+    trace_finish: () => ({ link: { type: 'linked', app: apps[1] }, created: 26, modifiedValues: ['HKCU\\Software\\Classes\\.txt → (по умолчанию)', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run → Updater'], modifiedFiles: [], deleted: ['C:\\Users\\user\\Desktop\\old.lnk'], noise: 3, unreadable: 0, objects: 412345, beforeMs: 2100, afterMs: 2300, restorableValues: 1 }),
+    force_pick: () => fpath,
+    force_check: forceCheck,
+    force_run: () => op,
+    who_find: () => (is('whobusy') ? never() : is('whoerr') ? Promise.reject('who: not a local absolute path') : whoReport),
+    retention_run: () => {
+      const row = (n, name, bytes) => summary('op-' + n, name, 'completed', { backupBytes: bytes });
+      const names = ['Audio Studio', 'Diagram Maker Professional Edition', 'Cloud Sync Client', 'Fast Zip', 'Game Launcher'];
+      if (is('ret1')) return { purged: [row(1, 'Blue Notes', 63963136)], failed: [] };
+      if (is('ret5')) return { purged: names.map((n, i) => row(i + 2, n, 1e8 * (i + 1))), failed: [] };
+      if (is('ret5f')) return { purged: names.map((n, i) => row(i + 2, n, 1e8 * (i + 1))), failed: [row(9, 'X', 5), row(10, 'Y', 5)] };
+      if (is('retf')) return { purged: [], failed: [row(9, 'X', 5)] };
+      return { purged: [], failed: [] };
+    },
+  };
+
+  // PKG-HANDLERS-BEGIN
+  if (isPkg) {
+    const origList = handlers.list_apps, origDescribe = handlers.describe_app;
+    Object.assign(handlers, {
+      list_apps: (a) => (is('pkgunread') ? origList(a).filter((x) => !x.package) : origList(a)),
+      packages_status: () => (is('pkgunread') ? 'Access is denied. (os error 5)' : null),
+      package_sizes: (a) => (is('pkgsizesslow') ? never() : Object.entries(pkgSizes).filter(([id]) => (a.ids || []).includes(id))),
+      package_running: () => (is('pkgrunning') ? ['ContosoNotes.exe', 'RuntimeBroker.exe'] : []),
+      package_data: () => ({ path: 'C:' + BSL + 'Users' + BSL + 'user' + BSL + 'AppData' + BSL + 'Local' + BSL + 'Packages' + BSL + 'Contoso.Notes_8wekyb3d8bbwe', size: 6291456 }),
+      describe_app: (a) => { const x = apps.find((q) => q.id === (a && a.id)); return x && x.package ? pkgDescribe(x) : origDescribe(a); },
+    });
+  }
+  // PKG-OPS-BEGIN
+  if (isPkg) {
+    const pkgFam = pkgs[0].package.familyName, pkgFull = pkgs[0].package.fullName;
+    const dataPath = P + '\\Local\\Packages\\' + pkgFam;
+    const pitem = (id, target, extra) => ({ candidateId: id, target, status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null, atMs: 1795000000100, ...extra });
+    const pplan = { ...plan, appId: pkgs[0].id, candidates: [
+      c('p1', 'package', path(dataPath, 'dir'), 'review', 70, 6291456, false, [ev('exactName', 20)]),
+      c('p2', 'shortcuts', path(P + '\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Contoso Заметки.lnk', 'file'), 'safe', 90, 1946, true, [ev('refersToInstallDir', 60)]),
+      c('p3', 'registry', { type: 'regKey', key: key('Software\\Contoso\\Notes') }, 'review', 40, 0, false, [ev('exactName', 20)]),
+    ], trace: null, packagesUnread: is('pkgrevunread') ? 'Access is denied. (os error 5)' : null };
+    if (is('pkgrevunread')) pplan.candidates.forEach((x) => { x.selected = false; });
+    const base = { ...op, id: 'op-p1', app: pkgs[0], plan: pplan, launch: pkgLaunch(pkgs[0]), verify: null, entryAfter: 'gone', status: 'completed', statusDetail: null, backupBytes: 6293402,
+      native: { startedMs: 1795000000000, endedMs: 1795000004000, exitCode: 0, timedOut: false, stoppedByUser: false, launchError: null, rebootRequired: false, processes: [], package: { keptData: true } },
+      items: [pitem('p1', path(dataPath, 'dir')), pitem('p2', pplan.candidates[1].target)] };
+    const failed = () => ({ ...base, status: 'failed', statusDetail: 'PKG_DATA_RETURNED', entryAfter: 'present', items: [pitem('p1', path(dataPath, 'dir'), { restore: 'restored', restoreDetail: 'PKG_DATA_RETURNED' })],
+      native: { ...base.native, exitCode: 2147965178, launchError: 'Deployment failed with HRESULT: 0x80073CFA, Removal failed. Please contact your software vendor.', package: { keptData: true, activityId: '6f2c1b0e-8a4d-4c55-9d3b-0a1b2c3d4e5f' } } });
+    const unsettled = () => ({ ...base, status: 'running', statusDetail: 'Windows may still be removing the app', entryAfter: 'present', items: [pitem('p1', path(dataPath, 'dir'))], native: { ...base.native, exitCode: null, timedOut: false, stoppedByUser: true, package: { keptData: true } } });
+    const review = () => ({ ...base, status: 'awaitingReview', items: [pitem('p1', path(dataPath, 'dir'))] });
+    window.__pkgop = () => (is('pkgfailed') ? failed() : is('pkgunsettled', 'pkgunsettledres') ? unsettled() : is('pkgreview', 'pkgrevunread') ? review() : base);
+    window.__pkgrun = () => (is('pkgfailed') ? failed() : is('pkgunsettled') ? unsettled() : review());
+    const registered = is('pkgback');
+    const optsOf = () => (is('pkgwaits') ? { registered: false, staged: false, installerUri: null, storeUri: 'ms-windows-store://pdp/?PFN=' + pkgFam }
+      : is('pkgsource') ? { registered: false, staged: false, installerUri: 'https://example.invalid/apps/viewer.appinstaller', storeUri: null }
+      : is('pkgfailed', 'pkgunsettled', 'pkgunsettledres') ? { registered: true, staged: false, installerUri: null, storeUri: null }
+      : { registered, staged: !registered, installerUri: null, storeUri: null });
+    const origUninstall = handlers.uninstall, origHistory = handlers.history, origLoad = handlers.load_op, origOpts = optsOf;
+    Object.assign(handlers, {
+      uninstall: (a) => {
+        window.__uninstallArgs = a;
+        if (!(a && /^msix:/.test(a.id))) return origUninstall(a);
+        if (is('pkgprogress', 'pkgprogressh')) return never();
+        if (is('pkgconfirmcant') && !window.__retried) { window.__retried = true; return Promise.reject('PKG_KEEP_FAILED: the data folder is outside your profile'); }
+        if (is('pkgrunerr')) return Promise.reject('PKG_RUNNING:ContosoNotes.exe');
+        return window.__pkgrun();
+      },
+      scan_leftovers: () => window.__pkgrun(),
+      history: () => [{ type: 'ok', op: summary('op-p1', 'Contoso Заметки', is('pkgfailed') ? 'failed' : is('pkgunsettledres') ? 'running' : 'completed', { package: true, backupBytes: 6293402 }) }, ...origHistory()],
+      load_op: (a) => (a && a.opId === 'op-p1' ? window.__pkgop() : origLoad(a)),
+      reinstall_options: () => optsOf(),
+      package_left: () => (is('pkgleft') ? P + '\\Local\\Packages\\Contoso.Notes_8wekyb3d8bbwe\\Mutable' : null),
+      package_reinstall: (a) => { window.__reinstallArgs = a; window.__reinstalled = true; return { ...base, items: base.items.map((i) => (i.candidateId === 'p1' && a.withData ? { ...i, restore: 'restored', restoreDetail: 'PKG_SWAPPED' } : i)) }; },
+      package_reconcile: () => base,
+      open_store_page: () => null,
+      helper_state: () => (is('pkgprogressh') ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
+      restore: (a) => { window.__restoreArgs = a; return { ...base, items: base.items.map((i) => (i.candidateId === 'p1' ? { ...i, restore: 'restored' } : i)) }; },
+    });
+    if (is('pkgback', 'pkgbackdata')) handlers.reinstall_options = () => ({ registered: true, staged: false, installerUri: null, storeUri: null });
+  }
+  if (isPkg) {
+    const bitem = (x) => ({ appId: x.id, app: x, launch: pkgLaunch(x), excluded: null });
+    Object.assign(handlers, {
+      batch_prepare: (a) => (a.ids || []).map((id) => { const x = apps.find((q) => q.id === id); return id === pkgs[2].id ? { appId: id, app: x, launch: null, excluded: 'PKG_OWNED:Contoso Suite' } : bitem(x); }),
+      batch_run: (a) => { window.__batchArgs = a; return { id: 'b-2', endedMs: 1795000100000, stopped: null, items: [
+        { appId: pkgs[0].id, name: pkgs[0].displayName, opId: 'op-p1', status: 'awaitingReview' },
+        { appId: pkgs[1].id, name: pkgs[1].displayName, skipped: 'PKG_RUNNING:WeatherHost.exe' }] }; },
+      force_check: () => ({ type: 'refused', code: 'package', detail: pkgs[0].displayName }),
+      who_find: () => ({ ...whoReport, target: P + BSL + 'Local' + BSL + 'Packages' + BSL + pkgs[0].package.familyName + BSL + 'LocalState' + BSL + 'notes.db', found: [
+        { source: 'package', name: pkgs[0].displayName, place: pkgs[0].package.familyName, text: pkgs[0].package.fullName, decoded: false, byName: false, disabled: false, inside: false }], unchecked: [], dropped: 0, droppedUnchecked: 0 }),
+    });
+  }
+  // PKG-OPS-END
+  // PKG-HANDLERS-END
+  window.__op = op; window.__plan = plan;
+  window.__TAURI__ = {
+    core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
+    window: { getCurrentWindow: () => ({ onResized: async () => {}, isMaximized: async () => false, minimize() {}, close() {}, toggleMaximize() {} }) },
+    event: { listen: async (name, cb) => { listeners[name] = cb; return () => {}; } },
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const inMenu = (sel) => /data-act="(who-open|force-open|trace-open)"/.test(sel);
+  const click = async (sel) => { if (inMenu(sel) && !document.querySelector(sel)) { const mm = document.querySelector('#moremenu'); if (mm) { mm.click(); await wait(100); } } for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el && !el.disabled) { el.click(); await wait(120); return; } await wait(50); } };
+  const type = async (sel, text) => { for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el) { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(120); return; } await wait(50); } };
+  const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
+  const openB = () => click('[data-act="open"][data-id="HKCU64:b"]');
+  const expandAll = async () => { for (const g of ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
+  const s = shotName;
+  const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
+  window.addEventListener('load', async () => {
+    await wait(250);
+    if (s === 'focussb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement;
+      const is_ = (sel) => ae() && ae().matches(sel);
+      const key = (target, k, extra) => (target || document).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
+      await openB(); await click('[data-act="preview"]'); await wait(300);
+      ok('a change of screen puts focus on its heading', ae().tagName === 'H1');
+      document.querySelector('[data-act="expand"][data-group="shortcuts"]').focus();
+      ae().click(); await wait(100);
+      ok('expand keeps focus on the group head', is_('button[data-act="expand"][data-group="shortcuts"]'));
+      ok('group head exposes aria-expanded=true', ae().getAttribute('aria-expanded') === 'true');
+      ok('aria-controls points at an existing group', !!document.getElementById(ae().getAttribute('aria-controls')));
+      await click('[data-act="back-card"]'); await wait(100);
+      // review of an operation: ticking a row keeps focus
+      await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); await wait(300);
+      await click('[data-act="expand"][data-group="shortcuts"]'); await wait(100);
+      const cb = document.querySelector('input[data-act="toggle"][data-id="3"]'); cb.focus(); cb.click(); await wait(100);
+      ok('tick keeps focus on the row checkbox', is_('input[data-act="toggle"][data-id="3"]'));
+      ok('row checkbox has an accessible name', !!ae().getAttribute('aria-label'));
+      const gc = document.querySelector('input[data-act="toggle-group"][data-group="shortcuts"]'); gc.focus(); gc.click(); await wait(100);
+      ok('group tick keeps focus', is_('input[data-act="toggle-group"][data-group="shortcuts"]'));
+      // modal: focus goes in, trap, inert, Escape returns to the trigger
+      document.querySelector('[data-act="apply"]').focus();
+      await click('[data-act="toggle-group"][data-group="services"]'); document.querySelector('[data-act="apply"]').focus(); document.querySelector('[data-act="apply"]').click(); await wait(150);
+      ok('modal opens on Cancel', is_('#mcancel'));
+      ok('page behind the modal is inert', document.querySelector('#main').inert === true);
+      document.querySelector('.dialog .btn.primary').focus(); key(document, 'Tab'); 
+      ok('Tab from the last control wraps to the first', is_('#mcancel'));
+      key(document, 'Tab', { shiftKey: true });
+      ok('Shift+Tab from the first wraps to the last', is_('.dialog .btn.primary'));
+      key(document, 'Escape'); await wait(150);
+      ok('Escape closes the modal', !document.querySelector('.dialog'));
+      ok('focus returns to the trigger', is_('[data-act="apply"]'));
+      ok('page is live again', document.querySelector('#main').inert === false);
+      // popover
+      document.querySelector('[data-act="settings"]').focus(); document.querySelector('[data-act="settings"]').click(); await wait(100);
+      ok('popover takes focus', document.querySelector('#popover').contains(ae()));
+      const rl = document.querySelector('#popover input[name=theme][value=light]'); rl.click(); await wait(80);
+      ok('theme: Light is applied live and stored', document.documentElement.dataset.theme === 'light' && localStorage.getItem('uni-theme') === 'light');
+      document.querySelector('#popover input[name=theme][value=system]').click(); await wait(80);
+      ok('theme: Windows clears the stored choice', localStorage.getItem('uni-theme') === null);
+      const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+      document.querySelector('#popover input[name=theme][value=' + (sysDark ? 'light' : 'dark') + ']').click(); await wait(80);
+      ok('mica: off while the app theme differs from the system theme', !document.documentElement.classList.contains('mica'));
+      document.querySelector('#popover input[name=theme][value=system]').click(); await wait(80);
+      ok('mica: on again when the app follows the system (backdrop reported by the core)', document.documentElement.classList.contains('mica'));
+      ok('rights: one row only', document.querySelectorAll('#popover dt').length && [...document.querySelectorAll('#popover dt')].filter((d) => /Права/.test(d.textContent)).length <= 1);
+      key(document, 'Escape'); await wait(100);
+      ok('Escape closes the popover and returns to the settings button', is_('[data-act="settings"]'));
+      // tabs and the search field
+      await click('[data-act="home"]'); await wait(200);
+      const tab = document.querySelector('[role=tab][data-tab="programs"]'); tab.focus(); key(tab, 'ArrowRight'); await wait(200);
+      ok('ArrowRight opens the history tab and focuses it', is_('[role=tab][data-tab="history"]') && ae().getAttribute('aria-selected') === 'true');
+      ok('only the selected tab is a Tab stop', document.querySelector('[role=tab][data-tab="programs"]').tabIndex === -1);
+      await click('[role=tab][data-tab="programs"]'); await wait(200);
+      const q = document.querySelector('#q'); q.focus(); q.value = 'abc'; q.setSelectionRange(1, 2); q.dispatchEvent(new Event('input', { bubbles: true }));
+      emit('helper-state', { state: 'on' }); await wait(100);
+      ok('a full redraw keeps focus in the search field', is_('#q'));
+      ok('... and its caret', ae().selectionStart === 1 && ae().selectionEnd === 2 && ae().value === 'abc');
+      ok('search field has a label', !!document.querySelector('label[for="q"]'));
+      ok('live regions exist', !!document.querySelector('#live[aria-live=polite]') && !!document.querySelector('#alert[aria-live=assertive]'));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '<br>' + document.querySelector('#main').innerText.slice(0, 800) + '</pre>'); }
+    // the keyboard and focus model of the result screen: one Tab stop, arrows, Ctrl+A per group, Esc clears, ticks keep focus, restore is bound to what was shown
+    if (s === 'reskeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);
+      const key = (target, k, extra) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }); target.dispatchEvent(ev); return ev; };
+      await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(300);
+      const boxes = () => [...document.querySelectorAll('#reslist input[data-act^="rtoggle"]')];
+      const sel = (id) => document.querySelector('input[data-act="rtoggle"][data-id="' + id + '"]');
+      const lbl = () => document.querySelector('#bar .lbl').textContent;
+      ok('result: the list is one Tab stop', boxes().filter((b) => b.tabIndex === 0).length === 1 && boxes().length === 8);
+      ok('result: every box has an accessible name', boxes().every((b) => !!b.getAttribute('aria-label')));
+      ok('result: the shortcuts group (one restorable row) has no group box', !document.querySelector('input[data-act="rtoggle-group"][data-group="shortcuts"]'));
+      boxes()[0].focus(); key(ae(), 'ArrowDown'); ok('ArrowDown moves to the next box', ae() === boxes()[1]);
+      ok('the Tab stop follows the focus', boxes()[1].tabIndex === 0 && boxes()[0].tabIndex === -1);
+      key(ae(), 'End'); ok('End goes to the last box', ae() === boxes().at(-1));
+      key(ae(), 'Home'); ok('Home goes to the first box', ae() === boxes()[0]);
+      ok('bar: nothing chosen shows the count and no choice button', lbl().includes('Можно вернуть') && !document.querySelector('[data-act="restore-sel"]'));
+      // a tick keeps the focus (Space on a box is the browser's own click, which this does as well)
+      sel('1').focus(); sel('1').click(); await wait(100);
+      ok('a tick keeps focus on the same box', is_('input[data-act="rtoggle"][data-id="1"]') && sel('1').checked);
+      ok('the group box is mixed after one of four', document.querySelector('input[data-act="rtoggle-group"][data-group="programFiles"]').indeterminate === true);
+      ok('bar: the label counts the choice and the button shows', lbl() === 'Выбрано: 1 из 7' && !!document.querySelector('[data-act="restore-sel"]'));
+      // Ctrl+A ticks the group the focus is in
+      const gh = document.querySelector('input[data-act="rtoggle-group"][data-group="programFiles"]'); gh.focus();
+      const ca = key(ae(), 'a', { ctrlKey: true }); await wait(100);
+      ok('Ctrl+A is handled', ca.defaultPrevented);
+      ok('Ctrl+A ticks the whole group and nothing outside it', ['8', '1', '2', '9'].every((id) => sel(id).checked) && !sel('5').checked && !sel('20').checked && lbl() === 'Выбрано: 4 из 7');
+      ok('Ctrl+A keeps the focus', is_('input[data-act="rtoggle-group"][data-group="programFiles"]'));
+      ok('the group box is ticked', document.querySelector('input[data-act="rtoggle-group"][data-group="programFiles"]').checked);
+      // Esc clears the choice first and the screen stays
+      key(ae(), 'Escape'); await wait(100);
+      ok('Escape clears the choice and stays on the result', boxes().every((b) => !b.checked) && !!document.querySelector('#reslist') && lbl().includes('Можно вернуть'));
+      // the group box ticks and clears the group
+      document.querySelector('input[data-act="rtoggle-group"][data-group="programFiles"]').click(); await wait(100);
+      ok('the group box ticks the whole group', lbl() === 'Выбрано: 4 из 7');
+      document.querySelector('input[data-act="rtoggle-group"][data-group="programFiles"]').click(); await wait(100);
+      ok('a second click clears the group', lbl().includes('Можно вернуть'));
+      // restore is bound to what was shown: the ids with the at_ms of their records
+      sel('2').click(); sel('3').click(); await wait(100);
+      await click('[data-act="restore-sel"]'); await wait(300);
+      const a = window.__restoreArgs;
+      ok('restore sends the chosen items with their at_ms', !!a && a.opId === 'op-1' && JSON.stringify(a.items) === JSON.stringify([{ id: '2', atMs: 1795000000102 }, { id: '3', atMs: 1795000000103 }]));
+      ok('after a restore the choice is cleared', lbl().includes('Можно вернуть'));
+      await click('[data-act="restore"]'); await wait(300);
+      ok('restore all sends every restorable item bound the same way', window.__restoreArgs.items.length === 7 && window.__restoreArgs.items.every((i) => i.atMs > 1795000000100));
+      // the link dialog: Esc closes it first and keeps the choice; focus is on the safe button
+      window.__links = true;
+      sel('1').click(); sel('20').click(); await wait(100);
+      await click('[data-act="restore-sel"]'); await wait(300);
+      ok('the link dialog opens with focus on its main button', !!document.querySelector('.dialog') && is_('#mgo'));
+      ok('the dialog lists what is needed and what is used', document.querySelectorAll('.dialog .cmd').length === 2);
+      key(document.body, 'Escape'); await wait(100);
+      ok('Escape closes the dialog and keeps the choice', !document.querySelector('.dialog') && lbl() === 'Выбрано: 2 из 7');
+      await click('[data-act="restore-sel"]'); await wait(300);
+      await click('[data-act="rlinks-all"]'); await wait(400);
+      ok('with them: the chosen, the needed folder and the used folder, each bound', JSON.stringify(window.__restoreArgs.items.map((i) => i.id).sort()) === JSON.stringify(['1', '20', '8', '9']));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '\n' + (window.__out || []).join('\n') + '</pre>'); }
+    if (s === 'keyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);
+      const key = (target, k, extra) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }); target.dispatchEvent(ev); return ev; };
+      const rows = () => [...document.querySelectorAll('#list [data-act="open"]')];
+      const names = () => rows().map((r) => r.querySelector('.name').textContent);
+      ok('list: exactly one Tab stop', rows().filter((r) => r.tabIndex === 0).length === 1 && rows().length > 20);
+      rows()[0].focus(); key(ae(), 'ArrowDown'); ok('ArrowDown moves to the next row', ae() === rows()[1]);
+      ok('the Tab stop follows the focus', rows()[1].tabIndex === 0 && rows()[0].tabIndex === -1);
+      key(ae(), 'End'); ok('End goes to the last row', ae() === rows().at(-1));
+      key(ae(), 'Home'); ok('Home goes to the first row', ae() === rows()[0]);
+      key(ae(), 'PageDown'); ok('PageDown moves by a page', rows().indexOf(ae()) > 3);
+      rows()[0].focus(); key(ae(), 'ArrowUp'); ok('ArrowUp from the first row goes to the search field', is_('#q'));
+      key(ae(), 'ArrowDown'); ok('ArrowDown from the field comes back to the list', ae().matches('#list [data-act="open"]'));
+      key(document.body, 'f', { ctrlKey: true }); ok('Ctrl+F focuses the search field', is_('#q'));
+      document.querySelector('#q').blur(); rows()[0].focus(); key(ae(), 'u'); await wait(100);
+      ok('a letter goes to the search field and filters', is_('#q') && document.querySelector('#q').value === 'u' && rows().length < 70);
+      key(ae(), 'Escape'); await wait(100); ok('Escape clears the search', document.querySelector('#q').value === '' && rows().length > 20);
+      const f5 = key(document.body, 'F5'); ok('F5 does not reload the page', f5.defaultPrevented);
+      await click('[data-act="sort"][data-key="size"]'); await wait(100);
+      ok('sort by size puts the biggest first', names()[0] === 'Video Editor');
+      ok('the order is stored', (localStorage.getItem('uni-sort') || '').includes('"size"'));
+      ok('the sorted column is announced', document.querySelector('[data-act="sort"][data-key="size"]').getAttribute('aria-label').includes('по убыванию'));
+      ok('missing sizes stay last', names().at(-1) === 'Game Launcher');
+      await click('[data-act="sort"][data-key="name"]'); await wait(50);
+      rows().find((r) => r.querySelector('.name').textContent === 'Blue Notes').focus(); key(ae(), 'Delete'); await wait(400);
+      ok('Delete asks for the uninstall confirmation', !!document.querySelector('.dialog') && document.querySelector('.dialog h2').textContent.includes('Blue Notes'));
+      key(document.body, 'Escape'); await wait(100);
+      ok('Escape closes it and the card stays', !document.querySelector('.dialog') && !!document.querySelector('h1.display'));
+      key(document.body, 'ArrowLeft', { altKey: true }); await wait(150);
+      ok('Alt+Left goes back to the list', !!document.querySelector('#list'));
+      document.querySelector('[role=tab][data-tab="history"]').click(); await wait(200);
+      ok('history: one Tab stop', [...document.querySelectorAll('#hlist button.card.row, #hlist .iconbtn')].filter((r) => r.tabIndex === 0).length === 1);
+      const hq = document.querySelector('#hq'); hq.focus(); hq.value = 'blue'; hq.dispatchEvent(new Event('input', { bubbles: true })); await wait(100);
+      ok('history search filters', document.querySelectorAll('#hlist .card.row').length === 1);
+      ok('history shows the total of the backups', document.querySelector('#hcount').textContent.includes('МБ'));
+      document.querySelector('[role=tab][data-tab="programs"]').click(); await wait(150);
+      await click('[data-act="pick-start"]'); await wait(100);
+      key(document.body, 'Escape'); await wait(100); ok('Escape leaves the selection mode', !document.querySelector('[data-act="pick"]'));
+      await click('[data-act="more-menu"]'); await wait(80);
+      ok('menu: opens with focus on its first item', is_('#toolsmenu .menuitem') && document.querySelector('#moremenu').getAttribute('aria-expanded') === 'true');
+      key(ae(), 'ArrowDown'); ok('menu: ArrowDown moves to the next item', ae() === document.querySelectorAll('#toolsmenu .menuitem')[1]);
+      key(ae(), 'Escape'); await wait(80); ok('menu: Escape closes it and returns to the button', !document.querySelector('#toolsmenu') && is_('#moremenu'));
+      await click('[data-act="more-menu"]'); await wait(80); await click('[data-act="force-open"]'); await wait(100);
+      ok('menu: an item opens its screen and the menu is gone', !!document.querySelector('h1.display') && !document.querySelector('#toolsmenu'));
+      key(document.body, 'Escape'); await wait(100); ok('menu: Escape goes back to the list', !!document.querySelector('#list'));
+      await openB(); await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); await wait(400);
+      const gts = [...document.querySelectorAll('.group-toggle')]; const cbs = () => [...document.querySelectorAll('#revlist [data-act="toggle"], #revlist .group-toggle, #revlist [data-act="toggle-group"]')];
+      ok('review: one Tab stop for the whole list', cbs().filter((x) => x.tabIndex === 0).length === 1);
+      gts[1].focus(); key(ae(), 'ArrowRight'); await wait(100);
+      ok('ArrowRight opens a closed group and keeps focus', is_('.group-toggle[aria-expanded="true"]'));
+      key(ae(), 'ArrowDown'); ok('ArrowDown goes into the group', is_('.child input[data-act="toggle"]'));
+      key(ae(), 'a', { ctrlKey: true }); await wait(60);
+      const g = document.querySelector('.group-toggle[aria-expanded="true"]').dataset.group;
+      ok('Ctrl+A ticks the whole group', [...document.querySelectorAll('.card:has(.group-toggle[data-group="' + g + '"]) .child input[data-act="toggle"]:not(:disabled)')].every((x) => x.checked));
+      ok('...and keeps focus on the row', is_('.child input[data-act="toggle"]'));
+      key(ae(), 'Escape'); await wait(200);
+      ok('Escape goes back to the list from the review', !!document.querySelector('#list'));
+      await click('[data-act="pick-start"]'); for (const id of ['c', 'a', 'b']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]');
+      ok('pick: badges show the tick order', ['c', 'a', 'b'].map((id) => document.querySelector('[data-act="pick"][data-id="HKCU64:' + id + '"]').closest('label').querySelector('.ordbadge').textContent.trim().charAt(0)).join('') === '123');
+      await click('[data-act="batch-prepare"]'); await wait(250);
+      const brows = () => [...document.querySelectorAll('#batchlist [data-act="brow"]')].map((r) => r.dataset.id.slice(-1));
+      ok('batch: order as ticked', brows().join('') === 'cab');
+      ok('batch: one Tab stop', [...document.querySelectorAll('#batchlist [data-act="brow"]')].filter((r) => r.tabIndex === 0).length === 1);
+      document.querySelector('[data-act="brow"][data-id="HKCU64:c"]').focus(); key(ae(), 'ArrowDown', { altKey: true }); await wait(250);
+      ok('batch: Alt+Down moves the row down', brows().join('') === 'acb');
+      ok('batch: ...and keeps focus on that row', ae() && ae().dataset.id === 'HKCU64:c');
+      key(ae(), 'ArrowUp', { altKey: true }); await wait(250); key(ae(), 'ArrowUp', { altKey: true }); await wait(250);
+      ok('batch: Alt+Up moves it back and stops at the top', brows().join('') === 'cab');
+      ok('batch: the first row cannot go up', document.querySelector('[data-act="batch-move"][data-dir="-1"][data-id="HKCU64:c"]').disabled);
+      await click('[data-act="batch-move"][data-dir="1"][data-id="HKCU64:c"]'); await wait(250);
+      ok('batch: the down button moves it too', brows().join('') === 'acb');
+      key(document.body, 'Escape'); await wait(150); ok('batch: Escape goes back to the list', !!document.querySelector('#list')); key(document.body, 'Escape'); await wait(100); ok('batch: ...and the next Escape leaves the selection mode', !document.querySelector('[data-act="pick"]'));
+      await openB(); await click('[data-act="preview"]'); await wait(300);
+      ok('preview: no checkboxes at all', !document.querySelector('#revlist input[type=checkbox]'));
+      await click('[data-act="expand"][data-group="shortcuts"]'); await wait(100);
+      const prow = () => [...document.querySelectorAll('#revlist .child[data-act="row"], #revlist .group-toggle')];
+      ok('preview: one Tab stop, rows reachable', prow().filter((x) => x.tabIndex === 0).length === 1 && document.querySelectorAll('.child[data-act="row"]').length > 0);
+      document.querySelector('.child[data-act="row"]').focus(); ok('preview: a row takes focus', is_('.child[data-act="row"]'));
+      ok('preview: the primary action runs the uninstaller', !!document.querySelector('[data-act="preview-run"]'));
+      await click('[data-act="preview-run"]'); await wait(150);
+      ok('preview: Run opens the confirmation on the card', !!document.querySelector('.dialog') && !!document.querySelector('[data-act="modal-run"]'));
+      key(document.body, 'Escape'); await wait(80);
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // PKG-GUI-KEYS-BEGIN
+    if (s === 'pkgguikeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement;
+      const key = (target, k, extra) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }); target.dispatchEvent(ev); return ev; };
+      await click('[data-act="open"][data-id="msix:Contoso.Notes_8wekyb3d8bbwe"]'); await wait(500);
+      const btn = document.querySelector('[data-act="confirm"]');
+      ok('card: the package has an enabled "Удалить приложение" button', !!btn && !btn.disabled && /Удалить приложение/.test(btn.textContent));
+      btn.focus(); btn.click(); await wait(200);
+      ok('dialog: opens with focus on Cancel', ae() && ae().id === 'mcancel');
+      ok('dialog: names the full package name', /Contoso\.Notes_1\.4\.0\.0_x64__8wekyb3d8bbwe/.test(document.querySelector('.dialog .cmd').textContent));
+      const keep = document.querySelector('input[data-act="keep-data"]');
+      ok('dialog: "keep data" is checked and the warning is hidden', !!keep && keep.checked && document.querySelector('#keepoff').hidden === true);
+      ok('dialog: the keep checkbox names the size', /\(6[,.]0 МБ\)/.test(keep.parentElement.textContent) || /МБ/.test(keep.parentElement.textContent));
+      keep.focus(); keep.click(); await wait(80);
+      ok('dialog: clearing the box shows the warning and keeps focus', document.querySelector('#keepoff').hidden === false && ae() === keep);
+      document.querySelector('.dialog .btn.danger').focus(); key(document, 'Tab');
+      ok('dialog: Tab from the last control wraps to the first (the keep box)', ae() === keep);
+      key(document, 'Escape'); await wait(150);
+      ok('dialog: Escape closes it and focus returns to the card button', !document.querySelector('.dialog') && ae() && ae().matches('[data-act="confirm"]'));
+      document.querySelector('[data-act="confirm"]').click(); await wait(150);
+      ok('dialog: opens again with the safe defaults (keep data checked)', document.querySelector('input[data-act="keep-data"]').checked);
+      document.querySelector('input[data-act="keep-data"]').click();
+      document.querySelector('#mrun').click(); await wait(500);
+      ok('uninstall: keepData=false goes to the core for a cleared box', window.__uninstallArgs && window.__uninstallArgs.keepData === false && window.__uninstallArgs.id === 'msix:Contoso.Notes_8wekyb3d8bbwe');
+      ok('after the removal the review opens', !!document.querySelector('h1.big'));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (s === 'pkgresguikeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement;
+      const key = (target, k) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }); target.dispatchEvent(ev); return ev; };
+      await click('[data-act="tab"][data-tab="history"]'); await wait(200);
+      ok('history: the package row has the STORE pill', /STORE/.test(document.querySelector('[data-act="open-op"][data-id="op-p1"]').textContent));
+      await click('[data-act="open-op"][data-id="op-p1"]'); await wait(500);
+      ok('result: the "gone" strip with Reinstall is shown', /вернуть его можно только новой установкой/.test(document.body.textContent) && !!document.querySelector('[data-act="pkg-reinstall-ask"]'));
+      ok('result: the data row says it waits for a new installation', /Данные вернутся после новой установки/.test(document.body.textContent));
+      ok('result: the data row has no restore checkbox while it waits', !document.querySelector('input[data-act="rtoggle"][data-id="p1"]'));
+      const ask = document.querySelector('[data-act="pkg-reinstall-ask"]'); ask.focus(); ask.click(); await wait(200);
+      ok('reinstall dialog: focus is on the primary button "Вернуть данные и установить"', ae() && ae().id === 'mgo' && /Вернуть данные и установить/.test(ae().textContent));
+      ok('reinstall dialog: has "Только установить" and Cancel', !!document.querySelector('[data-act="pkg-reinstall-only"]') && !!document.querySelector('#mcancel'));
+      key(document, 'Escape'); await wait(150);
+      ok('reinstall dialog: Escape returns focus to the strip button', ae() && ae().matches('[data-act="pkg-reinstall-ask"]'));
+      document.querySelector('[data-act="pkg-reinstall-ask"]').click(); await wait(150);
+      document.querySelector('#mgo').click(); await wait(500);
+      ok('reinstall: the core is asked with data', window.__reinstallArgs && window.__reinstallArgs.withData === true && window.__reinstallArgs.opId === 'op-p1');
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (s === 'pkgbatchkeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      await click('[data-act="source"][data-source="store"]'); await wait(200);
+      await click('[data-act="pick-start"]'); await wait(200);
+      const fw = document.querySelector('[data-act="pick"][data-id="msix:Contoso.Notes_8wekyb3d8bbwe"]');
+      ok('batch pick: a package row is tickable', !!fw && !fw.disabled);
+      for (const n of ['Contoso.Notes', 'Fabrikam.Weather', 'Litware.Viewer']) await click('[data-act="pick"][data-id="msix:' + n + '_8wekyb3d8bbwe"]');
+      await click('[data-act="batch-prepare"]'); await wait(300);
+      const keep = document.querySelector('input[data-act="batch-keep-data"]');
+      ok('batch confirm: the keep-data box exists and is checked', !!keep && keep.checked);
+      ok('batch confirm: a package row names the full package name', /Contoso\.Notes_1\.4\.0\.0_x64__8wekyb3d8bbwe/.test(document.querySelector('#batchlist').textContent));
+      ok('batch confirm: a blocked package is listed as not started', /Пакет принадлежит программе/.test(document.querySelector('#batchlist').textContent));
+      document.querySelector('input[data-act="batch-keep-data"]').click(); await wait(150);
+      ok('batch confirm: clearing the box shows the warning', /безвозвратно/.test(document.body.textContent));
+      document.querySelector('[data-act="batch-run"]').click(); await wait(500);
+      ok('batch run: keepData=false and exactly the two runnable ids are sent', window.__batchArgs && window.__batchArgs.keepData === false && window.__batchArgs.ids.length === 2);
+      ok('batch summary: a running app is skipped with its short reason', /приложение было запущено/.test(document.body.textContent));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // PKG-GUI-KEYS-END
+    // PKG-KEYS-BEGIN
+    if (s === 'pkgkeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement;
+      const key = (target, k) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }); target.dispatchEvent(ev); return ev; };
+      const radios = () => [...document.querySelectorAll('[role=radiogroup] [role=radio]')];
+      const names = () => [...document.querySelectorAll('#list [data-act="open"] .name')].map((x) => x.textContent);
+      ok('filter: a radiogroup with three radios and one Tab stop', radios().length === 3 && radios().filter((r) => r.tabIndex === 0).length === 1 && radios()[0].getAttribute('aria-checked') === 'true');
+      ok('filter: the group has a label', !!document.querySelector('[role=radiogroup][aria-label]'));
+      radios()[0].focus(); key(ae(), 'ArrowRight'); await wait(150);
+      ok('filter: ArrowRight selects Programs', radios()[1].getAttribute('aria-checked') === 'true' && ae() === radios()[1] && names().every((n) => !/Contoso|Погода|Litware|Northwind DevTool|Adventure Works Game/.test(n)) && names().length >= 8);
+      key(ae(), 'End'); await wait(150);
+      ok('filter: End selects Store and shows only packages', radios()[2].getAttribute('aria-checked') === 'true' && ae() === radios()[2] && names().length === 5);
+      ok('filter: the selected radio is the only Tab stop', radios().filter((r) => r.tabIndex === 0).length === 1 && radios()[2].tabIndex === 0);
+      key(ae(), 'ArrowRight'); await wait(150);
+      ok('filter: ArrowRight wraps to All', radios()[0].getAttribute('aria-checked') === 'true' && ae() === radios()[0]);
+      key(ae(), 'Home'); await wait(100);
+      ok('filter: Home stays on All', ae() === radios()[0]);
+      key(ae(), 'ArrowLeft'); await wait(150);
+      ok('filter: ArrowLeft wraps to Store', radios()[2].getAttribute('aria-checked') === 'true');
+      await click('button[data-act="sort"][data-key="size"]'); await wait(150);
+      ok('sort by size: packages with an unknown size go last', names()[names().length - 1] === 'Adventure Works Game Launcher');
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // PKG-KEYS-END
+    if (s === 'menu') await click('[data-act="more-menu"]');
+    if (s === 'search') await type('#q', 'no');
+    if (s === 'searchnone') await type('#q', 'zzz');
+    if (s === 'hidden') await click('[data-act="show-hidden"]');
+    if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
+    if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await openB();
+    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="confirm"]');
+    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="modal-run"]');
+    if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
+    if (['previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
+    if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
+    if (s === 'blocked') await click('[data-act="expand"][data-group="data"]');
+    if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewwarn'].includes(s)) { await wait(300); await expandAll(); }
+    if (s === 'rights' || s === 'rightsop' || s === 'rightsopsb') { await wait(300); for (const g of ['registry', 'services', 'handlers']) await click('[data-act="expand"][data-group="' + g + '"]'); }
+    if (s === 'applying') { await wait(300); await click('[data-act="apply"]'); }
+    if (s === 'modalsb') { await wait(300); await click('[data-act="toggle-group"][data-group="services"]'); await click('[data-act="apply"]'); }
+    if (['history', 'historyempty', 'historyloading', 'result', 'resultmenu', 'restoring', 'restored', 'resultlocked', 'resultfail', 'rightsresult', 'modalpurge', 'modalclose'].includes(s)) await click('[data-act="tab"][data-tab="history"]');
+    if (['result', 'resultmenu', 'restoring', 'restored', 'resultlocked', 'resultfail', 'rightsresult', 'modalpurge', 'modalclose'].includes(s)) await click('[data-act="open-op"]');
+    if (s === 'resultmenu') await click('[data-act="more-menu"]');
+    if (s === 'restoring') await click('[data-act="restore"]');
+    if (s === 'outforce') await click('[data-act="outcome-force"]');
+    if (s === 'modalpurge') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }
+    if (s === 'modalclose') { await wait(300); await click('[data-act="close-ask"]'); }
+    if (s === 'popover0') await click('[data-act="settings"]');
+    if (s === 'popoverkeys') { await click('[data-act="settings"]'); document.querySelector('#keysd summary').click(); await wait(100); }
+    if (s === 'popover') { await click('[data-act="settings"]'); await click('#popover [data-act="grant"]'); }
+    if (s === 'batchmoved') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'c']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(250); await click('[data-act="batch-move"][data-dir="1"][data-id="HKCU64:b"]'); await wait(250); }
+    if (s === 'pickorder') { await click('[data-act="pick-start"]'); for (const id of ['c', 'a', 'b']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
+    if (s === 'batchconfirm' || s === 'batchrunning' || s === 'batchdone') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(200); }
+    if (s === 'batchrunning' || s === 'batchdone') await click('[data-act="batch-run"]');
+    if (s.startsWith('force')) await click('[data-act="force-open"]');
+    if (['forcechecking', 'forcerefused', 'forcelisted', 'forceconfirm', 'forceready'].includes(s)) await click('[data-act="force-pick-folder"]');
+    if (s === 'forceready') { await wait(200); await click('[data-act="force-un"][data-i="0"]'); }
+    if (s.startsWith('who')) await click('[data-act="who-open"]');
+    if (['whobusy', 'whoerr', 'whoresult'].includes(s)) { await type('#whopath', whoReport.target); await click('[data-act="who-find"]'); }
+    if (s.startsWith('trace')) await click('[data-act="trace-open"]');
+    if (['tracepicked', 'tracebefore', 'tracerunning', 'tracelaunch', 'tracedone'].includes(s)) await click('[data-act="trace-pick"]');
+    if (['tracebefore', 'tracerunning', 'tracelaunch', 'tracedone'].includes(s)) await click('[data-act="trace-begin"]');
+    if (s === 'tracedone') { await wait(200); await click('[data-act="trace-done"]'); }
+    // per-item restore shots
+    if (RS.includes(s) && s !== 'reskeyssb') await click('[data-act="tab"][data-tab="history"]');
+    if (RS.includes(s) && !['rhist', 'reskeyssb'].includes(s)) { await click('[data-act="open-op"]'); await wait(200); }
+    if (s === 'rsel1') await tick('1');
+    if (s === 'rsel2' || s === 'rbusy') await tick('1', '2');
+
+    // PKG-SHOTS-BEGIN
+    if (['pkglist', 'pkgfilter', 'pkgunread'].includes(s) && s === 'pkgfilter') { await click('[data-act="source"][data-source="store"]'); await wait(300); }
+    if (s === 'pkgblocked') { await click('input[data-act="show-hidden"]'); await wait(300); }
+    if (['pkgcard', 'pkgblocked', 'pkgrunning', 'pkgowned', 'pkgbroken'].includes(s)) { await click('[data-act="open"][data-id="msix:' + (s === 'pkgbroken' ? 'Adventure.Works' : s === 'pkgblocked' ? 'Contoso.Runtime' : 'Contoso.Notes') + '_8wekyb3d8bbwe"]'); await wait(500); }
+    {
+      const ids = (n) => '[data-act="open"][data-id="msix:' + n + '_8wekyb3d8bbwe"]';
+      const open = async () => { await click(ids('Contoso.Notes')); await wait(500); };
+      if (['pkgconfirm', 'pkgconfirmcant', 'pkgprogress', 'pkgprogressh', 'pkgfailed', 'pkgunsettled', 'pkgreview', 'pkgrevunread', 'pkgrunerr', 'pkgconfirmhidden'].includes(s)) {
+        await open(); await click('[data-act="confirm"]'); await wait(200);
+      }
+      if (s === 'pkgconfirmhidden') { /* dialog of a hidden package: Contoso Runtime is blocked on the card, so only the sparse one is tried */ }
+      if (['pkgprogress', 'pkgprogressh', 'pkgfailed', 'pkgunsettled', 'pkgreview', 'pkgrevunread', 'pkgrunerr', 'pkgconfirmcant'].includes(s)) { await click('[data-act="modal-run"]'); await wait(400); }
+      if (s === 'pkgprogress') { emit('package-progress', 12); await wait(100); emit('package-progress', 42); await wait(300); }
+      if (s === 'pkgprogressh') await wait(300);
+      if (s === 'pkgconfirmcant') { await click('[data-act="confirm"]'); await wait(200); }
+      if (s === 'pkgreview' || s === 'pkgrevunread') { await wait(300); for (const g of ['package', 'shortcuts', 'registry']) await click('[data-act="expand"][data-group="' + g + '"]'); }
+      if (['pkgresult', 'pkgwaits', 'pkgsource', 'pkgback', 'pkgleft', 'pkgunsettledres', 'pkgreinstall', 'pkgbackdata', 'pkghistory'].includes(s)) {
+        await click('[data-act="tab"][data-tab="history"]'); await wait(200);
+        if (s !== 'pkghistory') { await click('[data-act="open-op"][data-id="op-p1"]'); await wait(500); }
+      }
+      if (s === 'pkgreinstall') { await click('[data-act="pkg-reinstall-ask"]'); await wait(200); }
+    }
+    if (['pkgbatch', 'pkgbatchrun', 'pkgbatchdone', 'pkgbatchoff'].includes(s)) {
+      await click('[data-act="source"][data-source="store"]'); await wait(200);
+      await click('[data-act="pick-start"]'); await wait(200);
+      for (const n of ['Contoso.Notes', 'Fabrikam.Weather', 'Litware.Viewer']) await click('[data-act="pick"][data-id="msix:' + n + '_8wekyb3d8bbwe"]');
+      await click('[data-act="batch-prepare"]'); await wait(300);
+      if (s === 'pkgbatchoff') { await click('[data-act="batch-keep-data"]'); await wait(150); }
+      if (s === 'pkgbatchdone') { await click('[data-act="batch-run"]'); await wait(300); }
+    }
+    if (s === 'pkgforce') { await click('[data-act="force-open"]'); await click('[data-act="force-pick-folder"]'); await wait(300); }
+    if (s === 'pkgwho') { await click('[data-act="who-open"]'); await type('#whopath', P + BSL + 'Local' + BSL + 'Packages' + BSL + 'Contoso.Notes_8wekyb3d8bbwe' + BSL + 'LocalState' + BSL + 'notes.db'); await click('[data-act="who-find"]'); await wait(300); }
+    // PKG-SHOTS-END
+    if (s === 'rlinks') { await tick('1', '20'); await click('[data-act="restore-sel"]'); await wait(200); }
+    if (s === 'rbusy') { await click('[data-act="restore-sel"]'); await wait(400); }
+    if (s === 'rpurgeintr') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }
+  });
+})();
