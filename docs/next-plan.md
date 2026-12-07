@@ -55,6 +55,34 @@ Sizes below use S, M, L in that sense.
    and will be lost. Move them to `tools/ui-harness/` (dev only, never shipped), with a short README in docs/development.md. Without this
    every UI item must rebuild the harness. **S, but important.**
 
+## Registry recall gaps (measured 2026-12-07 on the owner's machine, read only)
+The owner reported "0 registry findings" after every real uninstall.
+- **Why so few findings.**
+  - All of the owner's operations (Termius, Antigravity, Delegator, OneDrive, Music Transfer, Claude) were made by 0.3.0, which had no references
+    and no handler shells (their plans have no `references` field).
+  - The scan never walks the whole registry. It checks fixed places:
+    - Run values and App Paths into the install folder;
+    - the program's own uninstall key, usually removed by the uninstaller itself;
+    - `Software\<Publisher>\<Name>` and `Software\<Name>` by exact name. These show in "Настройки и данные", not "Записи реестра";
+    - since 0.4 also handler shells into the folder, services and tasks.
+- **What was left on the machine** after those uninstalls (`reg query /f`, then `uni refs`):
+  - `HKCU\Software\Classes\termius`, `\antigravity` (URL protocols) and `\ssh` (taken over by Termius), all with `shell\open\command`
+    pointing at the removed exe. 0.4.1 offers their `shell` keys (handlers rule, `uni refs` sees them). It leaves the protocol key itself
+    (`URL:termius`, `URL Protocol`), so Windows still lists a protocol with no handler.
+  - Two firewall rules for `termius.exe`: report only (roadmap row 8).
+  - Usage traces: `MuiCache`, `UFH\SHC`, `Start\TileProperties\W~<path>`, CloudStore tile entries,
+    `AppCompatFlags\Compatibility Assistant\Store`. Roadmap row 13, opt-in.
+  - `HKCU\Software\Microsoft\OneDrive` and `HKLM\SOFTWARE\Microsoft\OneDrive`: never offered, because `Microsoft` is a reserved vendor key
+    (`RESERVED_SOFTWARE`).
+- **Items (M, one plan):**
+  1. **Protocol key.** Remove an empty protocol key after its shell, when it holds only `URL Protocol`, its `URL:<name>` default and
+     `DefaultIcon` into the folder. Same backup and restore as the shell.
+  2. **Microsoft products.** Allow `Software\Microsoft\<exact product name>` for a program whose publisher is Microsoft. Only when the name
+     is not a Windows component (an allow list built from the real machine, read only), never preselected.
+  3. **Firewall rules** (row 8) moved up to here.
+  4. **Usage traces** for the removed exe paths, from row 13: an opt-in group "Следы использования", values only, exact path match.
+- **Lab.** An Electron-style NSIS test app that registers a protocol and takes over `ssh`, run through `nsis-user`.
+
 ## Release 0.5: quick wins and safety nets
 ### 3m Export the program list (S)
 - "Ещё" menu on the list: "Экспорт списка" → save dialog, CSV (UTF-8 with BOM for Excel) or HTML (one self-contained file, escaped).
