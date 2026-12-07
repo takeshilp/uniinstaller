@@ -45,7 +45,7 @@ Built in slices on the branch `claude/per-item-restore`: the per-operation lock,
   `restore_items_through_the_pipe`; `tests/handlers.rs`, `locked.rs`, `backups.rs` (one test each). Proven by breaking the code: skipping the lock file, the `at_ms` check, the needs check, the skip of `Restored` (both places)
   and the intent save each fail the matching test.
 - Cost (release): `restore_items` of 300 items takes 291 ms (313 KB manifest, two saves).
-- GUI harness (outside the repo, kept by the owner of the work; docs/development.md "Screenshots"): mocks `rsel0 rsel1 rsel2 rlinks rmixed rintr rpurgeintr rbusy rhist` and the self-test `reskeyssb` (one Tab stop, arrows, Ctrl+A per group,
+- GUI harness (outside the repo, kept by the owner of the work; docs/ui.md "Screenshots"): mocks `rsel0 rsel1 rsel2 rlinks rmixed rintr rpurgeintr rbusy rhist` and the self-test `reskeyssb` (one Tab stop, arrows, Ctrl+A per group,
   Esc clears, a tick keeps focus, the group box, the bound request, the links dialog and its Esc). Shot dark, light, forced colors and 900x620 (contact sheets looked at). A synthetic key event cannot press Space, so Space is the
   browser's own click on a focused checkbox; the test clicks the focused box instead.
 - Lab: `nsis-machine-svc` (rule 25): the helper restores the service and the task with `RestoreItems`, then the rest with `Restore` (docs/lab.md). Run 20261204-205835: PASS.

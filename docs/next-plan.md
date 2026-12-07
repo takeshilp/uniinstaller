@@ -37,7 +37,7 @@ Sizes below use S, M, L in that sense.
      - a Store app's card (read only: never remove a real package to test);
      - keyboard only, with Narrator once.
    - **Windows 10.** If a friend has it: start, list, theme fallback without Mica.
-   - Write the results into docs/development.md "Manual checks" (after its split, item 3).
+   - Write the results into docs/manual-checks.md.
 2. **Release workflow:**
    - **Release notes.** `releaseBody` is "See the commit history" and `latest.json` carries the same English text. Take the body from a
      file in the repo (`.github/release-notes.md`, Russian, updated per release) so the GitHub page and the updater get the same notes.
@@ -52,7 +52,7 @@ Sizes below use S, M, L in that sense.
    - Near the limit: `docs/elevation.md` (29 KB) and `docs/shortcuts.md` (29 KB). Split them when next touched.
    - Update the CLAUDE.md index.
 4. **Keep the UI harness in the repo.** `mock.js`, `shoot.py`, `sets.sh`, `sheet.py` and the self-tests live only in a session scratchpad
-   and will be lost. Move them to `tools/ui-harness/` (dev only, never shipped), with a short README in docs/development.md. Without this
+   and will be lost. Move them to `tools/ui-harness/` (dev only, never shipped), with a short README in docs/ui.md. Without this
    every UI item must rebuild the harness. **S, but important.**
 
 ## Registry recall gaps (measured 2026-12-07 on the owner's machine, read only)

@@ -24,6 +24,11 @@ jobs:
       - run: cargo audit
       - run: npm ci
       - run: cargo test --workspace --locked
+      # The release page text comes from the repo (Russian, updated before each tag); the updater shows only the version.
+      - id: notes
+        shell: bash
+        run: |
+          { echo 'body<<NOTES_EOF'; cat .github/release-notes.md; echo; echo 'NOTES_EOF'; } >> "$GITHUB_OUTPUT"
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -32,7 +37,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Uniinstaller ${{ github.ref_name }}
-          releaseBody: See the commit history for changes.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true

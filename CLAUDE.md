@@ -30,7 +30,9 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 6. Commit on a `claude/<name>` branch; no push, tag, release or merge into `main` without the owner.
 
 ## Docs
-- `docs/development.md`: setup, commands, sandbox, lab, screenshots, release and key management, manual checks.
+- `docs/development.md`: setup, commands, sandbox, lab, release and key management.
+- `docs/ui.md`: screenshots, the UI harness and the UI style.
+- `docs/manual-checks.md`: the manual checks that are not automated.
 - `docs/architecture.md`: crates, pipeline, data model, storage, statuses.
 - `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment), grouped by area.
 - `docs/safety.md`: hard blocks, shared-with-other-app rules, scoring weights, hidden programs.
