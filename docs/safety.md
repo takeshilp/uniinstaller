@@ -23,6 +23,12 @@ the `shell` key of a file type under a Classes root, HKCU or HKLM, in the 64-bit
 `<root>\Applications\<name>\shell`. Extension keys (`.ext`), `SystemFileAssociations`, `Directory\Background`, the shared Windows bases (`*`, `Directory`,
 `Folder`, `Drive`, `AllFilesystemObjects`, `DesktopBackground`, `Unknown`), `CLSID`, `Wow6432Node`, `HKU` and the 32-bit view are no shape and keep
 their block. The shell has its own rules, see below and docs/handlers.md.
+Two more shapes (docs/protocols.md): a protocol or ProgID key, `<root>\<one name>` (`safety::type_base`, same refusals as the shell base), and an
+extension key `<root>\.<ext>` or its default value (`safety::ext_base`, never a system extension). `references::type_problem` and `ext_problem` judge them
+in `scan::evaluate` and again at apply; a named value in one of the usage places (`usage::place_of`, docs/usage-traces.md) is a shape too and is judged by
+`usage::problem`; the group `Traces` is never preselected. A well-known scheme (`SYSTEM_SCHEMES`, `ms-*`) is never offered whole.
+One exception under Microsoft (`safety::MS_PRODUCTS`, scan section F2): the key `Software\Microsoft\<name>` of a product on the allow list is a shape too, see
+"Microsoft products" below. Every other key under `Software\Microsoft` stays `ProtectedRegistry "reserved vendor key"`.
 A revert (`RegRevert`, writes a recorded value back) is allowed only for: a named value directly in a Run key; the default value of a key exactly one
 level below an App Paths root; any value in a key at any depth below a software root whose first component is not reserved. Everything else (Uninstall
 entries, Classes, Services, Microsoft, Policies, outside every root) is `ProtectedRegistry`; an unknown value type is `Unverifiable`.
@@ -68,6 +74,28 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
 - For an operation with a Windows Installer manifest (scan and apply, not previews): a path at or above a component registration of another
   product, of another user's installation or of any permanent component, or a SharedDLLs entry, or a file in the folder of such a component, is
   SharedWithOtherApp; one at or above a registration Windows Installer still keeps for the program itself is AppStillInstalled (docs/msi.md).
+
+## Microsoft products
+
+`Software\Microsoft` is reserved, so a removed Microsoft program leaves its key behind. A short allow list (`safety::MS_PRODUCTS`: key name, owner names,
+blocking package families) lets the scan offer the key of one product when its own program was removed. Measured on the owner's machine, 2026-12-07:
+OneDrive and PowerToys keep one key each (`Software\Microsoft\OneDrive`, `Software\Microsoft\PowerToys`); the new Teams is a Store package that
+may share `Software\Microsoft\Teams`.
+
+| Key | Owner names (Uninstall display name) | Blocked while this package family is registered |
+| --- | --- | --- |
+| `OneDrive` | Microsoft OneDrive | none |
+| `PowerToys` | PowerToys, PowerToys (Preview) | none |
+| `Teams` | Microsoft Teams classic, Microsoft Teams, Teams Machine-Wide Installer | `MSTeams_8wekyb3d8bbwe`, `MicrosoftTeams_8wekyb3d8bbwe` |
+
+The key is offered (group Data, never preselected, F2 in `scan.rs`) only when all hold: the program is a Win32 entry (not a package, not a forced
+removal); its publisher is Microsoft (`scan::is_microsoft`, "Microsoft", "Microsoft Corporation", "Microsoft Corp."); one of its name variants equals an
+owner name of the entry (`ms_entry_of`); no other installed program matches an owner name of the same entry (`anchors_of` adds the key to the anchors, so
+the key is `SharedWithOtherApp`); no blocking package is registered for the user (`msix::registered`; a failed read is `Unverifiable`); and, for HKLM,
+the program has an HKLM Uninstall entry (else `OutsideAllowedZone`) and the key is not owned by TrustedInstaller. `safety::ms_key_rule` is the pure rule,
+`scan::ms_key_problem` supplies the facts in `evaluate`, so a scan and an apply judge the same. A made-up id for any other Microsoft key is
+`ProtectedRegistry`. Adding a product: one line in `MS_PRODUCTS` (lowercase-unique key, test `ms_products_lowercase_unique`), a measurement of what its
+removal leaves and of what shares the key, and a row in the table above. Tests: `crates/core/tests/microsoft.rs`, `ms_key_rule_table`.
 
 ## Scoring (calibrations, not measured)
 InInstallDir +45, InstallDirCorroborated +35 (reference candidates only, never install-dir children), RefersToInstallDir +30,

@@ -58,8 +58,8 @@ with `.` and is not one of `clsid`, `wow6432node`, `applications`, `systemfileas
 `SystemFileAssociations\*`, `Directory\Background`, extension keys and the shared Windows bases are never a shape. Their shells hold Windows verbs
 and values (`Directory\shell` = `none`, `Unknown\shell` = `openas` on the owner's machine), and 0 dangling shells were measured there.
 
-**Never deleted:** the ProgID or `Applications\<name>` key itself, extension keys, `OpenWithProgids`, `DefaultIcon`, `shellex`, `URL Protocol`,
-UserChoice. Deleting the whole shell (every verb and the shell's default verb name) leaves no verb of that type behind to become the default.
+**Never deleted by this stage:** `Applications\<name>`, `OpenWithProgids`, `shellex`, UserChoice. The protocol key, the ProgID key (with `DefaultIcon`
+and `URL Protocol`) and the extension key are offered whole by the next stage, docs/protocols.md. Deleting the whole shell (every verb and the shell's default verb name) leaves no verb of that type behind to become the default.
 
 ## Shape (`safety.rs`)
 `handler_base(env, key) -> Option<(root index, lower-case base)>` accepts exactly the unit above, in the 64-bit view of the roots of `env.classes`

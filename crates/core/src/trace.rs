@@ -344,7 +344,7 @@ fn parent_target(t: &Target) -> Option<Target> {
         Target::RegValue { key, .. } | Target::RegRevert { key, .. } => Some(Target::RegKey { key: key.clone() }),
         Target::RegKey { key } => key.path.rsplit_once('\\').map(|(up, _)| Target::RegKey { key: RegPath::new(key.hive, key.view, up) }),
         // Services and tasks are not traced (shortcut 4 in docs/shortcuts.md), so they have no parent in a journal.
-        Target::Service { .. } | Target::Task { .. } => None,
+        Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => None,
     }
 }
 
@@ -657,6 +657,7 @@ fn display(t: &Target) -> String {
         Target::RegValue { key, name } | Target::RegRevert { key, name, .. } => format!("{}\\{}", key.display(), if name.is_empty() { "@" } else { name }),
         Target::Service { name } => format!("service {name}"),
         Target::Task { path } => format!("task {path}"),
+        Target::FirewallRule { id } => format!("firewall rule {id}"),
     }
 }
 

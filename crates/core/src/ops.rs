@@ -8,7 +8,7 @@ use crate::native::{RunOptions, alive, run_uninstaller};
 use crate::paths::{self, io_status, is_canonical, is_inside, norm, restore_path};
 use crate::registry;
 use crate::rm;
-use crate::safety::{Anchors, handler_base, path_blocks, program_protected, real_folders, registry_blocks, service_blocks, task_blocks, zone_root_of};
+use crate::safety::{Anchors, ext_base, handler_base, path_blocks, program_protected, real_folders, registry_blocks, service_blocks, task_blocks, type_base, zone_root_of};
 use crate::scan::{Ctx, anchors_of, data_volume, evaluate};
 use crate::sysobj;
 use crate::trace;
@@ -251,6 +251,7 @@ pub fn target_key(t: &Target) -> String {
         Target::RegRevert { key, name, .. } => format!("revert:{}|{}", rp(key), name.to_lowercase()),
         Target::Service { name } => format!("service:{}", name.to_lowercase()),
         Target::Task { path } => format!("task:{}", path.to_lowercase()),
+        Target::FirewallRule { id } => format!("firewall:{}", id.to_lowercase()),
     }
 }
 
@@ -260,7 +261,7 @@ pub fn safe_file_name(s: &str) -> String {
 
 fn strip_payloads(i: &Ident) -> Ident {
     match i {
-        Ident::Key { .. } | Ident::Value { .. } | Ident::Service { .. } | Ident::Task { .. } => Ident::None {},
+        Ident::Key { .. } | Ident::Value { .. } | Ident::Service { .. } | Ident::Task { .. } | Ident::Rule { .. } => Ident::None {},
         other => other.clone(),
     }
 }
@@ -348,7 +349,21 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     // packages are not; capture their packages if the lab or users show such leftovers.
     // shortcut: a failed read leaves the operation without a manifest, exactly as before stage 3 (no evidence and no Windows Installer rule).
     let msi = launch.msi_product.as_deref().and_then(|p| crate::msi::capture(env, p).ok());
-    create(env, d.app, launch, None, msi)
+    // The shortcuts into the program's folder, read before the uninstaller removes them: a usage value (UserAssist) may name one afterwards.
+    // shortcut: only the Start Menu and desktop shortcuts into a confirmed InstallLocation, at most 50, no COM failure ever stops `begin`; upgrade: also the AUMID places (docs/next-plan.md).
+    let links = d.app.install_location.as_deref().filter(|dir| crate::scan::dir_problem(env, dir, &Default::default()).is_none()).map(|dir| {
+        let mut v: Vec<String> = crate::scan::links_into(env, dir).into_iter().filter_map(|(l, _)| l.to_str().map(str::to_string)).collect();
+        v.sort();
+        v.dedup();
+        v.truncate(50);
+        v
+    });
+    let mut op = create(env, d.app, launch, None, msi)?;
+    if let Some(v) = links.filter(|v| !v.is_empty()) {
+        op.links = v;
+        save(env, &op)?;
+    }
+    Ok(op)
 }
 
 pub const SELF: &str = "refusing to uninstall Uniinstaller itself";
@@ -384,6 +399,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         protected: false,
         backup_deleted: None,
         backup_bytes: 0,
+        links: vec![],
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -550,7 +566,10 @@ pub fn reboot_continuations(env: &Env) -> Result<Vec<Operation>> {
         .collect())
 }
 
-/// Finds leftovers with live preconditions; stores the plan.
+pub const RESCAN_UNSETTLED: &str = "an earlier step of this operation did not finish; finish or restore it before searching again";
+
+/// Finds leftovers with live preconditions; stores the plan. Also valid for a finished operation (`done`, `partial`, `restored`): the
+/// items and backups stay, the plan is replaced.
 pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     store_guard(env)?;
     valid_op_id(op_id)?;
@@ -561,6 +580,10 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     // An unsettled package removal is worked out first (the data may have to go back before anything is searched).
     if is_package_op(&op) {
         op = package::reconcile_locked(env, op)?;
+    }
+    // A rescan of a finished operation keeps its items; an item whose apply or restore was cut short is settled first (apply and restore recover it).
+    if op.items.iter().any(|i| i.status == ItemStatus::InProgress || restore_interrupted(i)) {
+        return Err(Error(RESCAN_UNSETTLED.into()));
     }
     let native = op.native.clone();
     match &native {
@@ -583,7 +606,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let (others, unread) = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
-    let mut plan = crate::scan::scan(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref())?;
+    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), &op.links)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
@@ -615,6 +638,8 @@ fn target_exists(env: &Env, t: &Target) -> bool {
         Target::RegValue { key, name } | Target::RegRevert { key, name, .. } => registry::read_value(key, name).is_ok(),
         Target::Service { name } => sysobj::service(env, name).map(|s| s.is_some()).unwrap_or(true),
         Target::Task { path } => sysobj::task(env, path).map(|t| t.is_some()).unwrap_or(true),
+        // a store that cannot be read counts as holding the rule (fail closed)
+        Target::FirewallRule { id } => crate::registry::open(&env.firewall_rules, winreg::enums::KEY_READ).map_or(true, |k| !matches!(k.get_raw_value(id), Err(e) if e.kind() == std::io::ErrorKind::NotFound)),
     }
 }
 
@@ -622,7 +647,7 @@ fn target_exists(env: &Env, t: &Target) -> bool {
 /// (a revert and a delete of the same value cannot both apply), then values, then keys shallow first, then paths deep first.
 fn target_rank(t: &Target) -> (u8, usize) {
     match t {
-        Target::Service { .. } | Target::Task { .. } => (0, 0),
+        Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => (0, 0),
         Target::RegRevert { .. } => (1, 0),
         Target::RegValue { .. } => (1, 1),
         Target::RegKey { key } => (2, key.path.matches('\\').count()),
@@ -708,7 +733,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     }
     // Blocks only add: a candidate blocked by a package anchor at scan time cannot have been chosen, and an unread package list is not an error here.
     let (others, _) = others(env, &op.app)?;
-    let anchors = anchors_of(env, &others);
+    let mut anchors = anchors_of(env, &others);
+    anchors.links = op.links.clone();
     // Read once per call; `evaluate` checks every item against it right before acting.
     let live = op.msi.as_ref().map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
@@ -793,7 +819,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 rec.quarantine = Some(quarantine_slot(&qdir, &op.items, op.items.len(), &name));
                 rec.size = Some(c.size);
             }
-            Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } => rec.reg_backup = Some(c.ident.clone()),
+            Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => rec.reg_backup = Some(c.ident.clone()),
         }
         op.items[idx] = rec.clone();
         save(env, &op)?;
@@ -810,6 +836,11 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             },
             Target::Service { name } => sysobj::remove_service(env, name).map(|d| deferred = d),
             Target::Task { path } => sysobj::delete_task(env, path),
+            // The judged text must still be the stored one; the store is snapshotted around the delete (`firewall::remove`).
+            Target::FirewallRule { id } => match &c.ident {
+                Ident::Rule { text } => crate::firewall::remove(env, id, text).map(|same| changed = !same),
+                _ => Err(std::io::Error::other("no rule text was judged")),
+            },
             // shortcut: a key is compared, then deleted by name: a value or subkey added in between goes without a backup; delete through the
             // compared handle if one shows up.
             Target::RegKey { key } => registry::delete_key(key),
@@ -890,12 +921,21 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     Ok(op)
 }
 
+/// A key of the file-association shapes: a handler shell, a protocol or ProgID key, an extension key (docs/handlers.md, docs/protocols.md).
+fn is_assoc_key(env: &Env, key: &RegPath) -> bool {
+    handler_base(env, key).is_some() || type_base(env, key).is_some() || ext_base(env, key).is_some()
+}
+
 /// Tells Explorer that file associations changed, once per apply or restore of an operation that holds a handler shell. Never in the sandbox:
 /// the notification reaches the real desktop.
 // shortcut: Explorer is told once per call; that it needs this to drop a cached menu is not verified; the sandbox never calls it (it reaches the
 // real desktop).
 fn assoc_changed(env: &Env, op: &Operation) {
-    if !env.sandbox && op.items.iter().any(|i| matches!(&i.target, Target::RegKey { key } if handler_base(env, key).is_some())) {
+    if !env.sandbox && op.items.iter().any(|i| match &i.target {
+        Target::RegKey { key } => is_assoc_key(env, key),
+        Target::RegValue { key, name } => name.is_empty() && ext_base(env, key).is_some(),
+        _ => false,
+    }) {
         // SAFETY: both item pointers are None, as the SHCNE_ASSOCCHANGED event with SHCNF_IDLIST requires.
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     }
@@ -1189,6 +1229,7 @@ fn restore_rank(t: &Target) -> (u8, usize) {
         Target::RegRevert { .. } => (2, 1),
         Target::Service { .. } => (3, 0),
         Target::Task { .. } => (3, 1),
+        Target::FirewallRule { .. } => (3, 2),
     }
 }
 
@@ -1307,13 +1348,14 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
             }
         },
         Target::Service { .. } | Target::Task { .. } => item.reg_backup.as_ref().map(|b| restore_system(env, &item.target, b)),
+        Target::FirewallRule { .. } => item.reg_backup.as_ref().map(|b| crate::firewall::restore(env, op, &item.target, b, item.status)),
         t => match &item.reg_backup {
             None => None,
             Some(backup) => {
                 if !registry_blocks(env, t).is_empty() {
                     Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))))
                 } else if let Target::RegKey { key } = t
-                    && handler_base(env, key).is_some()
+                    && is_assoc_key(env, key)
                 {
                     Some(restore_handler(&item, key, backup))
                 } else {
@@ -1770,6 +1812,7 @@ mod tests {
             backup_deleted: None,
             backup_bytes: 0,
             removal_started: None,
+            links: vec![],
         }
     }
 

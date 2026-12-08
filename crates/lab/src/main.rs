@@ -328,7 +328,7 @@ fn package_request(kind: &str, op: &str) -> Option<Request> {
 }
 
 /// `default`: the product's preselection. `default+reverts`: the preselection plus every unblocked revert, like a user who also
-/// confirms the "previous values" group. `default+system`: the preselection plus every unblocked service, task and file-type command shell (the
+/// confirms the "previous values" group. `default+system`: the preselection plus every unblocked service, task, file-type command shell, usage trace and firewall rule (the
 /// groups the product never preselects). `unblocked`: every candidate without a hard block and without a user-data warning, i.e. a
 /// user who ticks everything the product does not warn about.
 fn select(plan: &Plan, policy: &str) -> Result<Vec<String>, String> {
@@ -341,7 +341,7 @@ fn select(plan: &Plan, policy: &str) -> Result<Vec<String>, String> {
         .filter(|c| match policy {
             "default" => c.selected,
             "default+reverts" => c.selected || (c.group == Group::Revert && c.blocks.is_empty()),
-            "default+system" => c.selected || (matches!(c.group, Group::Services | Group::Handlers) && c.blocks.is_empty()),
+            "default+system" => c.selected || (matches!(c.group, Group::Services | Group::Handlers | Group::Traces | Group::Firewall) && c.blocks.is_empty()),
             _ => c.blocks.is_empty() && !c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely),
         })
         .map(|c| c.id.clone())
@@ -678,6 +678,10 @@ mod tests {
         shell.group = Group::Handlers;
         let mut blocked_shell = cand("blocked-shell", false, vec![Block { code: BlockCode::Unsupported, detail: String::new() }], vec![]);
         blocked_shell.group = Group::Handlers;
+        let mut trace = cand("trace", false, vec![], vec![]);
+        trace.group = Group::Traces;
+        let mut rule = cand("rule", false, vec![], vec![]);
+        rule.group = Group::Firewall;
         let plan = Plan {
             schema: SCHEMA,
             created_ms: 0,
@@ -691,9 +695,9 @@ mod tests {
             other_users: vec![],
             references: None,
             packages_unread: None,
-            candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc, shell, blocked_shell],
+            candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc, shell, blocked_shell, trace, rule],
         };
         assert_eq!(select(&plan, "default").unwrap(), ["safe"], "a service or a shell is never preselected");
-        assert_eq!(select(&plan, "default+system").unwrap(), ["safe", "service", "shell"], "only an unblocked service, task or shell is added");
+        assert_eq!(select(&plan, "default+system").unwrap(), ["safe", "service", "shell", "trace", "rule"], "only an unblocked service, task, shell, trace or rule is added");
     }
 }

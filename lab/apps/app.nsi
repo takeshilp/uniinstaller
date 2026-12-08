@@ -161,6 +161,10 @@ Section
   WriteRegStr HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "$INSTDIR\${EXE}.FriendlyAppName" "${NAME}"
   WriteRegStr HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "$INSTDIR\${EXE}.ApplicationCompany" "Lab Vendor"
   WriteRegBin HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store" "$INSTDIR\${EXE}" 534143500000
+  ; Controls that must survive: a MuiCache value of a file outside the program, and a protocol key with no shell (a package's shape).
+  WriteRegStr HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "C:\LabControl\control.exe.FriendlyAppName" "Lab Control"
+  WriteRegStr HKCU "Software\Classes\labcontrolproto" "" "URL:labcontrolproto"
+  WriteRegStr HKCU "Software\Classes\labcontrolproto" "URL Protocol" ""
 !endif
 !ifdef BACKGROUND
   ; Stands in for a background writer during the trace (the trace cannot tell writers apart): unrelated to this program,

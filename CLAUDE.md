@@ -34,18 +34,22 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/ui.md`: screenshots, the UI harness and the UI style.
 - `docs/manual-checks.md`: the manual checks that are not automated.
 - `docs/architecture.md`: crates, pipeline, data model, storage, statuses.
-- `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment), grouped by area.
-- `docs/safety.md`: hard blocks, shared-with-other-app rules, scoring weights, hidden programs.
+- `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment), grouped by area: elevation, helper, store, ops, native, batch, GUI, lab.
+- `docs/shortcuts-scan.md`: the same list for the scan side: scan, safety, references, handlers, protocols, services, tracing, MSI, MSIX, forced removal, other users, who references.
+- `docs/safety.md`: hard blocks, shared-with-other-app rules, Microsoft products allow list, scoring weights, hidden programs.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
 - `docs/msi.md`: Windows Installer manifest evidence: capture at begin, key path forms, candidates and weight, the shared-component and SharedDLLs rule, measurements, shortcuts.
-- `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, measurements, owner checks, shortcuts.
+- `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, shortcuts.
+- `docs/elevation-checks.md`: elevation measurements, the lab probe and results, the owner's manual checks.
 - `docs/lab.md`: Windows Sandbox lab: commands, guard, snapshots, trace and hidden-entry scenarios.
 - `docs/locked.md`: locked files: who holds them (Restart Manager), close and retry, continuing after a restart, measurements.
 - `docs/services.md`: Windows services and scheduled tasks as leftovers: detection, blocks, apply, restore, measurements.
 - `docs/profiles.md`: other users' leftovers (report only): what is read, access states, never loading a hive, invariants, next steps, shortcuts.
 - `docs/references.md`: references into a program's folder from firewall rules, handlers, COM servers and event sources: report only, what is read, matching, measurements, shortcuts.
 - `docs/handlers.md`: removable file-type command shells (stage 6): value, unit, rules, apply, restore, rights, measurements, shortcuts.
+- `docs/protocols.md`: protocol keys, ProgID keys and extension keys offered whole instead of their shell: measurements, the rules, apply and restore, shortcuts.
+- `docs/usage-traces.md`: usage traces (MuiCache, Compatibility Assistant, Layers, UserAssist) by exact path: places, rules, measurements, shortcuts.
 - `docs/backups.md`: deleting an operation's backup, by hand and automatically after 90 days: what goes, the checks, the order and states, the helper request, retention, GUI, lab, shortcuts.
 - `docs/who-references.md`: "who references this file" (report only): input and path resolution, the places read, matching, file facts, threat model, GUI, measurements, shortcuts.
 - `docs/restore.md`: per-item restore: the bound request, needs and uses, the journal and interrupted restores, statuses, the GUI and its keyboard model, checks, measurements, shortcuts.

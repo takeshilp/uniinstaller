@@ -117,7 +117,7 @@ function loadIcons() {
   }
 }
 const pill = ([kind, text]) => `<span class="pill ${kind}">${esc(text)}</span>`;
-const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'revert', 'package'];
+const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'traces', 'revert', 'package'];
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 // a long path breaks after a backslash first, so a folder name stays in one piece
 const pathWbr = (p) => esc(p).replace(/\\/g, '\\<wbr>');
@@ -193,8 +193,19 @@ const sysLines = (t, ident) => {
   const acts = ident?.actions || [];
   return { name: lastPart(t.path), where: S.taskWhere(t.path, acts[0] || ''), state: ident?.actions ? S.taskState(ident.enabled, acts.length) : '' };
 };
-const candName = (c) => isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || S.regDefault;
-const candWhere = (c) => isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
+// A usage trace (docs/usage-traces.md): the place of a value by its key, and the file path its name encodes (UserAssist names are ROT13).
+const rot13 = (s) => s.replace(/[a-z]/gi, (ch) => { const b = ch <= 'Z' ? 65 : 97; return String.fromCharCode(((ch.charCodeAt(0) - b + 13) % 26) + b); });
+const traceOf = (t) => {
+  if (t.type !== 'regValue') return null;
+  const p = t.key.path, n = t.name;
+  if (/\\muicache$/i.test(p)) return { place: 'muiCache', path: n.replace(/\.(friendlyappname|applicationcompany)$/i, '') };
+  if (/\\userassist\\\{[^}]+\}\\count$/i.test(p)) return { place: 'userAssist', path: rot13(n) };
+  if (/\\appcompatflags\\layers$/i.test(p)) return { place: 'layers', path: n };
+  if (/\\compatibility assistant\\store$/i.test(p)) return { place: 'compatStore', path: n };
+  return null;
+};
+const candName = (c) => traceOf(c.target) ? lastPart(traceOf(c.target).path) : isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || (/\\Classes\\\.[^\\]+$/i.test(c.target.key.path) ? S.regDefaultOf(lastPart(c.target.key.path)) : S.regDefault);
+const candWhere = (c) => traceOf(c.target) ? S.usageWhere(S.usagePlace[traceOf(c.target).place], c.target.name) : isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
 // A registry value for people: text, list, number, else the first bytes in hex. Untrusted: callers pass the result through esc().
 const fmtVal = (v) => {
   if (!v) return S.valEmpty;
@@ -352,6 +363,8 @@ const itemGroup = (op, i) => {
   if (c) return c.group;
   if (i.target.type === 'regRevert') return 'revert';
   if (isSystem(i.target)) return 'services';
+  if (traceOf(i.target)) return 'traces';
+  if (['regKey', 'regValue'].includes(i.target.type) && /\\classes\\(?!local settings)/i.test(i.target.key.path)) return 'handlers';
   return i.target.type === 'path' ? (/\.lnk$/i.test(i.target.path) ? 'shortcuts' : 'programFiles') : 'registry';
 };
 
@@ -1067,6 +1080,8 @@ views.result = () => {
   }).join('');
   const nRest = restorableNow(op).length, nRetry = retryable(op).length;
   const scanLabel = !op.backupDeleted && (['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
+  // A finished operation can be searched again (docs/restore.md "Rescan"): what the program or Windows left later is found, earlier items stay.
+  const rescan = !scanLabel && !op.backupDeleted && !intr.size && !pkgUnsettled(op) && ['completed', 'completedWithWarnings', 'partiallyCompleted', 'restored', 'partiallyRestored'].includes(op.status);
   const item = (act, label, cls = '', off = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()} ${off ? `disabled title="${esc(off)}"` : ''}>${label}</button>`;
   const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
     ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${restorable(op).length || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger', pkgUnsettled(op) ? S.purgeBlocked : '') : ''}</div>` : ''}</div>`;
@@ -1075,6 +1090,7 @@ views.result = () => {
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
     ${rsel.size ? `<button class="btn secondary" data-act="restore-sel" ${dis()}>${S.restoreSel}</button>` : ''}
     ${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
+    ${rescan ? `<button class="btn secondary" data-act="scan-op" ${dis()}>${S.rescanLeftovers}</button>` : ''}
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.done}</button>`}</div>`;
   const intrStrip = intr.size ? strip('warn', S.restoreInterrupted, `<button class="btn secondary" data-act="restore-resume" ${dis()}>${S.restoreResume}</button>`) : '';
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;

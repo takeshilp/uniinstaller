@@ -22,6 +22,49 @@ pub const DATA_DIR_NAMES: &[&str] = &[
 /// First registry components under a software root that are never offered.
 pub const RESERVED_SOFTWARE: &[&str] = &["microsoft", "classes", "policies", "wow6432node", "clients", "registeredapplications"];
 
+/// A Microsoft product whose own key `Software\Microsoft\<key>` may be offered after its removal (docs/safety.md, "Microsoft products").
+pub struct MsProduct {
+    pub key: &'static str,
+    /// Display names (case-insensitive, after `scan::name_variants`) of the Uninstall entries that own the key.
+    pub owners: &'static [&'static str],
+    /// Package families that may share the key; one registered for the user blocks the offer.
+    pub blocking_packages: &'static [&'static str],
+}
+
+/// The allow list: every other key under `Software\Microsoft` stays `ProtectedRegistry "reserved vendor key"`. Adding a product = one line here and a
+/// measurement in docs/safety.md.
+// shortcut: only the three measured products (OneDrive, PowerToys, Teams), the whole key only, for the product's own Win32 program; add a line per measured product.
+pub const MS_PRODUCTS: &[MsProduct] = &[
+    MsProduct { key: "OneDrive", owners: &["Microsoft OneDrive"], blocking_packages: &[] },
+    MsProduct { key: "PowerToys", owners: &["PowerToys", "PowerToys (Preview)"], blocking_packages: &[] },
+    MsProduct {
+        key: "Teams",
+        owners: &["Microsoft Teams classic", "Microsoft Teams", "Teams Machine-Wide Installer"],
+        blocking_packages: &["MSTeams_8wekyb3d8bbwe", "MicrosoftTeams_8wekyb3d8bbwe"],
+    },
+];
+
+/// The allow-list entry whose key is named `name` (case-insensitive).
+pub fn ms_product(name: &str) -> Option<&'static MsProduct> {
+    MS_PRODUCTS.iter().find(|p| p.key.eq_ignore_ascii_case(name))
+}
+
+/// The rule for a `Software\Microsoft\<product>` key, as a table (`scan::evaluate` supplies the facts). `blocker` is a registered package family that
+/// may share the key. The owner of an HKLM key is checked separately (TrustedInstaller).
+pub fn ms_key_rule(hive: Hive, has_hklm_source: bool, forced: bool, package: bool, microsoft: bool, entry_matches: bool, blocker: Option<&str>) -> Option<Block> {
+    let b = |code, d: String| Some(Block { code, detail: d });
+    if forced || package || !microsoft || !entry_matches {
+        return b(BlockCode::ProtectedRegistry, "reserved vendor key".into());
+    }
+    if let Some(f) = blocker {
+        return b(BlockCode::SharedWithOtherApp, format!("a Store app {f} may use this key"));
+    }
+    if hive == Hive::Hklm && !has_hklm_source {
+        return b(BlockCode::OutsideAllowedZone, "a per-user entry does not reach HKLM".into());
+    }
+    None
+}
+
 pub const W_IN_INSTALL_DIR: i32 = 45;
 pub const W_CORROBORATED: i32 = 35;
 pub const W_REFERS: i32 = 30;
@@ -64,7 +107,7 @@ pub fn tier(score: i32, has_blocks: bool) -> Tier {
 // shortcut: install-dir leftovers are never preselected unless a trace journal confirms them (they score at most Review otherwise),
 // the user ticks them.
 pub fn default_selected(tier: Tier, group: Group, user_data: bool) -> bool {
-    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package) && !user_data
+    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package | Group::Traces | Group::Firewall) && !user_data
 }
 
 /// Top-level Classes keys that are no file type: never the base of a handler shell.
@@ -90,6 +133,43 @@ pub fn handler_base(env: &Env, key: &RegPath) -> Option<(usize, String)> {
         _ => false,
     };
     ok.then(|| (i, c[..c.len() - 1].join("\\")))
+}
+
+/// Schemes Windows and many programs share: such a protocol key is never offered whole, only its shell (docs/protocols.md). Every `ms-*` name too.
+// shortcut: a fixed list: a scheme Windows adds later is protected only by the other rules (docs/protocols.md); extend it when one shows up.
+const SYSTEM_SCHEMES: &[&str] = &[
+    "http", "https", "ftp", "ftps", "file", "mailto", "news", "nntp", "snews", "telnet", "tel", "callto", "sip", "sips", "im", "ldap", "ldaps", "irc", "ircs", "xmpp", "sms", "mms", "rtsp",
+    "webcal", "feed", "feeds", "about", "res", "javascript", "vbscript", "mk", "its", "local", "shell", "search", "search-ms", "microsoft-edge", "windowsdefender",
+];
+
+/// Whether a protocol name is one Windows or many programs share (`SYSTEM_SCHEMES`, the `ms-` prefix). Case-insensitive.
+pub fn system_scheme(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("ms-") || SYSTEM_SCHEMES.contains(&n.as_str())
+}
+
+/// Extensions that are never offered, whole or as a default value: Windows' own and the ones that run or open as programs (docs/protocols.md).
+pub const SYSTEM_EXTS: &[&str] = &[
+    "exe", "com", "bat", "cmd", "lnk", "pif", "scr", "cpl", "dll", "sys", "msi", "msp", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "reg", "url", "inf", "hta", "msc",
+];
+
+/// A protocol or ProgID key: `<Classes root>\<name>`, one name that is not an extension and not a Windows base (the names `handler_base` refuses
+/// are refused here too). Shape only, like `handler_base`; the content rules are `references::type_problem`, run by `scan::evaluate`.
+pub fn type_base(env: &Env, key: &RegPath) -> Option<(usize, String)> {
+    let (i, c) = env.classes.iter().enumerate().find_map(|(i, r)| key.below(r).map(|c| (i, c)))?;
+    match c.as_slice() {
+        [b] if !b.is_empty() && !b.starts_with('.') && !NOT_BASES.contains(&b.as_str()) && !SHARED_BASES.contains(&b.as_str()) => Some((i, b.clone())),
+        _ => None,
+    }
+}
+
+/// An extension key: `<Classes root>\.<ext>`, not a system extension. Returns the root index and the lower-case name with its dot.
+pub fn ext_base(env: &Env, key: &RegPath) -> Option<(usize, String)> {
+    let (i, c) = env.classes.iter().enumerate().find_map(|(i, r)| key.below(r).map(|c| (i, c)))?;
+    match c.as_slice() {
+        [b] if b.len() > 1 && b.starts_with('.') && !b[1..].contains('.') && !SYSTEM_EXTS.contains(&&b[1..]) => Some((i, b.clone())),
+        _ => None,
+    }
 }
 
 /// The shell of a handler's `...\<verb>\command` key: the key minus its last two components, when `handler_base` accepts it.
@@ -163,6 +243,8 @@ pub struct Anchors {
     /// Install dirs derived for other apps that have no InstallLocation (uninstaller and icon share a folder, as `find_anchor`
     /// does for the target). Used only by `referenced_in`: as path anchors they would block the files of apps such as Steam.
     pub derived_dirs: Vec<PathBuf>,
+    /// The target's own shortcut paths recorded at `begin` (`Operation.links`); a usage trace may name one of them. Empty for every other use.
+    pub links: Vec<String>,
 }
 
 impl Anchors {
@@ -272,11 +354,11 @@ pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
     match target {
         // Services and tasks are removed only through the Service Control Manager and the Task Scheduler, never as registry keys (spec 9.7):
         // their Services keys stay `ProtectedRegistry` below, and nothing routes these targets here.
-        Target::Path { .. } | Target::Service { .. } | Target::Task { .. } => block(BlockCode::OutsideAllowedZone, "not a registry target"),
+        Target::Path { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => block(BlockCode::OutsideAllowedZone, "not a registry target"),
         Target::RegKey { key } => {
-            // The command shell of a file type: its own rules (`references::shell_problem`) run in `scan::evaluate`; every other key under
-            // Classes keeps the blocks below.
-            if handler_base(env, key).is_some() {
+            // The command shell of a file type, or a protocol or file-type key: their own rules (`references::shell_problem`, `type_problem`) run
+            // in `scan::evaluate`; every other key under Classes keeps the blocks below.
+            if handler_base(env, key).is_some() || type_base(env, key).is_some() || ext_base(env, key).is_some() {
                 return vec![];
             }
             for r in env.uninstall_roots.iter().chain(&env.app_paths_roots) {
@@ -288,6 +370,9 @@ pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
                 if let Some(c) = key.below(r) {
                     if c.len() > 2 {
                         return block(BlockCode::ProtectedRegistry, "deeper than two levels below Software");
+                    }
+                    if c[0] == "microsoft" && c.len() == 2 && ms_product(&c[1]).is_some() {
+                        return vec![]; // the shape only; `scan::evaluate` applies `ms_key_rule`
                     }
                     if RESERVED_SOFTWARE.contains(&c[0].as_str()) {
                         return block(BlockCode::ProtectedRegistry, "reserved vendor key");
@@ -324,7 +409,8 @@ pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
             }
         }
         Target::RegValue { key, name } => {
-            if !name.is_empty() && env.run_roots.iter().any(|r| key.same(r)) {
+            // the default value of an extension key is a shape too (`references::ext_problem` judges it in `scan::evaluate`)
+            if (!name.is_empty() && env.run_roots.iter().any(|r| key.same(r))) || (name.is_empty() && ext_base(env, key).is_some()) || (!name.is_empty() && crate::usage::place_of(env, key).is_some()) {
                 vec![]
             } else {
                 block(BlockCode::ProtectedRegistry, "only named values directly inside a Run key are allowed")
@@ -456,6 +542,7 @@ mod tests {
             system_dir: p(r"C:\Windows\System32"),
             packages_data: None,
             mutable_apps: None,
+            named: Default::default(),
         }
     }
 
@@ -751,7 +838,7 @@ mod tests {
                 r"SystemFileAssociations\shell",
                 r"CLSID\shell",
                 r"Wow6432Node\shell",
-                "Foo.Doc",
+                r"Foo.Doc\DefaultIcon", // "Foo.Doc" alone is a shape since protocol and ProgID keys can go whole (`type_shapes`)
                 r"Foo.Doc\shell\open",
                 r"Foo\Bar\shell",
                 r"Applications\a.exe",
@@ -771,7 +858,7 @@ mod tests {
         }
         // exact codes on both root kinds: a key that is no shape keeps what it had
         assert_eq!(codes(&real, &hkcu, r"Foo.Doc\shell\open")[0], BlockCode::ProtectedRegistry);
-        assert_eq!(codes(&real, &hkcu, "Foo.Doc")[0], BlockCode::ProtectedRegistry);
+        assert_eq!(codes(&real, &hkcu, r"Foo.Doc\DefaultIcon")[0], BlockCode::ProtectedRegistry);
         assert_eq!(codes(&real, &hkcu, r"Directory\shell")[0], BlockCode::ProtectedRegistry);
         assert_eq!(codes(&sandbox, &sandbox.classes[0], r"Directory\shell")[0], BlockCode::OutsideAllowedZone);
         assert_eq!(codes(&sandbox, &sandbox.classes[0], r".txt\shell")[0], BlockCode::OutsideAllowedZone);
@@ -806,6 +893,47 @@ mod tests {
     }
 
     #[test]
+    fn type_shapes() {
+        let t = tempfile::tempdir().unwrap();
+        let sandbox = Env::sandbox(t.path(), "shape2");
+        let real = Env::system().unwrap();
+        let hkcu = &real.classes[1];
+        let hklm = &real.classes[0];
+        for root in [hkcu, hklm, &sandbox.classes[0]] {
+            let env = if std::ptr::eq(root, &sandbox.classes[0]) { &sandbox } else { &real };
+            for ok in ["termius", "ZoomMail.mailto", "LabTrail.File", "ssh"] {
+                assert_eq!(type_base(env, &root.child(ok)).map(|b| b.1), Some(ok.to_lowercase()), "{ok}");
+                assert!(registry_blocks(env, &Target::RegKey { key: root.child(ok) }).is_empty(), "{ok}");
+            }
+            for bad in [".exe", "clsid", "*", "Directory", "Applications", r"Applications\x", "Wow6432Node", "SystemFileAssociations", "Unknown"] {
+                assert!(type_base(env, &root.child(bad)).is_none(), "{bad}");
+                assert!(!registry_blocks(env, &Target::RegKey { key: root.child(bad) }).is_empty(), "{bad}");
+            }
+            assert!(type_base(env, &root.child(r"termius\shell")).is_none(), "the shell below it is the handler shape");
+            let empty = RegPath::new(root.hive, root.view, format!(r"{}\\", root.path));
+            assert!(type_base(env, &empty).is_none());
+            assert!(type_base(env, root).is_none());
+        }
+        assert!(type_base(&real, &RegPath::new(Hive::Hklm, View::V32, r"SOFTWARE\Classes\termius")).is_none(), "the 32-bit view is no shape");
+        assert!(type_base(&real, &RegPath::new(Hive::Hklm, View::V64, r"SOFTWARE\WOW6432Node\Classes\termius")).is_none());
+        assert!(type_base(&real, &RegPath::new(Hive::Hku, View::V64, r"S-1-5-21-1_Classes\termius")).is_none());
+        assert_eq!(ext_base(&real, &hkcu.child(".labtrail")).map(|b| b.1), Some(".labtrail".to_string()));
+        for bad in [".exe", ".LNK", ".", ".a.b", "labtrail", r".labtrail\OpenWithProgids"] {
+            assert!(ext_base(&real, &hkcu.child(bad)).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn system_scheme_table() {
+        for s in ["http", "HTTPS", "mailto", "ms-settings", "MS-Lab", "microsoft-edge", "search-ms", "sip"] {
+            assert!(system_scheme(s), "{s}");
+        }
+        for s in ["termius", "ssh", "labtrail", "zoommtg", "msx", "mscom"] {
+            assert!(!system_scheme(s), "{s}");
+        }
+    }
+
+    #[test]
     fn registry_shapes() {
         let t = tempfile::tempdir().unwrap();
         let env = Env::sandbox(t.path(), "shape1");
@@ -833,5 +961,30 @@ mod tests {
         assert!(!registry_blocks(&env, &val(u.child("App"), "X")).is_empty());
         let outside = RegPath::new(Hive::Hkcu, View::V64, format!(r"{}\{}\Outside\X", crate::env::TEST_KEY_PREFIX, "shape1"));
         assert_eq!(registry_blocks(&env, &key(outside))[0].code, BlockCode::OutsideAllowedZone);
+    }
+
+    #[test]
+    fn ms_products_lowercase_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for p in MS_PRODUCTS {
+            assert!(seen.insert(p.key.to_lowercase()), "{}", p.key);
+            assert!(!p.owners.is_empty(), "{}", p.key);
+            assert_eq!(ms_product(&p.key.to_uppercase()).map(|x| x.key), Some(p.key));
+        }
+        assert!(ms_product("Speech").is_none());
+    }
+
+    #[test]
+    fn ms_key_rule_table() {
+        let code = |r: Option<Block>| r.map(|b| b.code);
+        let ok = |h, src, forced, pkg, ms, own, blocker| code(ms_key_rule(h, src, forced, pkg, ms, own, blocker));
+        assert_eq!(ok(Hive::Hkcu, false, false, false, true, true, None), None);
+        assert_eq!(ok(Hive::Hklm, true, false, false, true, true, None), None);
+        assert_eq!(ok(Hive::Hklm, false, false, false, true, true, None), Some(BlockCode::OutsideAllowedZone));
+        assert_eq!(ok(Hive::Hkcu, false, true, false, true, true, None), Some(BlockCode::ProtectedRegistry), "forced");
+        assert_eq!(ok(Hive::Hkcu, false, false, true, true, true, None), Some(BlockCode::ProtectedRegistry), "package");
+        assert_eq!(ok(Hive::Hkcu, false, false, false, false, true, None), Some(BlockCode::ProtectedRegistry), "not Microsoft");
+        assert_eq!(ok(Hive::Hkcu, false, false, false, true, false, None), Some(BlockCode::ProtectedRegistry), "another product's key");
+        assert_eq!(ok(Hive::Hkcu, false, false, false, true, true, Some("MSTeams_8wekyb3d8bbwe")), Some(BlockCode::SharedWithOtherApp));
     }
 }

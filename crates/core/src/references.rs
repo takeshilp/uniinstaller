@@ -16,7 +16,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use winreg::RegKey;
-use winreg::enums::KEY_READ;
+use winreg::enums::{KEY_READ, RegType};
 
 // shortcut: values over MAX_TEXT bytes are skipped; past HARD_CAP matches of a kind nothing more is looked at on disk; at most MAX_PER_KIND records
 // per kind (measured maximum 144) and MAX_UNCHECKED unreadable keys are kept; the rest is only counted. Raise them if a real program needs more.
@@ -230,6 +230,241 @@ pub fn windows_component(env: &Env, p: &Path) -> bool {
         let root = format!("{}\\", norm(pf).trim_end_matches('\\'));
         low.strip_prefix(&root).and_then(|rest| rest.split('\\').next()).is_some_and(|c| c.starts_with("windows ") || ["internet explorer", "windowspowershell", "windowsapps"].contains(&c))
     })
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// Protocol keys and ProgID keys (docs/protocols.md)
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+/// Pure rule of the values of a protocol key (`scheme`: has `URL Protocol`) or a ProgID key: only the default, `URL Protocol`, `EditFlags`,
+/// `UseOriginalUrlEncoding` (scheme) or `FriendlyTypeName` (ProgID) in the registry types listed; any other value is a setting this code does not know.
+pub fn type_values_problem(scheme: bool, values: &[(String, RegType)]) -> Option<Block> {
+    let sz = |t: &RegType| matches!(t, RegType::REG_SZ | RegType::REG_EXPAND_SZ);
+    for (n, t) in values {
+        let ok = match n.to_ascii_lowercase().as_str() {
+            "" => sz(t),
+            "url protocol" => scheme && *t == RegType::REG_SZ,
+            "editflags" => matches!(t, RegType::REG_DWORD | RegType::REG_BINARY),
+            "useoriginalurlencoding" => scheme && *t == RegType::REG_DWORD,
+            "friendlytypename" => !scheme && sz(t),
+            _ => false,
+        };
+        if !ok {
+            return Some(blk(BlockCode::Unsupported, format!("the key holds other settings ({})", clean(n))));
+        }
+    }
+    None
+}
+
+/// The file an icon text names (`DefaultIcon` default): surrounding quotes and a trailing `,<index>` dropped. `None` for a bare name or anything that is
+/// not a local absolute path. The environment is expanded by the caller. Pure.
+pub fn icon_file(text: &str) -> Option<PathBuf> {
+    let unquote = |s: &str| s.trim().trim_matches('"').trim().to_string();
+    let cut = |s: String| match s.rsplit_once(',') {
+        Some((head, tail)) if tail.trim().parse::<i32>().is_ok() => head.to_string(),
+        _ => s,
+    };
+    let p = unquote(&cut(unquote(text)));
+    (!p.is_empty() && is_local_abs(Path::new(&p))).then(|| PathBuf::from(p))
+}
+
+/// Whether a package of this user declares the URL scheme (`Capabilities\URLAssociations` of any `<package>\<app>` in the repository). A missing
+/// repository is no package. Read only.
+// shortcut: only the current user's package repository is read (not other users', not provisioned packages), measured on the owner's machine:
+// 162 packages in 42 ms; upgrade: read the machine-wide package list too if a scheme of another user's package is ever offered.
+pub fn package_declares(env: &Env, scheme: &str) -> io::Result<bool> {
+    let missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    let root = match registry::open(&env.package_repo, KEY_READ) {
+        Ok(k) => k,
+        Err(e) if missing(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for pkg in root.enum_keys() {
+        let pk = match root.open_subkey_with_flags(pkg?, KEY_READ) {
+            Ok(k) => k,
+            Err(e) if missing(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        for app in pk.enum_keys() {
+            match pk.open_subkey_with_flags(format!(r"{}\Capabilities\URLAssociations", app?), KEY_READ) {
+                Ok(u) => {
+                    for v in u.enum_values() {
+                        if v?.0.eq_ignore_ascii_case(scheme) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Err(e) if missing(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Why a protocol key or a ProgID key (`safety::type_base` accepts it) may not be removed whole, if it may not (docs/protocols.md, rule 2). Read only;
+/// every read error is `Unverifiable`. A key with `URL Protocol` is judged as a protocol, any other as a ProgID.
+// shortcut: a protocol or ProgID key is offered only with a dangling shell and no other value, subkey or foreign icon; anything else falls back to the
+// shell row; upgrade per value if a measurement shows dangling keys that carry it (docs/protocols.md).
+pub fn type_problem(env: &Env, key: &RegPath, dir: &Path) -> Option<Block> {
+    let Some((i, base)) = crate::safety::type_base(env, key) else { return Some(blk(BlockCode::Unsupported, "not a protocol or file type key")) };
+    type_check(env, key, dir, &base, None).unwrap_or_else(|e| Some(blk(BlockCode::Unverifiable, format!("cannot read {}: {e}", key.display())))).or_else(|| {
+        // 5. The same name in every other Classes root: absent, or as dangling as this one (HKCR merges the roots: a live twin is another registration).
+        env.classes.iter().enumerate().filter(|(j, _)| *j != i).find_map(|(_, other)| {
+            let twin = other.child(&base);
+            match type_check(env, &twin, dir, &base, Some(i)) {
+                Ok(None) => None,
+                Ok(Some(b)) if b.code == BlockCode::Unverifiable => Some(b),
+                Ok(Some(b)) => Some(blk(BlockCode::SharedWithOtherApp, format!("another registration of {base} in {} still exists: {}", other.display(), b.detail))),
+                Err(e) => Some(blk(BlockCode::Unverifiable, format!("cannot read {}: {e}", twin.display()))),
+            }
+        })
+    })
+}
+
+/// Steps 0 to 4 and 6 of the rule for one key. `twin_of`: the key is the same name in another root, judged as a twin: absent is fine, no scheme, package
+/// or owner rule. A missing key is `NotFound` for the primary and `Ok(None)` for a twin.
+fn type_check(env: &Env, key: &RegPath, dir: &Path, base: &str, twin_of: Option<usize>) -> io::Result<Option<Block>> {
+    let k = match registry::open(key, KEY_READ) {
+        Ok(k) => k,
+        Err(e) if twin_of.is_some() && e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let values = k.enum_values().map(|r| r.map(|(n, v)| (n, v.vtype))).collect::<io::Result<Vec<_>>>()?;
+    let scheme = values.iter().any(|(n, _)| n.eq_ignore_ascii_case("URL Protocol"));
+    if scheme && twin_of.is_none() && crate::safety::system_scheme(base) {
+        return Ok(Some(blk(BlockCode::ProtectedRegistry, "a scheme Windows and many programs share")));
+    }
+    if let Some(b) = type_values_problem(scheme, &values) {
+        return Ok(Some(b));
+    }
+    if !scheme && read_string(&k, "FriendlyTypeName", false).is_some_and(|t| t.trim_start().starts_with('@')) {
+        return Ok(Some(blk(BlockCode::Unsupported, "the file type's name is a Windows resource")));
+    }
+    let subs = k.enum_keys().collect::<io::Result<Vec<String>>>()?;
+    if let Some(s) = subs.iter().find(|s| !s.eq_ignore_ascii_case("shell") && !s.eq_ignore_ascii_case("DefaultIcon")) {
+        return Ok(Some(blk(BlockCode::Unsupported, format!("the key holds {}", clean(s)))));
+    }
+    if !subs.iter().any(|s| s.eq_ignore_ascii_case("shell")) {
+        return Ok(Some(blk(BlockCode::Unsupported, "no command")));
+    }
+    let shell = key.child("shell");
+    let shell_block = if twin_of.is_some() { verbs_problem(env, &shell, dir, false) } else { shell_problem(env, &shell, dir) };
+    if shell_block.is_some() {
+        return Ok(shell_block);
+    }
+    let icon = key.child("DefaultIcon");
+    if subs.iter().any(|s| s.eq_ignore_ascii_case("DefaultIcon"))
+        && let Some(b) = icon_problem(env, &icon, dir, twin_of.is_none())?
+    {
+        return Ok(Some(b));
+    }
+    if twin_of.is_none() {
+        if scheme && package_declares(env, base)? {
+            return Ok(Some(blk(BlockCode::SharedWithOtherApp, format!("a Store app also registers the {base} protocol"))));
+        }
+        if key.hive == Hive::Hklm
+            && let Some(b) = owner_block(registry::key_owner(&k))
+        {
+            return Ok(Some(b));
+        }
+    }
+    Ok(None)
+}
+
+/// Why an extension key (`safety::ext_base`) or its default value may not be removed, if it may not (docs/protocols.md, rule 2b). The default `P` names a
+/// file type; every Classes root must hold no `P`, or a `P` that passes `type_problem` (it is as dangling as the one this extension belongs to). `whole`:
+/// the key goes with its subkey, so it may hold nothing but the default and an `OpenWithProgids` that lists only `P`, and the same extension in another
+/// root must be absent or name `P` too; otherwise only the default value goes and the rest of the key stays. HKLM: not owned by TrustedInstaller.
+// shortcut: an extension that cannot go whole loses only its default value, and UserChoice and other extensions' `OpenWithProgids` values are never
+// touched; upgrade: none needed, Windows owns UserChoice (docs/protocols.md).
+pub fn ext_problem(env: &Env, key: &RegPath, whole: bool, dir: &Path) -> Option<Block> {
+    ext_check(env, key, whole, dir).unwrap_or_else(|e| Some(blk(BlockCode::Unverifiable, format!("cannot read {}: {e}", key.display()))))
+}
+
+fn ext_check(env: &Env, key: &RegPath, whole: bool, dir: &Path) -> io::Result<Option<Block>> {
+    let Some((i, ext)) = crate::safety::ext_base(env, key) else { return Ok(Some(blk(BlockCode::Unsupported, "not an extension key"))) };
+    let k = registry::open(key, KEY_READ)?;
+    let progid = read_string(&k, "", false).map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    let Some(p) = progid else { return Ok(Some(blk(BlockCode::Unsupported, "the extension names no file type"))) };
+    for root in &env.classes {
+        let pk = root.child(&p);
+        if crate::safety::type_base(env, &pk).is_none() {
+            return Ok(Some(blk(BlockCode::Unsupported, format!("the extension names {}, which is no plain file type name", clean(&p)))));
+        }
+        if registry::exists(&pk)
+            && let Some(b) = type_problem(env, &pk, dir)
+        {
+            return Ok(Some(match b.code {
+                BlockCode::Unverifiable => b,
+                _ => blk(BlockCode::SharedWithOtherApp, format!("the extension's file type {} still has commands", clean(&p))),
+            }));
+        }
+    }
+    if key.hive == Hive::Hklm
+        && let Some(b) = owner_block(registry::key_owner(&k))
+    {
+        return Ok(Some(b));
+    }
+    if !whole {
+        return Ok(None);
+    }
+    let values = k.enum_values().map(|r| r.map(|(n, v)| (n, v.vtype))).collect::<io::Result<Vec<_>>>()?;
+    if let Some((n, _)) = values.iter().find(|(n, t)| !n.is_empty() || *t != RegType::REG_SZ) {
+        return Ok(Some(blk(BlockCode::Unsupported, format!("the extension holds other settings ({})", clean(n)))));
+    }
+    for s in k.enum_keys().collect::<io::Result<Vec<String>>>()? {
+        if !s.eq_ignore_ascii_case("OpenWithProgids") {
+            return Ok(Some(blk(BlockCode::Unsupported, format!("the extension holds {}", clean(&s)))));
+        }
+        let ow = k.open_subkey_with_flags(&s, KEY_READ)?;
+        let names = ow.enum_values().map(|r| r.map(|(n, _)| n)).collect::<io::Result<Vec<_>>>()?;
+        if ow.enum_keys().next().is_some() || names.iter().any(|n| !n.eq_ignore_ascii_case(&p)) {
+            return Ok(Some(blk(BlockCode::SharedWithOtherApp, "another program is offered in Open with for this extension")));
+        }
+        if key.hive == Hive::Hklm
+            && let Some(b) = owner_block(registry::key_owner(&ow))
+        {
+            return Ok(Some(b));
+        }
+    }
+    // The same extension in another root: absent, or naming the same file type (HKCR merges the roots).
+    for other in env.classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, r)| r) {
+        match registry::open(&other.child(&ext), KEY_READ) {
+            Ok(o) => {
+                if read_string(&o, "", false).is_some_and(|d| !d.trim().eq_ignore_ascii_case(&p)) {
+                    return Ok(Some(blk(BlockCode::SharedWithOtherApp, format!("the extension names another file type in {}", other.display()))));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// The `DefaultIcon` key: no subkey, no named value, its default names a full path inside `dir` (the file may be there or not).
+fn icon_problem(env: &Env, icon: &RegPath, dir: &Path, owner: bool) -> io::Result<Option<Block>> {
+    let k = registry::open(icon, KEY_READ)?;
+    if k.enum_keys().next().is_some() || k.enum_values().map(|r| r.map(|(n, _)| n)).collect::<io::Result<Vec<_>>>()?.iter().any(|n| !n.is_empty()) {
+        return Ok(Some(blk(BlockCode::Unsupported, "the icon key holds more than its default value")));
+    }
+    if owner && icon.hive == Hive::Hklm && let Some(b) = owner_block(registry::key_owner(&k)) {
+        return Ok(Some(b));
+    }
+    let raw = read_string(&k, "", false).unwrap_or_default();
+    if let Some(b) = user_dependent_block(icon.hive, &raw) {
+        return Ok(Some(b));
+    }
+    let Some(p) = icon_file(&expand_env(&raw)) else { return Ok(Some(blk(BlockCode::Unsupported, "the icon names no full path"))) };
+    let shown = clean(&p.to_string_lossy());
+    if windows_component(env, &p) {
+        return Ok(Some(blk(BlockCode::ProtectedPath, format!("the icon is {shown} in a Windows component folder"))));
+    }
+    if !hits(&p, dir, true) {
+        return Ok(Some(blk(BlockCode::SharedWithOtherApp, format!("the icon is {shown} outside the program's folder"))));
+    }
+    Ok(None)
 }
 
 fn verbs_check(env: &Env, key: &RegPath, dir: &Path, absent_ok: bool) -> io::Result<Option<Block>> {

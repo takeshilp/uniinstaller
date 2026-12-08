@@ -233,6 +233,8 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     for k in [r"SandboxNotes.note\shell\open\command", r"Applications\Sandbox Notes.exe\shell\open\command"] {
         set_string(&registry::create(&env.classes[0].child(k), KEY_ALL_ACCESS)?, "", &open_with, false)?;
     }
+    // InfoTip keeps this ProgID on the shell-only path (tests/handlers.rs); whole ProgIDs are covered in tests/file_types.rs.
+    set_string(&registry::create(&env.classes[0].child("SandboxNotes.note"), KEY_ALL_ACCESS)?, "InfoTip", "Sandbox Notes note", false)?;
     set_string(&registry::create(&env.clsid[0].child(NOTES_CLSID), KEY_ALL_ACCESS)?, "", "Sandbox Notes Document", false)?;
     set_string(&registry::create(&env.clsid[0].child(NOTES_CLSID).child("LocalServer32"), KEY_ALL_ACCESS)?, "", &format!("\"{}\" -Embedding", exe.display()), false)?;
     set_string(&registry::create(&env.clsid[1].child(NOTES_SHELL_CLSID).child("InprocServer32"), KEY_ALL_ACCESS)?, "", &nd.join("notes-shell.dll").to_string_lossy(), false)?;

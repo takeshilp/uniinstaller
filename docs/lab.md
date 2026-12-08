@@ -80,6 +80,9 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   `handlers` Safe 80, the vendor key `data` Safe 95, `%APPDATA%\Lab Trail` Weak 20, the install-folder leftovers Review 45, none of them preselected.
   Left behind (16 gap lines): both protocol keys with `URL Protocol` and their defaults, `labtrail\DefaultIcon`, `.labtrail`, `LabTrail.File` with its
   `DefaultIcon`, both MuiCache values and the Compatibility Assistant value. As the "Registry recall gaps" items land, these move from `gap` to `owned`.
+  Prepared (not run yet): the code of the `claude/registry-recall` branch should remove those too. `gap` is empty; `owned` names the whole protocol, extension and
+  file-type keys and the exact MuiCache and Compatibility Assistant values; `control` holds a MuiCache value of `C:\LabControl\control.exe` and a bare protocol key
+  `labcontrolproto` (both written by the installer, `Add-LabValues` lists `\labcontrol\` values too). Expected: PASS, nothing left behind, controls intact.
 - Store probe (`nsis-machine-svc`, scenario key `storeProbe`, rule 20, docs/elevation.md): the guest's elevated flow runs on the real protected store (`lab_env()` opens it; `$q` in `run.ps1` is under
   `%ProgramData%\uniinstaller\<SID>`; `inventory.ps1` skips `{PD}\uniinstaller` and rule 17 forbids an item covering it). After `s4`, `uni-lab store-probe <op> $out` builds a standard user's token in-process (`CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN`, Administrators deny-only, integrity
   8192, impersonation token; `runas /trustlevel:0x20000` is not used because it keeps the guest's elevated flag and High integrity, docs/bugs-lab.md) and probes on a thread under it, then writes `store-probe.json`

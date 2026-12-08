@@ -261,6 +261,12 @@ pub enum Group {
     /// The exact data folder `%LOCALAPPDATA%\Packages\<family>` of a removed Store or MSIX package (docs/store-apps.md, D9); never preselected.
     /// Appended last: it sorts after every other group.
     Package,
+    /// Values Windows wrote about the program's removed files (MuiCache, Compatibility Assistant, UserAssist; docs/usage-traces.md); never preselected.
+    /// Appended last: it sorts after every other group.
+    Traces,
+    /// Firewall rules that allow a file of the program that is gone (docs/firewall.md); never preselected, administrator rights.
+    /// Appended last: it sorts after every other group.
+    Firewall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +298,8 @@ pub enum Target {
     Service { name: String },
     /// A scheduled task (`\Vendor\Name`), removed through the Task Scheduler.
     Task { path: String },
+    /// One rule of the firewall's local store, by its id (the registry value name of `FirewallRules`; docs/firewall.md).
+    FirewallRule { id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +348,8 @@ pub enum Ident {
     Service { node: RegNode, running: Option<bool> },
     /// The task definition as the scheduler returns it, its exec action command lines and whether it was enabled.
     Task { xml: String, actions: Vec<String>, enabled: bool },
+    /// The rule string as the firewall store holds it (docs/firewall.md); the backup and the revalidation compare it exactly.
+    Rule { text: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -812,6 +822,10 @@ pub struct Operation {
     /// ("unsettled", docs/store-apps.md, 8.4). Only on package operations; absent otherwise, so other manifests stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal_started: Option<u64>,
+    /// The shortcuts (`.lnk` paths) that pointed into the program's folder when the operation began, at most 50, read before the uninstaller ran so
+    /// usage values that name a removed shortcut can be matched later (docs/usage-traces.md). Absent when none, so other manifests stay byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
     /// What Windows Installer registered for the program, read by `ops::begin` before the uninstaller ran (docs/msi.md). Only on operations
     /// whose uninstaller is msiexec; absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

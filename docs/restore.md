@@ -59,4 +59,11 @@ Built in slices on the branch `claude/per-item-restore`: the per-operation lock,
 6. `restore_system`: a service restored while its program file is still in quarantine skips the owner check; elevated restores read only the protected store. Upgrade: keep the owner SID in the backup.
 7. `restore_locked`: every save rewrites the whole manifest (two saves per call at best). Upgrade: with the journal-size shortcut in docs/shortcuts.md.
 
+## Rescan of a finished operation
+`ops::scan_leftovers` has no status gate: for a `done`, `partial` or `restored` operation it replaces `op.plan` and keeps `op.items`, so what the program
+or Windows left later (or what a newer build knows how to find) is offered again; `apply` appends the new records (the locked-retry path does the same).
+It is refused with `RESCAN_UNSETTLED` while any item is `InProgress` or has an interrupted restore (apply and restore settle those first). A target that
+was removed and came back keeps its id and stays final (shortcut 3). An earlier item's `size` falls back as the `ItemRecord.size` shortcut in `ops.rs` says.
+GUI: the result screen (History opens it too) shows "Искать остатки снова" for these statuses. Tests: `tests/rescan.rs`.
+
 - The data folder a package removal kept (`ItemRecord` of the family folder) is restored only into an installed, idle app: not installed, `restore` leaves it open and `restore_items` of it refuses with `PKG_DATA_WAITS`; a folder already there is swapped aside (`ItemRecord.displaced`), never overwritten (docs/store-apps.md, "The operation (S5)"). Reinstalling the app is `ops::reinstall_package`, not a restore.

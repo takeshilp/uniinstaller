@@ -61,6 +61,18 @@
       c('23', 'revert', { type: 'regRevert', key: key('Software\\Classes\\.txt'), name: '', previous: sz('', 'txtfile') }, 'review', 60, 0, false, [ev('traceModified', 50)], { val: sz('', 'BlueNotes.note') }),
       c('24', 'data', key('Software\\Contoso\\Blue Notes').path ? { type: 'regKey', key: key('Software\\Contoso\\Blue Notes') } : null, 'review', 40, 0, false, [ev('exactName', 20), ev('publisherMatch', 20)]),
     );
+    if (is('reviewall', 'reviewallsb', 'reviewallnarrow')) {
+      // protocol, ProgID and extension keys (docs/protocols.md) and usage traces (docs/usage-traces.md)
+      const mui = key('Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache');
+      const exe2 = 'C:\\Program Files\\Blue Notes\\bluenotes.exe';
+      plan.candidates.push(
+        c('25', 'handlers', { type: 'regKey', key: key('Software\\Classes\\bluenotes') }, 'safe', 80, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('26', 'handlers', { type: 'regKey', key: key('Software\\Classes\\BlueNotes.note') }, 'safe', 80, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('27', 'handlers', { type: 'regKey', key: key('Software\\Classes\\.bnote') }, 'safe', 80, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('28', 'traces', { type: 'regValue', key: mui, name: exe2 + '.FriendlyAppName' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('29', 'traces', { type: 'regValue', key: key('Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store'), name: exe2 }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+      );
+    }
     plan.trace = { createdMs: 1794000000000, trusted: true, reported: 2 };
     plan.otherUsers = [
       { path: 'C:\\Users\\bob', sid: 'S-1-5-21-1-1001', folders: 'read', registry: 'notLoaded', ownCopy: null, detail: null, found: [{ target: path('C:\\Users\\bob\\AppData\\Roaming\\Contoso\\Blue Notes', 'dir'), size: 2400000, evidence: [ev('exactName', 20)] }] },
@@ -302,7 +314,7 @@
   const type = async (sel, text) => { for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el) { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(120); return; } await wait(50); } };
   const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
   const openB = () => click('[data-act="open"][data-id="HKCU64:b"]');
-  const expandAll = async () => { for (const g of ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
+  const expandAll = async () => { for (const g of ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'traces', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
   const s = shotName;
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {

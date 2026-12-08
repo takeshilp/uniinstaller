@@ -122,6 +122,33 @@ pub(crate) fn ev(code: EvidenceCode, points: i32, detail: impl Into<String>) -> 
     Evidence { code, points, detail: detail.into() }
 }
 
+fn is_microsoft(publisher: Option<&str>) -> bool {
+    // `publisher_variants` drops "microsoft" as a stop name, so the suffixes are stripped here.
+    publisher.is_some_and(|p| {
+        let low = p.trim().to_lowercase();
+        let base = PUBLISHER_SUFFIXES.iter().find_map(|s| low.strip_suffix(s)).unwrap_or(&low);
+        base.trim_end_matches(',').trim() == "microsoft"
+    })
+}
+
+fn is_package(app: &InstalledApp) -> bool {
+    app.package.is_some() || app.id.starts_with(crate::msix::ID_PREFIX)
+}
+
+/// Whether a name variant of the app equals an owner name of the entry (case-insensitive).
+fn owns_ms(app: &InstalledApp, e: &MsProduct) -> bool {
+    name_variants(&app.display_name).iter().any(|n| e.owners.iter().any(|o| o.eq_ignore_ascii_case(n)))
+}
+
+/// The allow-list entry (docs/safety.md, "Microsoft products") whose key this program may leave behind: a Win32 entry published by Microsoft, never a
+/// package or a forced removal, whose name is an owner name of the entry.
+pub(crate) fn ms_entry_of(app: &InstalledApp) -> Option<&'static MsProduct> {
+    if is_package(app) || app.id.starts_with(crate::force::ID_PREFIX) || !is_microsoft(app.publisher.as_deref()) {
+        return None;
+    }
+    MS_PRODUCTS.iter().find(|e| owns_ms(app, e))
+}
+
 /// Other apps' anchors: install dir, uninstaller exe and icon (canonical where they exist), plus their existing settings
 /// folders and Software keys under the same name rule as sections E/F, including the version-free variant.
 // shortcut: a stale entry of an older version of the same product also blocks the target's version-free settings (fail closed).
@@ -155,6 +182,9 @@ pub fn anchors_of(env: &Env, others: &[InstalledApp]) -> Anchors {
         }
         // Another app's Uninstall entry is its key too: a trace could otherwise propose it.
         a.keys.extend(o.sources.iter().cloned());
+        if let Some(e) = ms_entry_of(o) {
+            a.keys.extend(env.software_roots.iter().map(|r| r.child("Microsoft").child(e.key)).filter(registry::exists));
+        }
         for (p, n) in name_pairs(o) {
             a.data_dirs.extend(env.folders.app_data.iter().map(|r| data_dir(r, p.as_deref(), &n)).filter(|d| d.is_dir()));
             a.keys.extend(env.software_roots.iter().filter_map(|r| data_key(r, p.as_deref(), &n)).filter(registry::exists));
@@ -286,11 +316,11 @@ pub struct Ctx<'a> {
 
 impl Ctx<'_> {
     /// The folder services, tasks and file-type shells must refer to: the confirmed install folder, else a package's reference folder.
-    fn refs_dir(&self) -> Option<&Path> {
+    pub(crate) fn refs_dir(&self) -> Option<&Path> {
         self.install_dir.or(self.ref_dir)
     }
 
-    fn theirs(&self) -> &[(PathBuf, String)] {
+    pub(crate) fn theirs(&self) -> &[(PathBuf, String)] {
         self.theirs.get_or_init(|| self.anchors.theirs(&self.env.folders, self.install_dir))
     }
 }
@@ -322,14 +352,56 @@ fn unverifiable(mut blocks: Vec<Block>, why: impl std::fmt::Display) -> Eval {
 }
 
 /// All hard blocks plus the identity snapshot for one target. Any failure fails closed (`Unverifiable`).
+/// The extra rule for `Software\Microsoft\<product>` keys of the allow list (`ms_key_rule`); empty for every other key.
+fn ms_key_problem(ctx: &Ctx, key: &RegPath) -> Vec<Block> {
+    let Some(e) = ctx.env.software_roots.iter().find_map(|r| key.below(r).filter(|c| c.len() == 2 && c[0] == "microsoft").and_then(|c| ms_product(&c[1]))) else {
+        return vec![];
+    };
+    let entry_matches = owns_ms(ctx.app, e);
+    let mut blocker = None;
+    if entry_matches {
+        for f in e.blocking_packages {
+            match crate::msix::registered(ctx.env, f) {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    blocker = Some(*f);
+                    break;
+                }
+                Err(err) => return vec![block(BlockCode::Unverifiable, format!("cannot read the package {f}: {err}"))],
+            }
+        }
+    }
+    let has_hklm = ctx.app.sources.iter().any(|s| s.hive == Hive::Hklm);
+    let forced = ctx.app.id.starts_with(crate::force::ID_PREFIX);
+    let mut out: Vec<Block> = ms_key_rule(key.hive, has_hklm, forced, is_package(ctx.app), is_microsoft(ctx.app.publisher.as_deref()), entry_matches, blocker).into_iter().collect();
+    if out.is_empty()
+        && key.hive == Hive::Hklm
+        && let Ok(k) = registry::open(key, KEY_READ)
+    {
+        out.extend(crate::references::owner_block(registry::key_owner(&k)));
+    }
+    out
+}
+
 pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
     match target {
         Target::Path { path, .. } => eval_path(ctx, group, path),
         Target::RegKey { key } => {
             let mut blocks = registry_blocks(ctx.env, target);
+            blocks.extend(ms_key_problem(ctx, key));
             if handler_base(ctx.env, key).is_some() {
                 match ctx.refs_dir() {
                     Some(d) => blocks.extend(crate::references::shell_problem(ctx.env, key, d)),
+                    None => blocks.push(block(BlockCode::OutsideAllowedZone, "no confirmed program folder")),
+                }
+            } else if type_base(ctx.env, key).is_some() {
+                match ctx.refs_dir() {
+                    Some(d) => blocks.extend(crate::references::type_problem(ctx.env, key, d)),
+                    None => blocks.push(block(BlockCode::OutsideAllowedZone, "no confirmed program folder")),
+                }
+            } else if ext_base(ctx.env, key).is_some() {
+                match ctx.refs_dir() {
+                    Some(d) => blocks.extend(crate::references::ext_problem(ctx.env, key, true, d)),
                     None => blocks.push(block(BlockCode::OutsideAllowedZone, "no confirmed program folder")),
                 }
             }
@@ -369,6 +441,15 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
         }
         Target::RegValue { key, name } | Target::RegRevert { key, name, .. } => {
             let mut blocks = registry_blocks(ctx.env, target);
+            if matches!(target, Target::RegValue { .. }) && !name.is_empty() && crate::usage::place_of(ctx.env, key).is_some() {
+                blocks.extend(crate::usage::problem(ctx, key, name));
+            }
+            if matches!(target, Target::RegValue { .. }) && name.is_empty() && ext_base(ctx.env, key).is_some() {
+                match ctx.refs_dir() {
+                    Some(d) => blocks.extend(crate::references::ext_problem(ctx.env, key, false, d)),
+                    None => blocks.push(block(BlockCode::OutsideAllowedZone, "no confirmed program folder")),
+                }
+            }
             if let Some(why) = ctx.anchors.key_inside(key) {
                 blocks.push(block(BlockCode::SharedWithOtherApp, why));
             }
@@ -388,6 +469,7 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
         }
         Target::Service { name } => eval_service(ctx, name),
         Target::Task { path } => eval_task(ctx, path),
+        Target::FirewallRule { id } => crate::firewall::evaluate(ctx, id),
     }
 }
 
@@ -561,6 +643,7 @@ fn display_key(t: &Target) -> String {
         Target::RegValue { key, name } | Target::RegRevert { key, name, .. } => format!("{}\\{}", key.display(), name).to_lowercase(),
         Target::Service { name } => format!("service:{}", name.to_lowercase()),
         Target::Task { path } => path.to_lowercase(),
+        Target::FirewallRule { id } => format!("firewall:{}", id.to_lowercase()),
     }
 }
 
@@ -718,14 +801,21 @@ impl TraceScan<'_> {
                     self.out.push(Raw { group, target: c.target.clone(), evidence });
                 }
             }
-            Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } => {}
+            Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => {}
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>) -> Result<Plan> {
-    let anchors = anchors_of(env, others);
+    scan_links(env, app, launch, others, dry_run, trace, forced, msi, &[])
+}
+
+/// `scan` with the shortcut paths recorded at `begin` (`Operation.links`), which usage traces may name.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, links: &[String]) -> Result<Plan> {
+    let mut anchors = anchors_of(env, others);
+    anchors.links = links.to_vec();
     let anchor = find_anchor(env, app, launch, &anchors);
     let confirmed: Option<PathBuf> = matches!(anchor.status, DirStatus::Confirmed {}).then(|| anchor.dir.clone()).flatten();
     // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated, never preselected.
@@ -943,6 +1033,26 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         }
     }
 
+    // F2. The key of a known Microsoft product (docs/safety.md, "Microsoft products"): only an allow-list entry, only for its own Win32 program.
+    if forced.is_none()
+        && let Some(e) = ms_entry_of(app)
+    {
+        for root in &env.software_roots {
+            let key = root.child("Microsoft").child(e.key);
+            let Ok(k) = registry::open(&key, KEY_READ) else { continue };
+            let mut evidence = vec![
+                ev(EvidenceCode::ExactName, W_EXACT_NAME, "the key of a known Microsoft product"),
+                ev(EvidenceCode::PublisherMatch, W_PUBLISHER, "the publisher is Microsoft"),
+            ];
+            if let Some(d) = &confirmed
+                && value_points_inside(&k, d)
+            {
+                evidence.extend(refers("a value points into the install folder".into(), false));
+            }
+            raw.push(Raw { group: Group::Data, target: Target::RegKey { key }, evidence });
+        }
+    }
+
     // P. A Store or MSIX package (docs/store-apps.md, section 7): the shortcuts that open its app by name (`shell:AppsFolder\<family>!<app>`; the file
     // shortcuts into its folder are section C), and its data folder when it still exists after the removal (keep-data off and Windows failed to delete
     // it); never preselected, and blocked `AppStillInstalled` while the family is registered.
@@ -1144,17 +1254,76 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
         && let Some(r) = &references
     {
         let mut shells: Vec<Raw> = vec![];
+        let mut tried: HashSet<String> = HashSet::new();
         for x in r.found.iter().filter(|x| x.kind == RefKind::Handler && x.missing) {
             let Some(key) = handler_shell(env, &x.key) else { continue };
+            // A protocol or ProgID key whose command dangles is offered whole instead of its shell (docs/protocols.md, decision 1): one row, one
+            // backup. It is kept only when it passes every rule; otherwise the shell is offered exactly as before.
+            // shortcut: a blocked protocol or ProgID key is not listed (its shell is); upgrade: list it as a blocked row if users ask why it stays.
+            let base = RegPath::new(key.hive, key.view, key.path.rsplit_once('\\').map_or("", |(p, _)| p));
+            let whole = Target::RegKey { key: base.clone() };
+            if type_base(env, &base).is_some() && tried.insert(target_key(&whole)) {
+                let what = if registry::read_value(&base, "URL Protocol").is_ok() { "a protocol's" } else { "a file type's" };
+                let evidence = refers(format!("{what} command runs {}", x.path.display()), true);
+                if make(Raw { group: Group::Handlers, target: whole.clone(), evidence: evidence.clone() }).blocks.is_empty() {
+                    shells.push(Raw { group: Group::Handlers, target: whole, evidence });
+                    continue;
+                }
+            }
             let target = Target::RegKey { key };
-            if shells.iter().any(|s| target_key(&s.target) == target_key(&target)) {
+            if shells.iter().any(|s| target_key(&s.target) == target_key(&target)) || shells.iter().any(|s| target_key(&s.target) == target_key(&whole)) {
                 continue;
             }
             let evidence = refers(format!("a file-type command runs {}", x.path.display()), true);
             shells.push(Raw { group: Group::Handlers, target, evidence });
         }
+        // K2b. The extensions that name a ProgID offered whole (docs/protocols.md, rule 2b): the whole extension key, else only its default value.
+        // shortcut: only extensions whose default names the ProgID; `OpenWithProgids` values of other extensions and `FileExts\<ext>\UserChoice` are
+        // never touched; upgrade: none needed, Windows owns UserChoice (hash-protected).
+        let progids: Vec<String> = shells
+            .iter()
+            .filter_map(|s| match &s.target {
+                Target::RegKey { key } if type_base(env, key).is_some() && registry::read_value(key, "URL Protocol").is_err() => key.path.rsplit_once('\\').map(|(_, n)| n.to_string()),
+                _ => None,
+            })
+            .collect();
+        if !progids.is_empty() {
+            let mut exts: Vec<Raw> = vec![];
+            for root in &env.classes {
+                let Ok(rk) = registry::open(root, KEY_READ) else { continue };
+                for name in rk.enum_keys().flatten().filter(|n| n.starts_with('.')) {
+                    let ext = root.child(&name);
+                    if ext_base(env, &ext).is_none() {
+                        continue;
+                    }
+                    let Ok(ek) = registry::open(&ext, KEY_READ) else { continue };
+                    let Some(p) = read_string(&ek, "", false).map(|p| p.trim().to_string()).filter(|p| progids.iter().any(|q| q.eq_ignore_ascii_case(p))) else { continue };
+                    let evidence = refers(format!("the extension {name} opens the file type {p}"), true);
+                    let Some(d) = ref_dir.as_deref() else { continue };
+                    let target = if crate::references::ext_problem(env, &ext, true, d).is_none() {
+                        Target::RegKey { key: ext }
+                    } else if crate::references::ext_problem(env, &ext, false, d).is_none() {
+                        Target::RegValue { key: ext, name: String::new() }
+                    } else {
+                        continue;
+                    };
+                    exts.push(Raw { group: Group::Handlers, target, evidence });
+                }
+            }
+            shells.extend(exts);
+        }
         shells.sort_by_key(|s| display_key(&s.target));
         candidates.extend(shells.into_iter().map(&make));
+    }
+
+    // K4. Usage traces (docs/usage-traces.md): values Windows wrote about files of the program that are gone, by exact path, never preselected.
+    if let Some(d) = ref_dir.as_deref() {
+        let mut traces: Vec<Raw> = crate::usage::find(env, d, &anchors.links)
+            .into_iter()
+            .map(|t| Raw { group: Group::Traces, target: Target::RegValue { key: t.key, name: t.name }, evidence: refers(format!("Windows recorded {:?} for {}", t.place, t.path.display()), true) })
+            .collect();
+        traces.sort_by_key(|s| display_key(&s.target));
+        candidates.extend(traces.into_iter().map(&make));
     }
 
     Ok(Plan {

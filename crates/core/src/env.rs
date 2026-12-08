@@ -57,6 +57,9 @@ pub struct Folders {
     pub packages_data: Option<PathBuf>,
     /// `<ProgramFiles>\ModifiableWindowsApps`: a protected root (the mutable folder of a package is report only).
     pub mutable_apps: Option<PathBuf>,
+    /// The known folders by name as `Folders::system` read them (`ProgramFilesX86`, `Programs`, `Desktop`, ...); the sandbox's stand-ins in a sandbox.
+    /// Read by `usage` to resolve Windows' known-folder prefixes in UserAssist names.
+    pub named: HashMap<&'static str, PathBuf>,
 }
 
 impl Folders {
@@ -71,7 +74,7 @@ impl Folders {
                 return Err(Error(format!("known folder {req} could not be resolved")));
             }
         }
-        let n: HashMap<&str, PathBuf> =
+        let n: HashMap<&'static str, PathBuf> =
             named.iter().map(|(k, v)| (*k, if v.exists() { canonical(v).unwrap_or_else(|_| v.clone()) } else { v.clone() })).collect();
         let get = |k: &str| n.get(k).cloned();
         let list = |ks: &[&str]| -> Vec<PathBuf> { ks.iter().filter_map(|k| get(k)).collect() };
@@ -152,6 +155,7 @@ impl Folders {
             profile: get("Profile"),
             packages_data,
             mutable_apps,
+            named: n,
         })
     }
 
@@ -260,6 +264,12 @@ pub struct Env {
     pub packages: Option<RegPath>,
     /// `...\Services\EventLog`: a key per log, a key per event source below it.
     pub event_log: RegPath,
+    /// HKCU `...\AppModel\Repository\Packages`: a key per package of this user; `<pkg>\<app>\Capabilities\URLAssociations` lists the schemes it declares
+    /// (read by `references::package_declares`; the sandbox's own stand-in, distinct from `packages`).
+    pub package_repo: RegPath,
+    /// HKCU MuiCache and UserAssist (usage traces, docs/usage-traces.md). Layers and the Compatibility Assistant store are in `app_compat`.
+    pub mui_cache: RegPath,
+    pub user_assist: RegPath,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -300,6 +310,9 @@ impl Env {
             clsid: [both(&[(Hklm, V64), (Hklm, V32)], r"SOFTWARE\Classes\CLSID"), both(&[(Hkcu, V64), (Hkcu, V32)], r"Software\Classes\CLSID")].concat(),
             firewall_rules: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"),
             event_log: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\EventLog"),
+            mui_cache: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"),
+            user_assist: RegPath::new(Hkcu, V64, r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"),
+            package_repo: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"),
             packages: None,
             data_dir,
             sandbox: false,
@@ -379,6 +392,9 @@ impl Env {
             clsid: vec![k(r"Classes\CLSID", View::V64), k("Clsid32", View::V32)],
             firewall_rules: k("FirewallRules", View::V64),
             event_log: k("EventLog", View::V64),
+            package_repo: k("PackageRepo", View::V64),
+            mui_cache: k("MuiCache", View::V64),
+            user_assist: k("UserAssist", View::V64),
             packages: Some(k("Packages", View::V64)),
             data_dir,
             sandbox: true,

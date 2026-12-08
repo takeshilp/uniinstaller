@@ -4,6 +4,7 @@ pub mod command;
 pub mod elevation;
 pub mod env;
 pub mod expand;
+pub mod firewall;
 pub mod force;
 pub mod helper;
 pub mod icon;
@@ -25,6 +26,7 @@ pub mod shortcuts;
 pub mod store;
 pub mod sysobj;
 pub mod trace;
+pub mod usage;
 pub mod who;
 
 use std::time::{SystemTime, UNIX_EPOCH};

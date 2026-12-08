@@ -74,13 +74,15 @@ The owner reported "0 registry findings" after every real uninstall.
     `AppCompatFlags\Compatibility Assistant\Store`. Roadmap row 13, opt-in.
   - `HKCU\Software\Microsoft\OneDrive` and `HKLM\SOFTWARE\Microsoft\OneDrive`: never offered, because `Microsoft` is a reserved vendor key
     (`RESERVED_SOFTWARE`).
-- **Items (M, one plan):**
-  1. **Protocol key.** Remove an empty protocol key after its shell, when it holds only `URL Protocol`, its `URL:<name>` default and
-     `DefaultIcon` into the folder. Same backup and restore as the shell.
-  2. **Microsoft products.** Allow `Software\Microsoft\<exact product name>` for a program whose publisher is Microsoft. Only when the name
-     is not a Windows component (an allow list built from the real machine, read only), never preselected.
-  3. **Firewall rules** (row 8) moved up to here.
-  4. **Usage traces** for the removed exe paths, from row 13: an opt-in group "Следы использования", values only, exact path match.
+- **Status (branch `claude/registry-recall`).**
+  1. Protocol key and file-type keys: built (docs/protocols.md). 2. Microsoft products: built as an allow list (docs/safety.md). 4. Usage traces
+     and the shortcut paths recorded at `begin`: built (docs/usage-traces.md). The rescan of a finished operation (docs/restore.md) is built; open
+     question Q1 is resolved by it.
+  3. Firewall rules (roadmap row 8): the model and `firewall.rs` exist, the scan does not offer them yet; the sandbox path is blocked by the
+     expectations of `tests/references.rs` and `tests/scan.rs::sandbox_notes_plan`, which count the stand-in rules (owner decision needed).
+- **Deferred: the AUMID places.** Termius and Antigravity left usage traces only by AUMID or by a known-folder `.lnk` name, never by exe path:
+  `Start\TileProperties` (`W~<path>` keys), `FeatureUsage` values, AUMID-named UserAssist values and Electron's runtime AUMID (`electron.app.*`). They need
+  a way to tie an AUMID to the program (the shortcut's AppUserModelID read at `begin`, the same read as `Operation.links`) before they can be offered.
 - **Lab.** Done 2026-12-07 as the scenario `registry-trail` (docs/lab.md): 0.4.1 removes the three `shell` keys, leaves the protocol,
   extension and file-type keys and the usage traces (run 20261207-164338, PASS). Its `gap` list turns into `owned` as items 1 and 4 land.
 

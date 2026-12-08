@@ -140,7 +140,7 @@ Re-measured with the product's anchor rules and parsed paths: docs/references.md
 | `jwalk` or another walking crate | about 60 lines of `std` threads gave the measured speed-up; jwalk was reported (2021) to query metadata twice (unverified today) |
 | Everything SDK | a third-party service and binary as a dependency |
 | `winapp2.ini` rules | licence unclear (a mirror says it has no explicit licence, another source says CC-BY-SA 4.0); rules target caches, not evidence that a program owns something |
-| cleaning UserAssist, MuiCache, BAM | usage history, not leftovers; removing it wipes traces and gains the user nothing |
+| cleaning UserAssist, MuiCache, BAM wholesale | usage history, not leftovers; removing it wipes traces and gains the user nothing. Revisited 2026-12-09: values naming a removed file of an uninstalled program are offered one by one, opt-in, never preselected (docs/usage-traces.md); BAM stays out |
 | fuzzy name matching | more false positives |
 | vendor "leftover count" benchmarks | the two found contradict each other and come from a competing vendor's blog |
 

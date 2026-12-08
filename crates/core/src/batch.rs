@@ -263,6 +263,7 @@ mod tests {
             backup_deleted: None,
             backup_bytes: 0,
             removal_started: None,
+            links: vec![],
         }
     }
 
