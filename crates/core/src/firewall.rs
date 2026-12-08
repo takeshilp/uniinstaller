@@ -1,7 +1,7 @@
 //! Firewall rules as leftovers (docs/firewall.md): one rule of the local store, by its id (the registry value name = the WMI `InstanceID`), removed when
 //! it allows a file of the program that is gone, put back with the same id. The unit never is "every rule named X": 63 of 88 names were shared.
 //! This file holds the pure rule parser, the judgement (`evaluate`, scan and apply alike), the sandbox stand-in (the store is a test key) and the real
-//! system's WMI calls (`wmi`, off until the lab shows delete and create-with-id work: `ENABLED`).
+//! system's WMI calls (`wmi`, on since the lab showed delete and create-with-id work: `ENABLED`, docs/firewall.md).
 use crate::env::Env;
 use crate::model::*;
 use crate::ops::NOT_REMOVED;
@@ -14,11 +14,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use winreg::enums::{KEY_READ, RegType};
 
-/// The switch of real-system removal and restore. Off until the lab (`registry-trail` and `nsis-machine-svc`, docs/firewall.md) shows that a WMI delete
-/// removes exactly one rule and a WMI create keeps its id; then it is flipped in its own commit with the lab report linked.
-// shortcut: real-system removal and restore are off, upgrade: flip this const in its own commit once a lab report that shows delete and create-with-id working is linked in docs/firewall.md.
-pub const ENABLED: bool = false;
-/// Set by the lab driver inside Windows Sandbox only (its guest check), so the lab can test the real path before `ENABLED` flips.
+/// The switch of real-system removal and restore: on since lab run 20261209-012122 (`nsis-machine-svc`, docs/firewall.md) showed that a WMI delete
+/// removes exactly one rule and a WMI create puts it back with its id and body. Set it to `false` to make every firewall row `Unsupported` again.
+pub const ENABLED: bool = true;
+/// Set by the lab driver inside Windows Sandbox only (its guest check), so the lab tests the real path even while `ENABLED` is off.
 static GUEST: AtomicBool = AtomicBool::new(false);
 
 /// The lab driver calls this after its guest check (token user `WDAGUtilityAccount` plus `UNIINSTALLER_LAB`); nothing else may.

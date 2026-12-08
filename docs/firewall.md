@@ -43,14 +43,16 @@ WMI reports the protocol by name (`TCP`), and `Defer=User` is `EdgeTraversalPoli
 `AppPath`, not `Program`. Windows' own `@FirewallAPI.dll` rules read back with localized descriptions; they are never removable.
 
 ## The switch and the lab
-`firewall::ENABLED` is `false`: on the real system the candidates are `Unsupported`. `uni-lab` calls `firewall::allow_in_guest()` after its guest
+`firewall::ENABLED` is `true` since 2026-12-09 (run 20261209-012122 below); with it `false` the candidates are `Unsupported` on the real system. `uni-lab` calls `firewall::allow_in_guest()` after its guest
 check (token user `WDAGUtilityAccount` plus `UNIINSTALLER_LAB`), so Windows Sandbox tests the real path first. Scenario `nsis-machine-svc` (`SERVICE`
 define in `lab/apps/app.nsi`): two rules of the Query User shape with fixed ids, one made by `netsh` (random id), one control rule with the same display
 name `Lab Svc Tool` for `C:\LabControl\control.exe`. `lab/guest/inventory.ps1` `Add-LabRules` lists the rules that name `\lab vendor\` or `\labcontrol\`
 as `firewall:<lowercase id>` with the hash of the normalized body; `lab/analyze.ps1` folds a pure-GUID id to `firewall:{random-guid}` and reports
 "rule ids changed: N" after the restore (pass = 0). Pass: the three rules removed with the helper and `default+system`, the control rule intact, restore
 puts all back with the same ids and equal bodies. If only the firewall part fails, `ENABLED` stays false and a second run follows the fix.
-Status: written, not yet run in the lab.
+Runs 2026-12-09: 20261209-012001 FAIL only because the helper process had not enabled the guest path (docs/bugs-lab.md); after that fix
+20261209-012122 PASS: 17 leftovers found of 17, 10 removed, the three rules removed and `restored` with the same ids and equal bodies ("rule ids
+changed" 0), the control rule untouched, restore exact. `ENABLED` was flipped in its own commit after this run.
 
 ## Tests
 `crates/core/tests/firewall.rs` (sandbox store, 11 tests), unit tests in `firewall.rs` (`parse_table`, `normalized_body_ignores_version_and_order`,

@@ -105,7 +105,6 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - Microsoft products (`safety.rs` `MS_PRODUCTS`, `scan.rs` F2, docs/safety.md): only OneDrive, PowerToys and Teams; the whole product key is offered, never a value or a subkey, and only for its own Win32 program; a product with no measurement is not offered. Upgrade: one line per measured product.
 - Firewall rules (`firewall.rs`, `scan.rs` K3, docs/firewall.md, one comment per item in the code):
   1. The unit is one rule of the local store, by id; only rules whose every field the WMI create can set are removable (a rule with several ports, any address or ICMP type, `LUOwn`, `RPC` ports... is report only). Upgrade: pass the array fields as SAFEARRAY option values once the lab shows the single-valued create keeps ids and bodies.
-  2. Real-system removal and restore are off (`ENABLED = false`; `Unsupported "removing firewall rules is not enabled yet"`); the lab guest turns them on through `firewall::allow_in_guest()`. Upgrade: flip the const in its own commit after a lab report is linked in docs/firewall.md.
-  3. Only the local persistent store is read and written, never Group Policy rules or the active store; the service state is read (`mpssvc` running) but a rule that Windows regenerates is not detected.
-  4. A rule created at restore is read back and compared in normalized form; a created rule that differs stays and the item is a `Conflict` (the lab measures how often).
-  5. Per-user operations cannot tick firewall rows (no administrator rights, docs/elevation.md); they show as rows that need rights.
+  2. Only the local persistent store is read and written, never Group Policy rules or the active store; the service state is read (`mpssvc` running) but a rule that Windows regenerates is not detected.
+  3. A rule created at restore is read back and compared in normalized form; a created rule that differs stays and the item is a `Conflict` (the lab measures how often).
+  4. Per-user operations cannot tick firewall rows (no administrator rights, docs/elevation.md); they show as rows that need rights.

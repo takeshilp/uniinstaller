@@ -1316,8 +1316,8 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         candidates.extend(shells.into_iter().map(&make));
     }
 
-    // K3. Firewall rules that allow a file of the program that is gone (docs/firewall.md): one row per rule id, never preselected. On the real system
-    // the rows are `Unsupported` until the lab shows delete and create-with-id work (`firewall::ENABLED`).
+    // K3. Firewall rules that allow a file of the program that is gone (docs/firewall.md): one row per rule id, never preselected. With
+    // `firewall::ENABLED` off the rows are `Unsupported` on the real system.
     // shortcut: only the local store's rules the references read, seeded by the capped records; a rule whose fields cannot be put back exactly is report only.
     if ref_dir.is_some()
         && let Some(r) = &references

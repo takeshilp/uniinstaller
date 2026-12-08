@@ -78,8 +78,8 @@ The owner reported "0 registry findings" after every real uninstall.
   1. Protocol key and file-type keys: built (docs/protocols.md). 2. Microsoft products: built as an allow list (docs/safety.md). 4. Usage traces
      and the shortcut paths recorded at `begin`: built (docs/usage-traces.md). The rescan of a finished operation (docs/restore.md) is built; open
      question Q1 is resolved by it.
-  3. Firewall rules (roadmap row 8): built (docs/firewall.md): the sandbox path is tested, the real path is written and off (`ENABLED = false`) until
-     the lab run of `nsis-machine-svc` with the firewall part passes.
+  3. Firewall rules (roadmap row 8): built (docs/firewall.md): sandbox path tested; the real path passed the lab (run 20261209-012122) and is on
+     (`ENABLED = true`, 2026-12-09).
 - **Deferred: the AUMID places.** Termius and Antigravity left usage traces only by AUMID or by a known-folder `.lnk` name, never by exe path:
   `Start\TileProperties` (`W~<path>` keys), `FeatureUsage` values, AUMID-named UserAssist values and Electron's runtime AUMID (`electron.app.*`). They need
   a way to tie an AUMID to the program (the shortcut's AppUserModelID read at `begin`, the same read as `Operation.links`) before they can be offered.
