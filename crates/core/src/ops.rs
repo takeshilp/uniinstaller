@@ -10,6 +10,7 @@ use crate::registry;
 use crate::rm;
 use crate::safety::{Anchors, ext_base, handler_base, path_blocks, program_protected, real_folders, registry_blocks, service_blocks, task_blocks, type_base, zone_root_of};
 use crate::scan::{Ctx, anchors_of, data_volume, evaluate};
+use crate::settings;
 use crate::sysobj;
 use crate::trace;
 use crate::{Error, Result, now_ms};
@@ -48,20 +49,26 @@ pub(crate) struct OpGuard {
 /// lock is never stale. An operation folder that does not exist takes no file (the caller's `load` fails as it always did). Nothing is ever
 /// written to the file; it is opened as itself, never through a link.
 pub(crate) fn lock_op(env: &Env, op_id: &str) -> Result<OpGuard> {
-    use std::os::windows::fs::OpenOptionsExt;
     let m = lock();
     let dir = op_dir(env, op_id);
     if !dir.is_dir() {
         return Ok(OpGuard { _f: None, _m: m });
     }
+    Ok(OpGuard { _f: Some(hold_lock_file(&dir.join("lock"), OP_BUSY)?), _m: m })
+}
+
+/// An exclusive handle on a lock file (created when missing), retried for `OP_BUSY_WAIT`; `busy` is the error when another handle keeps it.
+/// Also used by `settings::set` for `settings.lock`.
+pub(crate) fn hold_lock_file(path: &Path, busy: &str) -> Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
     let started = std::time::Instant::now();
     loop {
         // share_mode(0): no other handle at all; FILE_FLAG_OPEN_REPARSE_POINT: a planted link is opened as itself.
-        match fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).custom_flags(0x0020_0000).open(dir.join("lock")) {
-            Ok(f) => return Ok(OpGuard { _f: Some(f), _m: m }),
+        match fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).custom_flags(0x0020_0000).open(path) {
+            Ok(f) => return Ok(f),
             Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
                 if started.elapsed() >= OP_BUSY_WAIT {
-                    return Err(Error(OP_BUSY.into()));
+                    return Err(Error(busy.into()));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -1160,57 +1167,80 @@ fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> 
     Ok(op)
 }
 
-/// Backups of operations unchanged for this long are deleted at start-up (`retention`, docs/backups.md).
-pub const RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// The default period after which backups of unchanged operations are deleted at start-up (`retention`, docs/backups.md); the period in use
+/// comes from `settings::effective`.
+pub const RETENTION_MS: u64 = 90 * DAY_MS;
 /// 2026-11-01 UTC. The first commit of this program is later, so a record dated before this was written with a wrong clock (a reset
 /// clock gives 2000 or 1970) and must never look very old.
 const CLOCK_FLOOR_MS: u64 = 1_793_491_200_000;
 
-/// Whether the sweep deletes this operation's backup now. `written_ms` is the manifest's last write time. Pure: no clock, no disk.
-// shortcut: age comes from the system clock: a clock that was behind when the record was saved, or is ahead now, deletes early by that
-// difference (records dated before 2026-11-01 and any future time never count); upgrade: a grace period with a notice, or a second time
-// source.
-pub(crate) fn retention_due(op: &Operation, written_ms: u64, now: u64) -> bool {
+/// When an operation's backup starts to age: the last time anything about it changed (the manifest's write time, its creation, an item's step
+/// or restore). `None` when the sweep never ages it out: nothing left to restore, a step or restore in flight, a restart reminder, a clock that
+/// was wrong when it was saved, an unsettled package removal, or a backup that is already deleted. Pure: no clock, no disk.
+pub(crate) fn retention_from(op: &Operation, written_ms: u64) -> Option<u64> {
     if op.backup_deleted.is_some() {
-        // an unfinished deletion (marked, still listing a backup) is finished whatever its age; a finished one is never touched again
-        return has_backup(op);
+        return None;
     }
     let restorable = op.items.iter().any(|i| (i.quarantine.is_some() || i.reg_backup.is_some()) && i.restore != Some(RestoreStatus::Restored));
     let in_flight = op.status == OpStatus::Running
         || op.continue_after_reboot.is_some()
         || op.items.iter().any(|i| i.status == ItemStatus::InProgress || restore_interrupted(i));
     if !restorable || in_flight || op.created_ms < CLOCK_FLOOR_MS || package::is_unsettled(op) {
-        return false;
+        return None;
     }
-    let last = op.items.iter().flat_map(|i| [i.at_ms, i.restore_ms.unwrap_or(0)]).fold(written_ms.max(op.created_ms), u64::max);
-    last.checked_add(RETENTION_MS).is_some_and(|due| now > due)
+    Some(op.items.iter().flat_map(|i| [i.at_ms, i.restore_ms.unwrap_or(0)]).fold(written_ms.max(op.created_ms), u64::max))
 }
 
-/// Deletes the backups of operations that did not change for `RETENTION_MS` (docs/backups.md), one operation at a time under `lock()`, with
-/// the body of `purge`. `now` is injected. The GUI calls this once per start, and only while no other process of the exe runs.
+/// Whether the sweep deletes this operation's backup now, with the period `period_ms`. `written_ms` is the manifest's last write time. Pure: no
+/// clock, no disk.
+// shortcut: age comes from the system clock: a clock that was behind when the record was saved, or is ahead now, deletes early by that
+// difference, and a clock ahead by the whole period deletes every backup at once, more likely with a short period (the menu's shortest is 30
+// days for that reason; 7 is only the core's floor for a hand edit); records dated before 2026-11-01 and any future time never count; upgrade:
+// a grace period with a notice, or a second time source.
+pub(crate) fn retention_due(op: &Operation, written_ms: u64, now: u64, period_ms: u64) -> bool {
+    if op.backup_deleted.is_some() {
+        // an unfinished deletion (marked, still listing a backup) is finished whatever its age; a finished one is never touched again
+        return has_backup(op);
+    }
+    retention_from(op, written_ms).and_then(|last| last.checked_add(period_ms)).is_some_and(|due| now > due)
+}
+
+/// The manifest's last write time in ms; `None` when it cannot be read (the sweep then deletes nothing: fail closed).
+fn manifest_written_ms(env: &Env, id: &str) -> Option<u64> {
+    let t = fs::metadata(manifest_path(env, id)).and_then(|m| m.modified()).ok()?;
+    t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
+
+/// Deletes the backups of operations that did not change for the period in the settings (docs/backups.md), one operation at a time under
+/// `lock()`, with the body of `purge`. `other` is the other store of this window (read for its settings file only). `now` is injected. The GUI
+/// calls this once per start, and only while no other process of the exe runs.
+/// The settings are read for every operation, before its lock is taken, so a switch to "off" saved while the sweep runs stops the next
+/// operation, and a slow settings file never holds the operation lock. With automatic deletion off only an unfinished purge is still finished:
+/// it is not an age decision, and the record can neither be restored nor cleaned any other way.
 // shortcut: the sweep runs on this process's own store only: backups made with rights are deleted only in a GUI started as administrator;
 // upgrade: a sweep request through the helper after a grant.
-pub fn retention(env: &Env, now: u64) -> Result<Retained> {
+// shortcut: a settings change saved between the read and the purge of one operation applies from the next operation; upgrade: read under the
+// operation's lock if that window ever matters.
+pub fn retention(env: &Env, other: Option<&Env>, now: u64) -> Result<Retained> {
     guard(env)?;
     let mut out = Retained::default();
     let Ok(rd) = fs::read_dir(ops_dir(env)) else { return Ok(out) };
     let mut ids: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|id| valid_op_id(id).is_ok()).collect();
     ids.sort();
     for id in ids {
+        let eff = settings::effective(&settings::read(env), other.map(settings::read).as_ref());
         // Busy (another window works on it) or unreadable: skip it now; the next sweep decides.
         let Ok(_g) = lock_op(env, &id) else { continue };
         let Ok(op) = load(env, &id) else { continue }; // Broken: History lists it
-        // fail closed: no readable write time, no deletion
-        let Some(written) = fs::metadata(manifest_path(env, &id))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-        else {
+        let Some(written) = manifest_written_ms(env, &id) else { continue }; // fail closed: no readable write time, no deletion
+        let due = if eff.auto_delete { retention_due(&op, written, now, u64::from(eff.days) * DAY_MS) } else { op.backup_deleted.is_some() && has_backup(&op) };
+        if !due {
             continue;
-        };
-        if !retention_due(&op, written, now) {
-            continue;
+        }
+        // `days` stays None while nothing was deleted, so an empty sweep equals `Retained::default()`
+        if eff.auto_delete && out.days.is_none() {
+            out.days = Some(eff.days);
         }
         let row = summary(&op); // before the purge: `backup_bytes` is what is freed
         match purge_loaded(env, &id, op) {
@@ -1764,6 +1794,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         has_backup: has_backup(op),
         backup_deleted: op.backup_deleted,
         package: is_package_op(op),
+        retention_from_ms: None,
     }
 }
 
@@ -1779,7 +1810,12 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
         }
         let num: u64 = id[3..].parse().unwrap_or(0);
         match load(env, &id) {
-            Ok(op) => out.push((op.created_ms, HistoryEntry::Ok { op: summary(&op) })),
+            Ok(op) => {
+                // one more `metadata` per manifest: when the backup starts to age (the GUI marks rows that the next sweep deletes)
+                let mut row = summary(&op);
+                row.retention_from_ms = manifest_written_ms(env, &id).and_then(|w| retention_from(&op, w));
+                out.push((op.created_ms, HistoryEntry::Ok { op: row }));
+            }
             Err(err) => out.push((num, HistoryEntry::Broken { id, path: manifest_path(env, &e.file_name().to_string_lossy()), error: err.0 })),
         }
     }
@@ -1909,9 +1945,9 @@ mod tests {
         due.created_ms = CLOCK_FLOOR_MS + DAY;
         due.status = OpStatus::AwaitingReview; // not `Running`: only the unsettled rule may refuse
         let t = CLOCK_FLOOR_MS + DAY;
-        assert!(!retention_due(&due, t, t + RETENTION_MS + 1), "an unsettled removal is never aged out");
+        assert!(!retention_due(&due, t, t + RETENTION_MS + 1, RETENTION_MS), "an unsettled removal is never aged out");
         due.entry_after = Some(Gone);
-        assert!(retention_due(&due, t, t + RETENTION_MS + 1), "settled, it is an ordinary backup");
+        assert!(retention_due(&due, t, t + RETENTION_MS + 1, RETENTION_MS), "settled, it is an ordinary backup");
     }
 
     #[test]
@@ -2225,10 +2261,17 @@ mod tests {
     fn retention_due_table() {
         let t = CLOCK_FLOOR_MS + DAY; // the manifest's write time
         let now = t + RETENTION_MS + 1;
-        let due = |o: &Operation, written: u64, now: u64| retention_due(o, written, now);
+        let due = |o: &Operation, written: u64, now: u64| retention_due(o, written, now, RETENTION_MS);
         let o = due_op();
         assert!(due(&o, t, now), "90 days and 1 ms");
         assert!(!due(&o, t, t + RETENTION_MS), "exactly 90 days is not older than 90 days");
+        // the period is the argument, not the default
+        let with = |p: u64, age: u64| retention_due(&o, t, t + age, p * DAY);
+        assert!(with(30, 30 * DAY + 1) && !with(30, 30 * DAY), "30 days: due after, not at, the period");
+        assert!(!with(30, 29 * DAY));
+        assert!(!with(365, 100 * DAY) && with(365, 365 * DAY + 1), "365 days keeps a 100 day old backup");
+        assert!(with(7, 7 * DAY + 1), "the floor");
+        assert!(!retention_due(&o, t, u64::MAX, u64::MAX), "an overflowing period is never due");
         assert!(!due(&o, now + DAY, now), "written in the future");
         assert!(!due(&o, u64::MAX, now), "no overflow");
         let mut x = due_op();
@@ -2288,6 +2331,27 @@ mod tests {
     }
 
     #[test]
+    fn retention_from_is_none_for_each_ineligible_state() {
+        let t = CLOCK_FLOOR_MS + DAY;
+        assert_eq!(retention_from(&due_op(), t), Some(t), "an eligible operation ages from the write time");
+        let mut x = due_op();
+        x.items[0].at_ms = t + DAY;
+        assert_eq!(retention_from(&x, t), Some(t + DAY), "or from its latest item change");
+        let none = |f: &dyn Fn(&mut Operation)| {
+            let mut x = due_op();
+            f(&mut x);
+            retention_from(&x, t).is_none()
+        };
+        assert!(none(&|x| x.backup_deleted = Some(1)), "purged or being purged");
+        assert!(none(&|x| x.items[0].quarantine = None), "nothing to restore");
+        assert!(none(&|x| x.items[0].restore = Some(RestoreStatus::Restored)), "all restored");
+        assert!(none(&|x| x.status = OpStatus::Running), "in flight");
+        assert!(none(&|x| x.continue_after_reboot = Some(t)), "a restart reminder");
+        assert!(none(&|x| x.items.push(item(ItemStatus::InProgress))), "a step in flight");
+        assert!(none(&|x| x.created_ms = 946_684_800_000), "a reset clock");
+    }
+
+    #[test]
     fn retention_decides_under_the_lock() {
         let t = tempfile::tempdir().unwrap();
         let env = Env::sandbox(t.path(), "retention_lock");
@@ -2307,7 +2371,7 @@ mod tests {
         set_time(t0);
         let now = t0 + RETENTION_MS + 1;
         let g = lock();
-        let h = std::thread::spawn(move || retention(&env, now));
+        let h = std::thread::spawn(move || retention(&env, None, now));
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(!h.is_finished(), "the sweep never decides while an apply or a restore holds the lock");
         set_time(now - DAY); // a restore that finished just now rewrote the manifest

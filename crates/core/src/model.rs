@@ -1020,12 +1020,18 @@ pub struct OpSummary {
     /// A Store or MSIX package operation (the History list shows its pill).
     #[serde(default, skip_serializing_if = "is_false")]
     pub package: bool,
+    /// Set only by `ops::history`: when the backup starts to age (`ops::retention_from`); None when the sweep never ages it out. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_from_ms: Option<u64>,
 }
 
 /// What `ops::retention` did, for the start-up notice; never stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Retained {
+    /// The period in days when automatic deletion was on for what was deleted; None while nothing was deleted, and when only unfinished
+    /// deletions were finished with automatic deletion off (the notice then names no period).
+    pub days: Option<u32>,
     /// Rows taken before the deletion, so `backup_bytes` is what was freed.
     pub purged: Vec<OpSummary>,
     /// Deletion started but not finished (a held file, access denied, an aliased folder): retried at the next start.

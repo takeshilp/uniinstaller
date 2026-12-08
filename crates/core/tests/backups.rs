@@ -338,7 +338,7 @@ fn retention_deletes_only_due_backups() {
     let before: Vec<String> = untouched.iter().map(|o| manifest_text(&f, o)).collect();
     let broken_before = fs::read_to_string(broken.join("manifest.json")).unwrap();
 
-    let r = ops::retention(&f.env, now).unwrap();
+    let r = ops::retention(&f.env, None, now).unwrap();
     assert_eq!(ids(&r.purged), vec![base.id.clone(), due2.id.clone()]);
     assert!(r.failed.is_empty(), "{:?}", r.failed);
     assert!(r.purged.iter().all(|s| s.backup_bytes > 0 && s.has_backup && s.backup_deleted.is_none()), "rows are taken before the purge: {:?}", r.purged);
@@ -366,11 +366,11 @@ fn retention_is_idempotent_and_finishes_a_kill() {
     let now = t0 + ops::RETENTION_MS + 1;
     set_written(&f, &base.id, t0);
     let killed = clone_op(&f, &base, 2, now, |o| o.backup_deleted = Some(1)); // marked, still listing, age 0
-    assert_eq!(ids(&ops::retention(&f.env, now).unwrap().purged), vec![base.id.clone(), killed.id.clone()]);
+    assert_eq!(ids(&ops::retention(&f.env, None, now).unwrap().purged), vec![base.id.clone(), killed.id.clone()]);
     assert_cleared(&ops::load(&f.env, &killed.id).unwrap());
     assert!(!q_dir(&f, &killed).exists());
     let texts = [manifest_text(&f, &base), manifest_text(&f, &killed)];
-    assert_eq!(ops::retention(&f.env, now).unwrap(), Retained::default(), "a second sweep finds nothing");
+    assert_eq!(ops::retention(&f.env, None, now).unwrap(), Retained::default(), "a second sweep finds nothing");
     assert_eq!([manifest_text(&f, &base), manifest_text(&f, &killed)], texts);
 }
 
@@ -382,7 +382,7 @@ fn retention_retries_a_held_file() {
     let now = t0 + ops::RETENTION_MS + 1;
     set_written(&f, &op.id, t0);
     let held = fs::OpenOptions::new().read(true).share_mode(1).open(quarantine_of(&op, "config.ini")).unwrap();
-    let r = ops::retention(&f.env, now).unwrap();
+    let r = ops::retention(&f.env, None, now).unwrap();
     assert_eq!(ids(&r.failed), vec![op.id.clone()]);
     assert!(r.purged.is_empty());
     let mid = ops::load(&f.env, &op.id).unwrap();
@@ -390,7 +390,7 @@ fn retention_retries_a_held_file() {
     assert_closed(&f, &op);
     drop(held);
     // the unfinished deletion is finished whatever its age
-    let r = ops::retention(&f.env, t0).unwrap();
+    let r = ops::retention(&f.env, None, t0).unwrap();
     assert_eq!(ids(&r.purged), vec![op.id.clone()]);
     assert!(r.failed.is_empty());
     assert!(!q_dir(&f, &op).exists());
@@ -410,4 +410,214 @@ fn history_row_of_a_mixed_operation() {
     assert!(mixed.has_backup && mixed.backup_deleted.is_none());
     assert_eq!(mixed.backup_bytes, full.backup_bytes - ini.size.unwrap(), "only what is left counts");
     assert_eq!(mixed.item_count, full.item_count);
+}
+
+// ---- the settings file (uni_core::settings) and the sweep's use of it ----
+
+use uni_core::settings::{self, Backups, Read as SettingsRead};
+
+fn settings_path(env: &uni_core::env::Env) -> PathBuf {
+    env.data_dir.join("settings.json")
+}
+
+/// Writes the own store's settings the way the GUI does: with the `changedMs` it last saw, confirmed.
+fn save_settings(env: &uni_core::env::Env, auto: bool, days: u32) -> Backups {
+    let seen = if let SettingsRead::Ok(b) = settings::read(env) { b.changed_ms } else { 0 };
+    settings::set(env, seen, auto, days, true).unwrap()
+}
+
+/// A second store: its own folder, the same sandbox.
+fn other_store(f: &Fixture) -> uni_core::env::Env {
+    let mut e = f.env.clone();
+    e.data_dir = f.second_dir().join("other-store");
+    fs::create_dir_all(&e.data_dir).unwrap();
+    e
+}
+
+#[test]
+fn retention_respects_the_period() {
+    let f = Fixture::new();
+    let base = applied(&f);
+    let t0 = uni_core::now_ms();
+    set_written(&f, &base.id, t0);
+    let recent = clone_op(&f, &base, 2, t0 + 2 * DAY, |_| {}); // 29 days old at day 31
+    save_settings(&f.env, true, 365);
+    let r = ops::retention(&f.env, None, t0 + 100 * DAY).unwrap();
+    assert!(r.purged.is_empty() && r.failed.is_empty(), "365 days keeps a 100 day old backup: {r:?}");
+    save_settings(&f.env, true, 30);
+    let r = ops::retention(&f.env, None, t0 + 31 * DAY).unwrap();
+    assert_eq!(ids(&r.purged), vec![base.id.clone()], "30 days: 31 days old goes, 29 days old stays");
+    assert_eq!(r.days, Some(30), "the notice names the period in use");
+    assert!(q_dir(&f, &recent).is_dir());
+    assert_cleared(&ops::load(&f.env, &base.id).unwrap());
+}
+
+#[test]
+fn retention_off_deletes_nothing() {
+    let f = Fixture::new();
+    let base = applied(&f);
+    let t0 = uni_core::now_ms();
+    let now = t0 + ops::RETENTION_MS + 1;
+    set_written(&f, &base.id, t0);
+    let before = manifest_text(&f, &base);
+    let other = other_store(&f);
+    let corrupt = |e: &uni_core::env::Env| fs::write(settings_path(e), "{ not json").unwrap();
+    let clear = |e: &uni_core::env::Env| {
+        let _ = fs::remove_file(settings_path(e));
+    };
+    for case in ["own off", "other off", "own corrupt", "other corrupt"] {
+        clear(&f.env);
+        clear(&other);
+        match case {
+            "own off" => drop(save_settings(&f.env, false, 90)),
+            "other off" => drop(save_settings(&other, false, 90)),
+            "own corrupt" => corrupt(&f.env),
+            _ => corrupt(&other),
+        }
+        let r = ops::retention(&f.env, Some(&other), now).unwrap();
+        assert_eq!(r, Retained::default(), "{case}: nothing is deleted and no period is named");
+        assert_eq!(manifest_text(&f, &base), before, "{case}: the manifest is byte-identical");
+        assert!(q_dir(&f, &base).is_dir(), "{case}");
+    }
+    // the control: with no file in either store the same sweep deletes it (the grid above is not vacuous)
+    clear(&f.env);
+    clear(&other);
+    let r = ops::retention(&f.env, Some(&other), now).unwrap();
+    assert_eq!((ids(&r.purged), r.days), (vec![base.id.clone()], Some(90)));
+}
+
+#[test]
+fn retention_off_still_finishes_an_unfinished_purge() {
+    let f = Fixture::new();
+    let base = applied(&f);
+    let t0 = uni_core::now_ms();
+    set_written(&f, &base.id, t0);
+    let killed = clone_op(&f, &base, 2, t0, |o| o.backup_deleted = Some(1)); // marked, still listing a backup
+    save_settings(&f.env, false, 90);
+    let r = ops::retention(&f.env, None, t0 + 1).unwrap();
+    assert_eq!(ids(&r.purged), vec![killed.id.clone()], "an unfinished purge is not an age decision");
+    assert_eq!(r.days, None, "off: the notice names no period");
+    assert_cleared(&ops::load(&f.env, &killed.id).unwrap());
+    assert!(q_dir(&f, &base).is_dir() && !manifest_text(&f, &base).contains("backupDeleted"), "the due one stays");
+}
+
+/// The settings are read for every operation: "off" saved while the sweep waits for the first operation's lock stops the rest. Catches a
+/// settings read once per sweep.
+#[test]
+fn retention_rereads_per_operation() {
+    let f = Fixture::new();
+    let base = applied(&f); // its id is the first in the sweep's order
+    let t0 = uni_core::now_ms();
+    let now = t0 + ops::RETENTION_MS + 1;
+    set_written(&f, &base.id, t0);
+    let (b, c) = (clone_op(&f, &base, 2, t0, |_| {}), clone_op(&f, &base, 3, t0, |_| {}));
+    assert!(base.id < b.id && b.id < c.id, "the sweep goes by id text: {} {} {}", base.id, b.id, c.id);
+    // another window holds the first operation: the sweep has read the settings (still default) and waits for its lock
+    let held = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(op_dir(&f, &base).join("lock")).unwrap();
+    let env = f.env.clone();
+    let h = std::thread::spawn(move || ops::retention(&env, None, now));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!h.is_finished());
+    save_settings(&f.env, false, 90);
+    drop(held);
+    let r = h.join().unwrap().unwrap();
+    assert_eq!(ids(&r.purged), vec![base.id.clone()], "the first was decided before the change, the rest after it");
+    assert!(q_dir(&f, &b).is_dir() && q_dir(&f, &c).is_dir());
+}
+
+#[test]
+fn settings_set_rules() {
+    let f = Fixture::new();
+    let file = settings_path(&f.env);
+    let text = || fs::read_to_string(&file).unwrap();
+    assert_eq!(settings::read(&f.env), SettingsRead::Missing);
+    // shorter than the default (the default is what a missing file means): confirmation first, nothing written
+    assert_eq!(settings::set(&f.env, 0, true, 30, false).unwrap_err().0, settings::SETTINGS_CONFIRM);
+    assert!(!file.exists(), "a refused write creates no file");
+    // a period outside 7..=3650 is refused, confirmed or not, and never clamped
+    for days in [0, 6, 3651, u32::MAX] {
+        assert_eq!(settings::set(&f.env, 0, true, days, true).unwrap_err().0, settings::SETTINGS_DAYS, "{days}");
+    }
+    assert!(!file.exists());
+    let first = settings::set(&f.env, 0, true, 30, true).unwrap();
+    assert_eq!((first.auto_delete, first.days), (true, 30));
+    assert!(first.changed_ms > 0);
+    assert_eq!(settings::read(&f.env), SettingsRead::Ok(first));
+    let on_disk = text();
+    assert!(on_disk.contains("\"autoDelete\": true") && on_disk.contains("\"changedMs\""), "{on_disk}");
+    // a stale view is refused, the file stays as it is
+    assert_eq!(settings::set(&f.env, 0, true, 365, true).unwrap_err().0, settings::SETTINGS_CHANGED);
+    assert_eq!(text(), on_disk);
+    // longer and off need no confirmation, and every write is strictly newer
+    let longer = settings::set(&f.env, first.changed_ms, true, 90, false).unwrap();
+    assert!(longer.changed_ms > first.changed_ms);
+    let off = settings::set(&f.env, longer.changed_ms, false, 90, false).unwrap();
+    assert!(off.changed_ms > longer.changed_ms && !off.auto_delete);
+    // turning it on again asks, like shortening
+    assert_eq!(settings::set(&f.env, off.changed_ms, true, 365, false).unwrap_err().0, settings::SETTINGS_CONFIRM);
+    assert_eq!(settings::read(&f.env), SettingsRead::Ok(off));
+    // unknown top-level fields survive, and no temporary file is left
+    fs::write(&file, r#"{"future":{"x":1},"backups":{"autoDelete":true,"days":90,"changedMs":7}}"#).unwrap();
+    settings::set(&f.env, 7, true, 180, true).unwrap();
+    assert!(text().contains("\"future\"") && text().contains("\"x\": 1"), "{}", text());
+    assert!(!f.env.data_dir.join("settings.json.tmp").exists());
+    // an unreadable file is "off": turning anything on asks, writing it again from 0 repairs it
+    fs::write(&file, "{ not json").unwrap();
+    assert_eq!(settings::set(&f.env, 0, true, 365, false).unwrap_err().0, settings::SETTINGS_CONFIRM);
+    let fixed = settings::set(&f.env, 0, false, 90, false).unwrap();
+    assert_eq!(settings::read(&f.env), SettingsRead::Ok(fixed));
+    // a stored time at the edge of what JavaScript holds exactly does not panic; the file written after it is repaired from 0
+    fs::write(&file, r#"{"backups":{"autoDelete":false,"changedMs":9007199254740992}}"#).unwrap();
+    let edge = settings::set(&f.env, 1 << 53, false, 90, false).unwrap();
+    assert_eq!(edge.changed_ms, (1 << 53) + 1);
+    assert_eq!(settings::read(&f.env), SettingsRead::Corrupt(settings::Why::Clock));
+    settings::set(&f.env, 0, false, 90, false).unwrap();
+    // the store folder is created when it is missing
+    let mut fresh = f.env.clone();
+    fresh.data_dir = f.second_dir().join("not").join("yet");
+    settings::set(&fresh, 0, false, 90, false).unwrap();
+    assert!(settings_path(&fresh).is_file());
+}
+
+/// Two writers never run at once. Catches a missing lock.
+#[test]
+fn settings_lock_serialises_writers() {
+    let f = Fixture::new();
+    fs::create_dir_all(&f.env.data_dir).unwrap();
+    let held = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(f.env.data_dir.join("settings.lock")).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(settings::set(&f.env, 0, false, 90, false).unwrap_err().0, settings::SETTINGS_BUSY);
+    assert!(started.elapsed() >= Duration::from_millis(1900), "it waits before it gives up");
+    assert!(!settings_path(&f.env).exists());
+    drop(held);
+    settings::set(&f.env, 0, false, 90, false).unwrap();
+}
+
+/// A reader that has the file open does not stop a writer's rename. Catches a narrowed share mode in `settings::read`.
+#[test]
+fn reader_does_not_block_writer() {
+    let f = Fixture::new();
+    let first = settings::set(&f.env, 0, false, 90, false).unwrap();
+    let reader = fs::OpenOptions::new().read(true).custom_flags(0x0020_0000).open(settings_path(&f.env)).unwrap();
+    let next = settings::set(&f.env, first.changed_ms, true, 365, true).unwrap();
+    assert_eq!(settings::read(&f.env), SettingsRead::Ok(next));
+    drop(reader);
+}
+
+#[test]
+fn history_marks_when_a_backup_starts_to_age() {
+    let f = Fixture::new();
+    let base = applied(&f);
+    let t0 = uni_core::now_ms();
+    set_written(&f, &base.id, t0);
+    let restored = clone_op(&f, &base, 2, t0, |o| {
+        for i in o.items.iter_mut() {
+            i.restore = Some(RestoreStatus::Restored);
+        }
+    });
+    let from = row(&f, &base).retention_from_ms.expect("an eligible row has it");
+    assert!(from >= t0 && from < t0 + DAY, "{from}");
+    assert_eq!(row(&f, &restored).retention_from_ms, None, "nothing left to restore: never aged out");
+    ops::purge(&f.env, &base.id).unwrap();
+    assert_eq!(row(&f, &base).retention_from_ms, None, "a purged backup does not age");
 }

@@ -41,11 +41,11 @@ in quarantine or partly merged back by a restore is counted whole. A walk of `q`
   is additive and the GUI refuses a helper of another version). An elevated GUI purging a user-store operation is refused by `guard`. Threat model:
   docs/elevation.md (`Apply` then `Purge` removes for good whatever the helper's scan offered without a hard block).
 
-## Retention (automatic deletion after 90 days)
-Owner's decision 2026-12-04: backups older than 90 days are deleted automatically, irreversibly, without a question. There is no off switch
-(not asked for; see "Deferred"). Built on the purge body: `purge` is `guard` + `valid_op_id` + `lock()` + `load` + `purge_loaded`, and the sweep
+## Retention (automatic deletion, 90 days by default)
+Owner's decision 2026-12-04: backups older than 90 days are deleted automatically, irreversibly, without a question. Since 0.5 the switch and the
+period are settings (section "Settings file" below); the defaults are the old behaviour: on, 90 days. Built on the purge body: `purge` is `guard` + `valid_op_id` + `lock()` + `load` + `purge_loaded`, and the sweep
 calls `purge_loaded` for each due operation, so every purge guarantee above holds (journal first, `q` found by id, alias check, unfinished state).
-- **When.** `ops::retention(env, now)` runs once per app start: the UI's `init` calls the Tauri command `retention_run`, which runs on a blocking
+- **When.** `ops::retention(env, other, now)` runs once per app start: the UI's `init` calls the Tauri command `retention_run`, which runs on a blocking
   thread, so the window never waits. Not on opening History, not after operations, no timer: a window left open for days is swept at the next
   start. `now` is injected (tests use no real clock).
 - **Other instances.** `retention_run` first calls `native::other_instance_running()` and does nothing while another process with this exe's image
@@ -53,22 +53,28 @@ calls `purge_loaded` for each due operation, so every purge guarantee above hold
   pid (when in doubt, delete nothing). The per-operation lock now covers a save of the same operation by another window; this check stays so that a second instance never sweeps at its start; the pure rule is
   `native::other_instance(procs, own_pid, own_exe)`. A second instance started during the sweep (seconds) still races (shortcut).
 - **Age.** Measured from the last change of the record: the latest of the manifest's write time (every `ops::save` writes `.tmp` and renames it, so
-  it moves with each save, a restore included), `created_ms`, every `ItemRecord.at_ms` and every `restore_ms`. Due only when `now` is strictly more than 90 days
-  (`RETENTION_MS`) after it; a time in the future never makes an operation due and nothing overflows. A record with `created_ms` before
+  it moves with each save, a restore included), `created_ms`, every `ItemRecord.at_ms` and every `restore_ms`. Due only when `now` is strictly more than the period
+  (`DAY_MS` times the days in use; `RETENTION_MS` is the 90-day default) after it; a time in the future never makes an operation due and nothing overflows. A record with `created_ms` before
   2026-11-01 UTC (`CLOCK_FLOOR_MS`, earlier than any record of this program) was written with a wrong clock and is never due. History shows the
   creation date, so a backup may go later than "date + 90 days", never earlier. An unreadable write time means skip (fail closed).
-- **Eligible** (`retention_due`, pure): something can still be restored (an item with `quarantine` or `reg_backup` whose `restore` is not
+- **Eligible** (`retention_from` for the state, `retention_due` with the period, both pure): something can still be restored (an item with `quarantine` or `reg_backup` whose `restore` is not
   `Restored`), not `Running`, no restart reminder (`continue_after_reboot`), no `InProgress` item and no interrupted restore (both crash-resumable), unchanged for 90 days. That
   covers Completed, CompletedWithWarnings, PartiallyCompleted, Failed with a backup (Locked, AccessDenied, Failed, Changed and Blocked items were never
   moved into `q`, they do not block) and PartiallyRestored. Plus any **unfinished** purge (marked, still listing a backup), whatever its age.
   **Never:** a fully restored operation, nothing listed (AwaitingReview, an empty Failed), already purged, Broken manifests, anything while another
   process of the exe runs. Batch records, plans, reports and trace journals are never touched; a batch never applies, so its operations age like any
   other.
-- **Per operation, under the lock.** Ids are read from the operations folder (the `history` filter), then for each: `lock()`, `load`, the manifest's
+- **Per operation, under the lock.** Ids are read from the operations folder (the `history` filter), then for each: the settings of both stores are
+  read (`settings::effective`, **before** the lock, so a slow settings file never holds `OP_LOCK` and an "off" saved while the sweep runs stops the next
+  operation; a change between the read and the purge of one operation applies from the next one), then `lock()`, `load`, the manifest's
   write time, `retention_due`, and if due the summary row is taken (before the purge, so `backupBytes` is what is freed) and `purge_loaded` runs. The lock
   is held for one operation at a time, so an apply or restore in this process waits for at most one purge, and the decision is made on the record as it
   is under the lock (a restore that finished a moment earlier has rewritten the manifest, so the operation is no longer due).
-- **Result.** `Retained { purged, failed }` (`OpSummary` rows, transient, never stored). `failed` holds the operations whose purge returned an error: a
+- **Off.** With automatic deletion off (the effective value, see below) the sweep deletes no backup by age; it still finishes an **unfinished
+  purge** (marked, still listing a backup): that is not an age decision, and the record can neither be restored nor cleaned any other way.
+- **Result.** `Retained { days, purged, failed }` (`OpSummary` rows, transient, never stored). `days` is the period in use for what was deleted; it
+  stays `None` while nothing was deleted (so an empty sweep equals `Retained::default()`) and when only unfinished purges were finished with
+  automatic deletion off (the banner then names no period). `failed` holds the operations whose purge returned an error: a
   held file or an ACL leaves the unfinished state (restore is already refused, History shows "удаление копии не закончено") and the next start retries
   and finishes it; `BACKUP_ALIASED` deletes nothing and is reported each start. A kill mid-way leaves an unfinished purge that the next start finishes.
   A second sweep finds nothing. Whether a deletion was automatic is not stored.
@@ -79,7 +85,8 @@ calls `purge_loaded` for each due operation, so every purge guarantee above hold
 - **First start after the update.** Every backup already past the limit goes at once, and the banner lists them. Release text: say that old backups
   are deleted at the first start after the update.
 - **GUI.** After the sweep, when it deleted or failed anything, an info banner (lowest priority, below the batch banner): "Удалены резервные копии
-  операций, которые не менялись больше 90 дней: <up to three program names> и ещё N (освобождено около <size>). Восстановить их больше нельзя." and, when
+  операций, которые не менялись больше N дней: <up to three program names> и ещё N (освобождено около <size>). Восстановить их больше нельзя." (with
+  `Retained.days` null: "Завершено удаление резервных копий, начатое раньше: ..."), and, when
   some failed, a second sentence with their count; buttons "История" and "OK". History rows already show "копия удалена" and the result screen the
   "Резервная копия удалена" strip; an open History list or result screen is reloaded when the sweep touched it.
 - **Tests.** `ops.rs`: `retention_due_table` (the boundary, future times, overflow, the clock floor, each in-flight state, restored and partly
@@ -89,6 +96,60 @@ calls `purge_loaded` for each due operation, so every purge guarantee above hold
   instead of `>` fails the table, dropping the lock fails the lock test, dropping the own-pid check fails `other_instance_table`.
 - **Lab.** Not run, not needed: no new primitive (the sweep calls the purge body that the lab already ran on a real protected store), the helper is
   unchanged, the rest is decision logic covered by fixtures.
+
+## Settings file (switch and period, 0.5)
+`uni_core::settings`, one file per store: `<store data folder>\settings.json` (the user data folder; `<ProgramData>\uniinstaller\<SID>\` for the protected
+store, the sandbox's `pstore` stand-in). It sits next to `operations\`, inherits the store's DACL and is read by this and later builds only.
+```json
+{ "backups": { "autoDelete": true, "days": 90, "changedMs": 1796000000000 } }
+```
+- **Format.** A top-level object with a `backups` section (later settings join the same file); every field optional (the defaults are on, 90, 0); unknown
+  top-level fields are kept on write. `changedMs` is used only for the compare-and-set of a write, never to merge the two stores.
+- **Reading** (`settings::read`): a missing file or store folder is `Missing`. The file is opened as itself (`FILE_FLAG_OPEN_REPARSE_POINT`) with the
+  default share mode (read, write, delete: a writer's rename over it never fails because a reader has it open) and must be a plain file with **one hard
+  link** (an elevated reader is never pointed at an admin-only file through a link) of at most 64 KB; else `Corrupt(Link | Size | Io)`. Text that does not
+  parse is `Corrupt(Parse)`, a wrong type `Corrupt(Type)`, a `changedMs` above 2^53 (JavaScript would round it and the compare-and-set could never match)
+  `Corrupt(Clock)`. `days` below 7 is raised to 7 and above 3650 lowered (a hand edit or a later build). The reason is a fixed code (`Why`), never serde's
+  text, which would echo the file. **Corrupt means off** for the store it belongs to (fail closed).
+- **Merge of the two stores** (`settings::effective`): the safer of the two wins. The order is off, then the longer the period (`rank`). A store
+  without a file has no opinion (most people never have a protected file); an unreadable one is off. `safer` is a maximum over a total order, so a
+  file of one store can only delay or stop a deletion in the other, never bring it forward: the elevated sweep may read the user-writable user-store
+  file because of that. Turning it safer from either window applies to both stores with one write; a shorter period or turning it on takes effect in a
+  store only when both files allow it.
+- **Writing** (`settings::set`), under `settings.lock` (`ops::hold_lock_file`, 2 s, else `SETTINGS_BUSY`; the process mutex `OP_LOCK` is not taken):
+  `ops::guard` (debug builds: sandbox only; elevated: protected store only), `days` in 7 to 3650 else `SETTINGS_DAYS` (never clamped on write), the
+  store folder is created, the file is read again and its `changedMs` must equal `seen_ms` (0 for a missing or unreadable file) else `SETTINGS_CHANGED`,
+  a **less safe** value (turning it on, or a shorter period) than the own file holds needs `confirmed` else `SETTINGS_CONFIRM`, then `settings.json.tmp`,
+  `sync_all`, rename; the new `changedMs` is `max(now, stored + 1)`. With the monotone merge that one check is exact for both stores.
+- **Helper.** `Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed }` writes the protected store's file (docs/elevation.md); the
+  unelevated side reads that file without the helper. An elevated window writes only the protected file and never the user store's.
+- **Older builds** ignore the file and delete after 90 days: a downgrade with "off" or "365" set deletes sooner. Release text: the stored period applies
+  from the first start of 0.5; a downgrade ignores the settings.
+- **History row marks.** `OpSummary.retention_from_ms` (set by `ops::history`, one `metadata` per manifest, never stored) is when a backup starts to
+  age (`retention_from`); the GUI marks a row past due ("скоро удалится", "удалится при следующем запуске", or for a protected row seen without rights
+  "удалится при запуске от имени администратора") and one due within 7 days ("удалится после <date>").
+- **Tests.** `settings.rs`: `rank_and_less_safe`, `effective_table` (own Missing, Ok, Corrupt against every other state; catches Corrupt read as the
+  default, `min` for `max`, a missing other store read as the default), `read_table` (each Corrupt reason, the floor and the ceiling, 64 KB, a second hard
+  link, a symlink where the account may make one, no file text in a reason), `set_is_exact_for_both_stores` (the critic's grid: `set` without
+  `confirmed` succeeds exactly when the own file does not get less safe, and then neither store's effective value does). `ops.rs`:
+  `retention_due_table` with 7, 30 and 365 day rows (catches `RETENTION_MS` used instead of the period), `retention_from_is_none_for_each_ineligible_state`.
+  `tests/backups.rs`: `retention_respects_the_period`, `retention_off_deletes_nothing` (own off, other off, own corrupt, other corrupt, plus a control that
+  deletes), `retention_off_still_finishes_an_unfinished_purge`, `retention_rereads_per_operation` (an "off" saved while the first operation's lock is
+  held stops the rest; catches a read once per sweep), `settings_set_rules`, `settings_lock_serialises_writers`, `reader_does_not_block_writer`,
+  `history_marks_when_a_backup_starts_to_age`; `tests/ops.rs` the debug guard for `settings::set`; `tests/helper.rs` `backup_settings_through_the_pipe`;
+  `src-tauri` `settings_dest_table` and `backup_view_merges_the_stores`. Proven by breaking the code on 2026-12-09: Corrupt read as the default fails
+  `effective_table` and `retention_off_deletes_nothing`; `min` for `max` fails `rank_and_less_safe`, `effective_table` and the grid; `RETENTION_MS` for the
+  period fails `retention_due_table` and `retention_respects_the_period`.
+- **GUI** (settings popover, group "Резервные копии"): the total of the backups of both stores (from History; "считаем…" until it loads), "Открыть в
+  Истории", a checkbox "Удалять старые копии автоматически", a period of 30, 90, 180 or 365 days (the core takes 7 to 3650; 30 is the shortest offered
+  because a clock that runs ahead by the period deletes everything at once), the note that nothing is deleted at save time but at the next start,
+  and "Сохранить". Strips: the other store keeps it longer or off (with "Сделать так же" while the helper is on), an unreadable own file, an
+  unreadable other file (each names the store and the way out, the fixed reason code behind "Подробнее"). A less safe save (turning it on or a shorter
+  period, decided over every store the save writes) asks first in a dialog over the popover: the rows of both stores that become due at the next
+  start (count and size), or that nothing changes now because the other store keeps it longer. A save writes the own store, then the protected one
+  through the helper when it is on; an error of the second write is told ("Сохранено для этого окна; для операций с правами администратора — нет: ...")
+  and the view is reloaded after every outcome. The Tauri commands are `backup_settings` (read) and `backup_settings_set` (a store, `seenMs`, the
+  value, `confirmed`; it answers the fresh view or an error text, and the UI reloads the view after both). UI rules: docs/ui.md.
 
 ## What the std probe showed (rustc 1.100.0, 2026-12-03)
 `std::fs::remove_dir_all` deletes read-only files, a read-only folder and hidden+system files; a junction directly in the root or two levels down in
@@ -137,8 +198,8 @@ deletions, restore ok, `q` removed, `backupDeleted` set, nothing listed, the sys
 pipe (covered by `tests/helper.rs`), an Administrators-only payload ACL, Defender or another program holding a file during the delete.
 
 ## Deferred
-A size policy, a grace period with a notice before the deletion, an off switch (one marker honoured when set in either store, the setter behind
-`store_guard`, shown in the settings popover), retention through the helper (the protected store without an elevated GUI), a timer while the app stays
+A size policy, a grace period with a notice before the deletion, a "delete now" button after a shorter period is saved (the deletion waits for the next
+start), retention through the helper (the protected store without an elevated GUI), a timer while the app stays
 open, marking a deletion as automatic in the record, deleting a whole record, purging a Broken operation (its manifest cannot be read: delete the folder by
 hand), purging several operations at once, exact on-disk sizes, cleaning `plans\`, `reports\`, batch records and trace journals, dropping the Windows
 Installer list of a purged record, a purge through the real pipe in the lab.

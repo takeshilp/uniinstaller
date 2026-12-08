@@ -361,7 +361,7 @@ fn stop_waiting_leaves_it_unsettled() {
     assert_eq!(ops::purge(&f.env, &op.id).unwrap_err().0, ops::PKG_UNSETTLED);
     // the retention sweep skips it, however old
     let far = uni_core::now_ms() + ops::RETENTION_MS * 2;
-    let kept = ops::retention(&f.env, far).unwrap();
+    let kept = ops::retention(&f.env, None, far).unwrap();
     assert!(kept.purged.is_empty(), "{:?}", kept.purged);
     assert!(ops::load(&f.env, &op.id).unwrap().backup_deleted.is_none());
     // reconcile does nothing while the removal is in flight in this process

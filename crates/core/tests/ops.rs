@@ -627,7 +627,10 @@ fn debug_guard_refuses_system_env() {
     let e = ops::purge(&env, "op-1").unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
     // now = 0 on purpose: even a broken guard would find nothing old on the real system
-    let e = ops::retention(&env, 0).unwrap_err();
+    let e = ops::retention(&env, None, 0).unwrap_err();
+    assert!(e.0.contains("sandbox"), "{e}");
+    // the settings write is guarded too: no agent or `tauri dev` can shorten the owner's real retention
+    let e = uni_core::settings::set(&env, 0, false, 365, true).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::run_native(&env, "op-1", &opts()).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
@@ -1171,11 +1174,11 @@ fn retention_skips_a_busy_operation() {
     let op = applied_all(&f);
     let now = uni_core::now_ms() + ops::RETENTION_MS + 24 * 60 * 60 * 1000;
     let held = hold_lock(&f, &op);
-    let r = ops::retention(&f.env, now).unwrap();
+    let r = ops::retention(&f.env, None, now).unwrap();
     assert!(r.purged.is_empty() && r.failed.is_empty(), "{r:?}");
     assert!(!ops::load(&f.env, &op.id).unwrap().backup_deleted.is_some(), "untouched");
     drop(held);
-    assert_eq!(ops::retention(&f.env, now).unwrap().purged.len(), 1, "the next sweep deletes it");
+    assert_eq!(ops::retention(&f.env, None, now).unwrap().purged.len(), 1, "the next sweep deletes it");
 }
 
 #[test]

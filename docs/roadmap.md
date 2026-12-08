@@ -42,7 +42,7 @@ How each open row is built, grouped into releases 0.5 to 1.0: docs/next-plan.md.
 | 3p | **Portable mode** | docs/competitors.md | planned |
 | 3q | **Continuous install monitor** for installs started outside Uniinstaller | docs/competitors.md | planned |
 | 3r | **Uninstall from the command line** (owner's decision first: the CLI is read only by design) | docs/competitors.md | planned |
-| 4 | **Backups:** an on/off switch and a period for automatic deletion (both stores, written through `store_guard`), the total backup size and old operations shown in History | docs/backups.md "Retention", Skipped | planned |
+| 4 | **Backups:** an on/off switch and a period for automatic deletion (both stores, written through `store_guard`), the total backup size and old operations shown in History | docs/backups.md "Retention", Skipped | built (docs/backups.md "Settings file") |
 | 5 | **Honest restore:** "restore all" must not show Failed for an item that ended AccessDenied (nothing was removed). Decide whether restoring a value whose key is gone recreates the key or reports a conflict | the HKLM plan; the 2026-12-03 audit | done (2026-12-04: compare first, "was not removed", a missing key is a conflict, docs/architecture.md) |
 | 6 | **5c:** Authenticode signature of the file in "who references this file" (no network revocation check) | docs/research.md section 8 | planned |
 | 7 | **Stage 4:** Inno Setup uninstall logs as evidence (own parser of an untrusted file; hostile-input tests; lab Inno scenario) | docs/research.md section 11 | planned |

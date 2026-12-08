@@ -41,7 +41,8 @@ History is a list of summaries (`OpSummary`: id, date, program name, status, ite
 Journal cost (`apply`, 300 candidates, 3,500 Windows Installer paths, a save is the whole pretty-printed manifest with `sync_all` and a rename; measured 2026-12-03, release build):
 two saves per acted item took 2.8 s and 661 MB written (1 in 30 candidates a registry key), one save per acted item (now) 1.3 s and 330 MB; the floor is one fsynced save, 2.7 ms.
 Restore cost (`ops::restore_items`, 300 items in one operation, a 313 KB manifest, release build, `restore_cost_of_300_items`): 291 ms for the call; every outcome is `Restored`, so it is two saves (the intent save and the final one).
-The quarantine folder `q` is deleted by a purge, by hand or by the start-up sweep after 90 days (docs/backups.md). `Retained` (what the sweep did, for the start-up notice) is transient, never stored.
+The quarantine folder `q` is deleted by a purge, by hand or by the start-up sweep after the period in the settings, 90 days by default (docs/backups.md). `Retained` (what the sweep did, for the start-up notice) is transient, never stored.
+`settings.json` and `settings.lock` sit next to `operations\` in each store (`settings.rs`, docs/backups.md "Settings file"): the backups switch and period, written under the lock (tmp, `sync_all`, rename), read with one hard link, at most 64 KB, a link not followed; the sweep merges the two stores' files to the safer value. An older build ignores both.
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
 `uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.

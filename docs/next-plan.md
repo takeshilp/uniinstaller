@@ -114,6 +114,11 @@ The owner reported "0 registry findings" after every real uninstall.
   - shortening asks first;
   - protected-store write goes through the helper.
 - **Lab:** none, retention is covered by tests; one `force-portable` run if the purge path changes.
+- **Done 2026-12-09** (docs/backups.md "Settings file"): `settings.json` per store (`crates/core/src/settings.rs`); the two stores merge
+  monotonically (the safer value wins: off, then the longer period; a corrupt file reads as off), so a write can only make a store's own
+  file less safe with `confirmed`; floor 7 days, menu 30/90/180/365; the helper request `SetBackupSettings`; the settings popover group
+  with Save and a confirmation that counts what the next run removes; History marks "скоро удалится". No lab run (the purge path is
+  unchanged). Tests: 519 pass; harness self-test `bkupsb` (31 checks).
 
 ### 3h Restore point before an uninstall (M)
 - Optional checkbox on the uninstall confirmation, "Создать точку восстановления Windows" (default off; remembered).

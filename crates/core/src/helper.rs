@@ -13,7 +13,7 @@
 use crate::env::Env;
 use crate::model::{Closed, ItemHolders, NativeRun, Operation, SeenItem};
 use crate::native::RunOptions;
-use crate::{Error, Result, elevation, ops, paths, rm, store};
+use crate::{Error, Result, elevation, ops, paths, rm, settings, store};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -78,12 +78,17 @@ pub enum Request {
     Reconcile { op_id: String },
     /// Registers a removed package again while Windows still stores it (`ops::reinstall_package`).
     Reinstall { op_id: String, with_data: bool },
+    /// Writes the protected store's backup settings (`settings::set`): a switch and a period, nothing else. The helper writes only its own
+    /// store, so there is no path or store choice; the period is checked in `set` (7 to 3650 days), and a less safe value needs `confirmed`.
+    SetBackupSettings { seen_ms: u64, auto_delete: bool, days: u32, confirmed: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Reply {
     Hello { proto: u32, version: String },
+    /// The settings section as written.
+    Settings { backups: settings::Backups },
     Op { op: Box<Operation> },
     Holders { items: Vec<ItemHolders> },
     Closed { closed: Box<Closed> },
@@ -400,6 +405,9 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::RemovePackage { op_id, keep_data } => op_reply(ops::remove_package(env, &op_id, keep_data, &RunOptions { timeout: Duration::from_secs(15 * 60), ..Default::default() })),
         Request::Reconcile { op_id } => op_reply(ops::reconcile_package(env, &op_id)),
         Request::Reinstall { op_id, with_data } => op_reply(ops::reinstall_package(env, &op_id, with_data)),
+        Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed } => {
+            settings::set(env, seen_ms, auto_delete, days, confirmed).map(|backups| Reply::Settings { backups })
+        }
     };
     r.unwrap_or_else(|e| Reply::Error { message: e.0 })
 }
@@ -534,6 +542,17 @@ mod tests {
             r#"{"type":"removePackage","opId":"op-1"}"#,
             r#"{"type":"reconcile","opId":"op-1","path":"C:\x"}"#,
             r#"{"type":"reinstall","opId":"op-1","withData":true,"package":"X"}"#,
+        ] {
+            assert!(parse_request(body.as_bytes()).is_err(), "{body}");
+        }
+        let set = Request::SetBackupSettings { seen_ms: 7, auto_delete: true, days: 30, confirmed: false };
+        assert_eq!(parse_request(br#"{"type":"setBackupSettings","seenMs":7,"autoDelete":true,"days":30,"confirmed":false}"#).unwrap(), set);
+        assert_eq!(parse_request(&serde_json::to_vec(&set).unwrap()).unwrap(), set, "round trip");
+        for body in [
+            r#"{"type":"setBackupSettings","seenMs":7,"autoDelete":true,"days":30,"confirmed":false,"path":"C:\\x"}"#,
+            r#"{"type":"setBackupSettings","seenMs":7,"autoDelete":true,"days":30}"#,
+            r#"{"type":"setBackupSettings","seenMs":7,"autoDelete":true,"days":-1,"confirmed":true}"#,
+            r#"{"type":"setBackupSettings","seenMs":7,"autoDelete":true,"days":30,"confirmed":false,"store":"user"}"#,
         ] {
             assert!(parse_request(body.as_bytes()).is_err(), "{body}");
         }

@@ -16,7 +16,7 @@ use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, elevation, force, icon, inventory, ops, paths, store, trace};
+use uni_core::{batch, elevation, force, icon, inventory, ops, paths, settings, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -600,16 +600,102 @@ async fn purge_backup(app: AppHandle, env: State<'_, Env>, other: State<'_, Othe
     }
 }
 
-/// The start-up sweep (docs/backups.md "Retention"): deletes backups of operations unchanged for 90 days in this process's own store only,
-/// never through the helper, and nothing at all while another process of this exe runs (a second window, a helper).
+/// The start-up sweep (docs/backups.md "Retention"): deletes backups of operations unchanged for the period in the settings in this process's
+/// own store only, never through the helper, and nothing at all while another process of this exe runs (a second window, a helper). The other
+/// store's settings file is read too: the safer of the two applies.
 #[tauri::command]
-async fn retention_run(env: State<'_, Env>) -> Res<Retained> {
-    let env = env.inner().clone();
+async fn retention_run(env: State<'_, Env>, other: State<'_, Other>) -> Res<Retained> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
     blocking(move || {
         if uni_core::native::other_instance_running() {
             return Ok(Retained::default());
         }
-        s(ops::retention(&env, uni_core::now_ms()))
+        s(ops::retention(&env, other.env.as_ref(), uni_core::now_ms()))
+    })
+    .await
+}
+
+/// One store's backup settings as the popover shows them.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoreSettings {
+    protected: bool,
+    /// The file's section; None when the file is missing or unreadable (`corrupt` says which).
+    stored: Option<settings::Backups>,
+    corrupt: Option<settings::Why>,
+    /// What this store's sweep uses: the safer of its file and the other store's.
+    effective: settings::Backups,
+    /// The `changedMs` to send back with a save (0 when there is no readable file).
+    seen_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupView {
+    own: StoreSettings,
+    other: Option<StoreSettings>,
+}
+
+fn backup_view(own: &Env, other: &Other) -> BackupView {
+    use settings::Read;
+    let (a, b) = (settings::read(own), other.env.as_ref().map(settings::read));
+    let one = |protected: bool, r: &Read, other: Option<&Read>| StoreSettings {
+        protected,
+        stored: if let Read::Ok(v) = r { Some(*v) } else { None },
+        corrupt: if let Read::Corrupt(w) = r { Some(*w) } else { None },
+        effective: settings::effective(r, other),
+        seen_ms: if let Read::Ok(v) = r { v.changed_ms } else { 0 },
+    };
+    BackupView { own: one(own.protected, &a, b.as_ref()), other: b.as_ref().map(|r| one(other.protected, r, Some(&a))) }
+}
+
+/// Where a write of the other store's backup settings runs. The protected store is written only through the helper (this process has no
+/// rights to it); the user store is never written by an elevated window (an elevated write into a user-writable folder is a link-redirect
+/// primitive), so the user changes it in a window without rights.
+// shortcut: an elevated window never writes the user store's settings; upgrade: a sync at the next normal start.
+fn settings_dest(other: &Other) -> Res<Dest> {
+    match (&other.env, other.protected) {
+        (None, _) => Err("the other store is not available".into()),
+        (Some(_), true) => Ok(Dest::Helper),
+        (Some(_), false) => Err(ops::ELEVATED_USER_STORE.into()),
+    }
+}
+
+/// Both stores' backup settings (read only).
+#[tauri::command]
+async fn backup_settings(env: State<'_, Env>, other: State<'_, Other>) -> Res<BackupView> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || Ok(backup_view(&env, &other))).await
+}
+
+/// Saves one store's backup settings (docs/backups.md "Settings file"): this window's own store directly, the other (protected) store through
+/// the helper. The UI reloads `backup_settings` after every call, success or error.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn backup_settings_set(
+    app: AppHandle,
+    env: State<'_, Env>,
+    other: State<'_, Other>,
+    helper: State<'_, HelperSlot>,
+    store: settings::Store,
+    seen_ms: u64,
+    auto_delete: bool,
+    days: u32,
+    confirmed: bool,
+) -> Res<BackupView> {
+    let (env, other, helper) = (env.inner().clone(), other.inner().clone(), helper.inner().clone());
+    blocking(move || {
+        match store {
+            settings::Store::Own => drop(s(settings::set(&env, seen_ms, auto_delete, days, confirmed))?),
+            settings::Store::Other => match settings_dest(&other)? {
+                Dest::Helper => match helper.call(&app, &Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed })? {
+                    Reply::Settings { .. } => {}
+                    unexpected => return Err(format!("unexpected answer of the helper: {unexpected:?}")),
+                },
+                Dest::Local(..) => unreachable!("settings_dest never answers Local"),
+            },
+        }
+        Ok(backup_view(&env, &other))
     })
     .await
 }
@@ -1238,6 +1324,8 @@ fn main() {
             load_op,
             purge_backup,
             retention_run,
+            backup_settings,
+            backup_settings_set,
             packages_reconcile,
             package_reconcile,
             package_reinstall,
@@ -1324,6 +1412,45 @@ mod tests {
         assert!(matches!(dest(&own, &other(true), "op-2"), Ok(Dest::Helper)), "a protected operation goes through the helper");
         assert!(matches!(dest(&own, &other(false), "op-2"), Ok(Dest::Local(e, false)) if e.data_dir == o.data_dir));
         assert!(matches!(dest(&own, &other(true), "op-1"), Ok(Dest::Local(e, false)) if e.data_dir == own.data_dir));
+        let _ = (std::fs::remove_dir_all(r1), std::fs::remove_dir_all(r2));
+    }
+
+    /// The other store's backup settings are written through the helper (protected store, not elevated) or not at all.
+    #[test]
+    fn settings_dest_table() {
+        let (o, r) = store_env("sd_other");
+        let other = |env: Option<Env>, protected| Other { env, protected };
+        assert!(matches!(settings_dest(&other(Some(o.clone()), true)), Ok(Dest::Helper)), "a protected store goes through the helper");
+        assert_eq!(settings_dest(&other(Some(o.clone()), false)).err().as_deref(), Some(ops::ELEVATED_USER_STORE), "an elevated window never writes the user store");
+        assert!(settings_dest(&other(None, true)).is_err() && settings_dest(&other(None, false)).is_err(), "no other store: nothing to write");
+        let _ = std::fs::remove_dir_all(r);
+    }
+
+    /// The view merges both files with the monotone rule and carries the `changedMs` to send back.
+    #[test]
+    fn backup_view_merges_the_stores() {
+        let ((own, r1), (o, r2)) = (store_env("bv_own"), store_env("bv_other"));
+        let other = Other { env: Some(o.clone()), protected: true };
+        let v = backup_view(&own, &other);
+        assert!(v.own.stored.is_none() && v.own.corrupt.is_none() && v.own.seen_ms == 0);
+        assert_eq!((v.own.effective.auto_delete, v.own.effective.days), (true, 90), "no file anywhere: the default");
+        let w = |e: &Env, text: &str| {
+            std::fs::create_dir_all(&e.data_dir).unwrap();
+            std::fs::write(e.data_dir.join("settings.json"), text).unwrap();
+        };
+        w(&o, r#"{"backups":{"autoDelete":true,"days":365,"changedMs":9}}"#);
+        w(&own, r#"{"backups":{"autoDelete":true,"days":30,"changedMs":4}}"#);
+        let v = backup_view(&own, &other);
+        assert_eq!((v.own.stored.map(|b| b.days), v.own.seen_ms, v.own.effective.days), (Some(30), 4, 365), "the safer store wins here");
+        let ov = v.other.unwrap();
+        assert!(ov.protected && ov.seen_ms == 9 && ov.effective.days == 365);
+        w(&o, "{ not json");
+        let v = backup_view(&own, &other);
+        assert!(!v.own.effective.auto_delete, "an unreadable file of the other store stops deletion here too");
+        let ov = v.other.unwrap();
+        assert!(ov.stored.is_none() && ov.corrupt == Some(settings::Why::Parse) && ov.seen_ms == 0);
+        let j = serde_json::to_string(&backup_view(&own, &other)).unwrap();
+        assert!(j.contains("\"corrupt\":\"parse\"") && j.contains("\"seenMs\":4"), "{j}");
         let _ = (std::fs::remove_dir_all(r1), std::fs::remove_dir_all(r2));
     }
 

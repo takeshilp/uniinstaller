@@ -157,6 +157,21 @@
     { type: 'ok', op: summary('op-5', 'Fast Zip', 'completed', { backupDeleted: 1796000000000, hasBackup: false }) },
     { type: 'broken', id: 'op-6', path: P + '\\Local\\uniinstaller-data\\operations\\op-6', error: 'bad json' },
   ];
+  // rows the next start would delete: op-1 is past its period, op-3 is due in 5 days (docs/backups.md)
+  if (is('histdue', 'bkupsb')) { history[0].op.retentionFromMs = 1000; history[2].op.retentionFromMs = Date.now() - 85 * 86400000; }
+  // backup settings: a mutable stand-in for the two stores' files (backup_settings / backup_settings_set), the same safer-of-two merge as the core
+  const BKOFF = { autoDelete: false, days: 90 };
+  const bkv = { own: { protected: false, stored: { autoDelete: true, days: 90, changedMs: 5 }, corrupt: null }, other: { protected: true, stored: null, corrupt: null } };
+  if (is('popbackupdiff')) bkv.other.stored = { autoDelete: true, days: 365, changedMs: 9 };
+  if (is('popbackupbad')) { bkv.own.stored = null; bkv.own.corrupt = 'parse'; bkv.other.corrupt = 'size'; }
+  const bkrank = (b) => (b.autoDelete ? b.days : Infinity);
+  const bkval = (st) => st.stored || (st.corrupt ? BKOFF : { autoDelete: true, days: 90 });
+  const bkop = (st) => st.stored || (st.corrupt ? BKOFF : null);
+  const bkeff = (a, b) => (b && bkrank(b) > bkrank(a) ? b : a);
+  const bkview = () => JSON.parse(JSON.stringify({
+    own: { ...bkv.own, effective: bkeff(bkval(bkv.own), bkop(bkv.other)), seenMs: bkv.own.stored ? bkv.own.stored.changedMs : 0 },
+    other: { ...bkv.other, effective: bkeff(bkval(bkv.other), bkop(bkv.own)), seenMs: bkv.other.stored ? bkv.other.stored.changedMs : 0 },
+  }));
   const exe = 'C:\\Program Files\\Blue Notes\\unins000.exe';
   if (is('rhist')) history.splice(1, 0, { type: 'ok', op: summary('op-7', 'Blue Notes', 'partiallyRestored') });
   const listeners = {};
@@ -181,10 +196,20 @@
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: is('mica', 'focussb') }),
-    helper_state: () => ({ state: 'off' }),
+    helper_state: () => (is('bkupsb', 'popbackupdiff', 'popbackupbad') ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
+    backup_settings: () => bkview(),
+    backup_settings_set: (a) => {
+      (window.__bkCalls = window.__bkCalls || []).push(a);
+      if (window.__bkChangedOnce) { window.__bkChangedOnce = false; return Promise.reject('the settings changed since they were shown; look at them again'); }
+      if (a.store === 'other' && window.__bkOtherFails) return Promise.reject('helper: administrator rights are needed for this operation');
+      const side = bkv[a.store];
+      side.stored = { autoDelete: a.autoDelete, days: a.days, changedMs: (side.stored ? side.stored.changedMs : 0) + 1 };
+      side.corrupt = null;
+      return bkview();
+    },
     list_apps: (a) => (is('listloading') ? never() : is('listerr') ? Promise.reject('Access is denied. (os error 5)') : is('listempty') ? [] : apps.filter((x) => a?.includeHidden || !x.hidden)),
     app_icon: () => null,
-    history: () => (is('historyloading') ? never() : history),
+    history: () => (is('historyloading') ? never() : is('bkupsb') ? new Promise((r) => setTimeout(() => r(history), 400)) : history),
     reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
     batch_interrupted: () => (is('bannerbatch', 'bannerstack') ? [{ ...batchRecord, endedMs: null, items: [batchRecord.items[0], { appId: 'HKCU64:a', name: 'Audio Studio' }, { appId: 'HKCU64:c', name: 'Cloud Sync Client' }] }] : []),
     update_check: () => (is('bannerupdate', 'bannerstack') ? '0.4.0' : null),
@@ -228,6 +253,8 @@
       if (is('ret5')) return { purged: names.map((n, i) => row(i + 2, n, 1e8 * (i + 1))), failed: [] };
       if (is('ret5f')) return { purged: names.map((n, i) => row(i + 2, n, 1e8 * (i + 1))), failed: [row(9, 'X', 5), row(10, 'Y', 5)] };
       if (is('retf')) return { purged: [], failed: [row(9, 'X', 5)] };
+      if (is('retdays', 'bkupsb')) return { purged: [row(1, 'Blue Notes', 63963136)], failed: [], days: 30 };
+      if (is('retoff')) return { purged: [row(1, 'Blue Notes', 63963136)], failed: [] };
       return { purged: [], failed: [] };
     },
   };
@@ -404,6 +431,76 @@
       ok('html: markup in a value is escaped', h.text.includes('&lt;b&gt;1') && !h.text.includes('<b>1'));
       ok('html: one self-contained document', h.text.startsWith('<!DOCTYPE html>') && !/<script|src=/.test(h.text));
       ok('the toast names the written file', document.querySelector('#toast')?.textContent.includes('programs-1.html'));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // backups in the settings popover (docs/backups.md "Settings file"): edit without a redraw, focus, the dialog over the popover, the save flow
+    if (s === 'bkupsb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);
+      const pop = () => document.querySelector('#popover');
+      const key = (target, k) => (target || document).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      // what an arrow key does in a radio group: focus and check the neighbour (a synthetic key event has no default action)
+      const arrowTo = async (id) => { const r = document.querySelector('#' + id); r.focus(); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); await wait(60); };
+      const calls = () => window.__bkCalls || [];
+      const savePress = async () => { const b = document.querySelector('#bksave'); b.focus(); b.click(); await wait(250); };
+      ok('the banner names the period of the sweep', /больше 30 дней/.test(document.querySelector('#banner').textContent));
+      await click('[data-act="settings"]'); await wait(100);
+      ok('popover: the backups group is there with a total slot', !!document.querySelector('#bkauto') && !!document.querySelector('#bktotal'));
+      ok('popover: the total is pending while History is not loaded', document.querySelector('#bktotal').textContent === 'считаем…');
+      document.querySelector('#bkauto').focus();
+      const html0 = pop()._html; await wait(600);
+      ok('the total fills without moving focus', is_('#bkauto') && /Копии есть у 4 операций/.test(document.querySelector('#bktotal').textContent));
+      ok('the popover markup did not change while the total filled', pop()._html === html0);
+      ok('checkbox and radio show the stored value', document.querySelector('#bkauto').checked && document.querySelector('#bkd90').checked && document.querySelector('#bksave').disabled);
+      await arrowTo('bkd180');
+      ok('arrow: focus is on the newly checked radio', is_('#bkd180') && ae().checked);
+      await arrowTo('bkd365');
+      ok('arrow again: focus follows, the popover is not rewritten', is_('#bkd365') && pop()._html === html0);
+      ok('a changed draft enables Save', !document.querySelector('#bksave').disabled);
+      // open History from the popover
+      document.querySelector('[data-act="bk-history"]').click(); await wait(500);
+      ok('Open in History: the popover is closed and the History tab is shown', pop().hidden && document.querySelector('[role=tab][data-tab="history"]').getAttribute('aria-selected') === 'true');
+      ok('History: a past-due row has the pill and the note', /скоро удалится/.test(document.querySelector('#hlist').textContent) && /удалится при следующем запуске/.test(document.querySelector('#hlist').textContent));
+      ok('History: a row due within 7 days says when', /удалится после/.test(document.querySelector('#hlist').textContent));
+      await click('[data-act="settings"]'); await wait(150);
+      ok('the draft survives closing and opening the popover', !document.querySelector('#bksave').disabled && document.querySelector('#bkd365').checked);
+      // longer: no dialog, both stores (the helper is on), nothing confirmed
+      await savePress();
+      ok('longer: no dialog', !document.querySelector('.dialog'));
+      ok('longer: own then other, once each, not confirmed', calls().length === 2 && calls()[0].store === 'own' && calls()[1].store === 'other' && calls().every((c) => c.days === 365 && c.autoDelete && c.confirmed === false));
+      ok('saved text in the slot', document.querySelector('#bkmsg').textContent === 'Сохранено');
+      ok('after a save focus is on the checked radio, not on the heading', is_('#bkd365') && !is_('h1') && document.querySelector('#bksave').disabled);
+      // shorter: asks first; the dialog is over the popover
+      await arrowTo('bkd30'); await savePress();
+      ok('shorter: the dialog opens with focus on Cancel', !!document.querySelector('.dialog') && is_('#mcancel') && calls().length === 2);
+      ok('the popover is inert behind the dialog', pop().inert === true);
+      ok('the dialog says what happens', /Сейчас ни одна копия|будут удалены копии/.test(document.querySelector('.dialog').textContent));
+      document.querySelector('#mcancel').click(); await wait(200);
+      ok('Cancel keeps the popover open and writes nothing', !pop().hidden && !document.querySelector('.dialog') && calls().length === 2 && pop().inert === false);
+      ok('Cancel returns focus to Save', is_('#bksave') && !ae().disabled);
+      await savePress(); key(document, 'Escape'); await wait(200);
+      ok('Escape closes only the dialog', !document.querySelector('.dialog') && !pop().hidden && is_('#bksave'));
+      await savePress(); document.querySelector('[data-act="bk-confirm-go"]').click(); await wait(300);
+      ok('confirm: each store gets one confirmed write', calls().length === 4 && calls().slice(2).every((c) => c.confirmed === true && c.days === 30) && calls()[2].store === 'own' && calls()[3].store === 'other');
+      ok('confirm: focus is on the checked radio, Save is off', is_('#bkd30') && document.querySelector('#bksave').disabled);
+      // off needs no dialog; turning it on asks again
+      document.querySelector('#bkauto').focus(); document.querySelector('#bkauto').click(); await wait(80);
+      ok('off: the days are disabled in the DOM', [...document.querySelectorAll('#popover input[name=bkdays]')].every((r) => r.disabled));
+      await savePress();
+      ok('off: saved without a dialog and not confirmed', !document.querySelector('.dialog') && calls().length === 6 && calls().slice(4).every((c) => !c.autoDelete && c.confirmed === false));
+      ok('off: the checkbox is off after the reload', !document.querySelector('#bkauto').checked && is_('#bkauto'));
+      document.querySelector('#bkauto').click(); await wait(80); await savePress();
+      ok('turning on asks', !!document.querySelector('.dialog') && /Включить/.test(document.querySelector('.dialog h2').textContent));
+      document.querySelector('#mcancel').click(); await wait(150);
+      // partial success and a stale view
+      window.__bkOtherFails = true;
+      await savePress(); // the draft is still "on, 30 days": less safe than the stored "off", so it asks
+      document.querySelector('[data-act="bk-confirm-go"]')?.click(); await wait(300);
+      ok('partial: this window saved, the rights part did not', /Сохранено для этого окна; для операций с правами администратора — нет/.test(document.querySelector('#bkmsg').textContent));
+      window.__bkOtherFails = false; window.__bkChangedOnce = true;
+      await arrowTo('bkd180'); await savePress();
+      document.querySelector('[data-act="bk-confirm-go"]')?.click(); await wait(300);
+      ok('stale: told to look again, the view is reloaded', /Настройки изменились в другом окне/.test(document.querySelector('#bkmsg').textContent));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     if (s === 'reskeyssb') try {
@@ -668,6 +765,9 @@
     if (s === 'popover0') await click('[data-act="settings"]');
     if (s === 'popoverkeys') { await click('[data-act="settings"]'); document.querySelector('#keysd summary').click(); await wait(100); }
     if (s === 'popover') { await click('[data-act="settings"]'); await click('#popover [data-act="grant"]'); }
+    if (['popbackup', 'popbackupdiff', 'popbackupbad', 'modalshorten'].includes(s)) { await click('[data-act="settings"]'); await wait(500); }
+    if (s === 'modalshorten') { await click('#bkd30'); await click('#bksave'); await wait(200); }
+    if (s === 'histdue') { await click('[data-act="tab"][data-tab="history"]'); await wait(300); }
     if (s === 'batchmoved') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'c']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(250); await click('[data-act="batch-move"][data-dir="1"][data-id="HKCU64:b"]'); await wait(250); }
     if (s === 'pickorder') { await click('[data-act="pick-start"]'); for (const id of ['c', 'a', 'b']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
     if (s === 'batchconfirm' || s === 'batchrunning' || s === 'batchdone') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(200); }

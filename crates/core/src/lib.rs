@@ -22,6 +22,7 @@ pub mod registry;
 pub mod rm;
 pub mod sandbox;
 pub mod safety;
+pub mod settings;
 pub mod shortcuts;
 pub mod store;
 pub mod sysobj;

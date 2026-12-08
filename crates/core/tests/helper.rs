@@ -154,6 +154,41 @@ fn purge_through_the_pipe() {
     s.thread.join().unwrap().unwrap();
 }
 
+/// The backup settings through the pipe: only the protected store's file is written, a less safe value needs `confirmed`, a bad period is
+/// refused, and the session goes on after each refusal.
+#[test]
+fn backup_settings_through_the_pipe() {
+    use uni_core::settings::{self, Backups, Read as SettingsRead};
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let file = f.root.join("pstore").join("settings.json");
+    let settings_of = |r: Reply| match r {
+        Reply::Settings { backups } => backups,
+        other => panic!("expected settings, got {other:?}"),
+    };
+    let ask = |seen_ms: u64, auto_delete: bool, days: u32, confirmed: bool| Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed };
+    // shorter than the default without `confirmed`: refused, nothing written
+    assert_eq!(error_of(call(&mut c, ask(0, true, 30, false))), settings::SETTINGS_CONFIRM);
+    assert!(!file.exists());
+    // a period outside 7..=3650 is refused whatever else is sent
+    for days in [6, 3651] {
+        assert_eq!(error_of(call(&mut c, ask(0, true, days, true))), settings::SETTINGS_DAYS);
+    }
+    assert!(!file.exists());
+    let first: Backups = settings_of(call(&mut c, ask(0, true, 30, true)));
+    assert_eq!((first.auto_delete, first.days), (true, 30));
+    assert!(file.is_file(), "written into the protected store");
+    assert!(!f.env.data_dir.join("settings.json").exists(), "and not into the user store");
+    assert_eq!(settings::read(&store::reader(&f.env).unwrap()), SettingsRead::Ok(first), "the unelevated side reads it without the helper");
+    // a stale view is refused; a longer period needs no confirmation
+    assert_eq!(error_of(call(&mut c, ask(0, true, 365, true))), settings::SETTINGS_CHANGED);
+    let longer = settings_of(call(&mut c, ask(first.changed_ms, true, 365, false)));
+    assert_eq!(longer.days, 365);
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
 #[test]
 fn helper_never_reads_the_user_store() {
     let f = Fixture::new();

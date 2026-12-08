@@ -149,6 +149,7 @@ const state = {
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
   retention: null,
+  bk: null, bkDraft: null, bkMsg: '', bkAsk: null, bkBusy: false,
   rsel: null, rlinks: null,
 };
 
@@ -439,6 +440,20 @@ function viewHistory() {
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${body}</div>`, bar: '' };
 }
 
+// When the sweep deletes a row's backup: past due, or within 7 days (the next start of the program that owns the row's store). The store's period is
+// the one the core reports for it (`state.bk`); the row's age starts at `retentionFromMs`.
+// shortcut: the mark is computed here from the time the core reported and may differ from the sweep (another instance running, the protected
+// sweep only in an elevated window); upgrade: let the core list what the next sweep would delete.
+function bkDue(op) {
+  const bk = state.bk;
+  if (!bk || op.retentionFromMs == null || !op.hasBackup || op.backupDeleted) return null;
+  const mine = !!op.protected === !!state.info.protected;
+  const eff = (mine ? bk.own : bk.other)?.effective;
+  if (!eff?.autoDelete) return null;
+  const at = op.retentionFromMs + eff.days * DAY_MS;
+  if (Date.now() > at) return { due: true, note: mine ? S.histDueOwn : op.protected ? S.histDueAdmin : S.histDueNormal };
+  return at - Date.now() <= 7 * DAY_MS ? { due: false, note: S.histDueAfter(new Date(at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })) } : null;
+}
 const historyRow = (h) => {
   if (h.type === 'broken') {
     return `<div class="card row"><span class="tile sm warn">${ic('')}</span>
@@ -446,12 +461,12 @@ const historyRow = (h) => {
       ${pill(['danger', S.broken])}
       <button class="iconbtn" data-act="folder" data-path="${esc(h.path)}" title="${S.openFolder}" aria-label="${S.openFolder}">${ic('')}</button></div>`;
   }
-  const op = h.op;
+  const op = h.op, due = bkDue(op);
   return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
     <span class="tile letter sm">${letter(op.appName)}</span>
     <span class="grow"><div class="name">${esc(op.appName)}</div>
-      <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op)].filter(Boolean).join(' · '))}</div></span>
-    ${op.package ? pill(['muted', S.srcStore]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
+      <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op), due?.note].filter(Boolean).join(' · '))}</div></span>
+    ${due?.due ? pill(['warn', S.histDuePill]) : ''}${op.package ? pill(['muted', S.srcStore]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
     ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
 };
 
@@ -1114,6 +1129,130 @@ views.result = () => {
 // A redraw replaces nodes, so what the user sees must not depend on them: markup that did not change is not rewritten (keeps focus, scroll,
 // text selection and a running animation); returns whether it was.
 const setHtml = (el, html) => { if (el._html === html) return false; el.innerHTML = html; el._html = html; return true; };
+
+// ---- backups in the settings popover (docs/backups.md "Settings file") ----
+// `state.bk` is what `backup_settings` answered: {own, other}, each {protected, stored, corrupt, effective, seenMs}. The markup is built only from it
+// (never from the draft), so ticking and the arrow keys never rewrite the popover; the draft lives in the DOM and in `state.bkDraft`, and the texts that
+// change meanwhile (`#bktotal`, `#bkmsg`) are written into fixed slots. A mirror of the core's `settings::rank`, `safer`, `less_safe` and `effective`.
+const BK_DAYS = [30, 90, 180, 365], BK_DEFAULT = { autoDelete: true, days: 90 }, BK_OFF = { autoDelete: false, days: 90 }, DAY_MS = 86400000;
+const bkRank = (b) => (b.autoDelete ? b.days : Infinity);
+const bkLess = (cur, want) => bkRank(want) < bkRank(cur);
+const bkSafer = (a, b) => (bkRank(b) > bkRank(a) ? b : a);
+const bkValue = (s) => s.stored ?? (s.corrupt ? BK_OFF : BK_DEFAULT); // what a store's file stands for: missing is the default, unreadable is off
+const bkOpinion = (s) => (s ? s.stored ?? (s.corrupt ? BK_OFF : null) : null); // what it says to the other store: a missing file has no opinion
+const bkEff = (own, other) => (other ? bkSafer(own, other) : own);
+const bkBase = () => (state.bk ? bkValue(state.bk.own) : BK_DEFAULT);
+const bkCurrent = () => state.bkDraft || { autoDelete: bkBase().autoDelete, days: bkBase().days };
+// Which stores a save writes: this window's own, and the protected one while the helper is on.
+const bkTargets = (bk) => (bk.other?.protected && !state.info.elevated && helperOn() ? ['own', 'other'] : ['own']);
+// The "other store keeps it longer" strip needs the other file to exist; the unreadable-file strips name the store and the way out.
+function bkStrips() {
+  const bk = state.bk, own = bk.own, other = bk.other, el = state.info.elevated;
+  const out = [];
+  if (own.corrupt) out.push(strip('danger', S.bkOwnBad, '', S.bkWhy[own.corrupt] || own.corrupt));
+  if (other?.corrupt) out.push(strip('danger', el ? S.bkOtherBadElevated : S.bkOtherBadNormal, '', S.bkWhy[other.corrupt] || other.corrupt));
+  const op = bkOpinion(other);
+  if (op && !own.corrupt && !other.corrupt && bkRank(own.effective) !== bkRank(bkValue(own))) {
+    const text = el ? S.bkKeepsElevated(S.bkValue(op), S.bkValue(own.effective)) : S.bkKeepsNormal(S.bkValue(op), S.bkValue(own.effective));
+    const act = el ? '' : helperOn() ? `<button class="btn secondary" id="bksync" data-act="bk-sync">${S.bkSync}</button>` : `<span class="muted">${S.bkNeedRights}</span>`;
+    out.push(strip('warn', text, act));
+  }
+  return out.join('');
+}
+function bkMarkup() {
+  const bk = state.bk;
+  if (!bk) return '';
+  const b = bkBase();
+  const days = [...new Set([...BK_DAYS, b.days])].sort((x, y) => x - y);
+  const radios = days.map((d) => `<label class="segopt"><input class="sr" type="radio" id="bkd${d}" name="bkdays" value="${d}" ${b.days === d ? 'checked' : ''} ${b.autoDelete ? '' : 'disabled'}><span>${esc(S.bkDays(d))}</span></label>`).join('');
+  return `<fieldset class="themeset bkset"><legend>${S.bkTitle}</legend>
+    <div class="bkrow"><span id="bktotal" role="status"></span><button class="btn secondary" id="bkhist" data-act="bk-history">${S.bkHistory}</button></div>
+    <label class="check"><input type="checkbox" id="bkauto" ${b.autoDelete ? 'checked' : ''}> ${S.bkAuto}</label>
+    <div class="muted" id="bkdays-l">${S.bkDaysLabel}</div><div class="seg" role="radiogroup" aria-labelledby="bkdays-l">${radios}</div>
+    <p class="muted">${S.bkNote}</p>${bkStrips()}
+    <div class="bkrow"><button class="btn secondary" id="bksave" data-act="bk-save" ${bk.own.corrupt ? '' : 'disabled'}>${S.bkSave}</button><span id="bkmsg" role="status"></span></div></fieldset>`;
+}
+// The draft changes only the DOM: Save is enabled when it differs from what is stored, the days are off while automatic deletion is.
+function bkSyncDom() {
+  const save = $('#bksave');
+  if (!save || !state.bk) return;
+  const d = bkCurrent(), b = bkBase();
+  save.disabled = !(state.bk.own.corrupt || d.autoDelete !== b.autoDelete || (d.autoDelete && d.days !== b.days));
+  document.querySelectorAll('#popover input[name=bkdays]').forEach((r) => { r.disabled = !d.autoDelete; });
+}
+function bkTotalText() {
+  if (!state.history) return S.bkTotalLoading;
+  const rows = state.history.filter((h) => h.type === 'ok' && h.op.hasBackup && !h.op.backupDeleted);
+  const bytes = rows.reduce((n, h) => n + (h.op.backupBytes || 0), 0);
+  return S.bkTotal(rows.length, bytes ? fmtSize(bytes) : '');
+}
+function fillBkSlots() {
+  const t = $('#bktotal'), m = $('#bkmsg');
+  if (t) t.textContent = bkTotalText();
+  if (m) m.textContent = state.bkMsg || '';
+}
+// Where focus goes when the control it was on is gone or disabled: the checked radio, else the checkbox, else the first button of the popover.
+function bkFocusFallback() {
+  ($('#popover input[name=bkdays]:checked:not(:disabled)') || $('#bkauto') || $('#popover button'))?.focus({ preventScroll: true });
+}
+async function bkReload() {
+  try {
+    const bk = await invoke('backup_settings');
+    if (JSON.stringify(bk) !== JSON.stringify(state.bk)) set({ bk });
+  } catch { /* the group stays as it was */ }
+}
+function bkOpened() {
+  state.bkMsg = '';
+  bkReload();
+  if (!state.history) invoke('history').then((history) => { if (!state.history) set({ history }); }).catch(() => {});
+}
+// What a save would change at the next start, by the history rows: the rows of both stores that become due and were not (the same safer-of-two rule).
+function bkImpact(ask) {
+  const bk = state.bk;
+  if (!state.history) return null;
+  const has = (t) => ask.targets.includes(t);
+  const ownFile = bkValue(bk.own), othFile = bk.other ? bkValue(bk.other) : null;
+  const ownAfter = has('own') ? ask.want : ownFile, othAfter = has('other') ? ask.want : othFile;
+  const ownOpAfter = has('own') ? ask.want : bkOpinion(bk.own), othOpAfter = has('other') ? ask.want : bkOpinion(bk.other);
+  const eff = {
+    before: { own: bkEff(ownFile, bkOpinion(bk.other)), other: othFile && bkEff(othFile, bkOpinion(bk.own)) },
+    after: { own: bkEff(ownAfter, othOpAfter), other: othAfter && bkEff(othAfter, ownOpAfter) },
+  };
+  const due = (e, op) => !!e && e.autoDelete && Date.now() > op.retentionFromMs + e.days * DAY_MS;
+  const rows = state.history.filter((h) => h.type === 'ok' && h.op.hasBackup && !h.op.backupDeleted && h.op.retentionFromMs != null).map((h) => h.op);
+  const newly = rows.filter((op) => { const s = !!op.protected === !!state.info.protected ? 'own' : 'other'; return due(eff.after[s], op) && !due(eff.before[s], op); });
+  const changed = ['own', 'other'].some((s) => eff.before[s] && bkRank(eff.before[s]) !== bkRank(eff.after[s]));
+  return { n: newly.length, bytes: newly.reduce((n, op) => n + (op.backupBytes || 0), 0), changed };
+}
+function bkAskOrRun(want, targets) {
+  const bk = state.bk;
+  if (!targets.some((t) => bkLess(bkValue(bk[t]), want))) return bkRun(want, targets, false);
+  state.bkAsk = { want, targets };
+  set({ modal: 'bk-confirm' });
+}
+// Own store first, then the protected one through the helper; the view is reloaded after every outcome so the UI never guesses what was written.
+async function bkRun(want, targets, confirmed) {
+  if (state.bkBusy) return;
+  state.bkBusy = true;
+  const view = state.bk;
+  const call = (store) => invoke('backup_settings_set', { store, seenMs: view[store].seenMs, autoDelete: want.autoDelete, days: want.days, confirmed });
+  let msg, bad = false;
+  try {
+    if (targets.includes('own')) await call('own');
+    let otherErr = null;
+    if (targets.includes('other')) await call('other').catch((e) => { otherErr = e; });
+    msg = otherErr ? S.bkSavedOwnOnly(errText(otherErr)) : S.bkSaved;
+  } catch (e) {
+    bad = true;
+    msg = String(e) === 'the settings changed since they were shown; look at them again' ? S.bkChanged : errText(e);
+  }
+  state.bkBusy = false;
+  state.bkMsg = msg;
+  await bkReload();
+  fillBkSlots();
+  announce(msg, bad);
+}
+
 let popoverShown = false;
 function renderPopover() {
   const p = $('#popover');
@@ -1125,6 +1264,7 @@ function renderPopover() {
     return;
   }
   p.hidden = false;
+  const fk = hadFocus ? focusKey(document.activeElement) : null;
   const i = state.info;
   const theme = themePref();
   const themeSet = `<fieldset class="themeset"><legend>${S.themeTitle}</legend><div class="seg">${S.themeOpts.map(([v, label]) => `<label class="segopt"><input class="sr" type="radio" name="theme" value="${v}" ${theme === v ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div></fieldset>`;
@@ -1135,11 +1275,14 @@ function renderPopover() {
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span></dd>` : ''}
     ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${pathWbr(i.protectedDir)}</span></dd>` : ''}
     <dt>${S.dataFolder}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span><button class="btn secondary" data-act="folder" data-path="${esc(i.dataDir)}">${S.openFolder}</button></dd></dl>
-    ${themeSet}${keys}
+    ${bkMarkup()}${themeSet}${keys}
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
-  setHtml(p, html);
+  const rewritten = setHtml(p, html);
+  if (rewritten) state.bkDraft = null; // the markup is the stored state again
   if (!popoverShown) { popoverShown = true; (p.querySelector('button, input') || p).focus(); }
+  else if (rewritten && hadFocus && !refocus(fk)) bkFocusFallback();
+  fillBkSlots();
 }
 
 // One dialog shape for every confirmation. `go` is the confirming button; the cancel button gets the focus (nothing is done by Enter alone).
@@ -1149,6 +1292,12 @@ const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '',
   <button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
 
 function modalHtml() {
+  if (state.modal === 'bk-confirm') {
+    const a = state.bkAsk, im = bkImpact(a);
+    const turningOn = a.want.autoDelete && a.targets.some((t) => !bkValue(state.bk[t]).autoDelete);
+    const text = !im ? S.bkConfirmUnknown : im.n ? S.bkConfirmDue(im.n, im.bytes ? fmtSize(im.bytes) : '') : im.changed ? S.bkConfirmNone : S.bkConfirmNoChange;
+    return dialogHtml({ title: esc(S.bkConfirmTitle(turningOn)), body: `<div class="muted">${esc(text)}</div>`, goAct: 'bk-confirm-go', goLabel: S.bkConfirmGo, danger: true });
+  }
   if (state.modal === 'system') {
     const n = selectedCands().filter((c) => isSystem(c.target)).length;
     return dialogHtml({ title: esc(S.confirmSystemTitle(n)), body: `<div class="muted">${S.confirmSystemNote}</div>`, goAct: 'modal-system-go', goLabel: S.proceedSystem });
@@ -1231,7 +1380,7 @@ function renderModal(fk) {
   const closed = !state.modal && shownModal;
   if (opened) modalReturn = fk;
   setHtml(m, state.modal ? modalHtml() : '');
-  for (const sel of ['#titlebar', '#banner', '#main', '#bar']) $(sel).inert = !!state.modal;
+  for (const sel of ['#titlebar', '#banner', '#main', '#bar', '#popover']) $(sel).inert = !!state.modal;
   shownModal = state.modal;
   if (opened) $(['restore-links', 'reinstall'].includes(state.modal) ? '#mgo' : '#mcancel').focus();
   if (closed) { const k = modalReturn; modalReturn = null; return k; }
@@ -1290,7 +1439,7 @@ function renderBanner() {
   if (state.retention) {
     const { purged, failed } = state.retention;
     const bytes = purged.reduce((n, x) => n + x.backupBytes, 0);
-    const text = [purged.length && S.retentionBanner(purged.slice(0, 3).map((x) => x.appName), purged.length - 3 > 0 ? purged.length - 3 : 0, bytes ? fmtSize(bytes) : ''),
+    const text = [purged.length && S.retentionBanner(purged.slice(0, 3).map((x) => x.appName), purged.length - 3 > 0 ? purged.length - 3 : 0, bytes ? fmtSize(bytes) : '', state.retention.days ?? null),
       failed.length && S.retentionFailed(failed.length)].filter(Boolean).join(' ');
     list.push(bannerStrip(text, `<button class="btn secondary" data-act="tab" data-tab="history">${S.tabHistory}</button><button class="link" data-act="retention-ok">${S.close}</button>`));
   }
@@ -1512,7 +1661,7 @@ function render() {
   const back = renderModal(fk);
   loadIcons();
   if (state.modal) return;
-  if (back) { if (!refocus(back)) focusHeading(); return; }
+  if (back) { if (!refocus(back)) { if (state.popover) bkFocusFallback(); else focusHeading(); } return; }
   if (!same && !first) { if (!state.popover) focusHeading(); return; }
   if (fk && fk.root !== '#modal' && fk.root !== '#popover') refocus(fk);
 }
@@ -1853,7 +2002,12 @@ const actions = {
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
   'win-close': () => appWindow.close(),
-  settings: () => set({ popover: !state.popover }),
+  settings: () => { set({ popover: !state.popover }); if (state.popover) bkOpened(); },
+  'bk-save': () => { if (state.bk) bkAskOrRun({ autoDelete: bkCurrent().autoDelete, days: bkCurrent().days }, bkTargets(state.bk)); },
+  // the other store takes this window's own stored value (the protected file is the one that kept it longer)
+  'bk-sync': () => { const v = bkValue(state.bk.own); bkAskOrRun({ autoDelete: v.autoDelete, days: v.days }, ['other']); },
+  'bk-history': () => { set({ popover: false, tab: 'history', view: 'list' }); loadHistory(); },
+  'bk-confirm-go': () => { const a = state.bkAsk; set({ modal: null, bkAsk: null }); if (a) bkRun(a.want, a.targets, true); },
   reload: () => loadApps(),
   source: (el) => set({ source: el.dataset.source }),
   'pkg-recheck': () => loadPkgCard(state.appId),
@@ -2047,12 +2201,21 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('click', (e) => {
   // the path is taken at dispatch: a button inside the popover may be gone after its own re-render
-  if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || n.dataset?.act === 'settings')) set({ popover: false });
+  // a click inside a dialog that is open over the popover (its buttons are in `#modal`) leaves the popover where it is
+  if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || n.dataset?.act === 'settings' || n.classList?.contains('overlay'))) set({ popover: false });
   if (state.menu && !e.composedPath().some((n) => n.classList?.contains('menu') || n.dataset?.act === 'more-menu')) set({ menu: false });
 });
 
 // the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
-document.addEventListener('change', (e) => { if (e.target.name === 'theme') setThemePref(e.target.value); });
+document.addEventListener('change', (e) => {
+  if (e.target.name === 'theme') setThemePref(e.target.value);
+  if (e.target.id === 'bkauto' || e.target.name === 'bkdays') {
+    // the draft is only in the DOM and in `state.bkDraft`: no redraw, so focus and the arrow keys stay where they are
+    const r = document.querySelector('#popover input[name=bkdays]:checked');
+    state.bkDraft = { autoDelete: $('#bkauto').checked, days: r ? +r.value : bkBase().days };
+    bkSyncDom();
+  }
+});
 document.addEventListener('toggle', (e) => { if (e.target.id === 'keysd') state.keysOpen = e.target.open; }, true);
 
 document.addEventListener('input', (e) => {
@@ -2234,7 +2397,7 @@ T.event.listen('package-progress', (ev) => {
   if (el) el.textContent = S.pkgPercent(r.percent);
 });
 
-T.event.listen('helper-state', (ev) => set({ helper: ev.payload }));
+T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') bkReload(); });
 
 T.event.listen('batch-progress', (ev) => {
   const b = state.batch;
@@ -2254,6 +2417,7 @@ appWindow.onResized?.(async () => {
   backdropOn = !!state.info.backdrop;
   applyBackdrop();
   state.helper = await invoke('helper_state').catch(() => state.helper);
+  state.bk = await invoke('backup_settings').catch(() => null);
   render();
   loadApps();
   checkUpdate(false);
@@ -2261,6 +2425,7 @@ appWindow.onResized?.(async () => {
   invoke('batch_interrupted').then((b) => set({ batchInterrupted: b })).catch(() => {});
   // the sweep of backups unchanged for 90 days: a background call, so the window never waits for it (docs/backups.md "Retention")
   invoke('retention_run').then((r) => {
+    bkReload();
     if (!r.purged.length && !r.failed.length) return;
     set({ retention: r });
     if (state.view === 'list' && state.tab === 'history') loadHistory();

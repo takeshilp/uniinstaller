@@ -316,7 +316,7 @@ fn open_dir(p: &Path) -> io::Result<File> {
     fs::OpenOptions::new().access_mode(READ_ATTRIBUTES | TRAVERSE).share_mode(7).custom_flags(BACKUP_SEMANTICS).open(p)
 }
 
-fn info(f: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+pub(crate) fn info(f: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is valid for the lifetime of `f`.
     unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info)? };

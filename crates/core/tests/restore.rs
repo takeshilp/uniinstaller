@@ -423,7 +423,7 @@ fn interrupted_restore_settles() {
     ops::save(&f.env, &o).unwrap();
     // retention does not delete a half done restore, however old
     let far = uni_core::now_ms() + ops::RETENTION_MS * 2;
-    assert!(ops::retention(&f.env, far).unwrap().purged.is_empty());
+    assert!(ops::retention(&f.env, None, far).unwrap().purged.is_empty());
     let r = ops::restore_items(&f.env, &op.id, &seen(&o, &["config.ini"])).unwrap();
     let i = item(&r, "config.ini");
     assert_eq!((i.restore, i.restore_detail.as_deref()), (Some(RestoreStatus::Restored), Some(ops::RESTORE_RECOVERED)));
