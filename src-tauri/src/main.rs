@@ -680,6 +680,13 @@ async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: Stri
     blocking(move || s(ops::export_op(&env, read_op(&env, &other, &op_id)?.0))).await
 }
 
+/// The program list the page built (CSV or HTML), written into this process's own `reports\`.
+#[tauri::command]
+async fn export_list(env: State<'_, Env>, format: String, text: String) -> Res<PathBuf> {
+    let env = env.inner().clone();
+    blocking(move || s(ops::export_list(&env, &format, &text))).await
+}
+
 /// begin + run_native in one blocking call; progress goes out as `native-progress` events.
 #[tauri::command]
 async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>) -> Res<Operation> {
@@ -1227,6 +1234,7 @@ fn main() {
             preview_plan,
             export_plan,
             export_report,
+            export_list,
             load_op,
             purge_backup,
             retention_run,

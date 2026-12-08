@@ -385,7 +385,7 @@ function viewPrograms() {
   const tabs = tabsHtml();
   const item = (act, glyph, label) => `<button role="menuitem" class="menuitem" data-act="${act}">${ic(glyph)} ${label}</button>`;
   const moreBtn = `<div class="menuwrap"><button class="btn secondary" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
-    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE896', S.traceStart)}</div>` : ''}</div>`;
+    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE896', S.traceStart)}${item('export-csv', '\uE74E', S.exportCsv)}${item('export-html', '\uE74E', S.exportHtml)}</div>` : ''}</div>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
   const searchHtml = state.apps && !state.appsError ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>` : '';
   const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${sourceFilter()}${hiddenToggle}${pickBtn()}${moreBtn}</div>${packagesErrorLine()}`;
@@ -1810,6 +1810,30 @@ async function whoExport() {
   try { const path = await invoke('who_export'); set({ toast: { text: path, path } }); } catch (e) { fail(e); }
 }
 
+// The program list as it is shown (filter, search, hidden entries only when shown). CSV: `;` (the separator Excel expects with Russian regional
+// settings), every cell quoted, a cell that starts like a formula (= + - @ tab CR) gets a leading apostrophe. HTML: one self-contained escaped table.
+function exportRows() {
+  const src = (a) => a.hidden ? S.exportSource.hidden : a.package ? (a.package.signature === 'store' ? S.exportSource.store : S.exportSource.msix) : S.exportSource.program;
+  return filtered().map((a) => [a.displayName, a.publisher, a.displayVersion, src(a), longYmd(a.installDate), sizeBytes(a), a.perUser ? S.onlyMe : S.forAll,
+    a.package ? a.package.installedPath : a.installLocation].map((v) => (v == null ? '' : String(v))));
+}
+const csvCell = (v) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
+const exportCsvText = (rows) => [S.exportCols, ...rows].map((r) => r.map(csvCell).join(';')).join('\r\n') + '\r\n';
+function exportHtmlText(rows) {
+  const title = esc(S.exportTitle(rows.length, new Date().toLocaleString('ru-RU')));
+  const tr = (r, tag) => `<tr>${r.map((v) => `<${tag}>${esc(v)}</${tag}>`).join('')}</tr>`;
+  return `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>${title}</title><style>body{font:14px "Segoe UI",sans-serif;margin:24px}`
+    + 'table{border-collapse:collapse}th,td{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f3f3f3}</style></head>'
+    + `<body><h1>${title}</h1><table>${tr(S.exportCols, 'th')}${rows.map((r) => tr(r, 'td')).join('')}</table></body></html>\n`;
+}
+async function exportList(format) {
+  const rows = exportRows();
+  try {
+    const path = await invoke('export_list', { format, text: format === 'csv' ? exportCsvText(rows) : exportHtmlText(rows) });
+    set({ menu: false, toast: { text: path, path } });
+  } catch (e) { fail(e); }
+}
+
 async function exportJson() {
   try {
     const path = state.preview ? await invoke('export_plan', { id: state.appId }) : await invoke('export_report', { opId: state.op.id });
@@ -1869,6 +1893,8 @@ const actions = {
   drop: () => invoke('helper_stop').then((h) => set({ helper: h })).catch(fail),
   preview: () => doPreview(),
   'trace-open': () => traceOpen(),
+  'export-csv': () => exportList('csv'),
+  'export-html': () => exportList('html'),
   'trace-pick': () => tracePick(),
   'trace-begin': () => traceBegin(),
   'trace-done': () => traceDone(),

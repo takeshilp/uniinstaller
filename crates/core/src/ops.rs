@@ -319,6 +319,21 @@ pub fn export_op(env: &Env, mut op: Operation) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// `data_dir\reports\programs-<ms>.<ext>`: the program list as the window shows it (roadmap row 3m). The page builds the text, so its column
+/// names stay in `ui/strings.js`; a CSV gets a UTF-8 BOM, which Excel needs to read it as UTF-8.
+pub fn export_list(env: &Env, ext: &str, text: &str) -> Result<PathBuf> {
+    let bom = match ext {
+        "csv" => "\u{feff}",
+        "html" => "",
+        _ => return Err(Error(format!("unknown export format: {ext}"))),
+    };
+    let path = env.data_dir.join("reports").join(format!("programs-{}.{ext}", now_ms()));
+    fs::create_dir_all(env.data_dir.join("reports"))
+        .and_then(|()| fs::write(&path, format!("{bom}{text}")))
+        .map_err(|e| Error(format!("cannot write the list: {e}")))?;
+    Ok(path)
+}
+
 /// `data_dir\reports\who-<createdMs>.json`: the "who references this file" report (docs/who-references.md), written on the user's request only.
 pub fn export_who(env: &Env, r: &WhoReport) -> Result<PathBuf> {
     let path = env.data_dir.join("reports").join(format!("who-{}.json", r.created_ms));

@@ -93,6 +93,12 @@ The owner reported "0 registry findings" after every real uninstall.
 - `uni list --csv` in the CLI.
 - **Risks:** none beyond escaping (CSV formula injection: prefix `=+-@` cells with `'`).
 - **Tests:** escaping, BOM, hidden entries only when shown.
+- **Done 2026-12-09.** Two items in the list's "Ещё" menu, "Экспорт списка (CSV)" and "(HTML)": the page builds the text from what the list
+  shows (filter, search, hidden entries only when shown), so the column names stay in `ui/strings.js`; `ops::export_list` writes
+  `reports\programs-<ms>.csv|html` (CSV with a UTF-8 BOM) and the toast offers the folder, like every other export (there is no save dialog in
+  the app). CSV uses `;`, the separator Excel expects with Russian regional settings; every cell is quoted, a cell that starts with
+  `= + - @`, tab or CR gets a leading apostrophe. `uni list --csv` prints the same columns with English headers. Tests: `export_list_writes_into_reports`
+  (core), `csv_quotes_and_guards_formulas` (CLI), harness self-test `exportsb` (10 checks; with the formula guard removed two of them fail).
 
 ### 4 Backups: switch, period, totals (M)
 - Settings popover gets "Резервные копии":

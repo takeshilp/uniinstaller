@@ -36,7 +36,7 @@ How each open row is built, grouped into releases 0.5 to 1.0: docs/next-plan.md.
 | 3j | **Leftovers with no program:** unowned folders in Program Files, ProgramData, AppData (report only, unchecked) | docs/competitors.md | planned |
 | 3k | **Installed together** (bundleware) offered as a group, never pre-ticked | docs/competitors.md | planned |
 | 3l | **Shared install logs:** export a trace for friends; imports are untrusted input | docs/competitors.md | planned |
-| 3m | **Export the program list** (CSV, HTML) | docs/competitors.md | planned |
+| 3m | **Export the program list** (CSV, HTML) | docs/competitors.md, docs/next-plan.md | done 2026-12-09 |
 | 3n | **Windows updates:** list and uninstall the removable ones | docs/competitors.md | planned |
 | 3o | **Windows optional features and capabilities:** off and on | docs/competitors.md | planned |
 | 3p | **Portable mode** | docs/competitors.md | planned |

@@ -457,6 +457,20 @@ fn export_report_writes_sanitized_file() {
     assert!(ops::export_report(&f.env, r"..\x").is_err());
 }
 
+#[test]
+fn export_list_writes_into_reports() {
+    let f = Fixture::new();
+    let csv = ops::export_list(&f.env, "csv", "a;b\r\n").unwrap();
+    assert!(paths::is_inside(&csv, &f.env.data_dir.join("reports")));
+    assert_eq!(fs::read(&csv).unwrap(), b"\xEF\xBB\xBFa;b\r\n", "a CSV starts with the UTF-8 BOM");
+    let html = ops::export_list(&f.env, "html", "<p>x</p>").unwrap();
+    assert_eq!(fs::read_to_string(&html).unwrap(), "<p>x</p>");
+    assert!(html.to_string_lossy().ends_with(".html"));
+    for bad in ["json", r"..\x", r"csv\..", ""] {
+        assert!(ops::export_list(&f.env, bad, "x").is_err(), "{bad}");
+    }
+}
+
 /// An apply is bound to the plan the user saw: a rescan makes a newer plan, the old `plan_ms` is refused and changes nothing.
 #[test]
 fn apply_seen_binds_the_plan() {

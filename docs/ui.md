@@ -17,7 +17,7 @@ Design checks of the UI: the headless-Edge harness in `tools/ui-harness/` (see "
 Output and scratch go to `target/ui-harness/`. Run from Git Bash in that folder:
 - `python shoot.py <name> [w h] [shots...]` -> `target/ui-harness/<name>-<shot>.png`; env `THEME=dark|light`, `EDGE_FLAGS=--force-high-contrast`.
 - `./sets.sh <tag> <shots...>` -> the five sets (dark, light, forced colors, narrow 900x620, wide 1920x1080) in `target/ui-harness/shots/`.
-- `python selftest.py focussb keyssb reskeyssb` -> the PASS/FAIL lines of the keyboard, focus and dialog self-tests (101 PASS on 2026-12-07).
+- `python selftest.py exportsb focussb keyssb reskeyssb` -> the PASS/FAIL lines of the list export, keyboard, focus and dialog self-tests (111 PASS on 2026-12-09).
 - `python evalshot.py <shot>` -> console errors of one screen; `python sheet.py <out.png> <cols> <png>...` -> a contact sheet.
 - `python contrast.py` -> WCAG ratios of the palette; exit 1 when a pair is below its minimum.
 `mock.js` holds the screens: `?shot=<name>` clicks through to one; a name ending in `sb` runs in sandbox mode. Test data only, no real names or paths.

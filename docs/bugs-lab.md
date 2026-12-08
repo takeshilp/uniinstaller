@@ -65,6 +65,10 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Fix: write scenario files with a file-writing tool and check them with `python -c "import json,sys; json.load(open(sys.argv[1]))" <file>` before a lab run.
 - Seen again while adding services: Rust and Python source pasted through a heredoc lost its double backslashes (`'\\'` became `'\'`, `"\\Microsoft"` became `"\Microsoft"`). Most of it failed to compile, but
   a char literal that still compiled would have changed behaviour silently. Write source edits with the file tool (or a script file written by it) and read the diff for every `\`.
+- Seen again on 2026-12-09 (export of the program list): a quoted heredoc (`<<'PYEOF'`) feeding a Python script still turned `\t`, `\r` and `\n`
+  inside the Rust and JS text into real tab, CR and LF characters (`rustc`: "character constant must be escaped", "bare CR not allowed"), and
+  `\u` in a JS path into a syntax error. The quoting of the heredoc does not help here: write every script with the file tool, build control
+  characters with `chr()`, and grep the result for bytes 0x09 and 0x0D inside lines.
 
 ## `runas /trustlevel:0x20000` in the Windows Sandbox guest is not a standard-user token
 - Symptom: the lab's restricted-token store probe (rule 20) reported `elevated: true`, `integrity: 12288`, `adminEnabled: false`, so `nsis-machine-svc` was ERROR in run 20261125-053514 (the other 14 scenarios PASS).

@@ -8,6 +8,7 @@
   const P = 'C:\\Users\\user\\AppData';
   const app = (i, name, pub, ver, kb, perUser, hidden) => ({ id: 'HKCU64:' + i, displayName: name, publisher: pub, displayVersion: ver, installDate: '20261012', estimatedSizeKb: kb, perUser, hidden: hidden || null, sources: [{ hive: 'hkcu', view: 64, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + i }], installLocation: 'C:\\Program Files\\' + name, displayIcon: null, uninstallString: '"C:\\Program Files\\' + name + '\\unins000.exe"', quietUninstallString: null, productCode: null });
   const apps = [app('a', 'Audio Studio', 'Northwind Audio', '4.2.1', 812000, false), app('b', 'Blue Notes', 'Contoso', '1.8', 96500, true), app('c', 'Cloud Sync Client', 'Fabrikam Inc.', '23.4.0.12', 340200, false), app('d', 'Diagram Maker Professional Edition', 'Adventure Works', '2025.1', 1523000, false), app('e', 'Fast Zip', 'Tailspin', '7.0', 5400, true), app('f', 'Game Launcher', 'Litware', '3.11.2', null, true), app('g', 'Media Converter', 'Proseware', '5.5', 224800, false), app('h', 'Photo Viewer', 'Contoso', '10.2', 61000, true), app('i', 'Runtime Component', 'Fabrikam Inc.', '14.40', 25000, false, 'systemComponent'), app('j', 'Video Editor', 'Northwind Audio', '18.0.3', 2890000, false)];
+  if (is('exportsb')) apps.push(app('x', '=HYPERLINK("http://e")', '@evil', '<b>1"2</b>', 2048, true));
   if (is('many', 'keyssb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
 
   // PKG-MOCK-BEGIN
@@ -178,6 +179,7 @@
     { appId: 'HKCU64:e', name: 'Fast Zip', skipped: 'the program is no longer in the list' },
   ] };
   const handlers = {
+    export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: is('mica', 'focussb') }),
     helper_state: () => ({ state: 'off' }),
     list_apps: (a) => (is('listloading') ? never() : is('listerr') ? Promise.reject('Access is denied. (os error 5)') : is('listempty') ? [] : apps.filter((x) => a?.includeHidden || !x.hidden)),
@@ -385,6 +387,25 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '<br>' + document.querySelector('#main').innerText.slice(0, 800) + '</pre>'); }
     // the keyboard and focus model of the result screen: one Tab stop, arrows, Ctrl+A per group, Esc clears, ticks keep focus, restore is bound to what was shown
+    // export of the program list (roadmap row 3m): CSV quoting and formula guard, hidden entries only when shown, HTML escaped
+    if (s === 'exportsb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      await click('[data-act="more-menu"]'); await click('[data-act="export-csv"]'); await wait(200);
+      await click('[data-act="more-menu"]'); await click('[data-act="export-html"]'); await wait(200);
+      const [c, h] = window.__exports || [];
+      ok('csv and html were both written', c?.format === 'csv' && h?.format === 'html');
+      const lines = c.text.split('\r\n');
+      ok('csv: header first, separator ;', lines[0].startsWith('"Название";"Издатель"'));
+      ok('csv: a formula-like name gets an apostrophe and doubled quotes', c.text.includes('"' + "'" + '=HYPERLINK(""http://e"")"'));
+      ok('csv: a publisher starting with @ is guarded', c.text.includes('"' + "'" + '@evil"'));
+      ok('csv: a plain cell is not touched', c.text.includes('"Audio Studio"'));
+      ok('csv: hidden entries are left out while not shown', !c.text.includes('Runtime Component'));
+      ok('csv: one row per shown program', lines.filter(Boolean).length === document.querySelectorAll('#list [data-act="open"]').length + 1);
+      ok('html: markup in a value is escaped', h.text.includes('&lt;b&gt;1') && !h.text.includes('<b>1'));
+      ok('html: one self-contained document', h.text.startsWith('<!DOCTYPE html>') && !/<script|src=/.test(h.text));
+      ok('the toast names the written file', document.querySelector('#toast')?.textContent.includes('programs-1.html'));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     if (s === 'reskeyssb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
       const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);
