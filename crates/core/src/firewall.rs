@@ -16,6 +16,7 @@ use winreg::enums::{KEY_READ, RegType};
 
 /// The switch of real-system removal and restore. Off until the lab (`registry-trail` and `nsis-machine-svc`, docs/firewall.md) shows that a WMI delete
 /// removes exactly one rule and a WMI create keeps its id; then it is flipped in its own commit with the lab report linked.
+// shortcut: real-system removal and restore are off, upgrade: flip this const in its own commit once a lab report that shows delete and create-with-id working is linked in docs/firewall.md.
 pub const ENABLED: bool = false;
 /// Set by the lab driver inside Windows Sandbox only (its guest check), so the lab can test the real path before `ENABLED` flips.
 static GUEST: AtomicBool = AtomicBool::new(false);
@@ -108,6 +109,7 @@ fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
     Block { code, detail: detail.into() }
 }
 
+// shortcut: only the local persistent store is read (the registry value), never Group Policy rules or the active store, and a rule Windows regenerates is not detected; upgrade: read the active store too if the lab or a user shows it.
 fn read_rule(env: &Env, id: &str) -> io::Result<Option<String>> {
     let k = registry::open(&env.firewall_rules, KEY_READ)?;
     match k.get_raw_value(id) {
@@ -132,6 +134,9 @@ fn app_of(rule: &Rule) -> Result<Option<PathBuf>, Block> {
 fn static_problem(env: &Env, rule: &Rule) -> Option<Block> {
     if rule.one("name").is_some_and(|n| n.starts_with('@')) || rule.one("embedctxt").is_some_and(|n| n.starts_with('@')) {
         return Some(blk(BlockCode::ProtectedRegistry, "a Windows rule"));
+    }
+    if let Err(f) = create_plan(rule) {
+        return Some(blk(BlockCode::Unsupported, format!("the rule uses {f}, which cannot be put back exactly")));
     }
     let app = match app_of(rule) {
         Ok(Some(a)) => a,
@@ -279,6 +284,7 @@ pub fn restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, statu
     if let Err(e) = made {
         return (RestoreStatus::Failed, Some(e.to_string()));
     }
+    // shortcut: a created rule that reads back differently stays in the store and the item is a Conflict (the lab counts how often); upgrade: delete it and report Failed if that ever happens.
     match read_rule(env, id).map(|t| t.map(|t| parse(&t))) {
         Ok(Some(Ok(n))) if n == rule => (RestoreStatus::Restored, None),
         Ok(_) => (RestoreStatus::Conflict, Some(FW_DIFFERS.into())),
@@ -286,17 +292,221 @@ pub fn restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, statu
     }
 }
 
-/// The real system's WMI calls (`root\StandardCimv2`, `MSFT_NetFirewallRule`, `PolicyStore = PersistentStore`). Filled in by docs/firewall.md slice 6.
-mod wmi {
-    use super::Rule;
-    use std::io;
+/// How a parsed rule is created through WMI (`New-NetFirewallRule`'s own mapping): class properties and the operation options (the cdxml passes the
+/// filters that way). `Err` names what the create cannot set; such a rule is never removable, because it could not be put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Create {
+    pub props: Vec<(&'static str, Prop)>,
+    pub options: Vec<(&'static str, String)>,
+}
 
-    pub fn delete(_id: &str) -> io::Result<()> {
-        Err(io::Error::other("WMI is not wired yet"))
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prop {
+    Text(String),
+    Num(i32),
+}
+
+// shortcut: the create sets the rule's own fields, one program, one protocol, at most one local and one remote port and a service; rules with several
+// ports, addresses or ICMP types are not removable (they could not be put back), upgrade: pass the arrays (SAFEARRAY option values) once the lab shows
+// the single-valued create keeps ids and bodies.
+pub fn create_plan(rule: &Rule) -> Result<Create, String> {
+    for f in ["la4", "la6", "ra4", "ra6", "icmp4", "icmp6"] {
+        if !rule.all(f).is_empty() {
+            return Err(f.to_ascii_uppercase());
+        }
+    }
+    for f in ["lport", "rport"] {
+        if rule.all(f).len() > 1 {
+            return Err(f.to_ascii_uppercase());
+        }
+    }
+    let pick = |f: &str, table: &[(&str, i32)]| -> Result<i32, String> {
+        let v = rule.one(f).ok_or_else(|| f.to_string())?;
+        table.iter().find(|(k, _)| k.eq_ignore_ascii_case(v)).map(|(_, n)| *n).ok_or_else(|| f.to_string())
+    };
+    let profiles = rule.all("profile").iter().fold(0, |m, p| m | [("domain", 1), ("private", 2), ("public", 4)].iter().find(|(k, _)| k.eq_ignore_ascii_case(p)).map_or(0, |(_, n)| *n));
+    let edge = match (rule.one("defer").map(str::to_ascii_lowercase).as_deref(), rule.one("edge").map(str::to_ascii_lowercase).as_deref()) {
+        (Some("user"), _) => 2, // DeferToUser (measured against Get-NetFirewallRule: Defer=User reads back 2)
+        (Some("app"), _) => 3,
+        (_, Some("true")) => 1,
+        _ => 0,
+    };
+    let mut props = vec![
+        ("ElementName", Prop::Text(rule.one("name").ok_or("Name")?.to_string())),
+        ("Direction", Prop::Num(pick("dir", &[("in", 1), ("out", 2)])?)),
+        ("Action", Prop::Num(pick("action", &[("allow", 2), ("block", 4)])?)),
+        ("Enabled", Prop::Num(if rule.one("active").is_some_and(|a| a.eq_ignore_ascii_case("false")) { 2 } else { 1 })),
+        ("Profiles", Prop::Num(profiles)),
+        ("EdgeTraversalPolicy", Prop::Num(edge)),
+    ];
+    if let Some(d) = rule.one("desc") {
+        props.push(("Description", Prop::Text(d.to_string())));
+    }
+    if let Some(g) = rule.one("embedctxt") {
+        props.push(("RuleGroup", Prop::Text(g.to_string())));
+    }
+    let mut options = vec![];
+    for (name, field) in [("Program", "app"), ("Service", "svc"), ("Protocol", "protocol"), ("LocalPort", "lport"), ("RemotePort", "rport")] {
+        if let Some(v) = rule.all(field).first().map(String::as_str).or_else(|| rule.one(field)) {
+            // WMI reports the protocol by name (measured: 6 reads back as TCP), so the create sends the name as the cmdlet does.
+            let v = if field == "protocol" { match v { "6" => "TCP", "17" => "UDP", "1" => "ICMPv4", "58" => "ICMPv6", n => n } } else { v };
+            options.push((name, v.to_string()));
+        }
+    }
+    Ok(Create { props, options })
+}
+
+/// READ ONLY, real system only: the rule `id` as WMI reports it (`Ok(None)`: WMI has no such rule). For `real_system_firewall_mapping`.
+pub fn wmi_get(env: &Env, id: &str) -> io::Result<Option<Create>> {
+    if env.sandbox {
+        return Err(io::Error::other("WMI is read only on the real system"));
+    }
+    wmi::get(id)
+}
+
+/// The real system's WMI calls (`root\StandardCimv2`, `MSFT_NetFirewallRule`, `PolicyStore = PersistentStore`), through the COM apartment of this
+/// thread. Used only when `enabled()` (the lab guest, or `ENABLED`); the sandbox never reaches this code.
+mod wmi {
+    use super::{Create, Prop, Rule, create_plan};
+    use crate::shortcuts::ComGuard;
+    use std::io;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::System::Wmi::*;
+    use windows::core::{BSTR, PCWSTR};
+
+    fn err(e: windows::core::Error) -> io::Error {
+        let kind = match e.code().0 as u32 {
+            0x8004_1003 | 0x8007_0005 => io::ErrorKind::PermissionDenied, // WBEM_E_ACCESS_DENIED, E_ACCESSDENIED
+            0x8004_1002 => io::ErrorKind::NotFound,                       // WBEM_E_NOT_FOUND
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, e.message())
     }
 
-    pub fn create(_id: &str, _rule: &Rule) -> io::Result<()> {
-        Err(io::Error::other("WMI is not wired yet"))
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// The connection with the context every call carries. `_com` is last: it is dropped after the interfaces.
+    struct Conn {
+        svc: IWbemServices,
+        ctx: IWbemContext,
+        _com: ComGuard,
+    }
+
+    fn connect(options: &[(&str, String)]) -> io::Result<Conn> {
+        let com = ComGuard::new();
+        // SAFETY: COM calls on interfaces created here, on this thread's apartment; names are NUL-terminated and outlive the calls.
+        unsafe {
+            let loc: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+            let svc = loc.ConnectServer(&BSTR::from(r"ROOT\StandardCimv2"), &BSTR::new(), &BSTR::new(), &BSTR::new(), WBEM_FLAG_CONNECT_USE_MAX_WAIT.0, &BSTR::new(), None::<&IWbemContext>).map_err(err)?;
+            CoSetProxyBlanket(&svc, 10 /* RPC_C_AUTHN_WINNT */, 0 /* RPC_C_AUTHZ_NONE */, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE).map_err(err)?;
+            let ctx: IWbemContext = CoCreateInstance(&WbemContext, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+            let set = |name: &str, value: &str| ctx.SetValue(PCWSTR(wide(name).as_ptr()), 0, &VARIANT::from(BSTR::from(value))).map_err(err);
+            set("PolicyStore", "PersistentStore")?;
+            for (n, v) in options {
+                set(n, v)?;
+            }
+            Ok(Conn { svc, ctx, _com: com })
+        }
+    }
+
+    /// The object path of a rule: the class keys of `MSFT_NetFirewallRule`, the id escaped as WMI wants it inside a quoted key.
+    fn path(id: &str) -> String {
+        let esc = format!("MSFT|FW|FirewallRule|{id}").replace('\\', "\\\\").replace('"', "\\\"");
+        format!("MSFT_NetFirewallRule.CreationClassName=\"{esc}\",PolicyRuleName=\"\",SystemCreationClassName=\"\",SystemName=\"\"")
+    }
+
+    pub fn delete(id: &str) -> io::Result<()> {
+        let c = connect(&[])?;
+        // SAFETY: a plain call on the interface made above.
+        unsafe { c.svc.DeleteInstance(&BSTR::from(path(id)), WBEM_GENERIC_FLAG_TYPE(0), &c.ctx, None) }.map_err(err)
+    }
+
+    /// `Get` of a property as text (any type is converted); missing or null is None.
+    unsafe fn text(o: &IWbemClassObject, prop: &str) -> Option<String> {
+        let mut v = VARIANT::default();
+        // SAFETY: the caller guarantees `o` is a live object; the name is NUL-terminated.
+        unsafe {
+            o.Get(PCWSTR(wide(prop).as_ptr()), 0, &mut v, None, None).ok()?;
+            BSTR::try_from(&v).ok().map(|b| b.to_string()).filter(|t| !t.is_empty())
+        }
+    }
+
+    /// READ ONLY: the rule `id` as the create would have to set it, read back from WMI (its own properties and the first application and protocol-port
+    /// filters). None when WMI has no such rule. Used by the ignored test `real_system_firewall_mapping` to prove the mapping without writing.
+    pub fn get(id: &str) -> io::Result<Option<Create>> {
+        let c = connect(&[])?;
+        // SAFETY: COM calls on the interfaces made above.
+        unsafe {
+            let mut obj = None;
+            match c.svc.GetObject(&BSTR::from(path(id)), WBEM_GENERIC_FLAG_TYPE(0), &c.ctx, Some(&mut obj), None) {
+                Ok(()) => {}
+                Err(e) if e.code().0 as u32 == 0x8004_1002 => return Ok(None),
+                Err(e) => return Err(err(e)),
+            }
+            let Some(o) = obj else { return Ok(None) };
+            let num = |o: &IWbemClassObject, n: &'static str| text(o, n).and_then(|t| t.parse::<i32>().ok()).map(|v| (n, Prop::Num(v)));
+            let mut props: Vec<(&'static str, Prop)> = ["Direction", "Action", "Enabled", "Profiles", "EdgeTraversalPolicy"].iter().filter_map(|n| num(&o, n)).collect();
+            props.insert(0, ("ElementName", Prop::Text(text(&o, "ElementName").unwrap_or_default())));
+            for n in ["Description", "RuleGroup"] {
+                if let Some(t) = text(&o, n) {
+                    props.push((n, Prop::Text(t)));
+                }
+            }
+            let mut options = vec![];
+            let assoc = |class: &str| -> io::Result<Option<IWbemClassObject>> {
+                let q = format!("ASSOCIATORS OF {{{}}} WHERE ResultClass = {class}", path(id));
+                let flags = WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0);
+                let en = c.svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(q), flags, &c.ctx).map_err(err)?;
+                CoSetProxyBlanket(&en, 10, 0, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE).map_err(err)?;
+                let (mut objs, mut n) = ([None::<IWbemClassObject>], 0u32);
+                let hr = en.Next(5000, &mut objs, &mut n);
+                if hr.is_err() {
+                    return Err(err(windows::core::Error::from(hr)));
+                }
+                Ok(objs[0].take().filter(|_| n > 0))
+            };
+            if let Some(f) = assoc("MSFT_NetApplicationFilter")?
+                && let Some(t) = text(&f, "AppPath")
+            {
+                options.push(("Program", t));
+            }
+            if let Some(f) = assoc("MSFT_NetServiceFilter")?
+                && let Some(t) = text(&f, "ServiceName")
+            {
+                options.push(("Service", t));
+            }
+            if let Some(f) = assoc("MSFT_NetProtocolPortFilter")? {
+                for (name, prop) in [("Protocol", "Protocol"), ("LocalPort", "LocalPort"), ("RemotePort", "RemotePort")] {
+                    if let Some(t) = text(&f, prop).filter(|t| !t.eq_ignore_ascii_case("any")) {
+                        options.push((name, t));
+                    }
+                }
+            }
+            Ok(Some(Create { props, options }))
+        }
+    }
+
+    pub fn create(id: &str, rule: &Rule) -> io::Result<()> {
+        let Create { props, options } = create_plan(rule).map_err(|f| io::Error::other(format!("the rule uses {f}, which cannot be put back exactly")))?;
+        let c = connect(&options)?;
+        // SAFETY: COM calls on the interfaces made above; names are NUL-terminated and outlive the calls.
+        unsafe {
+            let mut class = None;
+            c.svc.GetObject(&BSTR::from("MSFT_NetFirewallRule"), WBEM_GENERIC_FLAG_TYPE(0), &c.ctx, Some(&mut class), None).map_err(err)?;
+            let inst = class.ok_or_else(|| io::Error::other("no class object"))?.SpawnInstance(0).map_err(err)?;
+            let put = |name: &str, v: VARIANT| inst.Put(PCWSTR(wide(name).as_ptr()), 0, &v, 0).map_err(err);
+            put("InstanceID", VARIANT::from(BSTR::from(id)))?;
+            for (n, p) in props {
+                put(n, match p {
+                    Prop::Text(t) => VARIANT::from(BSTR::from(t)),
+                    Prop::Num(n) => VARIANT::from(n),
+                })?;
+            }
+            c.svc.PutInstance(&inst, WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_CREATE_ONLY.0), &c.ctx, None).map_err(err)
+        }
     }
 }
 
@@ -322,6 +532,28 @@ mod tests {
         assert_eq!(parse("Action=Allow|").unwrap_err(), "version");
         assert!(parse("v2.10|Action=Allow|LPort=80|LPort=443-444|RA4=10.0.0.0/255.0.0.0|RA4=LocalSubnet|ICMP4=8:*|EmbedCtxt=@x.dll,-1|Name=a|").is_ok());
         assert!(parse("v2.10|Action=Allow|App=|").is_err(), "an empty value");
+    }
+
+    #[test]
+    fn create_plan_maps_the_query_user_rule() {
+        let c = create_plan(&parse(TCP).unwrap()).unwrap();
+        assert_eq!(
+            c.props,
+            [("ElementName", Prop::Text("termius.exe".into())), ("Direction", Prop::Num(1)), ("Action", Prop::Num(2)), ("Enabled", Prop::Num(1)), ("Profiles", Prop::Num(4)), ("EdgeTraversalPolicy", Prop::Num(2))]
+        );
+        assert_eq!(c.options, [("Program", "C:\\Users\\me\\AppData\\Local\\Programs\\Termius\\Termius.exe".to_string()), ("Protocol", "TCP".into())]);
+        let two = create_plan(&parse("v2.10|Action=Block|Active=FALSE|Dir=Out|Profile=Domain|Profile=Private|LPort=80|App=C:\\a.exe|Name=a|Desc=d|").unwrap()).unwrap();
+        assert!(two.props.contains(&("Profiles", Prop::Num(3))) && two.props.contains(&("Enabled", Prop::Num(2))) && two.props.contains(&("Description", Prop::Text("d".into()))));
+        assert!(two.options.contains(&("LocalPort", "80".into())));
+    }
+
+    #[test]
+    fn create_plan_refuses_what_it_cannot_set() {
+        let p = |t: &str| create_plan(&parse(t).unwrap());
+        assert_eq!(p("v2.10|Action=Allow|Dir=In|LPort=80|LPort=443|Name=a|App=C:\\a.exe|").unwrap_err(), "LPORT");
+        assert_eq!(p("v2.10|Action=Allow|Dir=In|RA4=LocalSubnet|Name=a|App=C:\\a.exe|").unwrap_err(), "RA4");
+        assert_eq!(p("v2.10|Action=Allow|Name=a|App=C:\\a.exe|").unwrap_err(), "dir");
+        assert_eq!(p("v2.10|Action=Allow|Dir=In|App=C:\\a.exe|").unwrap_err(), "Name");
     }
 
     #[test]

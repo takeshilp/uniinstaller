@@ -1316,6 +1316,23 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         candidates.extend(shells.into_iter().map(&make));
     }
 
+    // K3. Firewall rules that allow a file of the program that is gone (docs/firewall.md): one row per rule id, never preselected. On the real system
+    // the rows are `Unsupported` until the lab shows delete and create-with-id work (`firewall::ENABLED`).
+    // shortcut: only the local store's rules the references read, seeded by the capped records; a rule whose fields cannot be put back exactly is report only.
+    if ref_dir.is_some()
+        && let Some(r) = &references
+    {
+        let mut rules: Vec<Raw> = vec![];
+        for x in r.found.iter().filter(|x| x.kind == RefKind::Firewall && x.missing) {
+            let target = Target::FirewallRule { id: x.value.clone() };
+            if !rules.iter().any(|s| target_key(&s.target) == target_key(&target)) {
+                rules.push(Raw { group: Group::Firewall, target, evidence: refers(format!("a firewall rule allows {}", x.path.display()), true) });
+            }
+        }
+        rules.sort_by_key(|s| display_key(&s.target));
+        candidates.extend(rules.into_iter().map(&make));
+    }
+
     // K4. Usage traces (docs/usage-traces.md): values Windows wrote about files of the program that are gone, by exact path, never preselected.
     if let Some(d) = ref_dir.as_deref() {
         let mut traces: Vec<Raw> = crate::usage::find(env, d, &anchors.links)

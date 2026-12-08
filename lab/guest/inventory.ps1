@@ -83,6 +83,21 @@ function Add-LabValues([string]$Path, $Lines) {
     $k.Close()
 }
 
+# The firewall rules of the lab apps: one line per rule of the local store whose text names \lab vendor\ or \labcontrol\, id firewall:<lowercase id>, data
+# the hash of the rule body without its version prefix and with the fields sorted (a restored rule may carry another version, docs/firewall.md).
+function Add-LabRules($Lines) {
+    $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64').OpenSubKey('SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules')
+    if ($null -eq $k) { return }
+    foreach ($n in $k.GetValueNames()) {
+        $text = [string]$k.GetValue($n, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $low = $text.ToLower()
+        if (-not ($low.Contains('\lab vendor\') -or $low.Contains('\labcontrol\'))) { continue }
+        $body = (($text -split '\|' | Where-Object { $_ -and $_ -notmatch '^v\d+\.\d+$' } | Sort-Object { $_.ToLower() }) -join '|')
+        $Lines.Add("v`tfirewall:$($n.ToLower())`t$(Get-Hash $body)")
+    }
+    $k.Close()
+}
+
 # Full keys (values and subkeys) of third-party services only: the image lies under {PF}, {PF86} or {PD} and in no folder named Windows* or
 # Microsoft* (Defender, Media Player, ATP and Edge are Windows'; their keys change with platform updates and would break unrelated scenarios).
 function Add-Services($T, $Lines) {
@@ -144,6 +159,7 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     Add-LabValues 'Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store' $L
     Add-Reg 'hklm' '64' 'SYSTEM\CurrentControlSet\Services' @() $true $L
     Add-Services $T $L
+    Add-LabRules $L
     $L.Sort([StringComparer]::Ordinal)
     [IO.File]::WriteAllLines((Join-Path $Dir "$Name.tsv"), $L)
 }

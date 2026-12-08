@@ -53,6 +53,8 @@ fn lab_env() -> Result<Env, String> {
         return Env::from_process_env().map_err(|e| e.0);
     }
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
+    // The guest may remove and restore firewall rules through WMI before `firewall::ENABLED` flips (docs/firewall.md); outside the guest nothing sets this.
+    uni_core::firewall::allow_in_guest();
     store::open(&Env::system().map_err(|e| e.0)?).map_err(|e| e.0)
 }
 
@@ -420,6 +422,8 @@ fn run(args: &[String]) -> Result<i32, String> {
             eprintln!("refused: {e}");
             return Ok(REFUSED);
         }
+        // The helper restores firewall rules too (the scenario key `helper`); same guest check as `lab_env`.
+        uni_core::firewall::allow_in_guest();
         return match cmd {
             "store-probe" => store_probe(arg(1)?, arg(2)?),
             "helper-serve" => helper_serve(arg(1)?, arg(2)?),

@@ -15,9 +15,11 @@ function Read-Json([string]$Path) { Get-Content -LiteralPath $Path -Raw -Encodin
 # HKCU\Software is shared between views, and HKLM\...\CurrentVersion\App Paths mirrors the 64-bit view in the 32-bit view (observed in the
 # guest: removing the hklm32 key makes the hklm64 key vanish). Such ids are one physical object, so they are folded onto the 64 view.
 # A revert candidate (revert:<value id>) is the same object as the value it restores.
-# A service candidate (service:<name>) is the same object as its key under Services; a task id (task:<path>) is its own kind.
+# A firewall rule id (firewall:<id>) is its own kind. A service candidate (service:<name>) is the same object as its key under Services; a task id (task:<path>) is its own kind.
 function Norm-Id([string]$id) {
     $x = (($id.ToLower() -replace '^revert:', 'value:') -replace '^service:', 'key:hklm64:system\currentcontrolset\services\') -replace '^(key|value):hkcu32:', '$1:hkcu64:'
+    # A rule made by netsh has a random GUID for an id: the lab app makes exactly one such rule, so all of them fold to one name (docs/firewall.md).
+    $x = $x -replace '^firewall:\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$', 'firewall:{random-guid}'
     return ($x -replace '^(key|value):hklm32:(software\\microsoft\\windows\\currentversion\\app paths\\)', '$1:hklm64:$2')
 }
 function New-Map { New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal) }
@@ -76,7 +78,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $res = [ordered]@{ scenario = $Name; verdict = 'PASS'; reasons = @(); policy = $null; elevated = $null; labWritable = $null
         native = $null; installDirStatus = $null; selected = $null; leftovers = $null; found = $null; missed = $null; recall = $null
         offered = $null; precision = $null; precisionPreselected = $null; dangerousOffers = $null; removed = $null; falseDeletions = $null
-        risks = $null; controlIntact = $null; scanReadOnly = $null; applyConsistent = $null; restoreOk = $null
+        risks = $null; controlIntact = $null; scanReadOnly = $null; applyConsistent = $null; restoreOk = $null; ruleIdsChanged = $null
         resume = $null; gaps = @(); itemProblems = @(); missedObjects = @(); unclassifiedInstalled = @(); inventoryErrors = @() }
     $finish = {
         $worst = 'PASS'
@@ -149,7 +151,8 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             $t = [string]$raw
             foreach ($k in $tok.Keys) { $t = $t.Replace("{$k}", $tok[$k]) }
             $t = (Norm-Id $t.TrimEnd('\'))
-            if (-not ($t.StartsWith('key:') -or $t.StartsWith('value:') -or $t.StartsWith('task:'))) { $t = "path:$t" }
+            # firewall:<id> is its own kind (a rule of the local store); it matches by equality only
+            if (-not ($t.StartsWith('key:') -or $t.StartsWith('value:') -or $t.StartsWith('task:') -or $t.StartsWith('firewall:'))) { $t = "path:$t" }
             $isKey = $t.StartsWith('key:'); $isPath = $t.StartsWith('path:') -or $t.StartsWith('task:')
             $k2 = if ($isKey) { $t.Substring(4) } else { '' }
             $pats.Add([pscustomobject]@{ Class = $cls; Text = $t; Path = $isPath; Key = $isKey; C1 = $(if ($isPath) { "$t\" } else { "key:$k2\" })
@@ -342,6 +345,10 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $res.restoreOk = $c35.Equal -and ($rst.status -eq 'restored')
     if (-not $c35.Equal) { Add-Reason 'FAIL' "restore is not exact ($($c35.Count) differences): $(($c35.Diffs | Select-Object -First 8) -join '; ')" }
     if ($rst.status -ne 'restored') { Add-Reason 'FAIL' "restore status is '$($rst.status)': $($rst.statusDetail)" }
+    # Firewall rules come back under their original ids (docs/firewall.md, decision 4): every firewall:<id> of s3 is in s5 and no other one appeared.
+    $fw3 = @($m3.Keys | Where-Object { $_.StartsWith('firewall:', 'Ordinal') }); $fw5 = @($m5.Keys | Where-Object { $_.StartsWith('firewall:', 'Ordinal') })
+    $res.ruleIdsChanged = @($fw3 | Where-Object { $fw5 -cnotcontains $_ }).Count + @($fw5 | Where-Object { $fw3 -cnotcontains $_ }).Count
+    if ($res.ruleIdsChanged) { Add-Reason 'FAIL' "rule ids changed: $($res.ruleIdsChanged)" }
 
     # Rule 12: crash and resume.
     if ($sc.crash) {

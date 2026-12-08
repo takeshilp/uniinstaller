@@ -46,7 +46,7 @@ How each open row is built, grouped into releases 0.5 to 1.0: docs/next-plan.md.
 | 5 | **Honest restore:** "restore all" must not show Failed for an item that ended AccessDenied (nothing was removed). Decide whether restoring a value whose key is gone recreates the key or reports a conflict | the HKLM plan; the 2026-12-03 audit | done (2026-12-04: compare first, "was not removed", a missing key is a conflict, docs/architecture.md) |
 | 6 | **5c:** Authenticode signature of the file in "who references this file" (no network revocation check) | docs/research.md section 8 | planned |
 | 7 | **Stage 4:** Inno Setup uninstall logs as evidence (own parser of an untrusted file; hostile-input tests; lab Inno scenario) | docs/research.md section 11 | planned |
-| 8 | **Firewall rules** into a removed program's folder become removable (backup, restore, lab) | docs/references.md, docs/handlers.md | started: model and `firewall.rs` exist, scan and sandbox path pending an owner decision on two test expectations (docs/next-plan.md) |
+| 8 | **Firewall rules** into a removed program's folder become removable (backup, restore, lab) | docs/references.md, docs/handlers.md | built, real-system removal off until the lab (docs/firewall.md) |
 | 9 | **2b:** RedirectionGuard in the helper and `uni-lab`, with every condition listed in docs/research.md section 7 | docs/research.md 2b | planned |
 | 10 | **A2:** signed-out users' hives read with `offreg.dll` in a restricted child process (low integrity, memory-limited job, timeout, crash marker) | docs/profiles.md "A2: abandoned" | planned |
 | 11 | **Profiles B:** removing other users' leftovers (prerequisites listed in docs/profiles.md) | docs/profiles.md | planned |

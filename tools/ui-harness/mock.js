@@ -69,6 +69,8 @@
         c('25', 'handlers', { type: 'regKey', key: key('Software\\Classes\\bluenotes') }, 'safe', 80, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
         c('26', 'handlers', { type: 'regKey', key: key('Software\\Classes\\BlueNotes.note') }, 'safe', 80, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
         c('27', 'handlers', { type: 'regKey', key: key('Software\\Classes\\.bnote') }, 'safe', 80, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('30', 'firewall', { type: 'firewallRule', id: '{TCP Query User{9F}\\program files\\blue notes\\bluenotes.exe}' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)], { text: 'v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|App=' + exe2 + '|Name=bluenotes.exe|Defer=User|' }),
+        c('31', 'firewall', { type: 'firewallRule', id: '{UDP Query User{9F}\\program files\\blue notes\\bluenotes.exe}' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)], { text: 'v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Public|App=' + exe2 + '|Name=bluenotes.exe|Defer=User|' }),
         c('28', 'traces', { type: 'regValue', key: mui, name: exe2 + '.FriendlyAppName' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
         c('29', 'traces', { type: 'regValue', key: key('Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store'), name: exe2 }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
       );
@@ -314,7 +316,7 @@
   const type = async (sel, text) => { for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el) { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(120); return; } await wait(50); } };
   const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
   const openB = () => click('[data-act="open"][data-id="HKCU64:b"]');
-  const expandAll = async () => { for (const g of ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'traces', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
+  const expandAll = async () => { for (const g of ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'traces', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
   const s = shotName;
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {

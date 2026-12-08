@@ -119,6 +119,16 @@ Section
   WriteRegStr HKLM "SOFTWARE\Classes\.labsvc" "" "LabSvcTool.File"
   ; REG_EXPAND_SZ with %ProgramFiles%: the lab proves that the system and process expansions agree and that the restore keeps the type
   WriteRegExpandStr HKLM "SOFTWARE\Classes\LabSvcTool.File\shell\open\command" "" '"%ProgramFiles%\Lab Vendor\${NAME}\${EXE}" "%1"'
+  ; Firewall rules (docs/firewall.md): two of the "Query User" shape (the id is Name, fixed here so the scenario knows it), one made by netsh (random id,
+  ; Name "Lab Svc Tool") and one control with the same display name for a file of another folder, which must survive.
+  nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'TCP Query User{4D1B3A10-0000-4000-8000-00000000F001}$INSTDIR\${EXE}' -DisplayName '${EXE}' -Direction Inbound -Action Allow -Profile Public -EdgeTraversalPolicy DeferToUser -Protocol TCP -Program '$INSTDIR\${EXE}'"`
+  Pop $0
+  nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'UDP Query User{4D1B3A10-0000-4000-8000-00000000F002}$INSTDIR\${EXE}' -DisplayName '${EXE}' -Direction Inbound -Action Allow -Profile Public -EdgeTraversalPolicy DeferToUser -Protocol UDP -Program '$INSTDIR\${EXE}'"`
+  Pop $0
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="Lab Svc Tool" dir=in action=allow program="$INSTDIR\${EXE}" protocol=TCP'
+  Pop $0
+  nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'LabControl TCP' -DisplayName 'Lab Svc Tool' -Direction Inbound -Action Allow -Protocol TCP -Program 'C:\LabControl\control.exe'"`
+  Pop $0
 !endif
 !ifdef SHARED_DLL
   SetOutPath "$COMMONFILES64\Lab Vendor"

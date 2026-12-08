@@ -196,6 +196,8 @@ export const S = {
     'blocked: a link or another folder was put in place of the destination folder; nothing was moved': 'заблокировано: на месте папки назначения теперь ссылка или другая папка; ничего не перемещено',
     'blocked: quarantine path is outside this operation': 'заблокировано: путь в карантине не принадлежит этой операции',
     'blocked: the backup is of another service': 'заблокировано: копия относится к другой службе',
+    'a firewall rule with this id exists with other contents now; left untouched': 'правило с таким идентификатором уже есть, но другое; не тронуто',
+    'the firewall stored the rule differently': 'брандмауэр сохранил правило иначе, чем в копии',
     'the file type has other commands now; left untouched': 'у этого типа файлов теперь другие команды; не тронуто',
     'the file type was removed; not recreated': 'этот тип файлов удалён; заново не создан',
     'the key has other contents now; existing values were kept': 'в разделе теперь другое содержимое; имеющиеся значения сохранены',
@@ -885,3 +887,9 @@ S.groups.traces = ['Следы использования', 'Записи Window
 S.groupIcon.traces = '\uE81C';
 S.usagePlace = { layers: 'Параметры совместимости', compatStore: 'Помощник совместимости', muiCache: 'Кэш имён программ', userAssist: 'Счётчики запусков' };
 S.usageWhere = (place, name) => `${place} · ${name}`;
+S.groups.firewall = ['Правила брандмауэра', 'Разрешения брандмауэра Windows для файлов программы, которых уже нет. Удаляется только это правило, по его идентификатору. Нужны права администратора. Не отмечены.'];
+S.groupIcon.firewall = '\uE72E';
+S.fwProto = { 6: 'TCP', 17: 'UDP', 1: 'ICMP', 58: 'ICMPv6' };
+S.fwAnyProto = 'любой протокол';
+S.fwDir = { in: 'входящее', out: 'исходящее' };
+S.refFirewallOffered = 'Правила брандмауэра для удалённого файла программы можно удалить в группе «Правила брандмауэра».';

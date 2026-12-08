@@ -107,14 +107,16 @@ fn folder_background_menu_and_skipped_logs() {
     assert_eq!(r.found.len(), 8);
 }
 
-/// The stand-ins that are never candidates: the firewall rules, the 32-bit CLSID root and the event log (`classes[0]` is judged on its own).
+/// The stand-ins that are never candidates: the 32-bit CLSID root and the event log (`classes[0]` is judged on its own; the firewall rules of the
+/// program's folder are candidates since docs/firewall.md).
 fn untouchable(f: &Fixture) -> Vec<RegNode> {
-    [&f.env.firewall_rules, &f.env.clsid[1], &f.env.event_log].into_iter().map(|k| registry::capture(k).unwrap()).collect()
+    [&f.env.clsid[1], &f.env.event_log].into_iter().map(|k| registry::capture(k).unwrap()).collect()
 }
 
-/// Only the dangling handler shells (docs/handlers.md) are candidates under a reference root; everything else the records name is never touched.
+/// Only dangling records are candidates under a reference root (handler shells, protocol and file-type keys, firewall rules); the CLSID-32 and
+/// EventLog stand-ins the records name are never touched.
 #[test]
-fn only_dangling_handler_shells_become_candidates() {
+fn only_dangling_records_become_candidates() {
     let f = Fixture::new();
     let before = stand_ins(&f);
     let keep = untouchable(&f);

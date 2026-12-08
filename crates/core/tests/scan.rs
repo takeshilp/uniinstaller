@@ -88,13 +88,13 @@ fn sandbox_notes_plan() {
         assert!(c.blocks.is_empty() && matches!(c.ident, Ident::Key { .. }), "{:?}", c.blocks);
     }
 
-    // Nothing else: 5 children (the exe is gone), 2 lnk, Run, App Paths, 2 own keys, AppData dir, Software key, the service, the task, 2 handler shells.
-    assert_eq!(plan.candidates.len(), 17, "{:#?}", plan.candidates.iter().map(|c| &c.id).collect::<Vec<_>>());
+    // Nothing else: 5 children (the exe is gone), 2 lnk, Run, App Paths, 2 own keys, AppData dir, Software key, the service, the task, 2 handler shells, the 2 firewall rules {SANDBOX-NOTES-IN} (its exe is gone) and {SANDBOX-NOTES-OLD} (its file is gone), docs/firewall.md.
+    assert_eq!(plan.candidates.len(), 19, "{:#?}", plan.candidates.iter().map(|c| &c.id).collect::<Vec<_>>());
     assert!(plan.candidates.iter().all(|c| !path_of(c).is_some_and(|p| p.ends_with("keep.txt"))), "outside keep.txt is not listed");
     assert!(plan.candidates.iter().all(|c| !path_of(c).is_some_and(|p| paths::is_inside(p, &documents(&f.env)))));
     assert!(!plan.candidates.iter().any(|c| matches!(&c.target, Target::RegValue { name, .. } if name == "SandboxSuite")), "another app's Run value");
     for c in &plan.candidates {
-        assert!(["path:", "key:", "value:", "service:", "task:"].iter().any(|p| c.id.starts_with(p)), "{}", c.id);
+        assert!(["path:", "key:", "value:", "service:", "task:", "firewall:"].iter().any(|p| c.id.starts_with(p)), "{}", c.id);
         assert_ne!(c.ident, Ident::None {}, "Ident::None only with a block");
     }
 }

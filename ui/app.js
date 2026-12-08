@@ -117,7 +117,7 @@ function loadIcons() {
   }
 }
 const pill = ([kind, text]) => `<span class="pill ${kind}">${esc(text)}</span>`;
-const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'data', 'traces', 'revert', 'package'];
+const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'data', 'traces', 'revert', 'package'];
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 // a long path breaks after a backslash first, so a folder name stays in one piece
 const pathWbr = (p) => esc(p).replace(/\\/g, '\\<wbr>');
@@ -204,8 +204,14 @@ const traceOf = (t) => {
   if (/\\compatibility assistant\\store$/i.test(p)) return { place: 'compatStore', path: n };
   return null;
 };
-const candName = (c) => traceOf(c.target) ? lastPart(traceOf(c.target).path) : isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || (/\\Classes\\\.[^\\]+$/i.test(c.target.key.path) ? S.regDefaultOf(lastPart(c.target.key.path)) : S.regDefault);
-const candWhere = (c) => traceOf(c.target) ? S.usageWhere(S.usagePlace[traceOf(c.target).place], c.target.name) : isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
+// A firewall rule (docs/firewall.md) by the text the core judged: the program, the protocol and the direction, and the file it allows.
+const fwLines = (c) => {
+  const f = (k) => new RegExp(`\\|${k}=([^|]*)`, 'i').exec(c.ident?.text || '')?.[1];
+  const app = f('App'), proto = f('Protocol'), dir = f('Dir');
+  return { name: [app ? lastPart(app) : c.target.id, proto ? (S.fwProto[proto] || proto) : S.fwAnyProto, dir ? S.fwDir[dir.toLowerCase()] || dir : ''].filter(Boolean).join(', '), where: app || c.target.id };
+};
+const candName = (c) => c.target.type === 'firewallRule' ? fwLines(c).name : traceOf(c.target) ? lastPart(traceOf(c.target).path) : isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || (/\\Classes\\\.[^\\]+$/i.test(c.target.key.path) ? S.regDefaultOf(lastPart(c.target.key.path)) : S.regDefault);
+const candWhere = (c) => c.target.type === 'firewallRule' ? fwLines(c).where : traceOf(c.target) ? S.usageWhere(S.usagePlace[traceOf(c.target).place], c.target.name) : isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
 // A registry value for people: text, list, number, else the first bytes in hex. Untrusted: callers pass the result through esc().
 const fmtVal = (v) => {
   if (!v) return S.valEmpty;
@@ -226,7 +232,7 @@ const isRevert = (c) => c.target.type === 'regRevert';
 // Rows only a process with administrator rights can change: services, tasks and registry records under HKLM (machine-wide). `t` is a target.
 // shortcut: files under Program Files and other admin-only folders are not marked (the GUI cannot know a path's ACL); roadmap item 2 (interface
 // overhaul) can move the decision into the core.
-const needsRights = (t) => isSystem(t) || (['regKey', 'regValue', 'regRevert'].includes(t.type) && t.key?.hive === 'hklm');
+const needsRights = (t) => isSystem(t) || t.type === 'firewallRule' || (['regKey', 'regValue', 'regRevert'].includes(t.type) && t.key?.hive === 'hklm');
 // This window cannot change them: no administrator rights. An operation lives in the store it was made in (docs/elevation.md): one of the user
 // store never gains rights, even when the helper is on; a preview (`op` null) only looks at the helper.
 const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op ? !op.protected : !helperOn());
@@ -363,6 +369,7 @@ const itemGroup = (op, i) => {
   if (c) return c.group;
   if (i.target.type === 'regRevert') return 'revert';
   if (isSystem(i.target)) return 'services';
+  if (i.target.type === 'firewallRule') return 'firewall';
   if (traceOf(i.target)) return 'traces';
   if (['regKey', 'regValue'].includes(i.target.type) && /\\classes\\(?!local settings)/i.test(i.target.key.path)) return 'handlers';
   return i.target.type === 'path' ? (/\.lnk$/i.test(i.target.path) ? 'shortcuts' : 'programFiles') : 'registry';
@@ -962,6 +969,7 @@ function referencesCard(plan) {
   };
   const notes = [
     ...(plan.candidates.some((c) => c.group === 'handlers') ? [S.refHandlersOffered] : []),
+    ...(plan.candidates.some((c) => c.group === 'firewall') ? [S.refFirewallOffered] : []),
     ...(r.error ? [S.refFailed] : r.found.length ? [] : [S.refNothing]),
     ...r.unchecked.map((u) => S.refUnchecked(regDisplay(u.key), u.denied ? S.refNoAccess : u.detail)),
     ...(r.dropped ? [S.refDropped(r.dropped)] : []),

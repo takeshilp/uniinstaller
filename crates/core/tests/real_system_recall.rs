@@ -94,3 +94,50 @@ fn real_system_type_keys() {
     }
     println!("offered by kind: {kinds:?}");
 }
+
+/// READ ONLY (docs/firewall.md): for the first 60 rules of the real store that parse and that the create could set, the rule as WMI reports it must equal
+/// what `create_plan` would send. Proves the field mapping without writing a rule. Counts are printed; a difference is listed.
+#[test]
+#[ignore = "reads the real firewall store and WMI"]
+fn real_system_firewall_mapping() {
+    use uni_core::firewall::{create_plan, parse, wmi_get};
+    let env = Env::system().unwrap();
+    let k = registry::open(&env.firewall_rules, KEY_READ).unwrap();
+    let (mut total, mut unparsed, mut unsettable, mut equal, mut differ, mut missing) = (0, 0, 0, 0, 0, 0);
+    for (id, v) in k.enum_values().flatten() {
+        total += 1;
+        let Some(text) = registry::val_text(&RegVal { name: id.clone(), kind: v.vtype as u32, data: v.bytes.to_vec() }) else { continue };
+        let Ok(rule) = parse(&text) else {
+            unparsed += 1;
+            continue;
+        };
+        if rule.one("name").is_some_and(|n| n.starts_with('@')) {
+            continue; // Windows' own rules: WMI shows their localized texts, they are never removable
+        }
+        let Ok(want) = create_plan(&rule) else {
+            unsettable += 1;
+            continue;
+        };
+        if equal + differ + missing >= 60 {
+            continue;
+        }
+        match wmi_get(&env, &id) {
+            Ok(Some(mut got)) => {
+                let mut want = want;
+                want.props.sort_by_key(|p| p.0);
+                got.props.sort_by_key(|p| p.0);
+                want.options.sort();
+                got.options.sort();
+                if want == got {
+                    equal += 1;
+                } else {
+                    differ += 1;
+                    println!("DIFFERS {id}\n  rule: {text}\n  want: {want:?}\n  got:  {got:?}");
+                }
+            }
+            Ok(None) => missing += 1,
+            Err(e) => panic!("WMI read failed: {e}"),
+        }
+    }
+    println!("{total} rules: {unparsed} not parsed, {unsettable} not settable by the create; of the first 60 non-Windows rules checked: {equal} equal, {differ} different, {missing} not in WMI");
+}

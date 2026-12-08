@@ -93,9 +93,10 @@ when a later build adds kinds. Records are sorted by kind, key, value and path.
 - The records are never candidates and nothing can reach one: the helper protocol (candidate ids only) and plan binding (`created_ms`) did not change,
   and the only candidate under a reference root is a dangling handler `shell` key seeded by `scan.rs` K2 and judged by `references::shell_problem`
   (docs/handlers.md).
-- `tests/references.rs::only_dangling_handler_shells_become_candidates`: every candidate under a reference root is a `Handlers` `RegKey` accepted by
+- `tests/references.rs::only_dangling_records_become_candidates`: every candidate under a reference root is a `Handlers` `RegKey` accepted by
   `safety::handler_base` and there are exactly the two seeded shells; ids built from the records (`<verb>\command` keys and values) are ignored by apply;
-  the firewall, CLSID-32 and EventLog stand-ins are equal after the scan, the apply and the restore, and `classes[0]` after the scan and the restore.
+  the CLSID-32 and EventLog stand-ins are equal after the scan, the apply and the restore, and `classes[0]` after the scan and the restore. The firewall rules
+  of the folder are candidates since docs/firewall.md (`tests/firewall.rs`).
 - `tests/scan.rs::dry_run_is_read_only` snapshots the whole sandbox key and folder around previews, so it also covers this read.
 
 ## GUI
@@ -191,12 +192,11 @@ Why it is more than the planner's +29 ms is not verified. His figure is over the
 ## Next
 - Stage 5b is built: docs/who-references.md. It reuses this scanner through `references::find_no_disk(env, target, folder)` (the same places, no disk access at all, nothing is `missing`) and resolves its input itself (long, 8.3 and SUBST spellings, bare names of files in Windows folders in its own places).
 - Stage 6 makes one kind removable at a time (docs/research.md section 7, row 6). Done: HKCU handler shells and, 2026-12-04, HKLM handler shells
-  (docs/handlers.md; lab run 20261204-140212, `nsis-machine-svc` PASS). Next: the firewall; TypeLib next to COM if wanted.
+  (docs/handlers.md; lab run 20261204-140212, `nsis-machine-svc` PASS). Firewall rules followed (docs/firewall.md). Next: TypeLib next to COM if wanted.
 
 ## Shortcuts
 Each is a `// shortcut:` comment in the code.
-1. Only handler shells are removable (docs/handlers.md); firewall rules, COM servers and event sources stay report only; the firewall comes next once a lab
-   run shows whether the service picks up a removed rule and how to remove one rule by id (`references.rs`).
+1. Only handler shells, protocol and file-type keys (docs/handlers.md, docs/protocols.md) and firewall rules (docs/firewall.md) are removable; COM servers and event sources stay report only (`references.rs`).
 2. Caps: text over 2,048 bytes is skipped; hard cap per kind before the disk, per-kind cap, unchecked cap (`references.rs`).
 3. The `Security` event log is never read (`references.rs`).
 4. Matching is lexical: no 8.3, junction or SUBST resolution (`references.rs`, `hits`).

@@ -1184,3 +1184,17 @@ fn apply_at_ms_is_monotonic() {
     let rec = item(&second, "config.ini");
     assert!(rec.at_ms > ahead, "{} must exceed {ahead}", rec.at_ms);
 }
+
+/// The variants added for firewall rules and usage traces serialize with fixed names and read back (docs/architecture.md).
+#[test]
+fn new_variants_round_trip() {
+    let t = Target::FirewallRule { id: "{ID-1}".into() };
+    assert_eq!(serde_json::to_string(&t).unwrap(), r#"{"type":"firewallRule","id":"{ID-1}"}"#);
+    assert_eq!(serde_json::from_str::<Target>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+    let i = Ident::Rule { text: "v2.31|Action=Allow|".into() };
+    assert_eq!(serde_json::to_string(&i).unwrap(), r#"{"type":"rule","text":"v2.31|Action=Allow|"}"#);
+    assert_eq!(serde_json::from_str::<Ident>(&serde_json::to_string(&i).unwrap()).unwrap(), i);
+    assert_eq!(serde_json::to_string(&Group::Firewall).unwrap(), "\"firewall\"");
+    assert_eq!(serde_json::to_string(&Group::Traces).unwrap(), "\"traces\"");
+    assert_eq!(ops::target_key(&t), "firewall:{id-1}");
+}
