@@ -11,6 +11,10 @@
   if (is('exportsb')) apps.push(app('x', '=HYPERLINK("http://e")', '@evil', '<b>1"2</b>', 2048, true));
   if (is('many', 'keyssb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
 
+  // STEAM-APP: a Steam game is the card's program in the steam* shots (test data only: "Sandbox Game", C:\Sandbox\...)
+  const isSteam = shotName.startsWith('steam');
+  if (isSteam) Object.assign(apps[1], { displayName: 'Sandbox Game', publisher: 'Sandbox Studio', uninstallString: '"C:\\Sandbox\\Steam\\steam.exe" steam://uninstall/4242' });
+
   // PKG-MOCK-BEGIN
   const isPkg = shotName.startsWith('pkg');
   const BSL = String.fromCharCode(92);
@@ -93,6 +97,19 @@
   if (is('reviewwarn')) { plan.stillRunning = ['unins000.exe', 'au_.exe']; plan.installDirStatus = { type: 'notSet' }; }
   const items = plan.candidates.filter((x) => x.selected).map((x) => ({ candidateId: x.id, target: x.target, status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null }));
   const op = { id: 'op-1', createdMs: 1795000000000, app: apps[1], status: 'completed', statusDetail: null, plan, items, native: { exitCode: 0 }, forced: null, protected: false, launch: { exe: 'x', args: '' }, verify: { appStillListed: false, reappeared: [] }, backupBytes: 52428800 };
+  const steamLaunch = { raw: '"C:\\Sandbox\\Steam\\steam.exe" steam://uninstall/4242', exe: 'C:\\Sandbox\\Steam\\steam.exe', args: 'steam://uninstall/4242', argv: ['steam://uninstall/4242'], msiProduct: null, packageFullName: null,
+    launcher: { kind: 'steam', appId: '4242', library: 'C:\\Sandbox\\Steam2\\steamapps', installDir: 'C:\\Sandbox\\Steam2\\steamapps\\common\\Sandbox Game' } };
+  if (isSteam) {
+    const gone = [ev('exactAnchor', 60), ev('targetMissing', 40)];
+    plan.candidates = [
+      c('k1', 'registry', { type: 'regKey', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 4242') }, 'safe', 90, 0, true, [ev('exactAnchor', 60), ev('refersToInstallDir', 30)]),
+      c('k2', 'programFiles', path('C:\\Sandbox\\Steam2\\steamapps\\common\\Sandbox Game\\data', 'dir'), 'review', 60, 3145728, false, [ev('inInstallDir', 60)]),
+      c('k3', 'programFiles', path('C:\\Sandbox\\Steam2\\steamapps\\shadercache\\4242', 'dir'), 'review', 75, 8388608, false, gone),
+      c('k4', 'data', path('C:\\Sandbox\\Steam\\userdata\\12345\\4242', 'dir'), 'review', 75, 20480, false, gone),
+    ];
+    plan.saves = ['C:\\Sandbox\\Documents\\My Games\\Sandbox Game', 'C:\\Sandbox\\Steam\\userdata\\777\\4242'];
+    plan.installDirStatus = { type: 'confirmed' };
+  }
   if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewallnarrow', 'focussb', 'keyssb')) { op.status = 'awaitingReview'; op.items = []; }
   if (is('restored')) { op.status = 'restored'; op.items.forEach((i, k) => { i.restore = k === 0 ? 'conflict' : 'restored'; }); }
   if (is('resultlocked', 'modalclose')) {
@@ -259,6 +276,29 @@
     },
   };
 
+  // STEAM-HANDLERS: the wait, the outcome after it and the recheck (window.__steamHold / __steamRelease / __steamGone drive the self-test)
+  if (isSteam) {
+    const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
+    const native0 = { startedMs: 1795000000000, endedMs: 1795000060000, exitCode: null, timedOut: false, stoppedByUser: false, launchError: null, rebootRequired: false, processes: [], launcherGoneMs: null };
+    const waiting = () => ({ ...op, launch: steamLaunch, status: 'running', entryAfter: null, items: [], plan: null, native: native0 });
+    const done = () => ({ ...op, launch: steamLaunch, status: 'awaitingReview', entryAfter: 'gone', items: [], native: { ...native0, launcherGoneMs: 1795000050000 } });
+    Object.assign(handlers, {
+      describe_app: (a) => { log('describe_app', a); return { app: apps[1], launch: steamLaunch, launchError: null, trace: null }; },
+      uninstall: (a) => {
+        log('uninstall', a);
+        if (is('steamwaitsb')) return never();
+        if (is('steamoutsb')) return waiting();
+        if (is('steamreviewsb')) return done();
+        return new Promise((r) => { window.__steamRelease = () => r(waiting()); });
+      },
+      scan_leftovers: (a) => {
+        log('scan_leftovers', a);
+        if (is('steamsb') && !window.__steamGone) return Promise.reject('the program is still installed');
+        return done();
+      },
+      batch_prepare: () => [{ appId: 'HKCU64:b', app: apps[1], launch: steamLaunch, excluded: null }],
+    });
+  }
   // PKG-HANDLERS-BEGIN
   if (isPkg) {
     const origList = handlers.list_apps, origDescribe = handlers.describe_app;
@@ -912,6 +952,44 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // PKG-KEYS-END
+    if (['steamcardsb', 'steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) await openB();
+    if (['steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) { await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); }
+    if (s === 'steamreviewsb') { await wait(300); await expandAll(); }
+    // launcher games (docs/launchers.md): the pill, the card strip, the wait without a process card, the outcome and its recheck, the report-only saves card
+    if (s === 'steamsb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const calls = () => (window.__calls || []).filter((c) => c.name === 'scan_leftovers').length;
+      ok('list: the Steam game has the pill', /Steam/.test(txt('[data-act="open"][data-id="HKCU64:b"]')));
+      ok('list: another program has none', !/Steam/.test(txt('[data-act="open"][data-id="HKCU64:a"]')));
+      await openB();
+      ok('card: the strip tells that Steam removes the game', /Игру удаляет Steam/.test(txt('#main .strip.info')));
+      await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); await wait(200);
+      ok('wait: the Steam title names the game', /Ждём, пока Steam удалит «Sandbox Game»/.test(txt('#main h1')));
+      ok('wait: the sub says Steam need not be closed', /Steam можно не закрывать/.test(txt('#main .subtitle')));
+      ok('wait: no process card', !document.querySelector('#main .card.proc') && !document.querySelector('#procs'));
+      ok('wait: the stop button stays', !!document.querySelector('[data-act="stop-wait"]'));
+      window.__steamRelease(); await wait(300);
+      ok('outcome: asks whether Steam is still removing', /Steam ещё удаляет\?/.test(txt('#main h1')));
+      ok('outcome: the recheck button, not the plain search', !!document.querySelector('[data-act="launcher-recheck"]') && !document.querySelector('[data-act="scan-op"]'));
+      await click('[data-act="launcher-recheck"]'); await wait(300);
+      ok('recheck: the core was asked once', calls() === 1);
+      ok('recheck: still listed keeps the outcome with an error', /Steam ещё удаляет\?/.test(txt('#main h1')) && /всё ещё в библиотеке Steam/.test(txt('#alert, .strip.danger')));
+      await click('[data-act="dismiss-error"]');
+      window.__steamGone = true;
+      await click('[data-act="launcher-recheck"]'); await wait(400);
+      ok('recheck: the game is gone, the review opens', calls() === 2 && !!document.querySelector('#revlist'));
+      const saves = document.querySelector('#saves');
+      ok('saves: the card is there and says they are not touched', !!saves && /Мы их не трогаем/.test(saves.textContent));
+      ok('saves: no checkbox', !!saves && !saves.querySelector('input'));
+      const btns = saves ? [...saves.querySelectorAll('button[data-act="folder"]')] : [];
+      ok('saves: one focusable folder button per path', btns.length === 2 && btns.every((b) => !b.disabled && b.tabIndex >= 0) && /Documents/.test(btns[0].dataset.path));
+      await expandAll();
+      const on = [...document.querySelectorAll('input[data-act="toggle"]:checked')].map((i) => i.dataset.id);
+      ok('review: only the orphaned own key is preselected', on.length === 1 && on[0] === 'k1');
+      ok('review: the Steam place evidence is Russian', /кэш|Steam больше не числит игру|Steam/.test(document.body.textContent) && !/Steam no longer lists/.test(document.body.textContent));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     if (s === 'menu') await click('[data-act="more-menu"]');
     if (s === 'search') await type('#q', 'no');
     if (s === 'searchnone') await type('#q', 'zzz');

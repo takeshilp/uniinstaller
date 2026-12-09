@@ -232,7 +232,7 @@ const fmtVal = (v) => {
   return out.length > 80 ? `${out.slice(0, 80)}…` : out;
 };
 // Evidence for a forced target is the user's word (folder and name), not a registry entry: its own wording where it differs.
-const evText = (code) => (state.op?.forced && S.evidenceForced[code]) || S.evidence[code] || code;
+const evText = (code) => (state.op?.forced && S.evidenceForced[code]) || (state.op?.launch?.launcher && S.evidenceLauncher[code]) || S.evidence[code] || code;
 const isRegistry = (c) => ['regKey', 'regValue', 'regRevert'].includes(c.target.type);
 const isRevert = (c) => c.target.type === 'regRevert';
 // Rows only a process with administrator rights can change: services, tasks and registry records under HKLM (machine-wide). `t` is a target.
@@ -538,7 +538,9 @@ function filtered() {
   return sortApps((state.apps || []).filter(inSource).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)));
 }
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
-const hiddenPill = (a) => (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a);
+// A game that Steam removes: told from the uninstall command alone (no describe per row), the card reads the launcher's own files.
+const isSteamEntry = (a) => /steam:\/\/uninstall\/\d+/i.test(a.uninstallString || '');
+const hiddenPill = (a) => (isSteamEntry(a) ? `<span class="pill muted">${S.launcherPill}</span>` : '') + (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a);
 // Where a package comes from (the title is the source's name) and a warn pill when Windows says the package is damaged.
 const sourcePill = (a) => {
   const p = a.package;
@@ -587,7 +589,7 @@ views.card = () => {
     <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
       ${appTile(a, 'lg')}
       <div><h1 class="display">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
-    ${hid}${warn}${pkgStrips(d)}${err}${tr}
+    ${hid}${warn}${pkgStrips(d)}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${err}${tr}
     <div class="card"><h3 style="margin-bottom:16px">${S.details}</h3><dl class="kv">
       ${a.package ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
@@ -640,7 +642,9 @@ const pointRunningView = () => ({
     <p class="subtitle" style="max-width:560px">${esc(S.rpRunningSub)}</p><div class="mono muted" id="elapsed">${fmtElapsed(state.elapsed)}</div><div class="bar" style="width:min(420px,100%)"></div></div>`,
   bar: '',
 });
-views.running = () => (state.runPhase === 'point' ? pointRunningView() : state.runPkg ? pkgRunningView() : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub));
+views.running = () => (state.runPhase === 'point' ? pointRunningView() : state.runPkg ? pkgRunningView()
+  : state.runLauncher ? runningView(esc(S.waitingSteamTitle(state.runName || '')), S.waitingSteamSub, S.stopWaiting, S.stopNote, '', true)
+  : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub));
 
 // A step the core does by itself (apply, restore, retry): what is happening and to which program. The core reports no progress, so the bar is indeterminate.
 views.working = () => {
@@ -664,14 +668,14 @@ function pkgRunningView() {
   };
 }
 
-function runningView(title, subtitle, stopLabel = S.stopWaiting, stopNote = S.stopNote, extra = '') {
+function runningView(title, subtitle, stopLabel = S.stopWaiting, stopNote = S.stopNote, extra = '', launcher = false) {
   const list = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
   return {
     html: `<div class="center"><div class="spinner"></div>
       <h1 class="display">${title}</h1>
       <p class="subtitle" style="max-width:560px">${subtitle}</p>
       <div class="mono muted" id="elapsed">${fmtElapsed(state.elapsed)}</div>
-      <div class="card proc"><div class="muted" style="margin-bottom:6px">${S.waitingProcs}</div><div class="mono muted" id="procs">${list}</div></div>
+      ${launcher ? '' : `<div class="card proc"><div class="muted" style="margin-bottom:6px">${S.waitingProcs}</div><div class="mono muted" id="procs">${list}</div></div>`}
       <button class="btn secondary" data-act="stop-wait">${stopLabel}</button>
       <div class="fine">${stopNote}</div>${extra}</div>`,
     bar: '',
@@ -898,7 +902,7 @@ async function forceRun() {
 }
 
 // What can be done next after an uninstaller that did not finish the job: the actions are named by the case (afterNative), not guessed here.
-const outcomeBtn = { recheck: ['pkg-reconcile', 'recheck'], scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
+const outcomeBtn = { launcherRecheck: ['launcher-recheck', 'recheck'], recheck: ['pkg-reconcile', 'recheck'], scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
 views.outcome = () => {
   const o = state.outcome, name = state.op?.app?.displayName;
   const btns = (o.next || ['home']).map((k, i) => `<button class="btn ${i === 0 ? 'primary' : 'secondary'}" data-act="${outcomeBtn[k][0]}" ${k === 'home' ? '' : dis()}>${S[outcomeBtn[k][1]]}</button>`).join('');
@@ -989,6 +993,14 @@ function otherUsersCard(plan) {
   return `<div class="card">${head}${open ? `<div class="children" id="grp-otherUsers">${ps.map(profile).join('')}</div>` : ''}</div>`;
 }
 
+// Folders that may hold a launcher game's saves (docs/launchers.md): a report only, so no checkbox; one button per folder opens it in Explorer.
+function savesCard(plan) {
+  const ps = plan.saves || [];
+  if (!ps.length) return '';
+  return `<div class="card" id="saves"><h3 style="margin-bottom:8px">${esc(S.savesTitle)}</h3>${ps.map((p) => `<div class="child"><span class="grow"><div class="s mono">${pathWbr(p)}</div></span>
+    <button class="btn secondary" data-act="folder" data-path="${esc(p)}">${S.showInFolder}</button></div>`).join('')}</div>`;
+}
+
 // References into the program's folder (docs/references.md): a report only, so no checkbox and no folder button anywhere in the card.
 // shortcut: not shown in the result and history views; records are grouped per kind and file here only (the core keeps one record per registry entry).
 const REF_KINDS = ['firewall', 'handler', 'com', 'eventSource'];
@@ -1040,10 +1052,10 @@ const canRunFromPreview = () => !!state.details && state.details.app.id === stat
 views.review = () => {
   const plan = state.plan, op = state.op;
   const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
-  const eyebrow = state.preview ? S.previewEyebrow : isPkgOp(op) ? S.pkgRemovedEyebrow(op.app.displayName) : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
+  const eyebrow = state.preview ? S.previewEyebrow : isPkgOp(op) ? S.pkgRemovedEyebrow(op.app.displayName) : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : op.launch?.launcher ? S.steamRemovedEyebrow(op.app.displayName) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
   const strips = [];
   if (plan.stillRunning?.length) strips.push(strip('warn', S.stillRunning(plan.stillRunning.join(', '))));
-  if (plan.installDirStatus.type === 'rejected') strips.push(strip('warn', S.dirRejected(plan.installDirStatus.reason)));
+  if (plan.installDirStatus.type === 'rejected') strips.push(strip('warn', S.dirRejected(S.statusDetail[plan.installDirStatus.reason] || plan.installDirStatus.reason)));
   const msiN = !state.preview && op?.msi ? op.msi.paths.length : 0;
   if (plan.installDirStatus.type === 'notSet') strips.push(strip('warn', op?.forced ? S.forceFileOnly(op.forced.picked) : msiN ? S.dirNotSetMsi : S.dirNotSet));
   if (op?.forced) {
@@ -1071,7 +1083,7 @@ views.review = () => {
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
   const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row]">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan)}</div>`;
+    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + savesCard(plan)}</div>`;
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;
@@ -1606,7 +1618,7 @@ async function batchRun(noPoint = false) {
       if (!await ensurePoint(ready.map((e) => e.appId), ready.length > 1 ? S.rpBatchName(first, ready.length - 1) : first, 'batch', () => batchRun(true), true)) return;
     }
   }
-  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false }, busy: true, elapsed: 0, procs: [] });
+  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false, launchers: new Set(ready.filter((e) => e.launch?.launcher).map((e) => e.appId)) }, busy: true, elapsed: 0, procs: [] });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let record;
   try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk, keepData: b.keepData !== false }); }
@@ -1628,8 +1640,9 @@ function batchRunning(b) {
     const note = it.skipped ? S.batchSkipped(skipText(it.skipped)) : it.status ? '' : k === i ? S.batchNow : S.batchQueued;
     return `<div class="child"><span class="grow"><div class="t">${esc(it.name)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}</span>${it.status ? pill(S.opStatusPill[it.status] || ['muted', it.status]) : ''}</div>`;
   }).join('');
-  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
-    `${stopAfter}<div class="card" style="min-width:420px;text-align:left">${rows}</div>`);
+  const steam = !!b.launchers?.has(items[i].appId);
+  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), steam ? S.waitingSteamSub : S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
+    `${stopAfter}<div class="card" style="min-width:420px;text-align:left">${rows}</div>`, steam);
 }
 
 // Summary: the hub. Leftovers are reviewed per program, opened from here after every uninstaller has finished.
@@ -1802,7 +1815,7 @@ async function startUninstall(noPoint = false) {
     rpSave(!!state.rpWant);
     if (state.rpWant && !await ensurePoint([state.appId], state.details.app.displayName, 'card', () => startUninstall(true))) return;
   }
-  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runPkg: pkg ? { percent: null, local: !helperOn() } : null });
+  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runLauncher: !!state.details?.launch?.launcher, runPkg: pkg ? { percent: null, local: !helperOn() } : null });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let op;
   try { op = await invoke('uninstall', pkg ? { id: state.appId, hiddenOk: state.hiddenOk, keepData: keep } : { id: state.appId, hiddenOk: state.hiddenOk }); } catch (e) {
@@ -1833,6 +1846,7 @@ async function afterNative(op) {
   if (n.launchError) { o.title = S.outNotStarted; o.sub = S.outNotStartedSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else if (op.status === 'pendingReboot') { o.title = S.outReboot; o.sub = S.outRebootSub; }
   else if (forcedDoubt) { o.title = n.timedOut ? S.outTimeout : n.stoppedByUser ? S.outRunning : S.forceUnFailed(n.exitCode); o.sub = S.forceUnFailedSub; o.next = ['scan', 'home']; }
+  else if (op.launch?.launcher && (op.status === 'running' || !op.native)) { o.title = S.outSteamWait; o.sub = S.outSteamWaitSub; o.next = ['launcherRecheck', 'home']; }
   else if (op.status === 'running') { o.title = n.timedOut ? S.outTimeout : S.outRunning; o.next = ['scan', 'home']; }
   else if (op.status === 'failed') { o.title = S.outStillInstalled; o.sub = S.outStillInstalledSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else o.title = S.opStatus[op.status] || op.status;
@@ -1857,13 +1871,14 @@ function pkgOutcome(op) {
   return o;
 }
 
-async function scanOp(opId) {
+async function scanOp(opId, stay = false) {
   set({ view: 'loading', loading: S.scanLoading(state.op?.app.displayName || ''), busy: true });
   try {
     const op = await invoke('scan_leftovers', { opId });
     set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan, op), expanded: new Set() });
   } catch (e) {
-    set({ view: state.op ? 'result' : 'list', busy: false, loading: null, error: errText(e) });
+    const still = stay && /^(the program is still installed|the uninstaller has not run yet)$/.test(String(e));
+    set({ view: stay ? 'outcome' : state.op ? 'result' : 'list', busy: false, loading: null, error: still ? S.steamStillListed : errText(e) });
   }
 }
 
@@ -2174,6 +2189,8 @@ const actions = {
   'export-json': () => exportJson(),
   'export-report': () => exportJson(),
   'scan-op': () => scanOp(state.op.id),
+  // Steam may still be deleting: the same search as "scan-op", but a game still in the library keeps this screen and says so (the core refuses the search).
+  'launcher-recheck': () => scanOp(state.op.id, true),
   apply: () => (selectedCands().some((c) => isSystem(c.target)) ? set({ modal: 'system' }) : selectedCands().some(isRevert) ? set({ modal: 'revert' }) : applySelected()),
   'modal-system-go': () => { if (selectedCands().some(isRevert)) set({ modal: 'revert' }); else { set({ modal: null }); applySelected(); } },
   'modal-revert-go': () => { set({ modal: null }); applySelected(); },

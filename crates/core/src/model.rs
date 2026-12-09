@@ -180,6 +180,33 @@ pub struct Launch {
     /// name is the same. Absent for registry programs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_full_name: Option<String>,
+    /// A game of a launcher (Steam) whose own uninstall command only asks the launcher to remove it (docs/launchers.md). `describe` fills it, `begin`
+    /// copies it. Absent for every other program, so those manifests stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<LauncherGame>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LauncherKind {
+    Steam,
+    /// A kind written by a later build: no state, no places (fail closed).
+    #[serde(other)]
+    Unknown,
+}
+
+/// What `describe` read from the launcher's own files about one game (docs/launchers.md). The Steam root is `launch.exe.parent()`, not stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherGame {
+    pub kind: LauncherKind,
+    /// 1 to 10 ASCII digits.
+    pub app_id: String,
+    /// The `steamapps` folder that held `appmanifest_<id>.acf` when the game was described.
+    pub library: PathBuf,
+    /// `<library>\common\<installdir>`, only when the acf's `installdir` passed `launcher::valid_install_dir`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,6 +243,10 @@ pub struct NativeRun {
     /// builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<PackageRun>,
+    /// A launcher game's removal was seen: the ms when the launcher stopped listing it and its folder settled (docs/launchers.md). Such a run
+    /// records no processes, no exit code and no restart. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_gone_ms: Option<u64>,
 }
 
 /// What a package removal adds to its `NativeRun`.
@@ -452,6 +483,10 @@ pub struct Plan {
     /// so nothing is preselected. None, and absent from the JSON, otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packages_unread: Option<String>,
+    /// Folders that may hold a launcher game's saves (docs/launchers.md): report only, never candidates. Empty, and absent from the JSON, for every
+    /// other program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saves: Vec<PathBuf>,
 }
 
 /// One other user's profile as the report sees it (docs/profiles.md). Nothing in it is ever removed, moved or restored.

@@ -134,6 +134,7 @@ The owner reported "0 registry findings" after every real uninstall.
 - **Done 2026-12-09** (docs/restore-point.md): `SRSetRestorePointW` loaded by hand, BEGIN then END at once, outcomes created, skipped (told by the sequence number), off, unavailable, needsRights, failed, timedOut; the helper request `RestorePoint` with process-wide COM security, a bounded 10-minute wait, a 10-minute rate limit, checks before the snapshot; one point per batch; a sandbox fake; `Operation.restorePoint` (additive); the box with a remembered choice, the point phase, the failure dialog and the result strip; harness self-tests `rpsb` and `rprights`; the lab step is written but not run, and the owner's manual check is open.
 
 ### 3f Launcher games: Steam first (M)
+- **Done 2026-12-09 (Steam part, branch `claude/launcher-games`):** docs/launchers.md. The wait follows the library (acf in any current library, a settled folder), an emptied key is `Gone`, Steam's per-game places are exact paths exempt only from `OutsideAllowedZone` (scan, apply, restore), saves are reported only (`Plan.saves`), an elevated process never starts Steam. Lab scenarios `steam-handoff` and `steam-cold` are written and not yet run. The other launchers are rows 3f-2 to 3f-6 in docs/roadmap.md, backups on other drives is 3f-7.
 - **Detection.** `UninstallString` `steam://uninstall/<appid>` (and `"...steam.exe" steam://...`).
 - **Problem.** steam.exe hands off to the running Steam and exits, so our process-tree wait ends at once and the scan runs before the
   game is gone.

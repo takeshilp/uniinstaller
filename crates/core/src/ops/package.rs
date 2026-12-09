@@ -169,6 +169,7 @@ pub(super) fn remove_locked(env: &Env, mut op: Operation, keep_data: bool, opts:
         reboot_required: outcome.pending,
         processes: vec![],
         package: Some(PackageRun { activity_id: outcome.activity_id.clone(), kept_data: kept, pending: outcome.pending, interrupted: false }),
+        launcher_gone_ms: None,
     });
     op.entry_after = Some(entry);
     // Still registered and Windows is done: the data goes back at once. Still running in Windows (we stopped waiting) or unknown: it stays in
@@ -297,7 +298,7 @@ fn restore_data_item(env: &Env, op: &mut Operation, idx: usize) -> (RestoreStatu
     if !is_inside(q, &q_root) || !q.parent().is_some_and(is_canonical) {
         return (RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into()), false);
     }
-    if let Some(why) = restore_block(env, path, Group::Package, None) {
+    if let Some(why) = restore_block(env, path, Group::Package, None, None) {
         return (RestoreStatus::Failed, Some(why), false);
     }
     let mut swapped = false;

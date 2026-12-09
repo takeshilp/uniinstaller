@@ -84,6 +84,12 @@ pub fn exists(p: &RegPath) -> bool {
     open(p, KEY_READ).is_ok()
 }
 
+/// The key has no value (the default value included) and no subkey: the shape Steam leaves an `Uninstall\Steam App <id>` key in.
+pub fn is_empty(p: &RegPath) -> io::Result<bool> {
+    let info = open(p, KEY_READ)?.query_info()?;
+    Ok(info.values == 0 && info.sub_keys == 0)
+}
+
 pub fn expand_env(s: &str) -> String {
     let w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `w` is NUL-terminated; the buffer is sized by the first call.

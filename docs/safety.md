@@ -43,6 +43,7 @@ Machine-wide shells add two blocks (docs/handlers.md, rule 5): a key of the shel
 lies in a Windows component folder is `ProtectedPath`.
 Windows services and scheduled tasks have their own rules (a program that belongs to Windows, `\Microsoft` tasks, dependents, places of other programs):
 see docs/services.md.
+Launcher games (docs/launchers.md): Steam's per-game places (shader cache, Workshop files, downloading, temp, the signed-in account's `userdata\<id>`) and the game's own `steam\games\<40 hex>.ico` are exact paths that lose only `OutsideAllowedZone`, at scan, apply and restore; every other block stays. The own Uninstall key is `AppStillInstalled` while Steam lists the game. The Steam root, a library root and a `steamapps` folder are never a program folder. Another account's `userdata` and the saves in Documents are report only.
 
 SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan and an apply use the same rule):
 - Who counts as another app: every `list_apps(env, true)` entry except the target's own (`ops::others`), read live at scan and again at apply:

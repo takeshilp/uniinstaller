@@ -88,3 +88,9 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause: the guest made a real System Restore point (`Enable-ComputerRestore` plus the helper's `RestorePoint`, outcome created) three seconds before the scan; Windows removes empty locale folders under Program Files in the background shortly after a point. Not our code.
 - Fix: the whole restore point step (`Enable-ComputerRestore`, an extra program `labmachine.exe` and the helper session that only requests the point) runs after the last snapshot (`s5`) in `lab/guest/run.ps1`, with nothing compared afterwards. Rule 10 and its paths are unchanged. The step needs its own program because the scenario's one is gone by then and the helper refuses an unknown id. Rule: never make a point, or change System Protection, before a snapshot a later rule compares.
 - Verified: run 20261209-142859 shows the failure; run 20261209-143318 PASS with the step after s5 (point created, seq 2, no comCode; helper restores of the firewall rules and the task intact).
+
+## An app id with spaces is split on its way to `uni-lab` (steam-handoff, steam-cold)
+- Symptom: run 20261209-192635: both Steam scenarios ERROR, `uni-lab begin HKLM64:Steam App 4242 -> 1`, `op-begin.json.err` "program not found: HKLM64:Steam".
+- Cause: `Start-Process -ArgumentList` joins the array without quoting in PowerShell 5.1, and Steam ids (`Steam App <id>`) are the first app ids with spaces passed through the `Lab` function.
+- Fix: the `Lab` function in `lab/guest/run.ps1` quotes every argument that holds a space and is not quoted yet. In the same run the game acf (removed by the fake Steam, as real Steam does) was missing from `owned` in `steam-handoff.json`, so the analyzer called it a test-app bug; it is listed now.
+- Verified: run 20261209-192755 PASS for both (steam-handoff re-analyzed after the `owned` fix, same data).

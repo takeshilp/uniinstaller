@@ -174,13 +174,21 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
             argv: vec![],
             msi_product: None,
             package_full_name: Some(p.full_name.clone()),
+            launcher: None,
         });
         return Ok(AppDetails { app, launch, launch_error: blocked, trace: None });
     }
     let (launch, launch_error) = match app.uninstall_string.as_deref() {
         None => (None, Some("no uninstall command".to_string())),
         Some(raw) => match parse_uninstall(raw, &env.folders.system_dir, app.product_code.as_deref()) {
-            Ok(l) => (Some(l), None),
+            // A launcher game (Steam): what the launcher's own files say about it, or a code that makes `begin` refuse (docs/launchers.md).
+            Ok(mut l) => match crate::launcher::detect(&l, app.install_location.as_deref()) {
+                Ok(g) => {
+                    l.launcher = g;
+                    (Some(l), None)
+                }
+                Err(code) => (None, Some(code)),
+            },
             Err(e) => (None, Some(e)),
         },
     };
@@ -455,9 +463,9 @@ pub fn begin_forced(env: &Env, picked: &Path, name: &str, publisher: Option<&str
     let launch = match uninstaller {
         Some(u) => {
             let exe = found.uninstallers.iter().find(|x| norm(x) == norm(u)).ok_or_else(|| Error("not an uninstaller found in this folder".into()))?;
-            Launch { raw: format!("\"{}\"", exe.display()), exe: exe.clone(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None }
+            Launch { raw: format!("\"{}\"", exe.display()), exe: exe.clone(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None }
         }
-        None => Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None },
+        None => Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None },
     };
     let mut forced = found.forced;
     forced.search_names = crate::force::search_names(&name, &forced.picked, forced.folder.as_deref(), found.product.as_deref());
@@ -607,6 +615,12 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     // A rescan of a finished operation keeps its items; an item whose apply or restore was cut short is settled first (apply and restore recover it).
     if op.items.iter().any(|i| i.status == ItemStatus::InProgress || restore_interrupted(i)) {
         return Err(Error(RESCAN_UNSETTLED.into()));
+    }
+    // A launcher game whose window was closed during the wait has no run on record: if the game has left the launcher's library since, record the
+    // removal now and go on (docs/launchers.md). A game still listed keeps the "has not run yet" refusal below.
+    if op.native.is_none() && !skips_native(&op) && !is_package_op(&op) && crate::launcher::game_state(&op.launch) == Some(crate::launcher::GameState::Gone) {
+        let now = now_ms();
+        op.native = Some(NativeRun { started_ms: op.created_ms, ended_ms: now, launcher_gone_ms: Some(now), ..Default::default() });
     }
     let native = op.native.clone();
     match &native {
@@ -1088,10 +1102,12 @@ fn is_protected_root(env: &Env, d: &Path) -> bool {
 }
 
 /// Blocks that matter when putting something back: protected, outside the zones, aliased, unverifiable.
-fn restore_block(env: &Env, path: &Path, group: Group, install_dir: Option<&Path>) -> Option<String> {
+fn restore_block(env: &Env, path: &Path, group: Group, install_dir: Option<&Path>, op: Option<&Operation>) -> Option<String> {
     use BlockCode::*;
     let blocks = path_blocks(env, path, group, install_dir, &Anchors::default());
-    let hit: Vec<Block> = blocks.into_iter().filter(|b| matches!(b.code, ProtectedPath | OutsideAllowedZone | NonCanonicalPath | Unverifiable)).collect();
+    // A launcher game's place outside every zone (docs/launchers.md): what an apply took comes back, by the same exact-path exemption.
+    let place = op.is_some_and(|o| crate::launcher::is_place_shape(&o.launch, crate::inventory::icon_path(&o.app).as_deref(), path));
+    let hit: Vec<Block> = blocks.into_iter().filter(|b| matches!(b.code, ProtectedPath | OutsideAllowedZone | NonCanonicalPath | Unverifiable) && !(place && b.code == OutsideAllowedZone)).collect();
     (!hit.is_empty()).then(|| format!("blocked: {}", first_block(&hit)))
 }
 
@@ -1394,7 +1410,7 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
                 if q.exists() {
                     if !is_inside(q, q_root) || !q.parent().is_some_and(is_canonical) {
                         Some((RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into())))
-                    } else if let Some(why) = restore_block(env, path, group, install_dir) {
+                    } else if let Some(why) = restore_block(env, path, group, install_dir, Some(op)) {
                         Some((RestoreStatus::Failed, Some(why)))
                     } else {
                         Some(restore_path(q, path))
@@ -1505,7 +1521,7 @@ fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> R
         .collect();
     dirs.sort_by_key(|d| norm(d).matches('\\').count());
     for d in &dirs {
-        if restore_block(env, d, Group::ProgramFiles, install_dir.as_deref()).is_none() {
+        if restore_block(env, d, Group::ProgramFiles, install_dir.as_deref(), None).is_none() {
             let _ = fs::create_dir_all(d);
         }
     }
@@ -1784,7 +1800,8 @@ pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
             (OpStatus::Failed, Some("nothing could be removed".into()))
         };
     }
-    let bad_exit = n.is_some_and(|n| !matches!(n.exit_code, Some(0) | Some(3010) | Some(1641)));
+    // A launcher run has no exit code to judge (the hand-off's code means nothing); it counts as seen to the end when the game was seen going.
+    let bad_exit = n.is_some_and(|n| n.launcher_gone_ms.is_none() && !matches!(n.exit_code, Some(0) | Some(3010) | Some(1641)));
     let unfinished = n.is_some_and(|n| n.timed_out || n.stopped_by_user);
     if op.verify.as_ref().is_some_and(|v| v.app_still_listed || !v.reappeared.is_empty()) || op.entry_after == Some(EntryState::Orphaned) || bad_exit || unfinished {
         return (OpStatus::CompletedWithWarnings, Some("verification found something to look at".into()));
@@ -1869,7 +1886,7 @@ mod tests {
     fn op(native: Option<NativeRun>, entry: Option<EntryState>, items: Vec<ItemRecord>) -> Operation {
         Operation {
             schema: 1, id: "op-1".into(), created_ms: 1, app: app(),
-            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None },
+            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None },
             native, entry_after: entry, plan: None, items, empty_dirs_removed: vec![], verify: None, status: OpStatus::Running, status_detail: None, forced: None,
             continue_after_reboot: None,
             msi: None,

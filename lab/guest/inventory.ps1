@@ -143,6 +143,8 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     Add-Files "$env:USERPROFILE\AppData\LocalLow" @() $L
     foreach ($r in 'PROGRAMS', 'COMMONPROGRAMS', 'DESKTOP', 'PUBDESKTOP', 'DOCS') { Add-Files $T[$r] @() $L }
     Add-Files 'C:\LabOutside' @() $L
+    Add-Files 'C:\LabSteam' @() $L   # the fake Steam of the launcher scenarios (lab/apps/fakesteam.cs)
+    Add-Files 'C:\LabLib2' @() $L
     Add-Tasks $L
     $cv = 'SOFTWARE\Microsoft\Windows\CurrentVersion'
     foreach ($hv in 'hklm64', 'hklm32', 'hkcu64') {

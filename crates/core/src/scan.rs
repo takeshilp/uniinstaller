@@ -256,7 +256,44 @@ pub(crate) fn dir_problem(env: &Env, d: &Path, anchors: &Anchors) -> Option<Stri
     None
 }
 
+/// The install folder of a launcher game (docs/launchers.md, D11): never derived from `steam.exe`'s folder (that is the Steam root), never
+/// corroborated, taken from InstallLocation or from the acf, and refused when the two disagree, when it is a Steam library folder or when another
+/// game of the library names it too.
+fn steam_anchor(env: &Env, app: &InstalledApp, l: &Launch, id: &str, anchors: &Anchors) -> Anchor {
+    let loc = app.install_location.as_deref().filter(|d| !d.as_os_str().is_empty());
+    let from_acf = l.launcher.as_ref().and_then(|g| g.install_dir.as_deref());
+    let d = match (loc, from_acf) {
+        (Some(a), Some(b)) if norm(a) != norm(b) => return rejected(a, "Steam names another folder for this game"),
+        (Some(d), _) | (None, Some(d)) => d,
+        (None, None) => return Anchor { dir: None, status: DirStatus::NotSet {}, corroborated: false },
+    };
+    if let Some(why) = dir_problem(env, d, anchors) {
+        return rejected(d, why);
+    }
+    // the root, every library and its `common` folder: equal to the folder or inside it
+    let root = crate::launcher::root(l);
+    let mut walls: Vec<PathBuf> = root.map(Path::to_path_buf).into_iter().collect();
+    let libs = root.and_then(|r| crate::launcher::libraries(r).ok()).unwrap_or_default().into_iter().chain(l.launcher.as_ref().map(|g| g.library.clone()));
+    for lib in libs {
+        walls.extend(lib.parent().map(Path::to_path_buf));
+        walls.push(lib.join("common"));
+        walls.push(lib);
+    }
+    if walls.iter().any(|w| same_or_inside(w, d)) {
+        return rejected(d, "a Steam library folder, not a game's");
+    }
+    if let Some(why) = crate::launcher::install_dir_problem(d, l.launcher.as_ref().map(|g| g.library.as_path()), id) {
+        return rejected(d, why);
+    }
+    Anchor { dir: Some(d.to_path_buf()), status: DirStatus::Confirmed {}, corroborated: false }
+}
+
 fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: &Anchors) -> Anchor {
+    if let Some(l) = launch
+        && let Some(id) = crate::launcher::steam_id(l)
+    {
+        return steam_anchor(env, app, l, &id, anchors);
+    }
     let icon = icon_path(app);
     let dir = match app.install_location.as_deref().filter(|d| !d.as_os_str().is_empty()) {
         Some(d) => d.to_path_buf(),
@@ -407,10 +444,16 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
             }
             if ctx.app.sources.iter().any(|s| s.same(key))
                 && let Some(l) = ctx.launch
-                && l.exe.exists()
-                && !is_inside(&l.exe, &ctx.env.folders.windows_dir)
             {
-                blocks.push(block(BlockCode::AppStillInstalled, "the program's uninstaller still exists"));
+                // A launcher game's uninstaller is the launcher itself, which always exists: the game counts as installed while the launcher lists it.
+                match crate::launcher::game_state(l) {
+                    Some(crate::launcher::GameState::Gone) => {}
+                    Some(_) => blocks.push(block(BlockCode::AppStillInstalled, "the game is still in the Steam library")),
+                    None if l.exe.exists() && !is_inside(&l.exe, &ctx.env.folders.windows_dir) => {
+                        blocks.push(block(BlockCode::AppStillInstalled, "the program's uninstaller still exists"));
+                    }
+                    None => {}
+                }
             }
             if let Some(why) = ctx.anchors.key_holding(key) {
                 blocks.push(block(BlockCode::SharedWithOtherApp, why));
@@ -539,6 +582,16 @@ fn eval_task(ctx: &Ctx, path: &str) -> Eval {
 
 fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
     let mut blocks = path_blocks(ctx.env, path, group, ctx.install_dir, ctx.anchors);
+    // A launcher game's own places (Steam's shader cache, Workshop items, the signed-in account's userdata, its registered icon) lie outside every
+    // zone: exactly those paths lose that one block, every other block stays; while the launcher still lists the game they are not offered at all.
+    if let Some(l) = ctx.launch
+        && crate::launcher::is_place(ctx.env, l, icon_path(ctx.app).as_deref(), path)
+    {
+        blocks.retain(|b| b.code != BlockCode::OutsideAllowedZone);
+        if crate::launcher::game_state(l) != Some(crate::launcher::GameState::Gone) {
+            blocks.push(block(BlockCode::AppStillInstalled, "the game is still in the Steam library"));
+        }
+    }
     // A shortcut that opens a Store app (`shell:AppsFolder\<family>!<app>`) belongs to that package: ours, or another app's (fail closed).
     let aumid = (group == Group::Shortcuts).then(|| shortcuts::aumid(path)).flatten();
     if let Some(name) = &aumid {
@@ -875,19 +928,24 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         }
     }
 
-    // B. The DisplayIcon file outside the install dir. The uninstaller exe is never a candidate.
+    // B. The DisplayIcon file outside the install dir. The uninstaller exe is never a candidate. A launcher game's icon counts only when it is one of
+    // the icons the launcher registers (`<root>\steam\games\<40 hex>.ico`): its DisplayIcon may as well be `steam.exe` itself; and while the launcher no
+    // longer lists the game that is evidence of its own, kept in this one candidate (the places never emit the icon again).
+    let launcher_state = launch.and_then(crate::launcher::game_state);
+    let launcher_root = launch.filter(|l| crate::launcher::steam_id(l).is_some()).and_then(crate::launcher::root);
     if let Some(i) = icon_path(app)
         && is_local_abs(&i)
         && i.is_file()
         && confirmed.as_deref().is_none_or(|d| !is_inside(&i, d))
         && !is_inside(&i, &env.folders.windows_dir)
         && i.to_str().is_some()
+        && (launch.is_none_or(|l| crate::launcher::steam_id(l).is_none()) || launcher_root.is_some_and(|r| crate::launcher::is_steam_icon(r, &i)))
     {
-        raw.push(Raw {
-            group: Group::ProgramFiles,
-            target: Target::Path { path: i, kind: PathKind::File },
-            evidence: vec![ev(EvidenceCode::ExactAnchor, W_EXACT_ANCHOR, "the program's registered icon file")],
-        });
+        let mut evidence = vec![ev(EvidenceCode::ExactAnchor, W_EXACT_ANCHOR, "the program's registered icon file")];
+        if launcher_state == Some(crate::launcher::GameState::Gone) {
+            evidence.push(ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "Steam no longer lists the game"));
+        }
+        raw.push(Raw { group: Group::ProgramFiles, target: Target::Path { path: i, kind: PathKind::File }, evidence });
     }
 
     // C. Shortcuts that point into the install dir (or at the picked file of a file-only forced target).
@@ -1183,6 +1241,27 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         }
     }
 
+    // L. A launcher game's own places outside its folder (docs/launchers.md): the library's shader cache, Workshop items and record, unfinished
+    // download and temporary files, and the signed-in account's `userdata\<id>` (other accounts' folders are report only). Exact paths, each only
+    // when it exists; the evidence is the game's own id in the path, plus "Steam no longer lists the game" once it is gone. Never preselected
+    // (score 75 at most, `userdata` is group Data); the exemption from the zone rule is `launcher::is_place`.
+    // shortcut: Steam's `.url` shortcuts (none belongs to a removed game on the owner's machine), `compatdata` (Proton, Linux only) and other
+    // games' stale empty Uninstall keys (roadmap 3j) are not offered; add them if a lab or owner run shows them left behind.
+    if let Some(l) = launch
+        && let Some(g) = l.launcher.as_ref()
+        && let Some(root) = crate::launcher::root(l)
+        && crate::launcher::steam_id(l).is_some()
+    {
+        for p in crate::launcher::place_paths(g, root, crate::launcher::account(env, root)) {
+            let (Some(_), Some(kind)) = (p.path.to_str(), path_kind(&p.path)) else { continue };
+            let mut evidence = vec![ev(EvidenceCode::ExactAnchor, W_EXACT_ANCHOR, p.detail)];
+            if launcher_state == Some(crate::launcher::GameState::Gone) {
+                evidence.push(ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "Steam no longer lists the game"));
+            }
+            raw.push(Raw { group: p.group, target: Target::Path { path: p.path, kind }, evidence });
+        }
+    }
+
     // Finish: drop nested path candidates (keep the outer one) and duplicates.
     let all_paths: Vec<PathBuf> = raw.iter().filter_map(|r| if let Target::Path { path, .. } = &r.target { Some(path.clone()) } else { None }).collect();
     raw.retain(|r| match &r.target {
@@ -1357,6 +1436,11 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         other_users,
         references,
         packages_unread: None,
+        saves: match launch {
+            Some(l) if forced.is_none() => l.launcher.as_ref().zip(crate::launcher::root(l)).filter(|_| crate::launcher::steam_id(l).is_some())
+                .map(|(g, root)| crate::launcher::saves(env, g, &app.display_name, root, crate::launcher::account(env, root))).unwrap_or_default(),
+            _ => vec![],
+        },
     })
 }
 

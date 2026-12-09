@@ -879,3 +879,63 @@ fn real_system_packages() {
     let all = uni_core::inventory::list_apps(&env, true).unwrap().len();
     println!("list_programs {regs} in {} ms; list_apps (with hidden) {all} in total ({} ms with both)", t.elapsed().as_millis(), t.elapsed().as_millis());
 }
+
+/// Read-only: every `Steam App <id>` entry with a name goes through `describe` (docs/launchers.md): a launcher game or a `STEAM_*` code, never a
+/// panic; where InstallLocation is set it equals the folder the acf names; every acf and vdf of every library parses.
+#[test]
+#[ignore = "reads the real registry and the Steam folder"]
+fn real_system_steam() {
+    use uni_core::kv::{self, ACF_CAP};
+    let env = Env::system().unwrap();
+    let apps: Vec<_> = uni_core::inventory::list_programs(&env, true).unwrap().into_iter().filter(|a| a.key_name.starts_with("Steam App ")).collect();
+    let (mut detected, mut equal, mut derived, mut coded) = (0, 0, 0, 0);
+    let mut roots = std::collections::HashSet::new();
+    for a in &apps {
+        let d = ops::describe(&env, &a.id).unwrap();
+        match (d.launch.as_ref().and_then(|l| l.launcher.as_ref()), &d.launch_error) {
+            (Some(g), None) => {
+                detected += 1;
+                match (&a.install_location, &g.install_dir) {
+                    (Some(loc), Some(dir)) => {
+                        assert_eq!(uni_core::paths::norm(loc), uni_core::paths::norm(dir), "{}", a.display_name);
+                        equal += 1;
+                    }
+                    (None, Some(_)) => derived += 1,
+                    _ => {}
+                }
+                let launch = d.launch.as_ref().unwrap();
+                assert_eq!(uni_core::launcher::game_state(launch), Some(uni_core::launcher::GameState::Listed), "{}", a.display_name);
+                // the preview of a listed game: its key is blocked, nothing is selected, and every place is blocked as well
+                let plan = ops::preview(&env, &a.id).unwrap();
+                assert!(plan.candidates.iter().all(|c| !c.selected || c.tier == Tier::Safe), "{}", a.display_name);
+                assert!(
+                    plan.candidates.iter().filter(|c| matches!(&c.target, uni_core::model::Target::RegKey { key } if key.path.ends_with(&a.key_name))).all(|c| c.blocks.iter().any(|b| b.code == uni_core::model::BlockCode::AppStillInstalled)),
+                    "{}: the key of a listed game is blocked",
+                    a.display_name
+                );
+                roots.insert(uni_core::launcher::root(launch).unwrap().to_path_buf());
+            }
+            (None, Some(code)) => {
+                assert!(code.starts_with("STEAM_"), "{}: {code}", a.display_name);
+                coded += 1;
+            }
+            other => panic!("{}: {other:?}", a.display_name),
+        }
+    }
+    println!("{} named Steam entries: {detected} detected ({equal} with an InstallLocation equal to the acf folder, {derived} derived), {coded} with a code", apps.len());
+    for root in roots {
+        println!("{}: Steam account {:?}", root.display(), uni_core::launcher::account(&env, &root));
+        for lib in uni_core::launcher::libraries(&root).unwrap() {
+            let Ok(rd) = std::fs::read_dir(&lib) else { continue };
+            let mut n = 0;
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                if name.starts_with("appmanifest_") && name.ends_with(".acf") {
+                    kv::read_file(&e.path(), ACF_CAP).unwrap_or_else(|e2| panic!("{}: {e2}", e.path().display()));
+                    n += 1;
+                }
+            }
+            println!("{}: {n} acf files parse", lib.display());
+        }
+    }
+}

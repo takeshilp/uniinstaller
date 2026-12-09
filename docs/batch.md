@@ -172,3 +172,6 @@ Verified on 2026-11-25:
 ## Not done
 A combined review screen; an automatic "next program" after each review; a batch pill or grouping in History (needs `Operation.batch` and a helper
 `Begin` field); silent uninstallers; a lab batch scenario; a maximum batch size.
+
+Launcher games (docs/launchers.md): a Steam game in the queue waits on its library, not on processes; a cancel in Steam's dialog is not seen (the wait ends on
+"Не ждать дальше" or the timeout, and then the batch stops `StillRunning` as usual); a launcher run records no exit code, so it never stops the queue with `Restart`.

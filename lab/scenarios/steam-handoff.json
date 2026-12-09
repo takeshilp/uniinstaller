@@ -1,0 +1,8 @@
+{ "about": "A Steam game (the fake Steam of lab/apps/fakesteam.cs): the entry's command hands the removal to a running client and exits; the wait follows Steam's library, Steam removes the game files (a user's own file stays), the manifest and the key's values. The shader cache, Workshop files, the icon and the signed-in account's userdata are offered; the saves and another account's folder are only reported.",
+  "install": [], "after_install": [], "launcher": { "client": true }, "target": "Lab Game", "select": "unblocked",
+  "owned": ["C:\\LabLib2\\steamapps\\appmanifest_4242.acf", "C:\\LabLib2\\steamapps\\common\\Lab Game", "C:\\LabLib2\\steamapps\\shadercache\\4242", "C:\\LabLib2\\steamapps\\workshop\\content\\4242",
+    "C:\\LabLib2\\steamapps\\workshop\\appworkshop_4242.acf", "C:\\LabSteam\\steam\\games\\0123456789abcdef0123456789abcdef01234567.ico", "C:\\LabSteam\\userdata\\12345\\4242",
+    "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\steam app 4242"],
+  "userdoc": ["{DOCS}\\My Games\\Lab Game", "C:\\LabSteam\\userdata\\777\\4242"],
+  "control": ["C:\\LabSteam", "C:\\LabLib2", "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\steam app 4343", "key:hkcu64:software\\valve"],
+  "gap": [] }

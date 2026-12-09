@@ -21,6 +21,7 @@ fn run() -> Result<(), String> {
             let env = sandbox::seed(&dir, "sandbox").map_err(|e| e.0)?;
             sandbox::seed_who(&env).map_err(|e| e.0)?;
             sandbox::seed_packages(&env).map_err(|e| e.0)?;
+            sandbox::seed_steam(&env).map_err(|e| e.0)?;
             println!("sandbox seeded at {}", dir.display());
         }
         "sandbox-clean" => {

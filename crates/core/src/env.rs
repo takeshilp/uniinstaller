@@ -270,6 +270,8 @@ pub struct Env {
     /// HKCU MuiCache and UserAssist (usage traces, docs/usage-traces.md). Layers and the Compatibility Assistant store are in `app_compat`.
     pub mui_cache: RegPath,
     pub user_assist: RegPath,
+    /// HKCU `Software\Valve\Steam\ActiveProcess`: `ActiveUser` is the account number of the signed-in Steam user (docs/launchers.md).
+    pub steam: RegPath,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -312,6 +314,7 @@ impl Env {
             event_log: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\EventLog"),
             mui_cache: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"),
             user_assist: RegPath::new(Hkcu, V64, r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"),
+            steam: RegPath::new(Hkcu, V64, r"Software\Valve\Steam\ActiveProcess"),
             package_repo: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"),
             packages: None,
             data_dir,
@@ -395,6 +398,7 @@ impl Env {
             package_repo: k("PackageRepo", View::V64),
             mui_cache: k("MuiCache", View::V64),
             user_assist: k("UserAssist", View::V64),
+            steam: k("SteamActive", View::V64),
             packages: Some(k("Packages", View::V64)),
             data_dir,
             sandbox: true,

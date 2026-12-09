@@ -1,0 +1,5 @@
+{ "about": "The same Steam layout with no Steam running. The guest is elevated, so the product must refuse to start Steam (STEAM_START_FIRST) before anything runs: nothing is started and nothing changes. The cold wait itself (the command becomes the client and stays alive) is covered by the core test, which runs unelevated.",
+  "install": [], "after_install": [], "launcher": { "client": false }, "target": "Lab Game", "select": "unblocked", "expectLaunchRefusal": "STEAM_START_FIRST",
+  "owned": [], "userdoc": ["{DOCS}\\My Games\\Lab Game", "C:\\LabSteam\\userdata\\777\\4242"],
+  "control": ["C:\\LabSteam", "C:\\LabLib2", "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\steam app 4242", "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\steam app 4343", "key:hkcu64:software\\valve"],
+  "gap": [] }

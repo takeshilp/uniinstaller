@@ -14,7 +14,7 @@ fn cmd() -> PathBuf {
 }
 
 fn launch(args: &str) -> Launch {
-    Launch { raw: format!("cmd {args}"), exe: cmd(), args: args.to_string(), argv: vec![], msi_product: None, package_full_name: None }
+    Launch { raw: format!("cmd {args}"), exe: cmd(), args: args.to_string(), argv: vec![], msi_product: None, package_full_name: None, launcher: None }
 }
 
 fn opts() -> RunOptions {
@@ -81,7 +81,7 @@ fn stop_flag_returns_without_killing() {
 
 #[test]
 fn missing_exe_is_launch_error() {
-    let l = Launch { raw: "x".into(), exe: PathBuf::from(r"C:\nonexistent dir\un.exe"), args: "/S".into(), argv: vec![], msi_product: None, package_full_name: None };
+    let l = Launch { raw: "x".into(), exe: PathBuf::from(r"C:\nonexistent dir\un.exe"), args: "/S".into(), argv: vec![], msi_product: None, package_full_name: None, launcher: None };
     let run = run_uninstaller(&l, &opts());
     assert!(run.launch_error.is_some());
     assert!(run.processes.is_empty());

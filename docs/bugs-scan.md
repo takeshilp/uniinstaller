@@ -89,3 +89,14 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: confirmed only by exclusion: not the zero-length logs, not a damaged file (healthy base block, `offreg.dll` reads it); most likely the one-security-descriptor rule of application hives.
 - Fix: none shipped; the feature (A2) was abandoned, see docs/profiles.md. A fixture hive is no proof that a real hive loads: measure on a real one in the lab first.
 - Verified: lab guest runs 20261126-000810 and 20261126-145938.
+
+## Steam games: the scan ran before the game was gone, and the emptied entry kept the game "installed" forever
+- Symptom: after "Запустить деинсталлятор" on a Steam game the scan started at once and "Failed: program still installed" appeared before the user confirmed in
+  Steam; later, with Steam done, every rescan still said "the program is still installed"; with no Steam running the wait ran until "Не ждать дальше".
+- Cause: `steam.exe steam://uninstall/<id>` hands the request to the running Steam and exits (or becomes Steam and never exits), so the process-tree wait says
+  nothing about the game. Steam deletes the game later and empties its `Steam App <id>` key but leaves it (53 such keys on the owner's machine); `steam.exe`
+  always exists, so the entry state stayed `Present` and the own key was blocked `AppStillInstalled` forever.
+- Fix: a launcher branch in `native::run_uninstaller` that waits on the library's own files (the acf in any current library, then a settled folder), an entry
+  state that reads an emptied key as `Gone`, and the own-key block that follows the library instead of the exe (docs/launchers.md).
+- Verified: `crates/core/tests/launcher.rs` (the wait, the entry-state table, a moved library, the Steam root as a folder, a closed window); the lab scenarios
+  `steam-handoff` and `steam-cold` are written and not yet run.

@@ -168,6 +168,14 @@ fn info<'a>(t: impl Iterator<Item = &'a Tracked>) -> Vec<ProcInfo> {
 
 pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {
     let mut run = NativeRun { started_ms: now_ms(), ..Default::default() };
+    // A launcher game: the launcher's own process asks the launcher to remove it and exits, or becomes the launcher and never exits; neither says
+    // anything about the game, so the wait is on the launcher's files (docs/launchers.md, D3 and D4).
+    let launcher = crate::launcher::steam_id(launch);
+    if launcher.is_some() && crate::launcher::start_refused(crate::elevation::is_elevated(), processes().iter().any(|p| p.2.eq_ignore_ascii_case("steam.exe"))) {
+        run.launch_error = Some(crate::launcher::STEAM_START_FIRST.to_string());
+        run.ended_ms = now_ms();
+        return run;
+    }
     let _com = ComGuard::new();
     let file = wide(launch.exe.as_os_str());
     let params = wide(std::ffi::OsStr::new(&launch.args));
@@ -187,6 +195,16 @@ pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {
         run.launch_error = Some(if (e.code().0 as u32 & 0xFFFF) == 1223 { "cancelled at UAC prompt".to_string() } else { e.message() });
         run.ended_ms = now_ms();
         return run;
+    }
+    if launcher.is_some() {
+        // The handle is not tracked: its exit code and its descendants mean nothing here (no processes, no exit code, no restart).
+        if !sei.hProcess.is_invalid() {
+            // SAFETY: the handle came from ShellExecuteExW and is closed once.
+            unsafe {
+                let _ = CloseHandle(sei.hProcess);
+            }
+        }
+        return wait_for_launcher(launch, opts, run);
     }
     if sei.hProcess.is_invalid() {
         run.launch_error = Some("no process handle".into());
@@ -231,6 +249,47 @@ pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {
     run.exit_code = tracked[0].exit_code;
     run.reboot_required = reboot_required(run.exit_code);
     run.processes = info(tracked.iter());
+    run.ended_ms = now_ms();
+    run
+}
+
+/// The wait of a launcher game: poll the launcher's state until the game is gone and its folder has settled (`launcher::Settle`), the user stops
+/// waiting, or the timeout. Nothing is ever killed.
+// shortcut: a cancel in Steam's own dialog cannot be seen; the wait runs until the user stops waiting or the 60-minute timeout (a batch then stops
+// `StillRunning`, the existing rule); upgrade if Steam exposes the dialog's result.
+fn wait_for_launcher(launch: &Launch, opts: &RunOptions, mut run: NativeRun) -> NativeRun {
+    use crate::launcher::{GameState, SIG_EVERY_MS, Settle, game_state, signature};
+    let dir = launch.launcher.as_ref().and_then(|g| g.install_dir.as_deref());
+    let mut settle = Settle::default();
+    let mut last_sig: Option<Instant> = None;
+    let start = Instant::now();
+    loop {
+        if let Some(cb) = &opts.on_poll {
+            cb(&[]);
+        }
+        let s = game_state(launch).unwrap_or(GameState::Unknown);
+        // the folder walk only while the game is gone, at most every 2 s
+        let sig = (s == GameState::Gone && last_sig.is_none_or(|t| t.elapsed().as_millis() as u64 >= SIG_EVERY_MS)).then(|| {
+            last_sig = Some(Instant::now());
+            signature(dir)
+        });
+        if s != GameState::Gone {
+            last_sig = None;
+        }
+        if settle.observe(now_ms(), s, sig) {
+            run.launcher_gone_ms = Some(settle.gone_ms);
+            break;
+        }
+        if opts.stop.load(Ordering::Relaxed) {
+            run.stopped_by_user = true;
+            break;
+        }
+        if start.elapsed() >= opts.timeout {
+            run.timed_out = true;
+            break;
+        }
+        std::thread::sleep(opts.poll);
+    }
     run.ended_ms = now_ms();
     run
 }

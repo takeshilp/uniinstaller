@@ -244,6 +244,69 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     Ok(Env::sandbox(&root, tag))
 }
 
+/// The fake Steam of `seed_steam` (docs/launchers.md): a root and a second library, both beside `data\`, so outside every zone of the sandbox
+/// (as `D:\3Steam` is outside every zone of the real machine).
+pub fn steam_root(env: &Env) -> PathBuf {
+    env.data_dir.parent().expect("sandbox root").join("steamroot")
+}
+pub fn steam_lib2(env: &Env) -> PathBuf {
+    env.data_dir.parent().expect("sandbox root").join("steamlib2")
+}
+/// The signed-in Steam account (`HKCU\...\ActiveProcess\ActiveUser`) and another account that has a `userdata` folder.
+pub const STEAM_ACCOUNT: u32 = 12345;
+pub const STEAM_OTHER_ACCOUNT: u32 = 777;
+/// The game with its files in the second library and an empty InstallLocation, and the control game in the root library.
+pub const STEAM_GAME: &str = "4242";
+pub const STEAM_CONTROL: &str = "4343";
+/// `<root>\steam\games\<40 hex>.ico` of a game, as Steam names the icons it registers.
+pub fn steam_icon(env: &Env, id: &str) -> PathBuf {
+    let hex: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+    steam_root(env).join(r"steam\games").join(format!("{hex:0>40}.ico"))
+}
+/// "Sandbox Game" (`STEAM_GAME`) and "Sandbox Control Game" (`STEAM_CONTROL`): not in `seed`, so the counts of what `seed` made do not move.
+/// `steam.exe` is a fake file; a test that runs a launcher puts a copy of `cmd.exe` over it. Refuses a real environment.
+pub fn seed_steam(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("the Steam stand-in exists only in a sandbox".into()));
+    }
+    let (sr, l2) = (steam_root(env), steam_lib2(env));
+    write(&sr.join("steam.exe"), b"MZ fake steam")?;
+    let esc = |p: &Path| p.display().to_string().replace('\\', "\\\\");
+    let vdf = format!(
+        "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+        esc(&sr),
+        esc(&l2)
+    );
+    write(&sr.join(r"steamapps\libraryfolders.vdf"), vdf.as_bytes())?;
+    let acf = |id: &str, dir: &str| format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"{id}\"\n\t\"installdir\"\t\t\"{dir}\"\n\t\"StateFlags\"\t\t\"4\"\n}}\n");
+    // the game: library 2, InstallLocation empty (Steam leaves it empty for some games), its places and two accounts' userdata
+    let lib = l2.join("steamapps");
+    write(&lib.join(format!("appmanifest_{STEAM_GAME}.acf")), acf(STEAM_GAME, "Sandbox Game").as_bytes())?;
+    write(&lib.join(r"common\Sandbox Game\game.exe"), b"MZ fake")?;
+    write(&lib.join(r"common\Sandbox Game\data\level1.pak"), b"pak")?;
+    write(&lib.join(format!(r"shadercache\{STEAM_GAME}\cache.bin")), b"cache")?;
+    write(&lib.join(format!(r"workshop\content\{STEAM_GAME}\1\item.bin")), b"item")?;
+    write(&lib.join(format!(r"workshop\appworkshop_{STEAM_GAME}.acf")), b"\"AppWorkshop\"\n{\n}\n")?;
+    write(&steam_icon(env, STEAM_GAME), b"ico")?;
+    // the control game: the root library, InstallLocation set
+    let lib1 = sr.join("steamapps");
+    write(&lib1.join(format!("appmanifest_{STEAM_CONTROL}.acf")), acf(STEAM_CONTROL, "Sandbox Control Game").as_bytes())?;
+    let control_dir = lib1.join(r"common\Sandbox Control Game");
+    write(&control_dir.join("control.exe"), b"MZ fake")?;
+    write(&lib1.join(format!(r"shadercache\{STEAM_CONTROL}\cache.bin")), b"cache")?;
+    write(&steam_icon(env, STEAM_CONTROL), b"ico")?;
+    for (acct, id) in [(STEAM_ACCOUNT, STEAM_GAME), (STEAM_ACCOUNT, STEAM_CONTROL), (STEAM_OTHER_ACCOUNT, STEAM_GAME)] {
+        write(&sr.join(format!(r"userdata\{acct}\{id}\remote\save.dat")), b"cloud save")?;
+    }
+    write(&documents(env).join(r"My Games\Sandbox Game\save.sav"), b"save")?;
+    let steam_key = registry::create(&env.steam, KEY_ALL_ACCESS)?;
+    set_dword(&steam_key, "ActiveUser", STEAM_ACCOUNT)?;
+    let uninstall = |id: &str| format!("\"{}\" steam://uninstall/{id}", sr.join("steam.exe").display());
+    register(env, &Entry { key: "Steam App 4242", name: Some("Sandbox Game"), version: "", publisher: "Sandbox Studio", location: None, icon: Some(&steam_icon(env, STEAM_GAME)), uninstall: Some(uninstall(STEAM_GAME)) }, false)?;
+    register(env, &Entry { key: "Steam App 4343", name: Some("Sandbox Control Game"), version: "", publisher: "Sandbox Studio", location: Some(&control_dir), icon: Some(&steam_icon(env, STEAM_CONTROL)), uninstall: Some(uninstall(STEAM_CONTROL)) }, false)?;
+    Ok(())
+}
+
 /// The folder of the "who references this file" stand-ins (`seed_who`).
 pub fn suspect_dir(env: &Env) -> PathBuf {
     env.data_dir.parent().expect("sandbox root").join("suspect")

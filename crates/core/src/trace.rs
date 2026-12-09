@@ -402,7 +402,7 @@ pub fn installer_launch(env: &Env, path: &Path) -> Result<Launch> {
     }
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
     let raw = path.to_string_lossy().to_string();
-    let launch = |exe: PathBuf, args: String| Launch { raw: raw.clone(), exe, args, argv: vec![], msi_product: None, package_full_name: None };
+    let launch = |exe: PathBuf, args: String| Launch { raw: raw.clone(), exe, args, argv: vec![], msi_product: None, package_full_name: None, launcher: None };
     if env.sandbox {
         let in_sandbox = env.data_dir.parent().is_some_and(|root| is_inside(path, root)) && crate::paths::is_canonical(path);
         return match ext.as_str() {
@@ -984,7 +984,7 @@ mod tests {
             id: id.into(),
             created_ms: 5,
             finished_ms: 9,
-            installer: Launch { raw: r"C:\x\setup.exe".into(), exe: PathBuf::from(r"C:\x\setup.exe"), args: String::new(), argv: vec![], msi_product: None, package_full_name: None },
+            installer: Launch { raw: r"C:\x\setup.exe".into(), exe: PathBuf::from(r"C:\x\setup.exe"), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None },
             native: Some(NativeRun { exit_code: Some(0), ..Default::default() }),
             link,
             objects: 3,

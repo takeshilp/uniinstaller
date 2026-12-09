@@ -16,6 +16,8 @@ function Wait-Exit($proc, [int]$Minutes, [string]$What) {
     return $proc.ExitCode
 }
 function Lab([string]$file, [string[]]$argv) {
+    # Start-Process joins -ArgumentList without quoting in PowerShell 5.1: an app id with spaces ("HKLM64:Steam App 4242") would split.
+    $argv = @($argv | ForEach-Object { if ($_ -match ' ' -and $_ -notmatch '^"') { "`"$_`"" } else { $_ } })
     $proc = Start-Process "$bin\uni-lab.exe" -ArgumentList $argv -NoNewWindow -PassThru `
         -RedirectStandardOutput "$out\$file" -RedirectStandardError "$out\$file.err"
     $code = Wait-Exit $proc 15 "uni-lab $($argv -join ' ')"
@@ -195,6 +197,16 @@ try {
         [ordered]@{ tokens = [ordered]@{ BOBSID = $T.BOBSID; BOBPROFILE = $T.BOBPROFILE; CAROLSID = $T.CAROLSID; CAROLPROFILE = $T.CAROLPROFILE } } |
             ConvertTo-Json -Depth 6 | Set-Content "$out\other-users.json" -Encoding UTF8
     }
+    if ($sc.launcher) {
+        # Launcher scenarios (docs/launchers.md): the fake Steam lays out its folders, games and keys (lab/apps/fakesteam.cs); a resident client plays
+        # Steam's own process, so the entry's command hands the removal over and exits. Without a client (steam-cold) no steam.exe runs at all.
+        $fs = Start-Process "$bin\fakesteam.exe" -ArgumentList '-install' -PassThru
+        Step "fakesteam -install -> $(Wait-Exit $fs 2 'fakesteam -install')"
+        if ($sc.launcher.client) {
+            $null = Start-Process 'C:\LabSteam\steam.exe' -ArgumentList '-client' -PassThru
+            Wait-Until { Test-Path 'C:\LabSteam\client.ready' } 30 'the fake Steam client'
+        }
+    }
     Save-Inventory $out 's1' $T; Step 's1'
     if ($sc.msix) { Save-Pkg 's1' }
     if ($sc.otherUsers) { Save-OtherUsers 's1' }
@@ -232,7 +244,14 @@ try {
         if ($app.Count -ne 1) { throw "expected one program named '$($sc.target)', found $($app.Count)" }
         $code = Lab 'op-begin.json' @('begin', $app[0].id)
     }
-    if ($sc.expect_begin_error -or $sc.expect_force) {
+    if ($sc.expect_begin_error -or $sc.expect_force -or $sc.expectLaunchRefusal) {
+        if ($sc.expectLaunchRefusal) {
+            # steam-cold: the guest is elevated and no steam.exe runs, so the run must be refused before anything starts (D12); nothing else runs.
+            if ($code -ne 0) { throw 'begin failed' }
+            $null = Lab 'op-native.json' @('native', (Read-Json 'op-begin.json').id)
+            @(Get-Process -Name steam -ErrorAction SilentlyContinue).Count | Set-Content "$out\steam-procs.txt"
+            Save-Inventory $out 's2' $T; Step 's2'
+        }
         Save-Inventory $out 's5' $T; Step 's5'
     } else {
         if ($code -ne 0) { throw 'begin failed' }

@@ -981,3 +981,37 @@ Object.assign(S.errors, {
   'debug build: restore points are never made': 'В отладочной сборке точки восстановления не создаются.',
   'a restore point is already being made': 'Точка восстановления уже создаётся.',
 });
+
+// Launcher games (Steam): the removal is handed to Steam, so the wait follows its library (docs/launchers.md)
+Object.assign(S, {
+  launcherPill: 'Steam',
+  cardSteam: 'Игру удаляет Steam. Uniinstaller дождётся, пока она исчезнет из библиотеки Steam, и потом найдёт остатки.',
+  waitingSteamTitle: (name) => `Ждём, пока Steam удалит «${name}»`,
+  waitingSteamSub: 'Подтвердите удаление в окне Steam. Мы следим за библиотекой Steam, а не за процессами, поэтому Steam можно не закрывать.',
+  outSteamWait: 'Steam ещё удаляет?',
+  outSteamWaitSub: 'Игра всё ещё в библиотеке Steam. Если вы отменили удаление в Steam, ничего не изменилось. Когда Steam закончит, нажмите «Проверить снова».',
+  steamStillListed: 'Игра всё ещё в библиотеке Steam. Дождитесь, пока Steam её удалит, и проверьте снова.',
+  steamRemovedEyebrow: (name) => `${name} · Steam удалил игру`,
+  savesTitle: 'Возможно, здесь сохранения игры. Мы их не трогаем:',
+  // the places Steam keeps per game and its icon are all anchored by the game's own id
+  evidenceLauncher: { exactAnchor: 'принадлежит этой игре в Steam' },
+});
+Object.assign(S.errors, {
+  STEAM_NOT_INSTALLED: 'Steam не считает эту игру установленной: в его библиотеках нет её файла.',
+  STEAM_AMBIGUOUS: 'Игра есть сразу в нескольких библиотеках Steam; удалите её из самого Steam.',
+  STEAM_START_FIRST: 'Запустите Steam и повторите: Uniinstaller работает с правами администратора и не будет запускать Steam с ними.',
+});
+Object.assign(S.statusDetail, {
+  'the game is still in the Steam library': 'игра всё ещё в библиотеке Steam',
+  'Steam no longer lists the game': 'Steam больше не числит игру',
+  "Steam's shader cache of this game": 'кэш шейдеров Steam для этой игры',
+  'Steam Workshop items of this game': 'предметы Мастерской Steam для этой игры',
+  "Steam's Workshop record of this game": 'запись Мастерской Steam об этой игре',
+  "Steam's unfinished download of this game": 'недокачанные файлы Steam для этой игры',
+  "Steam's temporary files of this game": 'временные файлы Steam для этой игры',
+  "this game's folder in your Steam account (may hold saves)": 'папка игры в вашем профиле Steam (там могут быть сохранения)',
+  'Steam names another folder for this game': 'Steam указывает для игры другую папку',
+  'another Steam game uses this folder': 'эту папку использует другая игра Steam',
+  "a Steam library folder, not a game's": 'это папка библиотеки Steam, а не игры',
+  'a Steam library file cannot be read': 'файл библиотеки Steam не читается',
+});

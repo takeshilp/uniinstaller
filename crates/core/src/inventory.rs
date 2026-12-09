@@ -146,6 +146,17 @@ pub fn entry_state(app: &InstalledApp, launch: &Launch, exit_code: Option<u32>, 
     if launch.msi_product.is_some() && exit_code == Some(1605) {
         return EntryState::Orphaned;
     }
+    // A launcher game (Steam): `steam.exe` always exists, so the question is whether the launcher still lists the game. Steam empties the key
+    // and leaves it (53 such keys on the owner's machine), so an emptied key counts as gone; one that still holds values is an orphan.
+    if let Some(s) = crate::launcher::game_state(launch) {
+        return match s {
+            crate::launcher::GameState::Listed | crate::launcher::GameState::Unknown => EntryState::Present,
+            crate::launcher::GameState::Gone => match registry::is_empty(&app.sources[0]) {
+                Ok(true) => EntryState::Gone,
+                _ => EntryState::Orphaned,
+            },
+        };
+    }
     if is_inside(&launch.exe, windows_dir) {
         return EntryState::Present;
     }

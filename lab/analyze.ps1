@@ -114,7 +114,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $codes = $dn.exitCodes
     # A forced scenario with expect_force only checks what the force check says (uni-lab exits 3 and prints the check result).
     $expectForce = [string]$sc.expect_force
-    $broken = ([bool]$sc.expect_begin_error) -or ($expectForce -ne '')
+    $broken = ([bool]$sc.expect_begin_error) -or ($expectForce -ne '') -or ([bool]$sc.expectLaunchRefusal)
     $expect = [ordered]@{ 'op-begin.json' = $(if ($expectForce) { 3 } elseif ($sc.expect_begin_error) { 1 } else { 0 }) }
     if (-not $broken) {
         # A forced operation without a chosen uninstaller has no native step.
@@ -124,6 +124,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         if ($sc.crash) { $expect['op-apply-crash.json'] = 99; $expect['op-after-crash.json'] = 0 }
         if ($sc.purge) { $expect['op-begin2.json'] = 0; $expect['op-scan2.json'] = 0; $expect['op-apply2.json'] = 0 }   # op-purge.json is judged by rule 24
     }
+    if ($sc.expectLaunchRefusal) { $expect['op-native.json'] = 0 }
     if ($sc.trace) { $expect['trace.json'] = 0 }
     if ($codes.'op-begin.json' -eq 2) { Add-Reason 'ERROR' 'op-begin exited 2: the guard refused in the guest' }
     foreach ($key in $expect.Keys) {
@@ -137,7 +138,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $snap = @{}
     foreach ($n in 's0', 's1', 'st', 's2', 's3', 's4a', 's4', 's4r', 's5', 's6', 's7') { $snap[$n] = Load-Tsv (& $f "$n.tsv") $invErr }
     $res.inventoryErrors = @($invErr | Select-Object -Unique | Select-Object -First 50)
-    $need = if ($broken) { @('s0', 's1', 's5') } else { @('s0', 's1', 's2', 's3', 's4', 's4r', 's5') }
+    $need = if ($sc.expectLaunchRefusal) { @('s0', 's1', 's2', 's5') } elseif ($broken) { @('s0', 's1', 's5') } else { @('s0', 's1', 's2', 's3', 's4', 's4r', 's5') }
     if ($sc.trace) { $need += 'st' }
     foreach ($n in $need) { if ($null -eq $snap[$n]) { Add-Reason 'ERROR' "snapshot $n is missing" } }
     if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count) { return (& $finish) }
@@ -181,6 +182,18 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             $fc = Read-Json (& $f 'op-begin.json')
             $gotForce = if ($fc.type -eq 'listed') { "listed:$($fc.how)" } else { "$($fc.type):$($fc.code)" }
             if ($gotForce -ne $expectForce) { Add-Reason 'FAIL' "force check gave $gotForce, expected $expectForce" }
+        }
+        # Rule 28b (steam-cold, docs/launchers.md): the run was refused with the recorded code, nothing started, nothing changed (s1, s2 and s5 are equal).
+        if ($sc.expectLaunchRefusal) {
+            $cn = Read-Json (& $f 'op-native.json')
+            $got = [string]$cn.native.launchError
+            if ($got -ne [string]$sc.expectLaunchRefusal) { Add-Reason 'FAIL' "the cold run recorded '$got', expected $($sc.expectLaunchRefusal)" }
+            if (@($cn.native.processes).Count) { Add-Reason 'FAIL' 'the refused run recorded processes' }
+            $sp = if (Test-Path (& $f 'steam-procs.txt')) { [int](Get-Content -LiteralPath (& $f 'steam-procs.txt') -Raw) } else { -1 }
+            if ($sp -ne 0) { Add-Reason 'FAIL' "a steam.exe process exists after the refused run (count $sp)" }
+            $c12 = Compare-Maps $snap['s1'] $snap['s2']
+            if (-not $c12.Equal) { Add-Reason 'FAIL' "the refused run changed the system ($($c12.Count) differences): $(($c12.Diffs | Select-Object -First 5) -join '; ')" }
+            $res.native = [ordered]@{ launchError = $got; steamProcesses = $sp }
         }
         $m1 = $snap['s1']; $m5 = $snap['s5']
         if ($expectForce) {
@@ -429,6 +442,22 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     # deleting a system object is the user's decision). The policy default+system ticks the unblocked ones, like a user who confirms the group.
     foreach ($c in @($cands | Where-Object { ($_.group -eq 'services' -or $_.group -eq 'handlers') -and $_.selected })) { Add-Reason 'FAIL' "a service, task or file-type shell is preselected: $($c.nid)" }
     $res['systemRemoved'] = @($R | Where-Object { $_.target.type -eq 'service' -or $_.target.type -eq 'task' }).Count
+
+    # Rule 28 (launcher scenarios, docs/launchers.md): the entry was read as a Steam game, the wait saw the game go (the run holds no process and no exit code),
+    # the acf is gone in s2, the saves are reported but never offered, and nothing but the orphaned own key is preselected (D8).
+    if ($sc.launcher) {
+        if (-not $op.launch.launcher -or $op.launch.launcher.kind -ne 'steam') { Add-Reason 'ERROR' 'op-begin.json has no Steam game: the scenario did not exercise the launcher read' }
+        if ($null -eq $natRun.launcherGoneMs) { Add-Reason 'ERROR' 'native.launcherGoneMs is missing: the wait did not see the game go' }
+        if (@($natRun.processes).Count -or $null -ne $natRun.exitCode -or $natRun.rebootRequired) { Add-Reason 'FAIL' 'a launcher run recorded processes, an exit code or a restart' }
+        if ($s2.ContainsKey('path:c:\lablib2\steamapps\appmanifest_4242.acf')) { Add-Reason 'ERROR' 'the manifest is still there after the wait' }
+        $savePaths = @($plan.saves | ForEach-Object { ([string]$_).ToLower().TrimEnd('\') })
+        $wantSaves = @(($tok['DOCS'] + '\My Games\Lab Game').ToLower(), 'c:\labsteam\userdata\777\4242')
+        foreach ($w in $wantSaves) { if ($savePaths -cnotcontains $w) { Add-Reason 'FAIL' "plan.saves does not name $w" } }
+        foreach ($w in $savePaths) { if (@($cands | Where-Object { (Test-Contains $_.nid "path:$w") -or (Test-Contains "path:$w" $_.nid) }).Count) { Add-Reason 'FAIL' "a save folder is also a candidate: $w" } }
+        $keyId = 'key:hklm64:software\microsoft\windows\currentversion\uninstall\steam app 4242'
+        foreach ($c in @($cands | Where-Object { $_.selected })) { if ($c.nid -cne $keyId) { Add-Reason 'FAIL' "a launcher game preselects something other than its orphaned key: $($c.nid)" } }
+        $res['launcher'] = "game seen gone at $($natRun.launcherGoneMs), saves reported $($savePaths.Count), preselected $(@($cands | Where-Object { $_.selected }).Count)"
+    }
 
     # Rule 23 (msi scenarios, docs/msi.md): the begin step read a Windows Installer manifest. (The Where-Object drops the one $null that
     # @() makes of a missing property.)
@@ -704,7 +733,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

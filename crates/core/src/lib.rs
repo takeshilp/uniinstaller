@@ -9,6 +9,8 @@ pub mod force;
 pub mod helper;
 pub mod icon;
 pub mod inventory;
+pub mod kv;
+pub mod launcher;
 pub mod model;
 pub mod msi;
 pub mod msix;

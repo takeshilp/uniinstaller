@@ -111,7 +111,7 @@ pub fn parse_with(raw: &str, system_dir: &Path, product_code: Option<&str>, exis
         return Err("executable not found".into());
     }
     let argv = argv_of(&tail);
-    Ok(Launch { raw: raw.to_string(), exe, args: tail, argv, msi_product, package_full_name: None })
+    Ok(Launch { raw: raw.to_string(), exe, args: tail, argv, msi_product, package_full_name: None, launcher: None })
 }
 
 /// Real filesystem and environment expansion. `QuietUninstallString` is never used.

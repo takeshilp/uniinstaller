@@ -48,6 +48,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/profiles.md`: other users' leftovers (report only): what is read, access states, never loading a hive, invariants, next steps, shortcuts.
 - `docs/firewall.md`: firewall rules of a removed program's folder, removed by id: the unit, the field mapping, WMI delete and create, the switch, the lab, measurements, shortcuts.
 - `docs/references.md`: references into a program's folder from firewall rules, handlers, COM servers and event sources: report only, what is read, matching, measurements, shortcuts.
+- `docs/launchers.md`: launcher games (Steam): detection, the launcher-aware wait, entry state, Steam's per-game places, the account rule, saves (report only), measurements, other launchers, shortcuts.
 - `docs/handlers.md`: removable file-type command shells (stage 6): value, unit, rules, apply, restore, rights, measurements, shortcuts.
 - `docs/protocols.md`: protocol keys, ProgID keys and extension keys offered whole instead of their shell: measurements, the rules, apply and restore, shortcuts.
 - `docs/usage-traces.md`: usage traces (MuiCache, Compatibility Assistant, Layers, UserAssist) by exact path: places, rules, measurements, shortcuts.
