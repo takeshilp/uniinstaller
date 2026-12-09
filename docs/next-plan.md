@@ -45,7 +45,7 @@ Sizes below use S, M, L in that sense.
    - **Pre-tag check.** `.github/workflows/ci.yml` already runs `cargo test --workspace --locked` on every push. 0.4.0 failed only
      because `main` and the tag were pushed together. The release step becomes: push `main`, wait for `ci` to pass
      (`gh run watch`), then push the tag. Write that into the Release section of docs/development.md.
-   - **The dangling `v0.4.0` tag** has no release. The owner decides: leave it, or delete it on GitHub (`git push origin :v0.4.0`).
+   - **The dangling `v0.4.0` tag** has no release. Deleted on GitHub at the owner's request.
 3. **Docs debt.** Split before anything else is added:
    - `docs/development.md` (39 KB): setup and commands / sandbox and lab / screenshots and harness / release and keys / manual checks.
    - `docs/bugs.md` (29 KB): by area, like `bugs-operations.md`. Done 2026-12-07: operations, scan, lab, ui; `bugs.md` is the index.
@@ -391,7 +391,7 @@ The owner reported "0 registry findings" after every real uninstall.
 ## Owner decisions collected
 | Item | Question | Default if no answer |
 |---|---|---|
-| housekeeping | Delete the `v0.4.0` tag on GitHub? | leave it |
+| housekeeping | Delete the `v0.4.0` tag on GitHub? | deleted at the owner's request |
 | 3f | Offer games' saves for removal, or report only? | report only, unchecked |
 | 3g | Stage 2 (top-level Windows 11 menu) needs a signed sparse package: do it with a per-machine signed install? | stage 1 only |
 | 3i | winget upgrades ("Обновить") in an uninstaller? | no |
