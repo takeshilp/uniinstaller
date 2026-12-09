@@ -164,12 +164,17 @@ fn drive_kind(dev: Option<&str>) -> DriveKind {
 }
 
 /// The target of drive `X:` from the object manager (no I/O).
-fn dos_device(letter: char) -> Option<String> {
+pub(crate) fn dos_device(letter: char) -> Option<String> {
     let name: Vec<u16> = format!("{letter}:").encode_utf16().chain(Some(0)).collect();
     let mut buf = vec![0u16; 1024];
     // SAFETY: `name` is NUL-terminated; the buffer is passed with its length.
     let n = unsafe { QueryDosDeviceW(PCWSTR(name.as_ptr()), Some(&mut buf)) } as usize;
     (n > 0).then(|| String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(n)]))
+}
+
+/// Whether the drive of `path` (followed through SUBST hops) is a network drive. A drive that cannot be classified is not reported as remote.
+pub(crate) fn on_network_drive(path: &Path) -> bool {
+    drive_resolve(&path.to_string_lossy(), &dos_device).is_err()
 }
 
 /// A path on its final drive, whether that drive is a local disk, and the SUBST hops `(drive, where it points)` taken to get there.

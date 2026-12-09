@@ -1085,7 +1085,100 @@ pub struct ForceFound {
 pub enum ForceCheck {
     Ok { found: Box<ForceFound> },
     Listed { app: Box<InstalledApp>, how: ListedHow },
-    Refused { code: ForceRefusal, detail: String },
+    /// `apps`: the competing programs of the three "several programs" refusals (rules 4, 9 and 10), for the finder; empty for every other refusal.
+    Refused {
+        code: ForceRefusal,
+        detail: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        apps: Vec<AppRef>,
+    },
+}
+
+/// A listed program named by id and name (what the finder offers when several programs claim a file).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// How the finder was pointed at a program (docs/window-pick.md). Transient: never stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FinderVia {
+    Window,
+    List,
+    Taskbar,
+    Tray,
+    Drop,
+}
+
+/// What an image name says about the program that shows the window (by name only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostKind {
+    /// Runs other code: rundll32, dllhost, mmc, svchost, ...; the window belongs to the hosted program.
+    Host,
+    Runtime,
+    Browser,
+}
+
+/// What is known about the thing the user pointed at. Untrusted text: `title` is bounded and has no control characters, the UI marks bidi characters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinderFacts {
+    pub via: FinderVia,
+    pub pid: Option<u32>,
+    /// The canonical image, or the dropped path.
+    pub exe: Option<PathBuf>,
+    pub name: String,
+    pub title: Option<String>,
+    /// The image came from the handle-less `SystemProcessIdInformation` (the process denies `OpenProcess`).
+    pub no_handle: bool,
+    pub host: Option<HostKind>,
+    /// A browser process whose window has its own explicit non-package AUMID (a PWA or `--app` window).
+    pub web_app: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FinderHow {
+    Folder,
+    Inside,
+    Installer,
+    Shortcut,
+    Package,
+    SteamGame,
+    SteamLink,
+    MsiShortcut,
+}
+
+/// The finder's answer: always a value, never an error for "not a program" (`Err` is only for an unexpected read failure).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FinderAnswer {
+    Program { app: AppRef, how: FinderHow, hidden: bool, facts: FinderFacts },
+    Several { apps: Vec<AppRef>, facts: FinderFacts },
+    /// No listed program owns it: `found.forced.picked` is the path the forced removal would take. The caller keeps it and binds it to the request.
+    Unlisted { found: Box<ForceFound>, facts: FinderFacts },
+    /// A path under `steamapps\common` that no listed game claims: Steam's to remove, never a forced removal.
+    SteamUnlisted { facts: FinderFacts },
+    Windows { facts: FinderFacts },
+    Temporary { facts: FinderFacts },
+    SystemPackage { family: String, facts: FinderFacts },
+    Own { facts: FinderFacts },
+    Unreadable { facts: FinderFacts },
+    Refused { code: ForceRefusal, detail: String, facts: FinderFacts },
+    NotProgram { many: bool, facts: FinderFacts },
+    Gone { facts: FinderFacts },
+}
+
+/// A finder answer with the number of the request it belongs to (the UI drops an answer whose number is not the current one).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinderReply {
+    pub seq: u64,
+    pub answer: FinderAnswer,
 }
 
 /// One row of History: what the list shows. The whole operation is read when it is opened (`ops::load`; the GUI's `load_op`).

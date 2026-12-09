@@ -321,6 +321,12 @@ input[type=checkbox]:disabled { opacity: .4; }
 #toast .t .link { white-space: nowrap; }
 @keyframes pop { from { opacity: 0; transform: translateY(4px); } }
 .pre { white-space: pre-wrap; }
+/* a drag over the window (roadmap 3b): it never takes the pointer, the drop goes to the page underneath */
+#dropzone .drop { position: fixed; inset: 0; z-index: 55; display: grid; place-items: center; background: var(--scrim); pointer-events: none; animation: pop var(--t-fast) ease-out; }
+#dropzone .dropcard { background: var(--surface2); border: 2px dashed var(--stroke-strong); border-radius: var(--r-md); padding: 32px 48px; text-align: center; max-width: min(520px, calc(100% - 48px)); }
+#dropzone .dropcard .ic { font-size: 28px; color: var(--muted); }
+#dropzone .dropcard h2 { margin: 8px 0 4px; font-size: var(--fs-l); font-weight: 600; }
+#dropzone .dropcard p { margin: 0; color: var(--muted); }
 /* forced removal: text fields and the uninstaller choice */
 .field { display: block; margin-top: 16px; }
 .field .lbl { display: block; color: var(--muted); font-size: var(--fs-s); margin-bottom: 8px; }
@@ -370,6 +376,8 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
   .btn.danger { border: 3px double ButtonText; }
   .ordbadge:not(.off) { border: 1px solid CanvasText; }
   .overlay { forced-color-adjust: none; background: #00000099; }
+  #dropzone .drop { forced-color-adjust: none; background: #00000099; }
+  #dropzone .dropcard { forced-color-adjust: auto; border-color: CanvasText; }
   .dialog { forced-color-adjust: auto; }
   .bar { background: transparent; border: 1px solid CanvasText; }
   .bar::after { background: Highlight; }

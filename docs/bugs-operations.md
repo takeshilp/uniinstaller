@@ -2,6 +2,12 @@
 
 Uninstall runs, applying removals, locked files, restore and the store. Entry template: symptom, cause, fix, how it was verified.
 
+## A Steam batch test hung the whole launcher test binary (fixed sleep against the process-wide `ops::lock`)
+- Symptom: `cargo test --workspace` sometimes never finished: `a_queue_of_steam_games_waits_on_each_library` ran for 25+ minutes and every other `tests/launcher.rs` test reported "running for over 60 seconds"; alone the file passed in 16 s.
+- Cause: the test thread removed the first game acf after a fixed 800 ms, assuming the queue had begun it. `ops::lock` is process-wide, so under a full run another launcher test holding it delayed `begin` past 800 ms; the game was gone before `begin`, the queue stopped, and the thread waited forever (unbounded loop) for a second operation that never came.
+- Fix: the thread waits for each operation to exist before Steam finishes it, and every wait is bounded (60 s, then the test fails with "the queue never began game N"). Rule: a test thread never waits unbounded, and never times another thread with a fixed sleep where `ops::lock` can delay it.
+- Verified: two consecutive full runs, 606 passed each, no test over 60 s.
+
 ## GitHub runners are elevated: the Steam wait tests hit the cold-start refusal (ci, release 0.5.0)
 - Symptom: ci run 48327304098 on main: five `tests/launcher.rs` wait tests FAILED (`launcher_gone_ms` None, status Failed); all pass on this machine.
 - Cause: GitHub `windows-latest` runners run the tests elevated, and with no `steam.exe` process the elevated cold-start refusal (D12, `STEAM_START_FIRST`, docs/launchers.md) fires before the wait. Locally the tests run unelevated, so the refusal never fires.

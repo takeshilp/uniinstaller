@@ -4331,6 +4331,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "uni-core",
+ "windows",
 ]
 
 [[package]]

@@ -1,0 +1,302 @@
+//! The finder's state and commands (roadmap 3b, docs/window-pick.md). The UI never sends a path or a window handle back: what the user pointed at lives
+//! here, bound to a request number, and the forced removal is reached only through `finder_force(seq)`, which re-checks exactly the path of the current
+//! request. Everything here is read only: no input is sent to any window, no process is touched.
+use super::{ForceSlot, Res, blocking, s};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tauri::{AppHandle, Emitter, Manager, State, Webview, WebviewEvent};
+use uni_core::env::Env;
+use uni_core::finder::{self, Source};
+use uni_core::model::*;
+
+pub(crate) const BUSY: &str = "FINDER_BUSY";
+pub(crate) const STALE: &str = "FINDER_STALE";
+pub(crate) const NO_TARGET: &str = "FINDER_NO_TARGET";
+pub(crate) const GONE: &str = "FINDER_GONE";
+
+/// What the finder holds between its commands. Every mapping request takes the next `seq`; an answer, a bound path or a window row belongs to the request
+/// that made it and to no other.
+#[derive(Default)]
+pub(crate) struct Finder {
+    pub seq: u64,
+    /// The window the user picked or chose in the list: handle, pid at that time, how.
+    pub target: Option<(isize, u32, FinderVia)>,
+    /// The rows of the last window list.
+    pub list: Vec<(isize, u32)>,
+    /// What was dropped on the window (replaced by the next drop); taken by `finder_dropped`.
+    pub dropped: Vec<PathBuf>,
+    /// The path of an `Unlisted` answer and the request it belongs to.
+    pub unlisted: Option<(u64, PathBuf)>,
+}
+
+impl Finder {
+    /// A new mapping request: the previous answer can no longer be bound.
+    pub fn next(&mut self) -> u64 {
+        self.seq += 1;
+        self.unlisted = None;
+        self.seq
+    }
+
+    /// Keeps the path of an `Unlisted` answer, only while its request is still the current one.
+    pub fn keep(&mut self, seq: u64, answer: &FinderAnswer) {
+        if seq == self.seq
+            && let FinderAnswer::Unlisted { found, .. } = answer
+        {
+            self.unlisted = Some((seq, found.forced.picked.clone()));
+        }
+    }
+
+    /// The path a forced removal may be bound to: that of request `seq`, and only while it is the current one.
+    pub fn bindable(&self, seq: u64) -> Option<PathBuf> {
+        if self.seq != seq {
+            return None;
+        }
+        self.unlisted.as_ref().filter(|(n, _)| *n == seq).map(|(_, p)| p.clone())
+    }
+}
+
+/// Writes `ForceSlot` for request `seq` once its fresh check was `Ok`; nothing is written when the request is stale or the path differs.
+pub(crate) fn commit(finder: &Finder, force: &mut Option<PathBuf>, seq: u64, path: &Path) -> Result<(), &'static str> {
+    if finder.bindable(seq).as_deref() != Some(path) {
+        return Err(STALE);
+    }
+    *force = Some(path.to_path_buf());
+    Ok(())
+}
+
+pub(crate) struct FinderSlot(pub Mutex<Finder>);
+
+impl FinderSlot {
+    pub fn get(&self) -> MutexGuard<'_, Finder> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Set while the picker or a mapping command runs; a second call gets `FINDER_BUSY`. Shared with the overlay thread, which clears it on any exit.
+#[derive(Clone, Default)]
+pub(crate) struct FinderBusy(pub Arc<AtomicBool>);
+
+pub(crate) struct BusyGuard(Arc<AtomicBool>);
+
+impl FinderBusy {
+    pub fn take(&self) -> Result<BusyGuard, &'static str> {
+        if self.0.swap(true, Ordering::SeqCst) { Err(BUSY) } else { Ok(BusyGuard(self.0.clone())) }
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn own() -> (u32, PathBuf) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    (std::process::id(), uni_core::paths::canonical(&exe).unwrap_or(exe))
+}
+
+/// Runs one mapping on the blocking pool as the current request and returns its answer with the request number.
+async fn map(slot: &FinderSlot, seq: u64, work: impl FnOnce(&Env, (u32, &Path)) -> uni_core::Result<FinderAnswer> + Send + 'static, env: Env) -> Res<FinderReply> {
+    let answer = blocking(move || {
+        let (pid, exe) = own();
+        s(work(&env, (pid, &exe)))
+    })
+    .await?;
+    slot.get().keep(seq, &answer);
+    Ok(FinderReply { seq, answer })
+}
+
+/// Maps the window the user picked or chose (the pid is read again: a window that closed, or whose handle another process reused, is `Gone`).
+#[tauri::command]
+pub(crate) async fn finder_resolve(env: State<'_, Env>, slot: State<'_, FinderSlot>, busy: State<'_, FinderBusy>) -> Res<FinderReply> {
+    let _g = busy.take()?;
+    let (seq, target) = {
+        let mut f = slot.get();
+        (f.next(), f.target)
+    };
+    let (hwnd, pid, via) = target.ok_or(NO_TARGET)?;
+    map(
+        &slot,
+        seq,
+        move |env, own| {
+            let gone = |name: &str| FinderAnswer::Gone { facts: FinderFacts { via, pid: Some(pid), exe: None, name: name.into(), title: None, no_handle: false, host: None, web_app: false } };
+            let Some(w) = finder::window_facts(hwnd, own.0).filter(|w| w.pid == pid) else { return Ok(gone("?")) };
+            let src = Source::Process { pid: w.hosted_pid.unwrap_or(w.pid), aumid: w.aumid, title: w.title, via };
+            finder::resolve(env, own, src)
+        },
+        env.inner().clone(),
+    )
+    .await
+}
+
+/// Maps what was dropped on the window. Several paths are not one program.
+#[tauri::command]
+pub(crate) async fn finder_dropped(env: State<'_, Env>, slot: State<'_, FinderSlot>, busy: State<'_, FinderBusy>) -> Res<FinderReply> {
+    let _g = busy.take()?;
+    let (seq, paths) = {
+        let mut f = slot.get();
+        (f.next(), std::mem::take(&mut f.dropped))
+    };
+    map(&slot, seq, move |env, own| finder::from_paths(env, own, &paths), env.inner().clone()).await
+}
+
+/// The UI dropped its drop zone without taking the paths (a drop on another screen).
+#[tauri::command]
+pub(crate) fn finder_forget(slot: State<FinderSlot>) {
+    slot.get().dropped.clear();
+}
+
+/// One row of the window list: the title and the program file name (untrusted text, the UI marks bidi characters).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WinRow {
+    index: usize,
+    title: String,
+    name: String,
+}
+
+/// The windows of the Alt+Tab list, in z-order. The handles stay here; the UI gets row numbers.
+#[tauri::command]
+pub(crate) async fn finder_windows(slot: State<'_, FinderSlot>) -> Res<Vec<WinRow>> {
+    let (rows, list) = blocking(|| {
+        let own = std::process::id();
+        let mut names: HashMap<u32, String> = HashMap::new();
+        let (mut rows, mut list) = (Vec::new(), Vec::new());
+        for w in finder::windows(own).into_iter().filter(|w| finder::listable(w, own)) {
+            let name = names.entry(w.pid).or_insert_with(|| finder::process(w.pid).map(|p| p.name).unwrap_or_else(|| "?".into())).clone();
+            rows.push(WinRow { index: rows.len(), title: w.title.clone(), name });
+            list.push((w.hwnd, w.pid));
+        }
+        Ok((rows, list))
+    })
+    .await?;
+    slot.get().list = list;
+    Ok(rows)
+}
+
+/// Binds a row of the list as the target: the window must still exist and belong to the same process.
+#[tauri::command]
+pub(crate) fn finder_window(slot: State<FinderSlot>, busy: State<FinderBusy>, index: usize) -> Res<()> {
+    if busy.0.load(Ordering::SeqCst) {
+        return Err(BUSY.into());
+    }
+    let mut f = slot.get();
+    let (hwnd, pid) = *f.list.get(index).ok_or(GONE)?;
+    if finder::window_pid(hwnd) != Some(pid) {
+        return Err(GONE.into());
+    }
+    f.target = Some((hwnd, pid, FinderVia::List));
+    Ok(())
+}
+
+/// Binds the forced removal to the `Unlisted` answer of request `seq`: the path is checked again (read only) and, only when it is still usable and
+/// `seq` is still the current request, written to the slot the confirmation uses. Anything else is `FINDER_STALE`.
+#[tauri::command]
+pub(crate) async fn finder_force(env: State<'_, Env>, slot: State<'_, FinderSlot>, force: State<'_, ForceSlot>, busy: State<'_, FinderBusy>, seq: u64) -> Res<ForceFound> {
+    let _g = busy.take()?;
+    let path = slot.get().bindable(seq).ok_or(STALE)?;
+    let env = env.inner().clone();
+    let p = path.clone();
+    let check = blocking(move || s(uni_core::force::check(&env, &p))).await?;
+    let ForceCheck::Ok { found } = check else { return Err(STALE.into()) };
+    commit(&slot.get(), &mut force.get(), seq, &path)?;
+    Ok(*found)
+}
+
+// shortcut: drag-and-drop does not reach a window started as administrator (UIPI blocks OLE drops from Explorer), upgrade: none, the hint is hidden there.
+/// A drop on the window: the paths wait in the slot (replacing older ones) and the page is told; while a mapping or the picker runs nothing is stored.
+pub(crate) fn on_drop(webview: &Webview, event: &WebviewEvent) {
+    let WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return };
+    let app: &AppHandle = webview.app_handle();
+    if app.state::<FinderBusy>().0.load(Ordering::SeqCst) {
+        let _ = app.emit("finder-drop-busy", ());
+        return;
+    }
+    app.state::<FinderSlot>().get().dropped = paths.clone();
+    let _ = app.emit("finder-drop", ());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unlisted(path: &str) -> FinderAnswer {
+        let forced = Forced { picked: PathBuf::from(path), folder: None, search_names: vec![] };
+        let found = ForceFound { forced, name: "x".into(), publisher: None, product: None, file_version: None, uninstallers: vec![], shortcuts: vec![], other_volume: false, outside_zones: false };
+        FinderAnswer::Unlisted {
+            found: Box::new(found),
+            facts: FinderFacts { via: FinderVia::Window, pid: None, exe: None, name: "x".into(), title: None, no_handle: false, host: None, web_app: false },
+        }
+    }
+
+    /// One request that ended `Unlisted`: its seq and the finder holding its path.
+    fn answered(f: &mut Finder, path: &str) -> u64 {
+        let seq = f.next();
+        f.keep(seq, &unlisted(path));
+        seq
+    }
+
+    #[test]
+    fn a_current_request_binds_and_writes_the_slot() {
+        let mut f = Finder::default();
+        let mut force = None;
+        let seq = answered(&mut f, r"C:\a\x.exe");
+        assert_eq!(commit(&f, &mut force, seq, Path::new(r"C:\a\x.exe")), Ok(()));
+        assert_eq!(force.as_deref(), Some(Path::new(r"C:\a\x.exe")));
+    }
+
+    #[test]
+    fn a_stale_seq_is_refused_and_the_slot_stays_untouched() {
+        let mut f = Finder::default();
+        let sentinel = Some(PathBuf::from(r"C:\earlier\pick.exe"));
+        let mut force = sentinel.clone();
+        let old = answered(&mut f, r"C:\a\old.exe");
+        let new = answered(&mut f, r"C:\b\new.exe");
+        assert_ne!(old, new);
+        // two requests in a row leave only the second bindable
+        assert_eq!(f.bindable(old), None);
+        assert_eq!(commit(&f, &mut force, old, Path::new(r"C:\a\old.exe")), Err(STALE));
+        assert_eq!(force, sentinel, "a refusal never writes the slot");
+        assert_eq!(commit(&f, &mut force, new, Path::new(r"C:\a\old.exe")), Err(STALE), "the seq of the new request with the path of the old one");
+        assert_eq!(commit(&f, &mut force, new + 1, Path::new(r"C:\b\new.exe")), Err(STALE), "a seq that was never issued");
+        assert_eq!(force, sentinel);
+        assert_eq!(commit(&f, &mut force, new, Path::new(r"C:\b\new.exe")), Ok(()));
+    }
+
+    #[test]
+    fn a_newer_request_clears_the_unlisted_path() {
+        let mut f = Finder::default();
+        let seq = answered(&mut f, r"C:\a\x.exe");
+        assert!(f.bindable(seq).is_some());
+        let next = f.next();
+        assert_eq!(f.bindable(seq), None, "the old request lost its path");
+        assert_eq!(f.bindable(next), None, "and the new one has none yet");
+        // an answer that arrives after a newer request started is not kept
+        f.keep(seq, &unlisted(r"C:\a\x.exe"));
+        assert_eq!(f.unlisted, None);
+    }
+
+    #[test]
+    fn a_call_without_an_unlisted_answer_is_refused() {
+        let mut f = Finder::default();
+        let mut force = None;
+        let seq = f.next();
+        f.keep(seq, &FinderAnswer::Own { facts: FinderFacts { via: FinderVia::Drop, pid: None, exe: None, name: "x".into(), title: None, no_handle: false, host: None, web_app: false } });
+        assert_eq!(f.bindable(seq), None);
+        assert_eq!(commit(&f, &mut force, seq, Path::new(r"C:\a\x.exe")), Err(STALE));
+        assert_eq!(force, None);
+        assert_eq!(commit(&f, &mut force, 0, Path::new(r"C:\a\x.exe")), Err(STALE), "seq 0 is not a request");
+    }
+
+    #[test]
+    fn only_one_mapping_runs_at_a_time() {
+        let busy = FinderBusy::default();
+        let g = busy.take().unwrap();
+        assert_eq!(busy.take().err(), Some(BUSY));
+        drop(g);
+        assert!(busy.take().is_ok(), "the guard frees it, even when the work failed");
+    }
+}

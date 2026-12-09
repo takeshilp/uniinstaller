@@ -148,7 +148,7 @@ const state = {
   showHidden: false, hiddenOk: false,
   source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null,
-  force: null, who: null,
+  force: null, who: null, finder: null, cardFinder: null, drop: false,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
@@ -420,10 +420,10 @@ function viewPrograms() {
   const tabs = tabsHtml();
   const item = (act, glyph, label) => `<button role="menuitem" class="menuitem" data-act="${act}">${ic(glyph)} ${label}</button>`;
   const moreBtn = `<div class="menuwrap"><button class="btn secondary" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
-    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE896', S.traceStart)}${item('export-csv', '\uE74E', S.exportCsv)}${item('export-html', '\uE74E', S.exportHtml)}</div>` : ''}</div>`;
+    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('finder-pick', '\uE81D', S.finderMenuPick)}${item('finder-list', '\uE8A1', S.finderMenuList)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE8E5', S.traceStart)}${item('export-csv', '\uE74E', S.exportCsv)}${item('export-html', '\uE74E', S.exportHtml)}</div>` : ''}</div>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
   const searchHtml = state.apps && !state.appsError ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>` : '';
-  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${sourceFilter()}${hiddenToggle}${pickBtn()}${moreBtn}</div>${packagesErrorLine()}`;
+  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${sourceFilter()}${hiddenToggle}${pickBtn()}<button class="iconbtn" data-act="finder-pick" aria-label="${S.finderPick}" title="${S.finderPick}" ${dis()}>${ic('')}</button>${moreBtn}</div>${packagesErrorLine()}`;
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
@@ -589,7 +589,7 @@ views.card = () => {
     <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
       ${appTile(a, 'lg')}
       <div><h1 class="display">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
-    ${hid}${warn}${pkgStrips(d)}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${err}${tr}
+    ${finderCardStrips(a)}${hid}${warn}${pkgStrips(d)}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${err}${tr}
     <div class="card"><h3 style="margin-bottom:16px">${S.details}</h3><dl class="kv">
       ${a.package ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
@@ -771,7 +771,8 @@ views.force = () => {
     const where = fd.forced.folder
       ? `<dt>${S.kFolder}</dt><dd><span class="mono">${esc(fd.forced.folder)}</span><button class="iconbtn" data-act="folder" data-path="${esc(fd.forced.folder)}" title="${S.showInFolder}">${ic('')}</button></dd>`
       : row(S.kFileOnly, esc(fd.forced.picked), true);
-    const strips = (fd.otherVolume ? strip('warn', S.forceOtherVolume) : '')
+    const via = f.via ? strip('info', S.finderUnlisted) + (f.via.pid ? strip('warn', S.finderRunning) : '') : '';
+    const strips = via + (fd.otherVolume ? strip('warn', S.forceOtherVolume) : '')
       + (fd.outsideZones ? strip('warn', S.forceOutsideZones) : '');
     const noUn = !fd.uninstallers.length;
     const radios = noUn ? `<div class="muted">${S.forceUnMissing}</div>`
@@ -780,8 +781,8 @@ views.force = () => {
         + `<label class="opt"><input type="radio" name="fun" data-act="force-un" data-i="-1" ${f.un === -1 ? 'checked' : ''}><span>${S.forceUnNone}</span></label>`;
     const label = f.un !== null && f.un >= 0 ? S.runUninstaller : (f.un === -1 || noUn) ? S.searchLeftovers : S.forceUnChoose;
     const links = fd.shortcuts.length ? listCard(S.forceLinksTitle, fd.shortcuts) : `<div class="card muted">${S.forceLinksNone}</div>`;
-    const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="force-cancel">${S.cancel}</button>
-      <button class="btn primary" id="frun" data-act="force-go" ${forceReady() && !state.busy ? '' : 'disabled'}>${label}</button></div>`;
+    const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="force-cancel">${S.cancel}</button>${f.via ? `<button class="btn secondary" data-act="force-other" ${dis()}>${S.finderOtherPath}</button>` : ''}
+      <button class="btn primary" id="frun"data-act="force-go" ${forceReady() && !state.busy ? '' : 'disabled'}>${label}</button></div>`;
     return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceTitle}</h1></div></div>
       ${strip('warn', S.forceNote)}${strips}
       <div class="card"><h3 style="margin-bottom:16px">${S.forcePicked}</h3><dl class="kv">${where}${info ? row(S.kProductInfo, esc(info)) : ''}</dl>
@@ -808,7 +809,9 @@ views.force = () => {
 // and loads shell extensions into our process, and the folder may be the suspicious one.
 // shortcut: the window keeps one report (a new search replaces it); compare two exports for a before/after.
 const WHO_SOURCES = ['process', 'run', 'startup', 'service', 'task', 'wmi', 'ifeo', 'winlogon', 'appInit', 'appPaths', 'firewall', 'handler', 'com', 'eventSource', 'appCompat', 'package'];
-const vis = (s) => esc(String(s ?? '').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, (c) => `\u27E8U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}\u27E9`));
+// `visRaw` marks the characters without escaping, for text that `strip()` escapes itself.
+const visRaw = (s) => String(s ?? '').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, (c) => `\u27E8U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}\u27E9`);
+const vis = (s) => esc(visRaw(s));
 
 function whoHit(h) {
   const pills = [h.byName && ['warn', S.whoPill.byName], h.decoded && ['warn', S.whoPill.decoded], h.disabled && ['muted', S.whoPill.disabled]].filter(Boolean).map(pill).join(' ');
@@ -899,6 +902,142 @@ async function forceRun() {
   clearInterval(timer);
   state.busy = false;
   await afterNative(op);
+}
+
+// ---------- find a program by its window (roadmap 3b, docs/window-pick.md) ----------
+// The page never holds a window handle or a path: it asks the core to pick, to list windows, to map "the target" or "what was dropped", and gets an answer
+// numbered by its request (`reply.seq`; a number that is not newer than the last one is dropped). Every title, file name and path is untrusted text and goes
+// through vis() (bidi and invisible characters become visible labels) before it is shown.
+// shortcut: the page keeps one finder state; a second pick replaces the first, upgrade: none needed (one pick or mapping runs at a time in the core).
+let finderSeen = 0;
+const finderFile = (f) => f?.name || '?';
+const finderStem = (f) => String(f?.name || '').replace(/\.[^.]*$/, '');
+// What a hosted program, a runtime or a browser window does not say: the window may belong to another program than the image that shows it.
+const finderNote = (f) => {
+  if (!f) return '';
+  if (f.webApp) return strip('warn', visRaw(S.finderWebApp(finderFile(f))));
+  if (f.host === 'host') return strip('warn', visRaw(S.finderHost(finderFile(f))));
+  if (f.host === 'runtime') return strip('warn', visRaw(S.finderRuntime(finderFile(f))));
+  return '';
+};
+// The strips of the card of a program the finder found. `Inside`, `Installer` and `Shortcut` are weaker evidence: a warning, not a statement.
+function finderCardStrips(a) {
+  const v = state.cardFinder;
+  if (!v || v.id !== a.id) return '';
+  const name = visRaw(v.name);
+  const text = { inside: () => S.finderInsideWeak(name), installer: () => S.finderInstallerWeak(name), shortcut: () => S.finderShortcutWeak(name) };
+  const how = v.how;
+  const main = text[how] ? strip('warn', text[how]()) : strip('info', visRaw((S.finderCard[how] || S.finderCard.folder)(finderFile(v.facts))));
+  return main + finderNote(v.facts);
+}
+function finderFactsCard(f) {
+  const row = (k, val, mono) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${val}</span></dd>`;
+  const rows = [f.exe ? row(S.finderKFile, vis(f.exe), true) : row(S.finderKFile, vis(f.name), true), f.title ? row(S.finderKTitle, vis(f.title)) : '', f.pid ? row(S.finderKPid, `${vis(f.name)} (${esc(f.pid)})`) : ''].join('');
+  return `<div class="card"><h3 style="margin-bottom:16px">${S.finderFacts}</h3><dl class="kv">${rows}</dl>${f.noHandle && f.exe ? `<div class="muted" style="margin-top:10px">${S.finderNoHandle}</div>` : ''}</div>`;
+}
+// The answers that are not a program of the list: one strip with the reason, what was found, and the ways on.
+function finderAnswerHtml(reply) {
+  const a = reply.answer, f = a.facts, n = visRaw(finderFile(f));
+  const strips = {
+    several: () => strip('info', S.finderSeveralSub),
+    windows: () => strip('warn', [S.finderWindows(n), S.finderWindowsMore]),
+    temporary: () => strip('warn', S.finderTemporary(n)),
+    steamUnlisted: () => strip('warn', S.finderSteamUnlisted),
+    systemPackage: () => strip('warn', S.finderSystemPackage, '', visRaw(a.family)),
+    own: () => strip('info', S.finderOwn),
+    unreadable: () => strip('warn', S.finderUnreadable),
+    notProgram: () => strip('info', a.many ? S.finderNotProgramMany : S.finderNotProgram),
+    gone: () => strip('warn', S.finderGone),
+    refused: () => { const why = S.forceRefused[a.code]; return strip('danger', typeof why === 'function' ? why(visRaw(a.detail)) : why || a.code, '', visRaw(a.detail)); },
+  };
+  const choices = a.type === 'several' ? `<div class="card" id="wlist" data-rove="button[data-act=finder-app]">${a.apps.map((x) => `<button class="card row" data-act="finder-app" data-id="${esc(x.id)}" data-name="${esc(x.name)}"><span class="grow"><div class="name">${vis(x.name)}</div></span>${ic('\uE76C')}</button>`).join('')}</div>` : '';
+  const plain = ['gone', 'notProgram', 'own'].includes(a.type); // no note about hosts, and no facts when there is nothing to show
+  const noFacts = ['several', 'gone', 'own'].includes(a.type) || (a.type === 'notProgram' && !f.exe);
+  return `${(strips[a.type] || (() => ''))()}${plain ? '' : finderNote(f)}${choices}${noFacts ? '' : finderFactsCard(f)}`;
+}
+views.finder = () => {
+  const fs = state.finder;
+  const back = `<button class="link back" data-act="finder-cancel" ${state.busy ? 'disabled' : ''}>${ic('\uE76B')} ${S.allPrograms}</button>`;
+  if (fs.phase === 'waiting') {
+    return { html: `<div class="center"><div class="spinner"></div><h1 class="display">${S.finderWaitTitle}</h1><p class="subtitle">${S.finderWaitSub}</p></div>`, bar: '' };
+  }
+  if (fs.phase === 'mapping') {
+    return { html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(fs.name ? S.finderMapping(visRaw(fs.name)) : S.finderMappingAny)}</h1><p class="subtitle">${S.finderMappingSub}</p></div>`, bar: '' };
+  }
+  if (fs.phase === 'list') {
+    const rows = fs.rows;
+    const body = !rows ? loadingBlock(S.finderListTitle)
+      : !rows.length ? `<div class="card muted">${S.finderListEmpty}</div>`
+      : `<p class="count" id="wcount" role="status">${esc(S.finderListRefresh)}</p><div id="wlist" data-rove="button[data-act=finder-row]">${rows.map((r) => `<button class="card row" data-act="finder-row" data-id="${r.index}"><span class="grow"><div class="name">${vis(r.title)}</div><div class="muted">${vis(r.name)}</div></span>${ic('\uE76C')}</button>`).join('')}</div>`;
+    return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.finderListTitle}</h1><p class="subtitle">${S.finderListSub}</p></div></div>${fs.note ? strip('warn', fs.note) : ''}${body}</div>`, bar: '' };
+  }
+  const reply = fs.reply, a = reply.answer, f = a.facts;
+  const acts = [];
+  if (f.exe) acts.push(`<button class="btn secondary" data-act="finder-who" ${dis()}>${S.whoStart}</button>`);
+  if (f.name && f.name !== '?') acts.push(`<button class="btn secondary" data-act="finder-search" ${dis()}>${esc(S.finderSearchList(visRaw(finderStem(f))))}</button>`);
+  acts.push(`<button class="btn secondary" data-act="finder-list" ${dis()}>${S.finderAnother}</button><button class="btn primary" data-act="finder-cancel" ${dis()}>${S.toPrograms}</button>`);
+  const title = a.type === 'several' ? S.finderSeveralTitle : S.finderTitle;
+  return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${title}</h1></div></div>${finderAnswerHtml(reply)}</div>`, bar: `<div></div><div class="acts">${acts.join('')}</div>` };
+};
+
+const finderIdle = (patch = {}) => set({ view: 'list', tab: 'programs', finder: null, busy: false, ...patch });
+// A failure of a finder command: the busy mark is cleared and the list (or the answer) stays; a message the user can act on goes to the banner.
+function finderError(e) {
+  const t = String(e);
+  if (t === 'FINDER_GONE') { finderList(S.finderGone); return; }
+  set({ view: 'list', tab: 'programs', finder: null, busy: false, error: errText(e) });
+}
+// Maps what the core holds: `finder_resolve` (the window picked or chosen) or `finder_dropped`. The answer is numbered; a stale one is dropped.
+async function finderMap(cmd, name) {
+  set({ view: 'finder', finder: { phase: 'mapping', name: name || '' }, busy: true, popover: false, menu: false });
+  let reply;
+  try { reply = await invoke(cmd); } catch (e) { finderError(e); return; }
+  if (!reply || reply.seq <= finderSeen) { finderIdle(); return; }
+  finderSeen = reply.seq;
+  const a = reply.answer;
+  if (a.type === 'program') {
+    state.busy = false; state.finder = null; // openCard sets the view in the same tick, so no render sees a finder view without its state
+    await openCard(a.app.id, { id: a.app.id, name: a.app.name, how: a.how, facts: a.facts });
+  } else if (a.type === 'unlisted') await finderUnlisted(reply);
+  else set({ view: 'finder', finder: { phase: 'answer', reply }, busy: false });
+}
+// A program the list does not know goes to the existing forced-removal confirmation, bound to this request: the core re-checks exactly its path.
+async function finderUnlisted(reply) {
+  try {
+    const found = await invoke('finder_force', { seq: reply.seq });
+    set({ view: 'force', finder: null, busy: false, force: { phase: 'confirm', check: { type: 'ok', found }, un: null, name: found.name || '', publisher: found.publisher || '', via: reply.answer.facts } });
+  } catch (e) {
+    if (String(e) === 'FINDER_STALE') set({ view: 'finder', finder: { phase: 'answer', reply: { seq: reply.seq, answer: { type: 'gone', facts: reply.answer.facts } } }, busy: false });
+    else finderError(e);
+  }
+}
+async function finderList(note = '') {
+  set({ view: 'finder', finder: { phase: 'list', rows: null, note }, busy: false, popover: false, menu: false });
+  try {
+    const rows = await invoke('finder_windows');
+    if (state.finder?.phase === 'list') set({ finder: { phase: 'list', rows, note } });
+  } catch (e) { finderError(e); }
+}
+// The overlay picker: the window is minimized by the core while the overlay is up, so the page only waits. A cancel brings the user back to the toolbar button.
+async function finderPick() {
+  if (state.busy) return;
+  set({ view: 'finder', finder: { phase: 'waiting' }, busy: true, popover: false, menu: false });
+  let end;
+  try { end = await invoke('finder_pick', { strings: { title: S.finderOverlayTitle, unknown: S.finderOverlayUnknown } }); }
+  catch (e) {
+    if (String(e) === 'FINDER_NO_FOCUS') { finderList(S.finderNoFocus); return; }
+    finderError(e);
+    return;
+  }
+  if (end.type === 'picked') await finderMap('finder_resolve', end.name);
+  else if (end.type === 'list') finderList();
+  else { finderIdle(); $('[data-act="finder-pick"]')?.focus(); }
+}
+
+// A drop: the zone shows while a drag is over the window on a screen that can take it; the paths stay in the core.
+const dropOk = () => !state.info?.elevated && !state.busy && !state.modal && ((state.view === 'list' && state.tab === 'programs') || (state.view === 'finder' && ['answer', 'list'].includes(state.finder?.phase)));
+function renderDrop() {
+  setHtml($('#dropzone'), state.drop ? `<div class="drop"><div class="dropcard">${ic('\uE8E5')}<h2>${S.finderDropTitle}</h2><p>${S.finderDropSub}</p></div></div>` : '');
 }
 
 // What can be done next after an uninstaller that did not finish the job: the actions are named by the case (afterNative), not guessed here.
@@ -1715,7 +1854,7 @@ function render() {
   const main = $('#main');
   const fk = focusKey(document.activeElement);
   // the scroll position is kept while the same screen is redrawn; another screen starts at the top
-  const screen = [state.view, state.tab, state.trace?.phase, state.force?.phase, state.batch?.phase].join();
+  const screen = [state.view, state.tab, state.trace?.phase, state.force?.phase, state.batch?.phase, state.finder?.phase].join();
   const same = screen === shownScreen, first = shownScreen === undefined;
   const top = same ? main.scrollTop : 0;
   shownScreen = screen;
@@ -1730,7 +1869,7 @@ function render() {
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
   if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); }
   roveAll();
-  renderPopover(); renderToast(); renderBanner();
+  renderPopover(); renderToast(); renderBanner(); renderDrop();
   const back = renderModal(fk);
   loadIcons();
   if (state.modal) return;
@@ -1775,8 +1914,8 @@ async function loadHistory() {
   try { set({ history: await invoke('history') }); } catch (e) { set({ historyError: String(e) }); }
 }
 
-async function openCard(id) {
-  set({ view: 'card', appId: id, details: null, detailsError: null, pkg: null, keepFailed: null });
+async function openCard(id, via = null) {
+  set({ view: 'card', appId: id, details: null, detailsError: null, pkg: null, keepFailed: null, cardFinder: via });
   try {
     const details = await invoke('describe_app', { id });
     set({ details });
@@ -2150,6 +2289,17 @@ const actions = {
   'trace-cancel': () => { invoke('trace_cancel').catch(() => {}); set({ view: 'list', tab: 'programs', trace: null }); },
   'trace-open-app': (el) => openCard(el.dataset.id),
   'force-open': () => set({ view: 'force', force: { phase: 'pick' }, popover: false }),
+  'finder-pick': () => finderPick(),
+  'finder-list': () => finderList(),
+  'finder-cancel': () => finderIdle(),
+  'finder-row': async (el) => {
+    const row = (state.finder?.rows || []).find((r) => String(r.index) === el.dataset.id);
+    try { await invoke('finder_window', { index: Number(el.dataset.id) }); } catch (e) { finderError(e); return; }
+    await finderMap('finder_resolve', row?.name);
+  },
+  'finder-app': (el) => { const a = state.finder.reply.answer; openCard(el.dataset.id, { id: el.dataset.id, name: el.dataset.name, how: 'several', facts: a.facts }); set({ finder: null }); },
+  'finder-who': () => { const exe = state.finder.reply.answer.facts.exe; set({ view: 'who', finder: null, who: { path: exe || '', report: null, error: null, busy: false } }); },
+  'finder-search': () => { const stem = finderStem(state.finder.reply.answer.facts); state.query = stem; set({ view: 'list', tab: 'programs', finder: null }); },
   'force-pick-file': () => forcePick(false),
   'force-pick-folder': () => forcePick(true),
   'force-un': (el) => { state.force.un = Number(el.dataset.i); render(); },
@@ -2380,10 +2530,12 @@ function goBack() {
   if (state.busy || ['list', 'loading', 'running', 'working'].includes(v)) return false;
   if (v === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return false;
   if (v === 'force' && state.force?.phase === 'checking') return false;
+  if (v === 'finder' && ['waiting', 'mapping'].includes(state.finder?.phase)) return false;
   if (v === 'batch' && state.batch?.phase === 'running') return false;
   if (inBatch() && ['outcome', 'review', 'result'].includes(v)) actions['batch-show']();
   else if (v === 'batch') actions[state.batch.phase === 'confirm' ? 'batch-back' : 'batch-home']();
   else if (v === 'force') actions['force-cancel']();
+  else if (v === 'finder') actions['finder-cancel']();
   else if (v === 'trace') actions[state.trace.phase === 'pick' ? 'trace-cancel' : 'home']();
   else actions.home();
   return true;
@@ -2418,6 +2570,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     const box = searchBox();
     if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : loadApps)();
+    else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }
     return;
   }
@@ -2496,6 +2649,16 @@ T.event.listen('package-progress', (ev) => {
   const el = $('#pkgpct');
   if (el) el.textContent = S.pkgPercent(r.percent);
 });
+
+T.event.listen('tauri://drag-enter', () => { if (dropOk()) set({ drop: true }); });
+T.event.listen('tauri://drag-leave', () => { if (state.drop) set({ drop: false }); });
+// the paths wait in the core; the page only learns that a drop happened and where it may go
+T.event.listen('finder-drop', () => {
+  if (state.drop) state.drop = false;
+  if (dropOk()) finderMap('finder_dropped', '');
+  else { set({ toast: { text: S.finderDropElsewhere } }); invoke('finder_forget').catch(() => {}); }
+});
+T.event.listen('finder-drop-busy', () => set({ drop: false, toast: { text: S.finderBusy } }));
 
 T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') bkReload(); });
 

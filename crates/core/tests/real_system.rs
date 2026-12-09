@@ -295,7 +295,7 @@ fn real_system_force_probe() {
         let ms = t.elapsed().as_millis();
         match verdict {
             Err(e) => println!("{}\tERROR\t{e}\t{ms} ms", path.display()),
-            Ok(ForceCheck::Refused { code, detail }) => println!("{}\tREFUSED {code:?}\t{detail}\t{ms} ms", path.display()),
+            Ok(ForceCheck::Refused { code, detail, .. }) => println!("{}\tREFUSED {code:?}\t{detail}\t{ms} ms", path.display()),
             Ok(ForceCheck::Listed { app, how }) => println!("{}\tLISTED {how:?}\t{} ({})\t{ms} ms", path.display(), app.display_name, app.id),
             Ok(ForceCheck::Ok { found }) => {
                 let others = list_apps(&env, true).unwrap();
@@ -938,4 +938,44 @@ fn real_system_steam() {
             println!("{}: {n} acf files parse", lib.display());
         }
     }
+}
+
+/// Read-only (roadmap 3b): maps the process of every visible top-level window of this machine with the finder and prints the number of each answer kind and
+/// the time, never a name. Reads processes with PROCESS_QUERY_LIMITED_INFORMATION or the handle-less NT query; nothing is started, closed or changed.
+#[test]
+#[ignore = "reads the real registry, file system and processes"]
+fn real_system_finder() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use uni_core::finder::{self, Source};
+    use uni_core::model::{FinderAnswer, FinderVia};
+    let env = Env::system().unwrap();
+    let own = (std::process::id(), uni_core::paths::canonical(&std::env::current_exe().unwrap()).unwrap());
+    let t = Instant::now();
+    let wins = finder::windows(own.0);
+    println!("{} visible top-level windows in {} ms, {} listable", wins.len(), t.elapsed().as_millis(), wins.iter().filter(|w| finder::listable(w, own.0)).count());
+    let pids: BTreeSet<u32> = wins.iter().filter(|w| w.pid != own.0).map(|w| w.pid).collect();
+    let (mut kinds, mut no_handle): (BTreeMap<&str, usize>, usize) = (BTreeMap::new(), 0);
+    for pid in &pids {
+        let t = Instant::now();
+        let a = finder::resolve(&env, (own.0, &own.1), Source::Process { pid: *pid, aumid: None, title: None, via: FinderVia::Window }).unwrap();
+        let ms = t.elapsed().as_millis();
+        let (kind, facts) = match &a {
+            FinderAnswer::Program { facts, .. } => ("program", facts),
+            FinderAnswer::Several { facts, .. } => ("several", facts),
+            FinderAnswer::Unlisted { facts, .. } => ("unlisted", facts),
+            FinderAnswer::SteamUnlisted { facts } => ("steamUnlisted", facts),
+            FinderAnswer::Windows { facts } => ("windows", facts),
+            FinderAnswer::Temporary { facts } => ("temporary", facts),
+            FinderAnswer::SystemPackage { facts, .. } => ("systemPackage", facts),
+            FinderAnswer::Own { facts } => ("own", facts),
+            FinderAnswer::Unreadable { facts } => ("unreadable", facts),
+            FinderAnswer::Refused { facts, .. } => ("refused", facts),
+            FinderAnswer::NotProgram { facts, .. } => ("notProgram", facts),
+            FinderAnswer::Gone { facts } => ("gone", facts),
+        };
+        no_handle += usize::from(facts.no_handle);
+        *kinds.entry(kind).or_default() += 1;
+        println!("pid answer {kind} in {ms} ms");
+    }
+    println!("{} processes own a window: {kinds:?}, {no_handle} read without a handle", pids.len());
 }

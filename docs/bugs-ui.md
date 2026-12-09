@@ -26,3 +26,9 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - Cause: the `1fr` value column of `.kv` has an automatic minimum and `dd` is a non-wrapping flex row, so a long `nowrap` button took the width and squeezed the `flex: 1` value.
 - Fix: `minmax(0, 1fr)`; inside `#popover` the `dd` wraps and the button may take two lines. A new popover row with a button must be checked at the 360 px width.
 - Verified: 2026-11-26, sandbox GUI at 1180x800 and 900x640, rights granted and not granted (UI Automation and window screenshots).
+
+## Window finder: icons missing, a drop on the wrong tab, a spinner that never ended
+- Symptom: the back chevron, the row chevrons and the drop-zone icon of the finder screens were empty; a file dropped on the History tab opened the finder; a reply with an old request number left the "Ищем программу" spinner up.
+- Cause: (1) Segoe Fluent glyphs are private-use characters; pasted literally into `app.js` through an editor they were lost, leaving `ic('')`; (2) `dropOk()` tested the view but not the tab; (3) the stale-reply branch of `finderMap` only cleared `busy`.
+- Fix: glyphs written as `\uE76B`, `\uE76C`, `\uE8E5` escapes (grep `ic('')` after editing icon code); `dropOk()` also needs `tab === 'programs'`; a stale reply calls `finderIdle()`. A finder reply that opens a card must not leave `view: 'finder'` with `finder: null` (render throws): set the state in the same tick as `openCard`.
+- Verified: 2026-12-09, harness `findersb` (31 checks) and the finder shots in dark, light, forced colors and 900 px.

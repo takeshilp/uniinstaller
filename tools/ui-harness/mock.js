@@ -406,6 +406,52 @@
     if (is('rpresultfailsb')) window.__opRp = { outcome: 'failed', code: 1460, askedMs: T0, comCode: -2147024891 };
   }
   // RP-MOCK-END
+  // FINDER-MOCK-BEGIN: find a program by its window (roadmap 3b). window.__fx lets the self-test hold and release the core's answers (test data only).
+  const isFinder = shotName.startsWith('finder');
+  if (isFinder) {
+    const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
+    const RLO = String.fromCharCode(0x202E);
+    const facts = (over) => ({ via: 'window', pid: 4242, exe: 'C:\\Sandbox\\Tool\\tool.exe', name: 'tool.exe', title: 'Tool - Document 1', noHandle: false, host: null, webApp: false, ...over });
+    const blue = { id: apps[1].id, name: apps[1].displayName };
+    const answers = {
+      findercardsb: { type: 'program', app: blue, how: 'inside', hidden: false, facts: facts({ name: 'helper.exe', exe: 'C:\\Sandbox\\Blue Notes\\bin\\helper.exe' }) },
+      findercardwebsb: { type: 'program', app: blue, how: 'folder', hidden: false, facts: facts({ name: 'msedge.exe', exe: 'C:\\Sandbox\\Edge\\msedge.exe', host: 'browser', webApp: true }) },
+      findersteamsb: { type: 'steamUnlisted', facts: facts({ name: 'game.exe', exe: 'D:\\Games\\steamapps\\common\\Unknown\\game.exe' }) },
+      finderunreadsb: { type: 'unreadable', facts: facts({ name: 'secure.exe', exe: null, title: 'Secure window', noHandle: true }) },
+      finderseveralsb: { type: 'several', apps: [{ id: apps[1].id, name: 'Blue Notes' }, { id: apps[0].id, name: 'Audio Studio' }], facts: facts({ name: 'shared.dll', exe: 'C:\\Sandbox\\Common\\shared.dll', title: null }) },
+      finderwindowssb: { type: 'windows', facts: facts({ name: 'rundll32.exe', exe: 'C:\\Windows\\System32\\rundll32.exe', host: 'host', title: 'Settings' }) },
+      finderunlistedsb: { type: 'unlisted', found: forceCheck().found, facts: facts() },
+      finderdropsb: { type: 'notProgram', many: false, facts: facts({ via: 'drop', pid: null, name: 'notes.txt', exe: 'C:\\Sandbox\\notes.txt', title: null }) },
+    };
+    const fx = window.__fx = { seq: 0, pick: { type: 'picked', name: 'tool.exe', title: 'Tool - Document 1' }, pickHold: false, mapHold: false, stale: false, windowGone: false, answer: answers[shotName] || answers.findercardsb, noFocus: false, answers };
+    const windows = [
+      { index: 0, title: 'Tool - Document 1', name: 'tool.exe' },
+      { index: 1, title: 'Invoice ' + RLO + 'fdp.exe', name: 'viewer.exe' },
+      { index: 2, title: 'Blue Notes', name: 'bluenotes.exe' },
+    ];
+    const origDescribe = handlers.describe_app;
+    Object.assign(handlers, {
+      describe_app: (a) => { const o = origDescribe(a), x = apps.find((q) => q.id === (a && a.id)); return x ? { ...o, app: x } : o; },
+      finder_pick: (a) => {
+        log('finder_pick', a);
+        if (fx.noFocus) return Promise.reject('FINDER_NO_FOCUS');
+        if (is('finderwaitsb') || fx.pickHold) return new Promise((r) => { fx.releasePick = r; });
+        return fx.pick;
+      },
+      finder_windows: () => { log('finder_windows'); return is('finderlistsb') || fx.listed ? windows : []; },
+      finder_window: (a) => { log('finder_window', a); return fx.windowGone ? Promise.reject('FINDER_GONE') : null; },
+      finder_resolve: () => {
+        log('finder_resolve');
+        const r = () => ({ seq: fx.seq = fx.nextSeq ?? fx.seq + 1, answer: typeof fx.answer === 'function' ? fx.answer() : fx.answer });
+        if (is('findermapsb') || fx.mapHold) return new Promise((res) => { fx.releaseMap = () => res(r()); });
+        return r();
+      },
+      finder_dropped: () => { log('finder_dropped'); return { seq: ++fx.seq, answer: answers.finderdropsb }; },
+      finder_forget: () => { log('finder_forget'); },
+      finder_force: (a) => { log('finder_force', a); return fx.stale ? Promise.reject('FINDER_STALE') : forceCheck().found; },
+    });
+  }
+  // FINDER-MOCK-END
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -413,7 +459,7 @@
     event: { listen: async (name, cb) => { listeners[name] = cb; return () => {}; } },
   };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const inMenu = (sel) => /data-act="(who-open|force-open|trace-open)"/.test(sel);
+  const inMenu = (sel) => /data-act="(who-open|force-open|trace-open|finder-pick|finder-list)"/.test(sel);
   const click = async (sel) => { if (inMenu(sel) && !document.querySelector(sel)) { const mm = document.querySelector('#moremenu'); if (mm) { mm.click(); await wait(100); } } for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el && !el.disabled) { el.click(); await wait(120); return; } await wait(50); } };
   const type = async (sel, text) => { for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el) { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(120); return; } await wait(50); } };
   const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
@@ -1075,6 +1121,107 @@
     if (s === 'pkgforce') { await click('[data-act="force-open"]'); await click('[data-act="force-pick-folder"]'); await wait(300); }
     if (s === 'pkgwho') { await click('[data-act="who-open"]'); await type('#whopath', P + BSL + 'Local' + BSL + 'Packages' + BSL + 'Contoso.Notes_8wekyb3d8bbwe' + BSL + 'LocalState' + BSL + 'notes.db'); await click('[data-act="who-find"]'); await wait(300); }
     // PKG-SHOTS-END
+    // FINDER-SHOTS-BEGIN: find a program by its window (docs/window-pick.md). Shots first, then the self-test `findersb`.
+    if (['findercardsb', 'findercardwebsb', 'findersteamsb', 'finderunreadsb', 'finderseveralsb', 'finderwindowssb', 'finderunlistedsb', 'finderwaitsb', 'findermapsb'].includes(s)) {
+      await click('[data-act="finder-pick"]'); await wait(400);
+    }
+    if (s === 'finderlistsb') { await click('[data-act="more-menu"]'); await click('[data-act="finder-list"]'); await wait(300); }
+    if (s === 'finderdropsb') { await wait(200); emit('tauri://drag-enter', {}); await wait(200); }
+    if (s === 'finderdroprsb') { await wait(200); emit('finder-drop'); await wait(400); }
+    if (s === 'findersb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const calls = (n) => (window.__calls || []).filter((c) => c.name === n);
+      const key = (k, extra) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
+      const fx = window.__fx;
+      const RLO = String.fromCharCode(0x202E);
+      const mark = '⟨U+202E⟩';
+      const pickAgain = async () => { await click('[data-act="finder-pick"]'); await wait(350); };
+      // entry points
+      const tb = () => document.querySelector('.toolbar [data-act="finder-pick"]');
+      ok('toolbar: the finder button has a name and a title', !!tb() && !!tb().getAttribute('aria-label') && !!tb().title);
+      await click('[data-act="more-menu"]'); await wait(100);
+      ok('menu: both finder items are there', !!document.querySelector('.menu [data-act="finder-pick"]') && !!document.querySelector('.menu [data-act="finder-list"]'));
+      key('Escape'); await wait(100);
+      // the overlay phase: nothing on the page ends it
+      fx.pickHold = true;
+      tb().click(); await wait(150);
+      ok('waiting: the screen asks to point at a window', /Укажите окно/.test(txt('#main h1')) && calls('finder_pick').length === 1);
+      key('Escape'); key('ArrowLeft', { altKey: true }); await wait(100);
+      ok('waiting: Esc and Alt+Left do not leave the screen', /Укажите окно/.test(txt('#main h1')));
+      ok('waiting: no toolbar', !document.querySelector('.toolbar'));
+      // the pick arrives; the mapping is held
+      fx.mapHold = true; fx.nextSeq = 7;
+      fx.answer = { type: 'program', app: { id: window.__fx.answers.findercardsb.app.id, name: 'Blue' + RLO + 'Notes' }, how: 'inside', hidden: false, facts: fx.answers.findercardsb.facts };
+      fx.releasePick({ type: 'picked', name: 'helper.exe', title: 'Document' }); await wait(150);
+      ok('mapping: names the program file', /Ищем программу «helper\.exe»/.test(txt('#main h1')));
+      key('Escape'); key('ArrowLeft', { altKey: true }); await wait(100);
+      ok('mapping: Esc and Alt+Left are ignored', /Ищем программу/.test(txt('#main h1')));
+      ok('mapping: no controls on the screen', !document.querySelector('#main button'));
+      emit('tauri://drag-enter', {}); await wait(100);
+      ok('mapping: no drop zone', !document.querySelector('#dropzone .drop'));
+      emit('finder-drop-busy'); await wait(100);
+      ok('mapping: a drop gets the busy toast', /Идёт поиск/.test(txt('#toast')));
+      fx.mapHold = false; fx.releaseMap(); await wait(400);
+      ok('program: the card opens', /Blue Notes/.test(txt('#main h1')) && !document.querySelector('.toolbar'));
+      ok('program: "inside" is a warning to check', /Проверьте, что вы искали её/.test(txt('#main .strip.warn')));
+      ok('program: bidi characters of the name are marked', txt('#main .strip.warn').includes(mark) && !txt('#main .strip.warn').includes(RLO));
+      // a reply that is not newer than the last one is dropped
+      await click('[data-act="home"]'); await wait(150);
+      fx.nextSeq = 3; fx.pickHold = false;
+      await pickAgain();
+      ok('an old seq: the reply is ignored and the list is back', calls('finder_resolve').length === 2 && !!document.querySelector('.toolbar') && !document.querySelector('#main .strip.warn'));
+      // an unlisted program goes to the confirmation, bound to the request
+      fx.nextSeq = 9; fx.answer = fx.answers.finderunlistedsb;
+      await pickAgain(); await wait(150);
+      ok('unlisted: the core is asked to bind with the seq of the reply', calls('finder_force').length === 1 && calls('finder_force')[0].args.seq === 9);
+      ok('unlisted: the confirmation shows the finder strips', /Программы нет в списке установленных/.test(txt('#main .strip.info')) && /Программа сейчас запущена/.test(txt('#main')));
+      ok('unlisted: "Выбрать другой путь" is on the bar', /Выбрать другой путь/.test(txt('#bar')));
+      ok('unlisted: nothing is chosen, the run button is disabled', !!document.querySelector('#frun')?.disabled);
+      await click('[data-act="force-other"]'); await wait(100);
+      ok('unlisted: "Выбрать другой путь" opens the pick screen', !!document.querySelector('[data-act="force-pick-file"]'));
+      await click('[data-act="force-cancel"]'); await wait(100);
+      // the bound request went stale
+      fx.stale = true; fx.nextSeq = 10;
+      await pickAgain(); await wait(150);
+      ok('stale: the answer says the window is gone', /Окно или процесс уже закрыты/.test(txt('#main .strip.warn')) && !document.querySelector('#frun'));
+      fx.stale = false;
+      await click('[data-act="finder-cancel"]'); await wait(100);
+      // the pick cannot take the focus: the list opens with its strip
+      fx.noFocus = true; fx.listed = true;
+      await pickAgain(); await wait(150);
+      ok('no focus: the window list opens with the strip', /Не удалось перехватить указатель/.test(txt('#main .strip.warn')) && !!document.querySelector('#wlist'));
+      ok('list: a title with U+202E shows its label', txt('#wlist').includes('Invoice ' + mark + 'fdp.exe') && !txt('#wlist').includes(RLO));
+      ok('list: one Tab stop (roving)', [...document.querySelectorAll('#wlist [data-act="finder-row"]')].filter((b) => b.tabIndex === 0).length === 1);
+      const before = calls('finder_windows').length, apps0 = calls('list_apps').length;
+      key('F5'); await wait(200);
+      ok('list: F5 reloads the windows, not the programs', calls('finder_windows').length === before + 1 && calls('list_apps').length === apps0);
+      fx.windowGone = true;
+      await click('[data-act="finder-row"][data-id="1"]'); await wait(300);
+      ok('list: a window that closed gives the list with the gone strip', calls('finder_window').length === 1 && calls('finder_window')[0].args.index === 1 && /Окно или процесс уже закрыты/.test(txt('#main .strip.warn')));
+      fx.windowGone = false; fx.noFocus = false; fx.nextSeq = 12; fx.answer = fx.answers.finderseveralsb;
+      await click('[data-act="finder-row"][data-id="0"]'); await wait(350);
+      ok('several: the choice list names both programs', /Blue Notes/.test(txt('#wlist')) && /Audio Studio/.test(txt('#wlist')));
+      await click('[data-act="finder-app"][data-id="' + fx.answers.finderseveralsb.apps[1].id + '"]'); await wait(300);
+      ok('several: a choice opens that card', /Audio Studio/.test(txt('#main h1')));
+      // drops
+      await click('[data-act="home"]'); await wait(100);
+      emit('tauri://drag-enter', {}); await wait(100);
+      ok('drop: the zone shows on the list', !!document.querySelector('#dropzone .drop') && /Отпустите/.test(txt('#dropzone')));
+      emit('tauri://drag-leave', {}); await wait(100);
+      ok('drop: the zone goes away on leave', !document.querySelector('#dropzone .drop'));
+      await click('[data-act="tab"][data-tab="history"]'); await wait(200);
+      emit('tauri://drag-enter', {}); await wait(100);
+      const forgot = calls('finder_forget').length, dropped = calls('finder_dropped').length;
+      emit('finder-drop'); await wait(200);
+      ok('drop on the history tab: forgotten, not mapped', calls('finder_forget').length === forgot + 1 && calls('finder_dropped').length === dropped && /Файл не открыт/.test(txt('#toast')));
+      await click('[data-act="tab"][data-tab="programs"]'); await wait(200);
+      fx.nextSeq = 15;
+      emit('finder-drop'); await wait(400);
+      ok('drop on the list: mapped', calls('finder_dropped').length === dropped + 1 && /Это не программа/.test(txt('#main .strip.info')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // FINDER-SHOTS-END
     if (s === 'rlinks') { await tick('1', '20'); await click('[data-act="restore-sel"]'); await wait(200); }
     if (s === 'rbusy') { await click('[data-act="restore-sel"]'); await wait(400); }
     if (s === 'rpurgeintr') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }

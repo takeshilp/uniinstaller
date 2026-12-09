@@ -65,7 +65,14 @@ pub(crate) fn in_sandbox(env: &Env, p: &Path) -> bool {
 }
 
 fn refuse(code: ForceRefusal, detail: impl Into<String>) -> Result<ForceCheck> {
-    Ok(ForceCheck::Refused { code, detail: detail.into() })
+    Ok(ForceCheck::Refused { code, detail: detail.into(), apps: vec![] })
+}
+
+/// The "several programs" refusals carry the competing programs for the finder (`FinderAnswer::Several`); the rule and its order are unchanged.
+fn refuse_several(detail: String, apps: &[&InstalledApp]) -> Result<ForceCheck> {
+    let mut apps: Vec<AppRef> = apps.iter().map(|a| AppRef { id: a.id.clone(), name: a.display_name.clone() }).collect();
+    apps.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id))); // a stable order for the page and the tests
+    Ok(ForceCheck::Refused { code: ForceRefusal::OtherPrograms, detail, apps })
 }
 
 fn listed(app: &InstalledApp, how: ListedHow) -> Result<ForceCheck> {
@@ -352,7 +359,8 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
         [(a, d)] => return listed(a, if norm(d) == norm(&anchor) { ListedHow::Folder } else { ListedHow::Inside }),
         many => {
             let list: Vec<&str> = many.iter().map(|(a, _)| a.display_name.as_str()).collect();
-            return refuse(OtherPrograms, format!("several programs claim this folder: {}", list.join(", ")));
+            let apps: Vec<&InstalledApp> = many.iter().map(|(a, _)| *a).collect();
+            return refuse_several(format!("several programs claim this folder: {}", list.join(", ")), &apps);
         }
     }
 
@@ -397,7 +405,7 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
             [one] => return listed(one, ListedHow::Installer),
             many => {
                 let list: Vec<&str> = many.iter().map(|a| a.display_name.as_str()).collect();
-                return refuse(OtherPrograms, format!("Windows Installer products of several programs: {}", list.join(", ")));
+                return refuse_several(format!("Windows Installer products of several programs: {}", list.join(", ")), many);
             }
         }
     }
@@ -417,7 +425,7 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
         [one] => return listed(one, ListedHow::Shortcut),
         many => {
             let list: Vec<&str> = many.iter().map(|a| a.display_name.as_str()).collect();
-            return refuse(OtherPrograms, format!("shortcuts name several programs: {}", list.join(", ")));
+            return refuse_several(format!("shortcuts name several programs: {}", list.join(", ")), many);
         }
     }
 

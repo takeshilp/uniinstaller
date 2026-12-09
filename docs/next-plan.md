@@ -159,6 +159,7 @@ The owner reported "0 registry findings" after every real uninstall.
 
 ## Release 0.6: find and act on what users point at
 ### 3b Uninstall by window (M)
+- **Done 2026-12-09 (branch `claude/window-pick`):** docs/window-pick.md. Overlay picker, window list, drops, mapping to a card, `Several`, Steam, packages or the bound forced-removal confirmation. Not done: taskbar and tray icons by UI Automation (they answer `Windows`), a lab scenario, interactive tests of the overlay. The text below is the original plan.
 - A "Найти по окну" button on the list toolbar (and in "Ещё"). The cursor becomes a crosshair; it is captured with `SetCapture`, and
   Esc cancels.
 - **Hover.** The window under the cursor is outlined with a top-level layered frame and the process name is shown.

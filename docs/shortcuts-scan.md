@@ -109,3 +109,15 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   2. Only the local persistent store is read and written, never Group Policy rules or the active store; the service state is read (`mpssvc` running) but a rule that Windows regenerates is not detected.
   3. A rule created at restore is read back and compared in normalized form; a created rule that differs stays and the item is a `Conflict` (the lab measures how often).
   4. Per-user operations cannot tick firewall rows (no administrator rights, docs/elevation.md); they show as rows that need rights.
+- Window finder (`finder.rs`, `src-tauri/src/finder.rs`, `src-tauri/src/picker.rs`, `app.js`, one comment per item in the code; docs/window-pick.md):
+  1. Hosts, runtimes and browsers are recognised by image name only; the hosted program (a `rundll32` DLL, `javaw -jar`, a COM surrogate, a PWA id) is not read. Upgrade: `NtQueryInformationProcess(ProcessCommandLineInformation)` with `PROCESS_QUERY_LIMITED_INFORMATION`.
+  2. The browsers' default AUMIDs are a short table; a missing one only drops the "web app" note. Upgrade: extend the table when a browser shows up wrong.
+  3. The temp folder is a plain `Temporary` answer; the installer's own product is not looked up. Upgrade: map a running installer to the program it installs through the trace module.
+  4. An advertised MSI shortcut maps by product code to a listed program only. Upgrade: read the product's own entry when it is not listed.
+  5. A cancel of the picker by deactivation (Alt+Tab, a click elsewhere, a lock) leaves the main window minimized, so no focus is stolen. Upgrade: restore without activation once `SW_SHOWNOACTIVE` is shown to keep a maximized window maximized.
+  6. Drag and drop does not reach a window started as administrator (UIPI blocks OLE drops from Explorer); the hint is hidden there. Upgrade: none.
+  7. The highlight frame has no 1 px inner contrast line and the label uses the system GUI font at the system DPI. Upgrade: draw the line and read `SystemParametersInfoForDpi` at the monitor's DPI if either is hard to see.
+  8. Taskbar buttons and tray icons answer `Windows` (the shell's window); mapping them needs UI Automation with timeouts. Upgrade: slice 6 of the plan (taskbar `Appid`, tray `NotifyIconSettings` by stem, FileDescription and ProductName).
+  9. The page keeps one finder state; a second pick replaces the first. Upgrade: none needed, the core runs one pick or mapping at a time.
+  10. The picker has no automated test of the live overlay (it needs a running Tauri app and an unlocked desktop); the watchdog and the panic guard are checked by reading only. Upgrade: a mock-runtime test with an injected restore callback.
+  11. The minimize after `Ready` and the restore are queued to the main thread separately; a pick ended within a few milliseconds of `Ready` could restore before the minimize is handled. Upgrade: send the minimize through the same `run_on_main_thread` queue as the restore.

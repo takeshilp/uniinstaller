@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Thin Tauri commands over `uni-core`. All logic lives in the core crate.
+mod finder;
+mod picker;
+
 use serde::Serialize;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1347,10 +1350,14 @@ fn main() {
         .manage(PointSlot::default())
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(None)))
+        .manage(finder::FinderSlot(Mutex::new(finder::Finder::default())))
+        .manage(finder::FinderBusy::default())
         .manage(WhoSlot(Mutex::new(None)))
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
         .manage(Backdrop(AtomicBool::new(false)))
+        // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
+        .on_webview_event(finder::on_drop)
         .setup(|app| {
             // Mica needs Windows 11 (build 22621); anywhere else `set_effects` fails and the window stays solid. The page makes its own colour
             // transparent only after this succeeded (`appInfo.backdrop`), so a failure never leaves a see-through window.
@@ -1410,6 +1417,13 @@ fn main() {
             force_pick,
             force_check,
             force_run,
+            finder::finder_resolve,
+            finder::finder_dropped,
+            finder::finder_forget,
+            finder::finder_windows,
+            finder::finder_window,
+            finder::finder_force,
+            picker::finder_pick,
             who_find,
             who_export,
             trace_begin,

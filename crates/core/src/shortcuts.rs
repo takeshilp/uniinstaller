@@ -141,7 +141,13 @@ pub fn aumid(lnk: &Path) -> Option<String> {
 pub fn aumid_parts(name: &str) -> Option<(String, String)> {
     const PREFIX: &str = "shell:appsfolder\\";
     let rest = name.get(PREFIX.len()..).filter(|_| name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX))?;
-    let (fam, app) = rest.split_once('!')?;
+    split_aumid(rest)
+}
+
+/// `(family, app id)` of a bare `<family>!<app id>` (the `System.AppUserModel.ID` of a window, the `Appid:` of a taskbar button); None for any
+/// other text, an invalid family or an unusual app id. A desktop program's AUMID has no valid family, so it gives None.
+pub fn split_aumid(aumid: &str) -> Option<(String, String)> {
+    let (fam, app) = aumid.split_once('!')?;
     let app_ok = !app.is_empty() && app.len() <= 64 && app.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     (crate::msix::valid_family(fam) && app_ok).then(|| (fam.to_string(), app.to_string()))
 }
@@ -206,6 +212,20 @@ mod tests {
         create_args(&plain, &root.join("p.exe"), "/x").unwrap();
         assert_eq!(aumid(&plain), None);
         assert_eq!(aumid(&root.join("missing.lnk")), None);
+    }
+
+    #[test]
+    fn split_aumid_table() {
+        let fam = "Vendor.App_8wekyb3d8bbwe";
+        let ok = |t: &str| split_aumid(t);
+        assert_eq!(ok(&format!("{fam}!App")), Some((fam.to_string(), "App".to_string())), "bare");
+        assert_eq!(ok(&format!("{fam}!Sub.App-1_x")).map(|x| x.1), Some("Sub.App-1_x".to_string()));
+        assert_eq!(aumid_parts(&format!(r"shell:AppsFolder\{fam}!App")), ok(&format!("{fam}!App")), "the prefixed form gives the same pair");
+        let long = "a".repeat(65);
+        for bad in [fam.to_string(), "Vendor.App!App".to_string(), "x!App".to_string(), format!("{fam}!"), format!("{fam}!{long}"), format!("{fam}!A B"), format!(r"shell:AppsFolder\{fam}!App"), "Microsoft.Windows.Explorer".to_string(), String::new()] {
+            assert_eq!(ok(&bad), None, "{bad}");
+        }
+        assert_eq!(ok(&format!("{fam}!{}", "a".repeat(64))).map(|x| x.1.len()), Some(64));
     }
 
     #[test]

@@ -41,7 +41,15 @@ fn verdict(f: &Fixture, p: &Path) -> ForceCheck {
 
 fn refused(c: ForceCheck) -> (ForceRefusal, String) {
     match c {
-        ForceCheck::Refused { code, detail } => (code, detail),
+        ForceCheck::Refused { code, detail, .. } => (code, detail),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// The competing programs a refusal carries (only the three "several programs" rules fill them).
+fn apps_of(c: ForceCheck) -> Vec<String> {
+    match c {
+        ForceCheck::Refused { apps, .. } => apps.into_iter().map(|a| a.name).collect(),
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
@@ -219,6 +227,17 @@ fn listed_programs_redirect() {
     let (code, detail) = refused(verdict(&f, &twin));
     assert_eq!(code, ForceRefusal::OtherPrograms);
     assert!(detail.contains("Twin A") && detail.contains("Twin B"), "{detail}");
+    assert_eq!(apps_of(verdict(&f, &twin)), vec!["Twin A", "Twin B"], "rule 4 names the competing programs");
+
+    // Two programs named by shortcuts to the same folder: rule 10 names both.
+    let two = f.root.join("two-links");
+    put(&two.join("app.exe"), b"MZ");
+    list_app(&f, "LinkA", "Link Alpha", None);
+    list_app(&f, "LinkB", "Link Beta", None);
+    shortcuts::create(&start_menu(&f.env).join("Link Alpha.lnk"), &two.join("app.exe")).unwrap();
+    shortcuts::create(&start_menu(&f.env).join("Link Beta.lnk"), &two.join("app.exe")).unwrap();
+    let c = verdict(&f, &two);
+    assert_eq!(apps_of(c), vec!["Link Alpha", "Link Beta"], "rule 10 names the competing programs");
 
     // A program that registers no path is found through the shortcut named after it.
     let so = f.root.join("so");
@@ -261,6 +280,7 @@ fn refusals() {
     put(&group.join(r"Grouped App\g.exe"), b"MZ");
     list_app(&f, "Grouped", "Grouped", Some(&group.join("Grouped App")));
     assert_eq!(c(&group).0, ForceRefusal::OtherPrograms);
+    assert!(apps_of(verdict(&f, &group)).is_empty(), "rule 7 names no program: the finder shows its text only");
 
     // An Uninstall key outside the program list that still has a working uninstaller owns the folder; without one it is ignored.
     let comp = f.root.join("component");
@@ -326,6 +346,7 @@ fn windows_installer_components() {
     let (code, detail) = refused(verdict(&f, &app));
     assert_eq!(code, ForceRefusal::OtherPrograms);
     assert!(detail.contains("Msi App") && detail.contains("Other Msi App"), "{detail}");
+    assert_eq!(apps_of(verdict(&f, &app)), vec!["Msi App", "Other Msi App"], "rule 9 names the competing programs");
     // One listed, one unlisted: the unlisted one decides.
     component("C5", "22222222222222222222222222222222", &app.join("w.dll").to_string_lossy());
     assert_eq!(refused(verdict(&f, &app)).0, ForceRefusal::Installed);

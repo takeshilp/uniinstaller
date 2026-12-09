@@ -605,7 +605,7 @@ fn batch_with_packages() {
 fn force_refuses_package_paths() {
     let f = with_packages();
     let (code, detail) = match uni_core::force::check(&f.env, &sandbox::package_dir(&f.env, STORE_NOTES_FULL)).unwrap() {
-        ForceCheck::Refused { code, detail } => (code, detail),
+        ForceCheck::Refused { code, detail, .. } => (code, detail),
         other => panic!("{other:?}"),
     };
     assert_eq!((code, detail.as_str()), (ForceRefusal::Package, "Sandbox Store Notes"));

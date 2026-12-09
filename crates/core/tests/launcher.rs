@@ -434,12 +434,20 @@ fn a_queue_of_steam_games_waits_on_each_library() {
     let mut b = batch::create(&f.env, &entries).unwrap();
     let env = f.env.clone();
     let th = std::thread::spawn(move || {
-        // Steam finishes the first game after a second, the second one only after the queue has begun it
+        // Steam finishes each game only after the queue has begun it. Wait for the operation, not a fixed time: `ops::lock` is process-wide,
+        // so under a full run another test can delay `begin` past any fixed sleep (the acf gone before `begin` stopped the queue and this
+        // loop then spun forever). Bounded, so a stopped queue fails the test instead of hanging it.
+        let began = |n: usize| {
+            let t = Instant::now();
+            while fs::read_dir(env.data_dir.join("operations")).map_or(0, |r| r.count()) < n {
+                assert!(t.elapsed() < Duration::from_secs(60), "the queue never began game {n}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        began(1);
         std::thread::sleep(Duration::from_millis(800));
         let _ = fs::remove_file(sandbox::steam_lib2(&env).join(r"steamapps\appmanifest_4242.acf"));
-        while fs::read_dir(env.data_dir.join("operations")).map_or(0, |r| r.count()) < 2 {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        began(2);
         std::thread::sleep(Duration::from_millis(500));
         let _ = fs::remove_file(sandbox::steam_root(&env).join(r"steamapps\appmanifest_4343.acf"));
     });
