@@ -80,7 +80,7 @@ The owner reported "0 registry findings" after every real uninstall.
      question Q1 is resolved by it.
   3. Firewall rules (roadmap row 8): built (docs/firewall.md): sandbox path tested; the real path passed the lab (run 20261209-012122) and is on
      (`ENABLED = true`, 2026-12-09).
-- **Deferred: the AUMID places.** Termius and Antigravity left usage traces only by AUMID or by a known-folder `.lnk` name, never by exe path:
+- **Deferred: the AUMID places (now row 13a, release 0.8).** Termius and Antigravity left usage traces only by AUMID or by a known-folder `.lnk` name, never by exe path:
   `Start\TileProperties` (`W~<path>` keys), `FeatureUsage` values, AUMID-named UserAssist values and Electron's runtime AUMID (`electron.app.*`). They need
   a way to tie an AUMID to the program (the shortcut's AppUserModelID read at `begin`, the same read as `Operation.links`) before they can be offered.
 - **Lab.** Done 2026-12-07 as the scenario `registry-trail` (docs/lab.md): 0.4.1 removes the three `shell` keys, leaves the protocol,
@@ -314,6 +314,17 @@ The owner reported "0 registry findings" after every real uninstall.
 - **9 / 2b RedirectionGuard (S to M).**
   - `ProcessRedirectionTrustPolicy` in the helper and `uni-lab`, with the conditions in docs/research.md section 7.
   - **Risks:** security; it must not break the helper's own file moves (lab `crash-resume` and `force-portable`).
+
+- **13a Usage traces by AUMID (M; owner, 2026-12-09).** Closes the "Deferred: the AUMID places" gap above.
+  - At `begin`, read each shortcut's `PKEY_AppUserModel_ID` (same read as `Operation.links`), store the AUMIDs (additive field, no schema bump).
+  - Offer by exact AUMID: `Start\TileProperties` `W~<path>` keys, `FeatureUsage` values, AUMID-named UserAssist values, `electron.app.<Name>`.
+  - Unchecked, Traces group, same rules as docs/usage-traces.md (exact match only, never a Microsoft or shared AUMID).
+  - Lab: extend `registry-trail` (it already leaves these traces) and turn its gaps into `owned`.
+- **13b Whole-registry search, report only (L; owner, 2026-12-09).**
+  - Walk HKCU and HKLM\SOFTWARE (both views; read only, no other users' hives) for value data and key names that contain the program's
+    folder or exe path (exact path prefix, normalized; also the 8.3 form). Budget the walk (measure first: key count and time on the owner's machine).
+  - Skip what the targeted sections already offer; report the rest on the card as "упоминания в реестре", no checkboxes.
+  - Removal is a later decision, after false positives are measured on real uninstalls (like 3j).
 
 ## Release 0.9: all users
 - **3a2 Provisioned packages (L).** As the roadmap row says:
