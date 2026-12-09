@@ -489,6 +489,23 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         elseif ($hs -ne 0) { Add-Reason 'FAIL' "the helper exited with code $hs" }
     }
 
+    # Rule 27 (restorePoint scenarios, docs/restore-point.md): after the last snapshot, in a helper session of its own (helper-point.json; the restores run in
+    # another session), the client asked the helper for a Windows restore point for a small extra program the guest installed (Lab Machine). Any outcome that is an answer passes and is reported (created, skipped, off, unavailable, needsRights, failed, timedOut): what Windows does in
+    # a Sandbox guest is the measurement. ERROR when the answer is missing, FAIL when the outcome is Unknown, a created point has no sequence number, or the
+    # helper reported an error. A comCode (the helper's process-wide COM security was refused) is a RISK line: the point may still have been made.
+    if ($sc.restorePoint) {
+        $hp = if (Test-Path (& $f 'helper-point.json')) { Read-Json (& $f 'helper-point.json') } else { $null }
+        $rp = if ($hp) { $hp.restorePoint } else { $null }
+        if ($hp -and $hp.error) { Add-Reason 'FAIL' "the restore point session reported an error: $($hp.error)" }
+        if (-not $rp) { Add-Reason 'ERROR' 'helper-point.json is missing or has no restorePoint answer' }
+        else {
+            $res['restorePoint'] = "outcome $($rp.outcome), seq $($rp.seq), code $($rp.code), endCode $($rp.endCode), comCode $($rp.comCode), reused $($rp.reused)"
+            if ($rp.outcome -eq 'unknown') { Add-Reason 'FAIL' 'the restore point outcome is unknown (the helper does not know this answer)' }
+            if ($rp.outcome -eq 'created' -and $null -eq $rp.seq) { Add-Reason 'FAIL' 'a created restore point has no sequence number' }
+            if ($null -ne $rp.comCode) { Add-Reason 'RISK' "the helper's COM security was refused (comCode $($rp.comCode)); outcome $($rp.outcome)" }
+        }
+    }
+
     # Rule 25 (restoreItems scenarios, docs/restore.md): before the restore of the rest, the helper restored only the items of the listed target types
     # (RestoreItems, bound to the records of the rescan; op-restore-items.json is its answer). ERROR when the answer is missing or no item of those types has
     # a backup (the step restored nothing). FAIL when a chosen item is not restored, any other item with a backup already has a restore outcome, or, when
@@ -687,7 +704,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

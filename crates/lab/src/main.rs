@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -215,7 +215,10 @@ fn helper_serve(pipe: &str, nonce: &str) -> Result<i32, String> {
 /// `lab_env` or `store::open`. Writes `helper-client.json` and `op-restore.json` after it has reverted to the process token.
 /// With `kinds` (target types such as `service,task`) it first restores just those items, bound to the records in `<out-dir>\op-rescan.json` (else `op-apply.json`)
 /// (the guest's copy of the rescan or apply result: the client cannot read the protected store), and writes the answer as `op-restore-items.json`.
-fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &str, kinds: Option<&str>) -> Result<i32, String> {
+/// With `point` (`--point=<app id>`) it is a session of its own, run while the program is still installed (the helper refuses an id it does not know):
+/// it only asks for a restore point (docs/restore-point.md), restores nothing, and writes `helper-point.json` (`restorePoint`, `error`) instead of
+/// `helper-client.json`. Any outcome that is an answer, not a crash, is a result to report, so it never sets `error`.
+fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &str, kinds: Option<&str>, point: Option<&str>) -> Result<i32, String> {
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
     ops::valid_op_id(op).map_err(|e| e.0)?;
     let server_pid: u32 = server_pid.parse().map_err(|_| "the server pid is not a number".to_string())?;
@@ -249,7 +252,17 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                         Err(e) => error = Some(format!("connect: {}", e.0)),
                         Ok(mut c) => {
                             v["hello"] = c.version.clone().into();
-                            if restore_data {
+                            if let Some(app_id) = point {
+                                match c.call(&Request::RestorePoint { app_ids: vec![app_id.to_string()] }) {
+                                    Ok(Reply::Point { point }) => v["restorePoint"] = serde_json::to_value(&point).map_err(|e| e.to_string())?,
+                                    Ok(Reply::Error { message }) => error = Some(format!("restore point: {message}")),
+                                    Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
+                                    Err(e) => error = Some(format!("restore point call: {e}")),
+                                }
+                            }
+                            if error.is_some() || point.is_some() {
+                                // a failed point, or a point-only session: no restores
+                            } else if restore_data {
                                 // The kept data folder of a package, bound to the record the helper shows now (a settled operation's `Reconcile` changes nothing).
                                 match c.call(&Request::Reconcile { op_id: op.into() }) {
                                     Ok(Reply::Op { op: shown }) => match data_seen(&shown) {
@@ -280,7 +293,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                                     Err(e) => error = Some(format!("call: {e}")),
                                 }
                             }
-                            if error.is_none() && pkg.is_none() && !restore_data {
+                            if error.is_none() && pkg.is_none() && !restore_data && point.is_none() {
                                 match c.call(&Request::Restore { op_id: op.into() }) {
                                     Ok(Reply::Op { op }) => restored = Some(*op),
                                     Ok(Reply::Error { message }) => error = Some(format!("restore: {message}")),
@@ -304,7 +317,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     if let Some(op) = &restored {
         std::fs::write(out.join("op-restore.json"), pretty(op)?).map_err(|e| e.to_string())?;
     }
-    std::fs::write(out.join("helper-client.json"), pretty(&v)?).map_err(|e| e.to_string())?;
+    std::fs::write(out.join(if point.is_some() { "helper-point.json" } else { "helper-client.json" }), pretty(&v)?).map_err(|e| e.to_string())?;
     Ok(if error.is_none() { 0 } else { 1 })
 }
 
@@ -427,7 +440,13 @@ fn run(args: &[String]) -> Result<i32, String> {
         return match cmd {
             "store-probe" => store_probe(arg(1)?, arg(2)?),
             "helper-serve" => helper_serve(arg(1)?, arg(2)?),
-            _ => helper_client(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?, args.get(6).map(String::as_str)),
+            _ => {
+                // after the five fixed arguments: item types for `RestoreItems` or a package kind, and `--point=<app id>`, in any order
+                let rest = &args[6.min(args.len())..];
+                let point = rest.iter().find_map(|a| a.strip_prefix("--point="));
+                let kinds = rest.iter().map(String::as_str).find(|a| !a.starts_with("--point="));
+                helper_client(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?, kinds, point)
+            }
         };
     }
     let env = match lab_env() {

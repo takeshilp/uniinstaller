@@ -125,6 +125,10 @@ const regDisplay = (k) => `${k.hive.toUpperCase()}\\${k.path} (${k.view})`;
 
 // The list order is kept between runs ({key: name | size | date, dir: asc | desc}).
 const SORT_KEY = 'uni-sort';
+// The restore point box (docs/restore-point.md): off by default, remembered when an uninstall is run with it available (a UI default, like the theme and the sort).
+const RP_KEY = 'uni-restore-point';
+const rpStored = () => { try { return localStorage.getItem(RP_KEY) === '1'; } catch { return false; } };
+const rpSave = (v) => { try { if (v) localStorage.setItem(RP_KEY, '1'); else localStorage.removeItem(RP_KEY); } catch { /* the choice lasts until the window closes */ } };
 function loadSort() {
   try { const v = JSON.parse(localStorage.getItem(SORT_KEY)); if (['name', 'size', 'date'].includes(v?.key) && ['asc', 'desc'].includes(v?.dir)) return v; } catch { /* no stored order */ }
   return { key: 'name', dir: 'asc' };
@@ -151,6 +155,7 @@ const state = {
   retention: null,
   bk: null, bkDraft: null, bkMsg: '', bkAsk: null, bkBusy: false,
   rsel: null, rlinks: null,
+  rpWant: false, rpStatus: null, runPhase: null, pointFail: null,
 };
 
 function set(patch) { Object.assign(state, patch); render(); }
@@ -307,6 +312,35 @@ const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(s
 // An operation lives in the store it was made in: one made with rights only changes with rights, one made without only without.
 const helperOn = () => state.helper.state === 'on';
 const grantBtn = () => `<button class="btn secondary" data-act="grant" ${dis()}>${S.grantAdmin}</button>`;
+// A restore point needs administrator rights (the helper or an elevated window; the sandbox has a fake) and no policy that forbids it. `rpOn` is what a run does.
+const rpRights = () => state.info.sandbox || state.info.elevated || helperOn();
+const rpAvail = () => rpRights() && !state.rpStatus?.policyOff;
+const rpOn = (want) => !!want && rpAvail();
+function rpBox(act, want, extra = '') {
+  const st = state.rpStatus, rights = rpRights(), policy = !!st?.policyOff, off = !rights || policy;
+  const why = policy ? S.rpPolicy : !rights ? `${S.rpNeedAdmin} ${grantBtn()}` : '';
+  return `<div class="rpbox" style="margin-top:12px"><label class="check"><input type="checkbox" data-act="${act}" ${want && !off ? 'checked' : ''} ${off ? 'disabled' : ''}> ${S.rpLabel}</label>
+    ${why ? `<div class="muted">${policy ? esc(why) : why}</div>` : ''}${st?.offHint ? strip('warn', S.rpOffHint) : ''}
+    ${st && st.frequencyMin > 0 ? `<div class="muted">${S.rpInterval}</div>` : ''}<div class="muted">${S.rpCost}</div>${extra}</div>`;
+}
+// What became of a point, in words (the strip of the result and the reason of the failure dialog). `rp` is `op.restorePoint`.
+function rpText(rp) {
+  const n = rp.seq != null ? S.rpAt(rp.seq, rp.atMs ? fmtDate(rp.atMs) : '') : '';
+  const T = S.rpText;
+  switch (rp.outcome) {
+    case 'created': return n ? T.created(n) : T.createdNoNumber;
+    case 'skipped': return rp.reused && n ? T.reused(n) : n ? T.skipped(n) : T.skippedNoNumber;
+    case 'failed': return T.failed(rp.code != null ? osText(`(os error ${rp.code})`) : S.errorGeneric.replace(/[.]$/, ''));
+    case 'off': case 'unavailable': case 'needsRights': case 'timedOut': return T[rp.outcome];
+    default: return T.unknown;
+  }
+}
+const rpStrip = (op) => {
+  const rp = op?.restorePoint;
+  if (!rp) return '';
+  const kind = rp.outcome === 'created' ? 'success' : ['off', 'unavailable', 'needsRights', 'failed', 'timedOut'].includes(rp.outcome) ? 'warn' : 'info'; // an outcome of a newer build is just information
+  return `<div style="margin-bottom:12px">${strip(kind, rp.comCode != null ? [rpText(rp), S.rpMore(rp.comCode)] : rpText(rp))}</div>`;
+};
 // A grant of rights starts the helper: one elevated process that changes only what lives in the protected store (docs/elevation.md).
 const rightsStrips = (op, hasAdminRows) => {
   const { elevated, sandbox } = state.info;
@@ -600,7 +634,13 @@ const pkgTech = (a, row) => {
 
 views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.loading)}</h1></div>`, bar: '' });
 
-views.running = () => (state.runPkg ? pkgRunningView() : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub));
+// The wait for Windows to make the point (bounded at 10 minutes in the core): no Back and no "stop", like every wait that holds a step.
+const pointRunningView = () => ({
+  html: `<div class="center" role="status"><div class="spinner"></div>${state.runName ? `<p class="eyebrow">${esc(state.runName)}</p>` : ''}<h1 class="display">${esc(S.rpRunningTitle)}</h1>
+    <p class="subtitle" style="max-width:560px">${esc(S.rpRunningSub)}</p><div class="mono muted" id="elapsed">${fmtElapsed(state.elapsed)}</div><div class="bar" style="width:min(420px,100%)"></div></div>`,
+  bar: '',
+});
+views.running = () => (state.runPhase === 'point' ? pointRunningView() : state.runPkg ? pkgRunningView() : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub));
 
 // A step the core does by itself (apply, restore, retry): what is happening and to which program. The core reports no progress, so the bar is indeterminate.
 views.working = () => {
@@ -867,6 +907,7 @@ views.outcome = () => {
       ${name ? `<p class="eyebrow">${esc(name)}</p>` : ''}
       <h1 class="display">${esc(o.title)}</h1>
       ${o.sub ? `<p class="subtitle">${esc(o.sub)}</p>` : ''}
+      ${state.op?.restorePoint ? `<div style="align-self:stretch;margin-top:12px">${rpStrip(state.op)}</div>` : ''}
       ${o.detail ? `<div class="card muted pre" style="margin-top:12px">${esc(o.detail)}${moreBlock(o.raw)}</div>` : ''}
       <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap">${btns}</div></div></div>`,
     bar: '',
@@ -1121,7 +1162,7 @@ views.result = () => {
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
+    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 
@@ -1341,12 +1382,20 @@ function modalHtml() {
     const op = state.op, extra = [op.items.some((i) => i.restore === 'restored') ? `<div class="muted" style="margin-top:8px">${S.purgeKeepsRestored}</div>` : '', interrupted(op).length ? strip('warn', S.purgeInterrupted) : ''].join('');
     return dialogHtml({ title: esc(S.purgeTitle), body: `<div class="muted">${esc(S.purgeNote(state.op.backupBytes ? fmtSize(state.op.backupBytes) : ''))}</div>${extra}`, goAct: 'modal-purge-go', goLabel: S.purgeGo, danger: true });
   }
+  if (state.modal === 'pointfail') {
+    const f = state.pointFail;
+    return dialogHtml({
+      title: esc(S.rpFailTitle), body: `<div class="muted">${esc(f.error || rpText(f.point))}</div><div class="muted" style="margin-top:8px">${S.rpFailNote}</div>`,
+      goAct: 'point-go', goLabel: f.batch ? S.rpGoWithoutBatch : S.rpGoWithout, goId: 'mgo',
+    });
+  }
   const d = state.details;
   if (d.app.package) return pkgDialog(d);
   const cmd = d.launch ? [d.launch.exe, d.launch.args].filter(Boolean).join(' ') : '';
   return dialogHtml({
     title: esc(S.confirmTitle(d.app.displayName)),
     body: `<div class="muted">${S.willRun}</div><div class="cmd">${esc(cmd)}</div><div class="muted">${S.confirmNote}</div>
+    ${rpBox('rp-want', state.rpWant)}
     ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
     goAct: 'modal-run', goLabel: S.run, goId: 'mrun', goOff: !!d.app.hidden && !state.hiddenOk,
   });
@@ -1487,7 +1536,8 @@ async function batchPrepare(ids) {
   set({ view: 'loading', loading: S.batchPreparing, busy: true });
   try {
     const entries = await invoke('batch_prepare', { ids });
-    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true }, busy: false, loading: null });
+    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true, rpWant: rpStored() }, busy: false, loading: null });
+    loadRpStatus();
   } catch (e) { set({ view: 'list', tab: 'programs', batch: null, busy: false, loading: null, error: errText(e) }); }
 }
 
@@ -1514,13 +1564,15 @@ function batchConfirm(b) {
     ? `<label class="check" style="white-space:normal;color:var(--warn);margin-bottom:12px"><input type="checkbox" data-act="batch-hidden-ok" ${b.hiddenOk ? 'checked' : ''}> ${esc(S.batchHiddenConfirm(hidden.map((e) => e.app.displayName).join(', ')))}</label>` : '';
   const keepBox = ready.some((e) => e.app.package)
     ? `<label class="check" style="white-space:normal;margin-bottom:12px"><input type="checkbox" data-act="batch-keep-data" ${b.keepData ? 'checked' : ''}> ${S.batchKeepData}</label>${b.keepData ? '' : strip('warn', S.keepDataOff)}` : '';
+  // packages are removed by Windows and a point does not bring them back: a queue of them only has no box, a mixed one says so
+  const rpBoxHtml = ready.some((e) => !e.app.package) ? rpBox('batch-rp-want', b.rpWant, ready.some((e) => e.app.package) ? `<div class="muted">${S.rpBatchPackages}</div>` : '') : '';
   const ok = ready.length > 0 && (!hidden.length || b.hiddenOk) && !state.busy;
   const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="batch-back">${S.cancel}</button>
     <button class="btn primary" data-act="batch-run" ${ok ? '' : 'disabled'}>${S.batchRun(ready.length)}</button></div>`;
   const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
     <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
     ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
-    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${keepBox}${hiddenBox}</div>`;
+    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${keepBox}${rpBoxHtml}${hiddenBox}</div>`;
   return { html, bar };
 }
 
@@ -1543,9 +1595,17 @@ async function batchMove(id, dir) {
   } catch (e) { fail(e); }
 }
 
-async function batchRun() {
+async function batchRun(noPoint = false) {
   const b = state.batch;
   const ready = b.entries.filter((e) => e.launch);
+  // one point for the whole queue, before the first program (docs/restore-point.md, D6)
+  if (!noPoint && ready.some((e) => !e.app.package) && rpAvail()) {
+    rpSave(!!b.rpWant);
+    if (b.rpWant) {
+      const first = ready[0].app.displayName;
+      if (!await ensurePoint(ready.map((e) => e.appId), ready.length > 1 ? S.rpBatchName(first, ready.length - 1) : first, 'batch', () => batchRun(true), true)) return;
+    }
+  }
   set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false }, busy: true, elapsed: 0, procs: [] });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let record;
@@ -1720,8 +1780,28 @@ async function doPreview() {
 }
 
 let timer;
-async function startUninstall() {
+// Asks Windows for the restore point before anything is begun. A point that was made, or that Windows answered with its earlier one, lets the flow go on; anything
+// else asks first (`pointfail`: "Удалить без точки" calls `proceed`, Cancel leaves everything as it was, nothing has begun).
+async function ensurePoint(ids, name, back, proceed, batch = false) {
+  set({ modal: null, view: 'running', busy: true, runPhase: 'point', runName: name, elapsed: 0, procs: [] });
+  timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
+  let point = null, error = null;
+  try { point = await invoke('restore_point_create', { ids }); } catch (e) { error = errText(e); }
+  clearInterval(timer);
+  if (point && ['created', 'skipped'].includes(point.outcome)) { set({ runPhase: null }); return true; }
+  set({ runPhase: null, view: back, busy: false, modal: 'pointfail', pointFail: { point, error, proceed, batch } });
+  return false;
+}
+async function loadRpStatus() {
+  try { set({ rpStatus: await invoke('restore_point_status') }); } catch { set({ rpStatus: null }); }
+}
+
+async function startUninstall(noPoint = false) {
   const pkg = !!state.details?.app.package, keep = state.keepData && !state.keepFailed;
+  if (!pkg && !noPoint && rpAvail()) {
+    rpSave(!!state.rpWant);
+    if (state.rpWant && !await ensurePoint([state.appId], state.details.app.displayName, 'card', () => startUninstall(true))) return;
+  }
   set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runPkg: pkg ? { percent: null, local: !helperOn() } : null });
   timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
   let op;
@@ -2079,6 +2159,9 @@ const actions = {
   'modal-cancel': () => set({ modal: null }),
   'modal-cancel-overlay': (el, e) => { if (e.target === el) set({ modal: null }); },
   'modal-run': () => startUninstall(),
+  'rp-want': (el) => { state.rpWant = el.checked; },
+  'batch-rp-want': (el) => { state.batch.rpWant = el.checked; },
+  'point-go': () => { const f = state.pointFail; set({ modal: null, pointFail: null }); f?.proceed(); },
   'stop-wait': () => invoke('stop_waiting'),
   expand: (el, e) => {
     if (e.target.closest('input')) return;
@@ -2303,7 +2386,7 @@ function escapeKey(e) {
 
 // Delete on a program of the list asks for the same confirmation as the card does.
 // The uninstall dialog starts with its choices at the safe defaults: the data of a package is kept, nothing is confirmed yet.
-const openUninstall = () => set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false });
+const openUninstall = () => { set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored() }); loadRpStatus(); };
 async function uninstallFromList(id) {
   await openCard(id);
   const d = state.details;

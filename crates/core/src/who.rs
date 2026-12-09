@@ -1012,12 +1012,12 @@ fn consumers(env: &Env) -> Vec<(String, io::Result<Vec<Consumer>>)> {
     by_ns.into_iter().map(|(ns, v)| (ns, Ok(v))).collect()
 }
 
-fn wmi_err(e: windows::core::Error) -> io::Error {
+pub(crate) fn wmi_err(e: windows::core::Error) -> io::Error {
     io::Error::other(e.message())
 }
 
 /// `Get` of a string property; missing or null is empty.
-fn wmi_text(o: &IWbemClassObject, prop: &str) -> String {
+pub(crate) fn wmi_text(o: &IWbemClassObject, prop: &str) -> String {
     let name: Vec<u16> = prop.encode_utf16().chain(Some(0)).collect();
     let mut v = VARIANT::default();
     // SAFETY: the name is NUL-terminated; `v` is cleared when dropped.

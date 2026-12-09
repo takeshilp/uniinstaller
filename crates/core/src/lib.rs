@@ -19,6 +19,7 @@ pub mod profiles;
 pub mod references;
 pub mod scan;
 pub mod registry;
+pub mod restore_point;
 pub mod rm;
 pub mod sandbox;
 pub mod safety;

@@ -422,6 +422,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         backup_deleted: None,
         backup_bytes: 0,
         links: vec![],
+        restore_point: None,
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -1065,6 +1066,19 @@ pub fn remind_after_reboot(env: &Env, op_id: &str, on: bool) -> Result<Operation
     op.continue_after_reboot = on.then(now_ms);
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
+    Ok(op)
+}
+
+/// Records the restore point the user asked for before this operation began (docs/restore-point.md). Display only; set once, never overwritten.
+pub fn note_restore_point(env: &Env, op_id: &str, point: &RestorePoint) -> Result<Operation> {
+    guard(env)?;
+    valid_op_id(op_id)?;
+    let _g = lock_op(env, op_id)?;
+    let mut op = load(env, op_id)?;
+    if op.restore_point.is_none() {
+        op.restore_point = Some(point.clone());
+        save(env, &op)?;
+    }
     Ok(op)
 }
 
@@ -1864,6 +1878,7 @@ mod tests {
             backup_bytes: 0,
             removal_started: None,
             links: vec![],
+            restore_point: None,
         }
     }
 

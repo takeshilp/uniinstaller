@@ -15,6 +15,8 @@ use uni_core::{Result, elevation, ops, store, trace};
 
 const NOTES: &str = "HKCU64:SandboxNotes";
 const TRACED: &str = "HKCU64:SandboxTraced";
+const SUITE: &str = "HKCU64:SandboxSuite";
+const ORPHAN: &str = "HKCU64:SandboxOrphan";
 
 fn opts() -> RunOptions {
     RunOptions { show_window: false, poll: Duration::from_millis(50), ..Default::default() }
@@ -131,6 +133,50 @@ fn flow_through_the_pipe() {
     let served = s.thread.join().unwrap().unwrap();
     assert!(served.requests >= 6);
     assert_eq!(served.client.unwrap().pid, std::process::id());
+}
+
+/// A restore point asked for through the pipe is noted on the `Begin`s of the listed programs (the fake backend: nothing reaches Windows).
+#[test]
+fn restore_point_through_the_pipe() {
+    let f = Fixture::new();
+    let point_of = |r: Reply| match r {
+        Reply::Point { point } => point,
+        other => panic!("expected a point, got {other:?}"),
+    };
+    let ask = |c: &mut Client, ids: &[&str]| call(c, Request::RestorePoint { app_ids: ids.iter().map(|s| s.to_string()).collect() });
+    let begin = |c: &mut Client, id: &str| op_of(call(c, Request::Begin { app_id: id.into(), hidden_ok: false }));
+    let list = f.root.join("restore-points.json");
+    let s = start(&f);
+    let mut c = connect(&s);
+    // refused before anything is made
+    assert!(error_of(ask(&mut c, &[])).contains("1 to 1000"));
+    let _ = error_of(ask(&mut c, &["HKCU64:NoSuchProgram"])); // an id that does not describe
+    assert!(!list.exists());
+    // a point for two programs, then the Begin of one of them
+    let p = point_of(ask(&mut c, &[NOTES, SUITE]));
+    assert_eq!((p.outcome, p.seq), (PointOutcome::Created, Some(1)));
+    assert!(p.com_code.is_none(), "the helper's COM security is not set in this process, so there is nothing to report");
+    let op = begin(&mut c, NOTES);
+    assert_eq!(op.restore_point.as_ref(), Some(&p));
+    assert_eq!(ops::load(&store::open(&f.env).unwrap(), &op.id).unwrap().restore_point, Some(p.clone()), "saved in the protected store");
+    // the second listed program gets the same point; a program asked for again does not
+    assert_eq!(begin(&mut c, SUITE).restore_point.as_ref(), Some(&p));
+    assert!(begin(&mut c, NOTES).restore_point.is_none(), "the record is used up");
+    // within the rate window the point is given again and nothing new is made
+    let again = point_of(ask(&mut c, &[ORPHAN]));
+    assert_eq!((again.outcome, again.reused, again.seq), (PointOutcome::Skipped, true, Some(1)));
+    assert_eq!(std::fs::read(&list).unwrap().iter().filter(|b| **b == b'{').count(), 1, "one point in the fake's list");
+    // a Begin of a program that was not listed drops the record
+    assert!(begin(&mut c, NOTES).restore_point.is_none());
+    assert!(begin(&mut c, ORPHAN).restore_point.is_none(), "gone with the unlisted Begin");
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+    // a new session starts with no record
+    let s = start(&f);
+    let mut c = connect(&s);
+    assert!(begin(&mut c, NOTES).restore_point.is_none());
+    drop(c);
+    s.thread.join().unwrap().unwrap();
 }
 
 /// A purge through the pipe: the protected store's own backup goes, the record stays, and nothing else of the operation moves again.

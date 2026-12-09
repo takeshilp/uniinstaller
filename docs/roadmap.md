@@ -31,7 +31,7 @@ How each open row is built, grouped into releases 0.5 to 1.0: docs/next-plan.md.
 | 3e | **Quiet uninstall:** opt-in unattended mode with per-installer switches; a real unattended batch | docs/competitors.md | planned |
 | 3f | **Launcher games:** Steam hand-off uninstall waited on properly, then Epic, GOG, EA, Ubisoft, Battle.net | docs/competitors.md | planned |
 | 3g | **Explorer context menu:** "Удалить через Uniinstaller" on shortcuts, executables and folders | docs/competitors.md | planned |
-| 3h | **Restore point** before an uninstall (optional, next to our own backup) | docs/competitors.md | planned |
+| 3h | **Restore point** before an uninstall (optional, next to our own backup) | docs/competitors.md, docs/restore-point.md | done 2026-12-09 (branch `claude/restore-point`; code, helper request with COM security, GUI and harness self-tests done; the real call was never made by an agent: the lab step in `nsis-machine-svc` and the owner's manual check in docs/manual-checks.md are still to run) |
 | 3i | **Package managers:** Scoop and Chocolatey apps listed and removed by their manager; winget id and upgrades | docs/competitors.md | planned |
 | 3j | **Leftovers with no program:** unowned folders in Program Files, ProgramData, AppData (report only, unchecked) | docs/competitors.md | planned |
 | 3k | **Installed together** (bundleware) offered as a group, never pre-ticked | docs/competitors.md | planned |

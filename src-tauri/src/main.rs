@@ -16,7 +16,7 @@ use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, elevation, force, icon, inventory, ops, paths, settings, store, trace};
+use uni_core::{batch, elevation, force, icon, inventory, now_ms, ops, paths, restore_point, settings, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -30,6 +30,23 @@ struct BatchSlot {
     shown: Arc<Mutex<Option<Vec<BatchEntry>>>>,
     stop_after: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+}
+
+/// The Windows restore point asked for before the uninstalls that follow (docs/restore-point.md): the record the local route attaches to the operations
+/// it begins (the helper keeps its own), and whether a point is being made, which refuses an update install (on the helper route the operations lock is
+/// in the helper's process, so `ops::is_busy` alone would miss it).
+#[derive(Clone, Default)]
+struct PointSlot {
+    pending: Arc<Mutex<Option<restore_point::Pending>>>,
+    creating: Arc<AtomicBool>,
+}
+
+/// Notes the pending restore point on an operation the local route just began. Display only: a failed note never fails the uninstall.
+fn attach_point(env: &Env, slot: &Mutex<Option<restore_point::Pending>>, app_id: &str, op: Operation) -> Operation {
+    match restore_point::take(&mut lock(slot), app_id, now_ms()) {
+        Some(p) => ops::note_restore_point(env, &op.id, &p).unwrap_or(op),
+        None => op,
+    }
 }
 
 /// Clears `BatchSlot::running` however `batch_run` ends.
@@ -773,12 +790,45 @@ async fn export_list(env: State<'_, Env>, format: String, text: String) -> Res<P
     blocking(move || s(ops::export_list(&env, &format, &text))).await
 }
 
+/// What the restore point box shows before anything is asked: policy and interval, from the registry only (no rights).
+#[tauri::command]
+fn restore_point_status() -> restore_point::PointStatus {
+    restore_point::status()
+}
+
+/// Makes the Windows restore point for the programs about to be uninstalled (the dialog or the batch confirmation, before the first `begin`). The route is
+/// the one `uninstall` takes: through the helper when it is connected (it keeps the record for its own `Begin`s), otherwise here (an elevated process on the
+/// protected store; the sandbox's fake; without rights the core answers `needsRights`). The wait is bounded (`restore_point::POINT_WAIT`).
+#[tauri::command]
+async fn restore_point_create(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, ids: Vec<String>) -> Res<RestorePoint> {
+    if points.creating.swap(true, Ordering::SeqCst) {
+        return Err("a restore point is already being made".into());
+    }
+    let creating = Running(points.creating.clone());
+    let (env, helper, pending) = (env.inner().clone(), helper.inner().clone(), points.pending.clone());
+    blocking(move || {
+        let _creating = creating;
+        if helper.connected() {
+            return match helper.call(&app, &Request::RestorePoint { app_ids: ids })? {
+                Reply::Point { point } => Ok(point),
+                other => Err(format!("unexpected answer of the helper: {other:?}")),
+            };
+        }
+        let point = s(restore_point::create(&env, &ids, restore_point::POINT_WAIT))?;
+        *lock(&pending) = Some(restore_point::Pending::new(ids, point.clone(), now_ms()));
+        Ok(point)
+    })
+    .await
+}
+
 /// begin + run_native in one blocking call; progress goes out as `native-progress` events.
 #[tauri::command]
-async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>) -> Res<Operation> {
+#[allow(clippy::too_many_arguments)]
+async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>) -> Res<Operation> {
     let env = env.inner().clone();
     let protected = env.protected;
     let helper = helper.inner().clone();
+    let pending = points.pending.clone();
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
     blocking(move || {
@@ -808,7 +858,7 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             let run = s(ops::run_launch(&env, &op.launch, &opts))?;
             return helper.report_native(&app, op.id, run);
         }
-        let op = s(ops::begin(&env, &id, hidden_ok))?;
+        let op = attach_point(&env, &pending, &id, s(ops::begin(&env, &id, hidden_ok))?);
         s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
     })
     .await
@@ -832,7 +882,7 @@ async fn batch_prepare(env: State<'_, Env>, slot: State<'_, BatchSlot>, ids: Vec
 /// the uninstaller's processes as `native-progress`. Only ids come back from the UI; they must be exactly the runnable ids that were shown.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>) -> Res<Batch> {
+async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>) -> Res<Batch> {
     let entries = s(batch::confirmed(lock(&slot.shown).take(), &ids))?;
     if slot.running.swap(true, Ordering::SeqCst) {
         return Err(batch::RUNNING.into());
@@ -841,6 +891,7 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
     let env = env.inner().clone();
     let protected = env.protected;
     let helper = helper.inner().clone();
+    let pending = points.pending.clone();
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
     let stop_after = slot.stop_after.clone();
@@ -863,7 +914,7 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             if via_helper {
                 helper.op(&app, &Request::Begin { app_id: it.app_id.clone(), hidden_ok }).map_err(uni_core::Error)
             } else {
-                ops::begin(&env, &it.app_id, hidden_ok).map(|o| mark(o, protected))
+                ops::begin(&env, &it.app_id, hidden_ok).map(|o| mark(attach_point(&env, &pending, &it.app_id, o), protected))
             }
         };
         let native = |op: &Operation| {
@@ -1250,13 +1301,13 @@ async fn update_check(app: AppHandle) -> Res<Option<String>> {
 // shortcut: the updater has no rollback and its end-to-end check (0.1.0 -> 0.1.1) is manual,
 // add a rollback path if a broken release ever ships.
 #[tauri::command]
-async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: State<'_, HelperSlot>, batch: State<'_, BatchSlot>) -> Res<()> {
+async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: State<'_, HelperSlot>, batch: State<'_, BatchSlot>, points: State<'_, PointSlot>) -> Res<()> {
     use tauri_plugin_updater::UpdaterExt;
     if helper.connected() {
         return Err("close the administrator session first".into());
     }
     // Between two programs of a batch `OP_LOCK` is free, so `is_busy()` alone would let an update kill the queue.
-    if ops::is_busy() || slot.get().session.is_some() || batch.running.load(Ordering::SeqCst) {
+    if ops::is_busy() || slot.get().session.is_some() || batch.running.load(Ordering::SeqCst) || points.creating.load(Ordering::SeqCst) {
         return Err("operation in progress".into());
     }
     if let Some(u) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? {
@@ -1293,6 +1344,7 @@ fn main() {
         .manage(helper_slot)
         .manage(StopFlag(Arc::new(AtomicBool::new(false))))
         .manage(BatchSlot::default())
+        .manage(PointSlot::default())
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(None)))
         .manage(WhoSlot(Mutex::new(None)))
@@ -1332,6 +1384,8 @@ fn main() {
             reinstall_options,
             open_store_page,
             package_left,
+            restore_point_status,
+            restore_point_create,
             uninstall,
             stop_waiting,
             batch_prepare,

@@ -850,6 +850,7 @@ fn stage1_manifest_loads_and_restores() {
     assert!(op.app.hidden.is_none(), "the old format has no hidden mark");
     assert!(op.forced.is_none(), "the old format has no forced mark");
     assert!(op.continue_after_reboot.is_none(), "the old format has no restart marker");
+    assert!(op.restore_point.is_none(), "the old format has no restore point");
     assert!(op.backup_deleted.is_none() && op.items.iter().all(|i| i.size.is_none()), "the old format has no backup mark and no sizes");
     assert!(matches!(&ops::history(&f.env).unwrap()[0], HistoryEntry::Ok { op } if op.id == "op-1"));
     // per item: the Run value alone first, then the rest (an old record has no `restoreMs`, `size` or `backupDeleted`)

@@ -942,3 +942,42 @@ Object.assign(S.errors, {
   'the settings changed since they were shown; look at them again': 'Настройки изменились с тех пор, как их показали. Посмотрите их ещё раз.',
   'another Uniinstaller window is saving the settings; try again': 'Другое окно Uniinstaller сохраняет настройки. Повторите через несколько секунд.',
 });
+
+// Windows restore point before an uninstall (docs/restore-point.md)
+Object.assign(S, {
+  rpLabel: 'Создать точку восстановления Windows',
+  rpNeedAdmin: 'Нужны права администратора',
+  rpPolicy: 'Отключено политикой Windows',
+  rpOffHint: 'Похоже, защита системы выключена; Windows может отказать в создании точки.',
+  rpInterval: 'Windows не создаёт точки чаще заданного интервала (по умолчанию раз в сутки); если точка уже есть, новой не будет — покажем, какая осталась.',
+  rpCost: 'Чтобы освободить место, Windows может удалить самые старые точки восстановления и прежние версии файлов.',
+  rpBatchPackages: 'Точка восстановления не вернёт приложения Store из этой очереди.',
+  rpRunningTitle: 'Создаём точку восстановления Windows…',
+  rpRunningSub: 'Обычно до минуты; ждём не больше 10 минут.',
+  rpFailTitle: 'Точку восстановления создать не удалось',
+  rpFailNote: 'Можно удалить без точки или отменить и вернуться назад: ничего не удалено.',
+  rpGoWithout: 'Удалить без точки',
+  rpGoWithoutBatch: 'Запустить без точки',
+  rpBatchName: (first, more) => `${first} и ещё ${N(more)}`,
+  rpAt: (seq, date) => `№${seq}${date ? ` (${date})` : ''}`,
+  rpMore: (code) => `Код защиты COM: ${code}`,
+  rpText: {
+    created: (n) => `Создана точка восстановления Windows ${n}. Откатить систему можно в «Восстановлении системы» — сами мы ничего не откатываем.`,
+    createdNoNumber: 'Windows сообщила о создании точки восстановления. Откатить систему можно в «Восстановлении системы» — сами мы ничего не откатываем.',
+    skipped: (n) => `Windows не создала новую точку: она не создаёт их чаще заданного интервала. Есть точка ${n}, откатить можно к ней.`,
+    skippedNoNumber: 'Windows не создала новую точку: она не создаёт их чаще заданного интервала.',
+    reused: (n) => `Используется точка ${n}, созданная перед предыдущим удалением.`,
+    timedOut: 'Windows не ответила за 10 минут; точка может появиться позже.',
+    off: 'Точка не создана: защита системы выключена.',
+    unavailable: 'Точка не создана: в этой системе недоступен компонент восстановления системы.',
+    needsRights: 'Точка не создана: нужны права администратора.',
+    failed: (why) => `Точка не создана: ${why}.`,
+    unknown: 'Сведения о точке восстановления из более новой версии Uniinstaller.',
+  },
+});
+Object.assign(S.errors, {
+  'restore point: there is no program to make a restore point for': 'Не для чего создавать точку восстановления.',
+  'restore point: Windows removes Store packages itself, and a restore point does not bring them back': 'Приложения Store удаляет сама Windows, и точка восстановления их не вернёт: для них точка не создаётся.',
+  'debug build: restore points are never made': 'В отладочной сборке точки восстановления не создаются.',
+  'a restore point is already being made': 'Точка восстановления уже создаётся.',
+});

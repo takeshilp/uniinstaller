@@ -826,6 +826,10 @@ pub struct Operation {
     /// usage values that name a removed shortcut can be matched later (docs/usage-traces.md). Absent when none, so other manifests stay byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+    /// The Windows restore point the user asked for before this uninstall, and what came of it (docs/restore-point.md). Display only: nothing ever acts
+    /// on it. Absent when the user did not ask, so other manifests stay byte-identical; an older build ignores it and drops it on its next save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_point: Option<RestorePoint>,
     /// What Windows Installer registered for the program, read by `ops::begin` before the uninstaller ran (docs/msi.md). Only on operations
     /// whose uninstaller is msiexec; absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -842,6 +846,59 @@ pub struct Operation {
     /// Set only by the GUI after loading (`ops::backup_bytes`), like `protected`: never read from or written to a manifest.
     #[serde(default, skip_deserializing, skip_serializing_if = "is_zero")]
     pub backup_bytes: u64,
+}
+
+/// What came of a request for a Windows restore point (`restore_point::create`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePoint {
+    pub outcome: PointOutcome,
+    /// Windows' sequence number of the point (for a skip: the earlier point's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// The point's creation time as Windows lists it (for a skip: the earlier point's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+    /// When we asked.
+    pub asked_ms: u64,
+    /// `nStatus` of a failed BEGIN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<u32>,
+    /// `nStatus` of the END call after a good BEGIN (the outcome stays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_code: Option<u32>,
+    /// The helper's `CoInitializeSecurity` HRESULT when it failed (docs/restore-point.md): a broken setup shows in the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub com_code: Option<i32>,
+    /// The point of an earlier request of this process, given again instead of making another one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reused: bool,
+}
+
+impl RestorePoint {
+    pub fn of(outcome: PointOutcome, asked_ms: u64) -> RestorePoint {
+        RestorePoint { outcome, seq: None, at_ms: None, asked_ms, code: None, end_code: None, com_code: None, reused: false }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PointOutcome {
+    /// Windows made a new point.
+    Created,
+    /// Windows made no new point: it keeps one in each interval (or this process gave its own point again, `reused`).
+    Skipped,
+    /// System protection is off (the System Restore service is disabled).
+    Off,
+    /// The Windows API for restore points could not be loaded.
+    Unavailable,
+    NeedsRights,
+    Failed,
+    /// Windows did not answer in time; the point may still appear.
+    TimedOut,
+    /// An outcome a later build adds: read as this so the operation still loads; never produced here.
+    #[serde(other)]
+    Unknown,
 }
 
 fn is_false(b: &bool) -> bool {

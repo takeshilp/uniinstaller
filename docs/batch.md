@@ -94,6 +94,7 @@ elevation shortcut 15 class); the summary shows such an item as "прерван�
 - Commands: `batch_prepare` (read-only; keeps what it returned in `BatchSlot.shown`), `batch_run` (confirmed ids only, one blocking call; routes
   `begin` and the native step through the helper when `helper.connected()` at the start, else locally), `batch_stop_after`, `batch_interrupted`
   (own store only; empty while a queue runs), `batch_close`. Events: `batch-progress` (the record and the current index), `native-progress` as before.
+- **Restore point** (docs/restore-point.md): the confirmation screen has the same box as the single card (a queue of packages only gets none; a mixed queue gets a muted line that the point does not bring Store apps back). One point is made for the whole queue before `batch_run` (description `Uniinstaller: <first name> +<n-1>`) and attached to every operation the queue begins (`PointSlot` locally, the helper `Session` on the helper route; a sliding 30-minute window, dropped when an unlisted id is begun). The batch record and the confirmation binding are unchanged.
   `update_install` is refused while `BatchSlot.running` (between two programs `OP_LOCK` is free, so `is_busy()` alone is not enough).
 - Selection mode: "Выбрать несколько" turns rows into `<label>` + checkbox (no `data-act` on the label, or one click fires twice); a program without
   an uninstall command is disabled. The order is the tick order (a JS `Set`), shown by a number on each ticked row; the confirmation can reorder it. Bar: count, "Отмена", "Удалить выбранные: n".

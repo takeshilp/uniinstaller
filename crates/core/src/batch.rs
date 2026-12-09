@@ -264,6 +264,7 @@ mod tests {
             backup_bytes: 0,
             removal_started: None,
             links: vec![],
+            restore_point: None,
         }
     }
 

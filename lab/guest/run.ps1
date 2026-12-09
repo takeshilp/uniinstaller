@@ -366,6 +366,30 @@ try {
             Save-Inventory $out 's7' $T; Step 's7'
         }
     }
+    if ($sc.restorePoint -and -not $sc.force -and -not $sc.expect_begin_error) {
+        # The restore point step runs after the last snapshot (s5) and nothing is compared after it: a real point makes Windows remove empty locale folders under
+        # Program Files in the background shortly afterwards, which rule 10 (the scan changed the system) reads as a change when the point comes before a snapshot
+        # (docs/bugs-lab.md). The scenario's own program is gone by now, and the helper refuses an id it does not know, so a small extra program is installed
+        # (labmachine.exe, per machine) and the point is requested for it, in a helper session of its own that restores nothing (helper-point.json).
+        # Nothing here may stop the scenario: any failure is logged and the analyzer (rule 27) reports it.
+        try {
+            try { Enable-ComputerRestore -Drive 'C:\' -ErrorAction Stop; Step 'Enable-ComputerRestore C:' }
+            catch { Step "Enable-ComputerRestore failed: $($_.Exception.Message)" }
+            $pproc = Start-Process "$bin\labmachine.exe" -PassThru
+            Step "install labmachine.exe for the restore point -> $(Wait-Exit $pproc 10 'install labmachine.exe')"
+            $null = Lab 'apps-point.json' @('list')
+            $papp = @((Read-Json 'apps-point.json') | Where-Object { $_.displayName -eq 'Lab Machine' })
+            if ($papp.Count -ne 1) { throw "expected one program named 'Lab Machine', found $($papp.Count)" }
+            $ppipe = 'uniinstaller-helper-' + [guid]::NewGuid().ToString('N')
+            $pnonce = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+            $psrv = Start-Process "$bin\uni-lab.exe" -ArgumentList @('helper-serve', "`"$ppipe`"", "`"$pnonce`"") -NoNewWindow -PassThru `
+                -RedirectStandardOutput "$out\helper-point-serve.out" -RedirectStandardError "$out\helper-point-serve.err"
+            $null = $psrv.Handle
+            $null = Lab 'helper-point.out' @('helper-client', "`"$ppipe`"", "`"$pnonce`"", "`"$($psrv.Id)`"", 'op-0', "`"$out`"", "`"--point=$($papp[0].id)`"")
+            $done.exitCodes['helper-serve-point'] = Wait-Exit $psrv 15 'helper-serve (restore point)'
+            Step "helper-serve (restore point) -> $($done.exitCodes['helper-serve-point'])"
+        } catch { Step "restore point step failed: $($_.Exception.Message)" }
+    }
     $done.ok = $true
 } catch {
     $done.error = "$_"

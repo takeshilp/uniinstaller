@@ -17,7 +17,7 @@ Design checks of the UI: the headless-Edge harness in `tools/ui-harness/` (see "
 Output and scratch go to `target/ui-harness/`. Run from Git Bash in that folder:
 - `python shoot.py <name> [w h] [shots...]` -> `target/ui-harness/<name>-<shot>.png`; env `THEME=dark|light`, `EDGE_FLAGS=--force-high-contrast`.
 - `./sets.sh <tag> <shots...>` -> the five sets (dark, light, forced colors, narrow 900x620, wide 1920x1080) in `target/ui-harness/shots/`.
-- `python selftest.py exportsb focussb keyssb reskeyssb bkupsb` -> the PASS/FAIL lines of the list export, keyboard, focus, dialog and backup-settings self-tests (142 PASS on 2026-12-09). Arrow keys on the period radios are emulated there (focus + checked + a synthetic `change`), because synthetic key events have no default action.
+- `python selftest.py exportsb focussb keyssb reskeyssb bkupsb rpsb rprights` -> the PASS/FAIL lines of the list export, keyboard, focus, dialog, backup-settings and restore-point self-tests (195 PASS, 0 FAIL on 2026-12-09; `rpsb` 48, `rprights` 5; `rpsb` needs the per-shot budget in `BUDGET` of `selftest.py`). The restore-point shots: `rpdialogsb`, `rpneeds`, `rpfailsb`, `rpresultsb`, `rpresultfailsb` (the sandbox mock `RP-MOCK` in `mock.js` plays every outcome). Arrow keys on the period radios are emulated there (focus + checked + a synthetic `change`), because synthetic key events have no default action.
 - `python evalshot.py <shot>` -> console errors of one screen; `python sheet.py <out.png> <cols> <png>...` -> a contact sheet.
 - `python contrast.py` -> WCAG ratios of the palette; exit 1 when a pair is below its minimum.
 `mock.js` holds the screens: `?shot=<name>` clicks through to one; a name ending in `sb` runs in sandbox mode. Test data only, no real names or paths.
@@ -25,7 +25,7 @@ When `app.js` gains a command, add its mock there, or the screen that calls it r
 
 ## UI style
 Plain CSS in `ui/styles.css`, tokens in `:root` (dark, the default) and `html[data-theme=light]`. `app.js` sets `data-theme` from the stored choice (`localStorage`
-key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `matchMedia`). Never write a colour outside the tokens.
+key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `matchMedia`). `localStorage` key `uni-restore-point` (`'1'` or absent) is the remembered choice of the restore-point box on the uninstall confirmation (docs/restore-point.md); the point phase is `running` with `runPhase: 'point'` (no Back, no stop), its failure is the dialog `pointfail` (focus on Cancel), and the result strip comes from `op.restorePoint`. Never write a colour outside the tokens.
 - **Surfaces:** `--bg` window, `--surface` cards, `--surface2` raised layers (dialogs, popover, toast) and secondary buttons. Layers are separated by a 1 px
   `--stroke`, not by shadow; `--shadow` only on raised layers. Radii: `--r-sm` 4 px (buttons, inputs, checkboxes, pills), `--r-md` 8 px (cards, dialogs, tiles),
   `--r-full` only for the round "done" mark.

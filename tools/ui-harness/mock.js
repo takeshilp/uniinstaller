@@ -333,6 +333,39 @@
   }
   // PKG-OPS-END
   // PKG-HANDLERS-END
+  // RP-MOCK-BEGIN: restore point before an uninstall (docs/restore-point.md). The mode is `window.__rpMode` (default created; the shot rpfailsb starts as off),
+  // `__rpHold` makes the point wait until `__rpRelease()`, `__calls` logs the order of the commands, `__opRp` is the restore point of the operation History opens.
+  {
+    const rpMode = () => window.__rpMode || (is('rpfailsb') ? 'off' : 'created');
+    const T0 = 1795000000000;
+    const rpPoint = () => ({
+      created: { outcome: 'created', seq: 7, atMs: T0, askedMs: T0 },
+      skipped: { outcome: 'skipped', seq: 6, atMs: T0 - 43200000, askedMs: T0 },
+      reused: { outcome: 'skipped', seq: 7, atMs: T0 - 300000, askedMs: T0, reused: true },
+      off: { outcome: 'off', askedMs: T0 },
+      needsRights: { outcome: 'needsRights', askedMs: T0 },
+      unavailable: { outcome: 'unavailable', askedMs: T0 },
+      failed: { outcome: 'failed', code: 112, askedMs: T0 },
+      timedOut: { outcome: 'timedOut', askedMs: T0 },
+    })[rpMode()];
+    const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
+    const origUninstall = handlers.uninstall, origBatchRun = handlers.batch_run, origLoadOp = handlers.load_op;
+    Object.assign(handlers, {
+      restore_point_status: () => window.__rpStatus || { policyOff: false, offHint: false, frequencyMin: 1440 },
+      restore_point_create: async (a) => {
+        log('restore_point_create', a);
+        if (window.__rpHold) await new Promise((r) => { window.__rpRelease = r; });
+        if (rpMode() === 'refused') return Promise.reject('restore point: Windows removes Store packages itself, and a restore point does not bring them back');
+        return (window.__lastPoint = rpPoint());
+      },
+      uninstall: async (a) => { log('uninstall', a); const o = await origUninstall(a); return window.__lastPoint ? { ...o, restorePoint: window.__lastPoint } : o; },
+      batch_run: (a) => { log('batch_run', a); return origBatchRun(a); },
+      load_op: (a) => { const o = origLoadOp(a); return window.__opRp ? { ...o, restorePoint: window.__opRp } : o; },
+    });
+    if (is('rpresultsb')) window.__opRp = { outcome: 'created', seq: 7, atMs: T0, askedMs: T0 };
+    if (is('rpresultfailsb')) window.__opRp = { outcome: 'failed', code: 1460, askedMs: T0, comCode: -2147024891 };
+  }
+  // RP-MOCK-END
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -501,6 +534,147 @@
       await arrowTo('bkd180'); await savePress();
       document.querySelector('[data-act="bk-confirm-go"]')?.click(); await wait(300);
       ok('stale: told to look again, the view is reloaded', /Настройки изменились в другом окне/.test(document.querySelector('#bkmsg').textContent));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // restore point before an uninstall: the box, the point phase, the order of the calls, the failure dialog, the batch box, the result strips
+    if (s === 'rpsb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);
+      const key = (target, k, extra) => (target || document).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+      const calls = () => (window.__calls || []).map((c) => c.name).join();
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const box = () => document.querySelector('input[data-act="rp-want"]');
+      const reset = (mode) => { window.__calls = []; window.__lastPoint = null; window.__rpMode = mode || 'created'; };
+      const openDialog = async () => { await openB(); await click('[data-act="confirm"]'); await wait(200); };
+      const run = async (ms) => { document.querySelector('[data-act="modal-run"]').click(); await wait(ms || 400); };
+      const home = async () => { await click('#main [data-act="home"], [data-act="batch-home"]'); await wait(200); };
+      localStorage.removeItem('uni-restore-point');
+      // the dialog
+      await openDialog();
+      ok('the box is in the uninstall dialog, enabled and off by default', !!box() && !box().checked && !box().disabled);
+      ok('the cost line is always shown', /освободить место/.test(txt('.dialog')) && /самые старые точки восстановления/.test(txt('.dialog')));
+      ok('the interval line is shown with the Windows default', /не создаёт точки чаще заданного интервала/.test(txt('.dialog')));
+      ok('no warning while the status is quiet', !document.querySelector('.dialog .strip'));
+      // unticked: no point is asked, nothing is remembered
+      reset(); await run();
+      ok('unticked: only the uninstall is called', calls() === 'uninstall');
+      ok('unticked: the outcome has no point strip', !document.querySelector('#main .strip'));
+      ok('unticked: nothing remembered', localStorage.getItem('uni-restore-point') === null);
+      await home();
+      // ticked: the point comes first, with its own waiting screen that cannot be left
+      reset(); await openDialog(); box().click(); await wait(50);
+      window.__rpHold = true; await run(300);
+      ok('the point phase names what is made and for which program', /Создаём точку восстановления Windows/.test(txt('#main')) && /Blue Notes/.test(txt('#main')) && /не больше 10 минут/.test(txt('#main')));
+      ok('the point phase has no stop button and no Back', !document.querySelector('[data-act="stop-wait"]') && !document.querySelector('#main [data-act="home"]') && !document.querySelector('#main .link.back'));
+      key(document, 'ArrowLeft', { altKey: true }); key(document, 'Escape'); await wait(100);
+      ok('neither Alt+Left nor Escape leaves the point phase', /Создаём точку восстановления/.test(txt('#main')));
+      ok('the uninstaller is not started while the point is made', calls() === 'restore_point_create');
+      window.__rpHold = false; window.__rpRelease(); await wait(400);
+      ok('order: the point first, then the uninstall', calls() === 'restore_point_create,uninstall');
+      ok('the point is asked for the program', JSON.stringify(window.__calls[0].args.ids) === '["HKCU64:b"]');
+      ok('the choice is remembered when the run starts', localStorage.getItem('uni-restore-point') === '1');
+      ok('created: the strip names the number and what we do not do', /Создана точка восстановления Windows №7/.test(txt('#main .strip')) && /сами мы ничего не откатываем/.test(txt('#main .strip')));
+      ok('created: it is a success strip', !!document.querySelector('#main .strip.success'));
+      await home();
+      reset(); await openDialog();
+      ok('the box starts ticked after a run with it', box().checked);
+      // what Windows may answer without a failure
+      reset('skipped'); await run();
+      ok('skipped: it goes on and says an earlier point exists', calls() === 'restore_point_create,uninstall' && /не создала новую точку/.test(txt('#main .strip')) && /точка №6/.test(txt('#main .strip')));
+      await home(); reset('reused'); await openDialog(); await run();
+      ok('reused: the strip says the point of the earlier removal is used', /Используется точка №7/.test(txt('#main .strip')));
+      await home();
+      // failures ask; Escape and Cancel start nothing
+      reset('off'); await openDialog(); await run(300);
+      ok('off: the failure dialog opens with focus on Cancel', !!document.querySelector('.dialog') && is_('#mcancel'));
+      ok('off: it says why and offers to go on without a point', /Точку восстановления создать не удалось/.test(txt('.dialog h2')) && /защита системы выключена/.test(txt('.dialog')) && /Удалить без точки/.test(txt('.dialog')));
+      ok('off: the card is behind it and nothing was begun', calls() === 'restore_point_create' && !!document.querySelector('[data-act="confirm"]'));
+      key(document, 'Escape'); await wait(150);
+      ok('Escape cancels: no dialog, still no uninstall', !document.querySelector('.dialog') && calls() === 'restore_point_create' && !!document.querySelector('[data-act="confirm"]'));
+      await click('[data-act="confirm"]'); await wait(150); await run(300);
+      document.querySelector('#mcancel').click(); await wait(150);
+      ok('Cancel does the same', !document.querySelector('.dialog') && calls() === 'restore_point_create,restore_point_create');
+      await click('[data-act="confirm"]'); await wait(150); await run(300);
+      document.querySelector('[data-act="point-go"]').click(); await wait(400);
+      ok('"Удалить без точки" goes on to the uninstall', calls() === 'restore_point_create,restore_point_create,restore_point_create,uninstall');
+      ok('the outcome keeps what happened to the point', /Точка не создана: защита системы выключена/.test(txt('#main .strip')) && !!document.querySelector('#main .strip.warn'));
+      await home();
+      reset('failed'); await openDialog(); await run(300);
+      ok('failed: the Windows error is told by its number', /Не хватает места на диске/.test(txt('.dialog')));
+      document.querySelector('#mcancel').click(); await wait(150);
+      reset('timedOut'); await click('[data-act="confirm"]'); await wait(150); await run(300);
+      ok('timed out: the dialog says the point may appear later', /не ответила за 10 минут; точка может появиться позже/.test(txt('.dialog')) && is_('#mcancel'));
+      document.querySelector('#mcancel').click(); await wait(150);
+      reset('refused'); await click('[data-act="confirm"]'); await wait(150); await run(300);
+      ok('a refusal of the core is shown in the same dialog', !!document.querySelector('.dialog') && /не создаётся/.test(txt('.dialog')) && calls() === 'restore_point_create');
+      document.querySelector('#mcancel').click(); await wait(150);
+      // the status the core reads from the registry
+      window.__rpStatus = { policyOff: false, offHint: true, frequencyMin: 0 };
+      await click('[data-act="confirm"]'); await wait(200);
+      ok('the off hint warns and keeps the box enabled', !!document.querySelector('.dialog .strip.warn') && !box().disabled);
+      ok('no interval line when Windows never skips (frequency 0)', !/не создаёт точки чаще/.test(txt('.dialog')));
+      key(document, 'Escape'); await wait(100);
+      window.__rpStatus = { policyOff: true, offHint: false, frequencyMin: 1440 };
+      await click('[data-act="confirm"]'); await wait(200);
+      ok('a policy that forbids it disables the box and says so', box().disabled && !box().checked && /Отключено политикой/.test(txt('.dialog')));
+      reset(); await run();
+      ok('with the box disabled the run goes on without a point', calls() === 'uninstall');
+      window.__rpStatus = null; await home();
+      // the batch confirmation
+      reset(); localStorage.setItem('uni-restore-point', '1');
+      await click('[data-act="pick-start"]'); for (const id of ['b', 'a']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]');
+      await click('[data-act="batch-prepare"]'); await wait(250);
+      const bbox = () => document.querySelector('input[data-act="batch-rp-want"]');
+      ok('batch: the box is on the confirmation, ticked from the remembered choice', !!bbox() && bbox().checked && /освободить место/.test(txt('#main')));
+      ok('batch: no Store note for a queue of ordinary programs', !/приложения Store из этой очереди/.test(txt('#main')));
+      await click('[data-act="batch-run"]'); await wait(400);
+      ok('batch: one point for the whole queue, then the run', calls() === 'restore_point_create,batch_run' && JSON.stringify(window.__calls[0].args.ids) === '["HKCU64:b","HKCU64:a"]');
+      await home();
+      reset('off'); await click('[data-act="pick-start"]'); for (const id of ['b', 'a']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]');
+      await click('[data-act="batch-prepare"]'); await wait(250); await click('[data-act="batch-run"]'); await wait(300);
+      ok('batch: a failed point asks, and the queue is not started', !!document.querySelector('.dialog') && is_('#mcancel') && /Запустить без точки/.test(txt('.dialog')) && calls() === 'restore_point_create');
+      document.querySelector('#mcancel').click(); await wait(150);
+      ok('batch: Cancel returns to the confirmation', !!document.querySelector('[data-act="batch-run"]') && calls() === 'restore_point_create');
+      await click('[data-act="batch-run"]'); await wait(300); document.querySelector('[data-act="point-go"]').click(); await wait(400);
+      ok('batch: "Запустить без точки" starts the queue', calls() === 'restore_point_create,restore_point_create,batch_run');
+      await home();
+      // the strips of the result screen, one per outcome (History opens the same screen)
+      const T0 = 1795000000000;
+      const strips = [
+        [{ outcome: 'timedOut', askedMs: T0 }, /не ответила за 10 минут/, 'warn'],
+        [{ outcome: 'unavailable', askedMs: T0 }, /недоступен компонент/, 'warn'],
+        [{ outcome: 'needsRights', askedMs: T0 }, /нужны права администратора/, 'warn'],
+        [{ outcome: 'failed', code: 1460, askedMs: T0 }, /Системная ошибка Windows 1460/, 'warn'],
+        [{ outcome: 'created', askedMs: T0 }, /Windows сообщила о создании точки/, 'success'],
+        [{ outcome: 'created', seq: 9, atMs: T0, askedMs: T0, comCode: -2147024891 }, /№9/, 'success'],
+        [{ outcome: 'somethingNew', askedMs: T0 }, /более новой версии/, 'info'],
+      ];
+      for (const [rp, re, kind] of strips) {
+        window.__opRp = rp;
+        await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(200);
+        ok('result strip: ' + rp.outcome + (rp.comCode ? ' with a COM code' : ''), re.test(txt('#main .strip')) && !!document.querySelector('#main .strip.' + kind));
+        if (rp.comCode) ok('result strip: the COM code is behind "Подробнее"', /Подробнее/.test(txt('#main .strip')) && /-2147024891/.test(document.querySelector('#main .strip details')?.textContent || ''));
+        await home();
+      }
+      window.__opRp = null;
+      await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(200);
+      ok('an operation without a point has no point strip', !document.querySelector('#main .strip'));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // the same box without rights (not the sandbox): disabled with the grant button, enabled once the rights are granted
+    if (s === 'rprights') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const box = () => document.querySelector('input[data-act="rp-want"]');
+      localStorage.setItem('uni-restore-point', '1');
+      await openB(); await click('[data-act="confirm"]'); await wait(200);
+      ok('without rights the box is disabled and unticked, whatever was remembered', !!box() && box().disabled && !box().checked);
+      ok('it says why and offers the grant button inside the dialog', /Нужны права администратора/.test(txt('.dialog')) && !!document.querySelector('.dialog [data-act="grant"]'));
+      ok('the uninstall itself stays possible', !document.querySelector('[data-act="modal-run"]').disabled);
+      document.querySelector('.dialog [data-act="grant"]').click(); await wait(300);
+      ok('after the grant the box is enabled and ticked again', !!box() && !box().disabled && box().checked && !document.querySelector('.dialog [data-act="grant"]'));
+      window.__calls = []; document.querySelector('[data-act="modal-run"]').click(); await wait(400);
+      ok('with rights the point is made first', (window.__calls || []).map((c) => c.name).join() === 'restore_point_create,uninstall');
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     if (s === 'reskeyssb') try {
@@ -762,6 +936,9 @@
     if (s === 'outforce') await click('[data-act="outcome-force"]');
     if (s === 'modalpurge') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }
     if (s === 'modalclose') { await wait(300); await click('[data-act="close-ask"]'); }
+    if (['rpdialogsb', 'rpneeds', 'rpfailsb'].includes(s)) { await openB(); await click('[data-act="confirm"]'); await wait(200); }
+    if (s === 'rpfailsb') { localStorage.setItem('uni-restore-point', '1'); await wait(50); await click('[data-act="modal-cancel"]'); await click('[data-act="confirm"]'); await wait(200); await click('[data-act="modal-run"]'); await wait(300); }
+    if (['rpresultsb', 'rpresultfailsb'].includes(s)) { await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(200); }
     if (s === 'popover0') await click('[data-act="settings"]');
     if (s === 'popoverkeys') { await click('[data-act="settings"]'); document.querySelector('#keysd summary').click(); await wait(100); }
     if (s === 'popover') { await click('[data-act="settings"]'); await click('#popover [data-act="grant"]'); }

@@ -11,9 +11,9 @@
 // on the same store; `ops::lock_op`'s per-operation file lock serialises their changes to one operation.
 // shortcut: the helper has no idle timeout: it ends when the GUI drops the connection or exits, or 60 s after start without a valid Hello.
 use crate::env::Env;
-use crate::model::{Closed, ItemHolders, NativeRun, Operation, SeenItem};
+use crate::model::{Closed, ItemHolders, NativeRun, Operation, RestorePoint, SeenItem};
 use crate::native::RunOptions;
-use crate::{Error, Result, elevation, ops, paths, rm, settings, store};
+use crate::{Error, Result, elevation, now_ms, ops, paths, restore_point, rm, settings, store};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -41,6 +41,8 @@ pub const PIPE_PREFIX: &str = "uniinstaller-helper-";
 pub const ACCEPT_DEADLINE: Duration = Duration::from_secs(60);
 pub const NEEDED: &str = "helper: administrator rights are needed for this operation";
 pub const LOST: &str = "helper connection lost";
+/// Most programs one `RestorePoint` request may name.
+pub const MAX_POINT_IDS: usize = 1000;
 
 pub mod exit {
     pub const OK: i32 = 0;
@@ -81,6 +83,11 @@ pub enum Request {
     /// Writes the protected store's backup settings (`settings::set`): a switch and a period, nothing else. The helper writes only its own
     /// store, so there is no path or store choice; the period is checked in `set` (7 to 3650 days), and a less safe value needs `confirmed`.
     SetBackupSettings { seen_ms: u64, auto_delete: bool, days: u32, confirmed: bool },
+    /// Makes a Windows restore point before the uninstall of these programs (`restore_point::create`, docs/restore-point.md): ids only, 1 to
+    /// `MAX_POINT_IDS` of them, each 1 to 512 characters. The helper checks each id (it must describe, none may be Uniinstaller itself, one must not be
+    /// a package), names the point from the first program and makes at most one point in 10 minutes. The next `Begin` of a listed id notes the point on its
+    /// operation. Additive, so `PROTO` stays 1.
+    RestorePoint { app_ids: Vec<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +97,8 @@ pub enum Reply {
     /// The settings section as written.
     Settings { backups: settings::Backups },
     Op { op: Box<Operation> },
+    /// What came of a `RestorePoint` request.
+    Point { point: RestorePoint },
     Holders { items: Vec<ItemHolders> },
     Closed { closed: Box<Closed> },
     Error { message: String },
@@ -116,11 +125,13 @@ pub struct Served {
 pub struct Session {
     pub client_exe: PathBuf,
     holders: Option<(String, Vec<ItemHolders>)>,
+    /// The restore point made for programs that are not begun yet (`restore_point::take`).
+    point: Option<restore_point::Pending>,
 }
 
 impl Session {
     pub fn new(client_exe: PathBuf) -> Session {
-        Session { client_exe, holders: None }
+        Session { client_exe, holders: None, point: None }
     }
 }
 
@@ -260,6 +271,8 @@ pub fn run_main(args: &[String], version: &str) -> i32 {
     if cfg!(debug_assertions) && a.sandbox.is_none() {
         return exit::REFUSED;
     }
+    // Process-wide COM security for System Restore's callbacks, set before anything else touches COM (docs/restore-point.md, D5a).
+    restore_point::keep_com_security();
     let base = match &a.sandbox {
         Some(root) => Env::from_sandbox_var(Some(root.as_os_str().to_owned())),
         None => {
@@ -386,6 +399,7 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
     let r: Result<Reply> = match req {
         Request::Hello { .. } => Err(Error("hello was already sent".into())),
         Request::Begin { app_id, hidden_ok } => begin(env, s, &app_id, hidden_ok),
+        Request::RestorePoint { app_ids } => point(env, s, app_ids),
         Request::BeginForced { picked, name, publisher, uninstaller } => op_reply(ops::begin_forced(env, &picked, &name, publisher.as_deref(), uninstaller.as_deref())),
         Request::Native { op_id, run } => op_reply(ops::record_native(env, &op_id, run)),
         Request::Scan { op_id } => op_reply(ops::scan_leftovers(env, &op_id)),
@@ -413,14 +427,30 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
 }
 
 /// Starts an operation, but never for the program the client itself lives in.
-fn begin(env: &Env, s: &Session, app_id: &str, hidden_ok: bool) -> Result<Reply> {
+fn begin(env: &Env, s: &mut Session, app_id: &str, hidden_ok: bool) -> Result<Reply> {
     if let Ok(d) = ops::describe(env, app_id)
         && let Some(dir) = d.app.install_location.as_deref()
         && paths::same_or_inside(&s.client_exe, dir)
     {
         return Err(Error("refusing to uninstall Uniinstaller itself".into()));
     }
-    op_reply(ops::begin(env, app_id, hidden_ok))
+    let op = ops::begin(env, app_id, hidden_ok)?;
+    // The point the client asked for before this program (display only): a failed note never fails the begin.
+    let op = match restore_point::take(&mut s.point, app_id, now_ms()) {
+        Some(p) => ops::note_restore_point(env, &op.id, &p).unwrap_or(op),
+        None => op,
+    };
+    Ok(Reply::Op { op: Box::new(op) })
+}
+
+/// Makes the restore point (the wait is bounded, `restore_point::POINT_WAIT`) and remembers it for the `Begin`s that follow.
+fn point(env: &Env, s: &mut Session, app_ids: Vec<String>) -> Result<Reply> {
+    if app_ids.is_empty() || app_ids.len() > MAX_POINT_IDS || app_ids.iter().any(|i| i.is_empty() || i.chars().count() > 512) {
+        return Err(Error(format!("a restore point needs 1 to {MAX_POINT_IDS} program ids of 1 to 512 characters")));
+    }
+    let point = restore_point::create(env, &app_ids, restore_point::POINT_WAIT)?;
+    s.point = Some(restore_point::Pending::new(app_ids, point.clone(), now_ms()));
+    Ok(Reply::Point { point })
 }
 
 // ---------- the client (the GUI and the lab) ----------
@@ -556,11 +586,40 @@ mod tests {
         ] {
             assert!(parse_request(body.as_bytes()).is_err(), "{body}");
         }
+        // a restore point is asked for by program ids and nothing else
+        assert_eq!(parse_request(br#"{"type":"restorePoint","appIds":["HKCU64:X"]}"#).unwrap(), Request::RestorePoint { app_ids: vec!["HKCU64:X".into()] });
+        for body in [
+            r#"{"type":"restorePoint","appIds":["a"],"path":"C:\\x"}"#,
+            r#"{"type":"restorePoint","appIds":["a"],"description":"x"}"#,
+            r#"{"type":"restorePoint","appIds":["a"],"seq":3}"#,
+            r#"{"type":"restorePoint"}"#,
+            r#"{"type":"restorePoint","appIds":"a"}"#,
+        ] {
+            assert!(parse_request(body.as_bytes()).is_err(), "{body}");
+        }
         assert_eq!(parse_request(br#"{"type":"apply","opId":"op-1","planMs":5,"ids":["a"]}"#).unwrap(), Request::Apply { op_id: "op-1".into(), plan_ms: 5, ids: vec!["a".into()] });
         let native = Request::Native { op_id: "op-2".into(), run: NativeRun { exit_code: Some(0), started_ms: 1, ..Default::default() } };
         assert_eq!(parse_request(&serde_json::to_vec(&native).unwrap()).unwrap(), native, "a native run round-trips");
         let forced = Request::BeginForced { picked: PathBuf::from(r"C:\x\y.exe"), name: "N".into(), publisher: None, uninstaller: None };
         assert_eq!(parse_request(&serde_json::to_vec(&forced).unwrap()).unwrap(), forced);
+    }
+
+    /// The size limits of a restore point request are the helper's own, checked before anything is described or made.
+    #[test]
+    fn restore_point_request_limits() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(t.path(), "helper_point_limits");
+        let mut s = Session::new(PathBuf::new());
+        let ask = |s: &mut Session, ids: Vec<String>| dispatch(&env, s, Request::RestorePoint { app_ids: ids });
+        let bad = |r: Reply| matches!(&r, Reply::Error { message } if message.contains("1 to 1000"));
+        assert!(bad(ask(&mut s, vec![])), "no ids");
+        assert!(bad(ask(&mut s, vec!["a".to_string(); MAX_POINT_IDS + 1])), "1001 ids");
+        assert!(bad(ask(&mut s, vec![String::new()])), "an empty id");
+        assert!(bad(ask(&mut s, vec!["x".repeat(513)])), "a long id");
+        assert!(s.point.is_none(), "a refusal leaves no pending point");
+        // an id that does not describe is refused by the core, with nothing pending either
+        assert!(matches!(ask(&mut s, vec!["HKCU64:NoSuchProgram".into()]), Reply::Error { .. }));
+        assert!(s.point.is_none());
     }
 
     fn client(sid: &str, session: u32) -> ClientInfo {
