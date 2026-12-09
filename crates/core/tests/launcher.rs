@@ -16,7 +16,27 @@ const CONTROL_ID: &str = "HKCU64:Steam App 4343";
 fn steam() -> Fixture {
     let f = Fixture::new();
     sandbox::seed_steam(&f.env).unwrap();
+    steam_client_when_elevated();
     f
+}
+
+/// The hand-off these tests model needs a running Steam. Elevated (GitHub runners are), the cold-start refusal D12 fires when no `steam.exe`
+/// runs, so stand one up once per test binary: a copy of cmd.exe named steam.exe that pings for two minutes. Unelevated nothing is started.
+#[allow(clippy::zombie_processes)] // the stand-in must outlive the tests; ping ends by itself
+fn steam_client_when_elevated() {
+    static CLIENT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        if !uni_core::elevation::is_elevated() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("uni-steam-client-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("steam.exe");
+        fs::copy(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()), &exe).unwrap();
+        let null = std::process::Stdio::null;
+        std::process::Command::new(&exe).args(["/c", "ping -n 120 127.0.0.1"]).stdin(null()).stdout(null()).stderr(null()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    });
 }
 
 fn acf(env: &Env, id: &str) -> PathBuf {

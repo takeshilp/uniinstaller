@@ -2,6 +2,12 @@
 
 Uninstall runs, applying removals, locked files, restore and the store. Entry template: symptom, cause, fix, how it was verified.
 
+## GitHub runners are elevated: the Steam wait tests hit the cold-start refusal (ci, release 0.5.0)
+- Symptom: ci run 48327304098 on main: five `tests/launcher.rs` wait tests FAILED (`launcher_gone_ms` None, status Failed); all pass on this machine.
+- Cause: GitHub `windows-latest` runners run the tests elevated, and with no `steam.exe` process the elevated cold-start refusal (D12, `STEAM_START_FIRST`, docs/launchers.md) fires before the wait. Locally the tests run unelevated, so the refusal never fires.
+- Fix: the `steam()` fixture stands up a running `steam.exe` (a copy of cmd.exe that pings for two minutes) once per test binary, only when elevated, which is what the hand-off the tests model needs. The assertions and the refusal are unchanged. Rule: a test whose behaviour depends on elevation must state both cases; CI is elevated, this machine is not.
+- Verified: the ci run on the fix commit (see git log of release 0.5.0); locally 574 passed (unelevated path).
+
 ## `start /b <file>.bat` leaves a `cmd /K` behind (test fixture)
 - Symptom: `tests/native.rs::waits_for_child_after_root_exits` never finished.
 - Cause: `cmd /c start "" /b child.bat` runs the batch file through `cmd /K`, which stays open forever.
