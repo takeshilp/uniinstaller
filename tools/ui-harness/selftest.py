@@ -4,7 +4,7 @@ import html, re, subprocess, sys, tempfile
 from common import HERE, WORK, EDGE
 
 subprocess.run([sys.executable, str(HERE / 'shoot.py'), 'st', '200', '200', 'list'], capture_output=True, check=True)
-BUDGET = {'rpsb': 60000, 'steamsb': 40000}  # virtual ms of the page; a long self-test needs more than the default
+BUDGET = {'rpsb': 60000, 'steamsb': 40000, 'startupkeyssb': 60000}  # virtual ms of the page; a long self-test needs more than the default
 for shot in sys.argv[1:]:
     prof = tempfile.mkdtemp(prefix='edge-', dir=WORK)
     r = subprocess.run([EDGE, '--headless=new', '--disable-gpu', '--no-first-run', f'--user-data-dir={prof}', f'--virtual-time-budget={BUDGET.get(shot, 12000)}', '--dump-dom',

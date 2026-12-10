@@ -66,3 +66,25 @@ Shortcuts of the scan side (scan, safety, references, handlers, services, tracin
 - Window (`src-tauri/src/main.rs`, `tauri-plugin-window-state`): the custom maximize button has no Snap Layouts flyout (Windows draws it only for the native button). Upgrade: when Tauri exposes `HTMAXBUTTON` hit-testing for undecorated windows. The saved state covers size, position and the maximized flag only; a window restored onto a monitor that is gone is moved by the plugin to a visible place, not verified here.
 - Mica backdrop (`main.rs` setup, `app.js` `applyBackdrop`, `styles.css` `html.mica`): the text contrast over Mica is not measured (it depends on the wallpaper); the backdrop is on only while the app theme equals the system theme (the material follows the system), so a manual opposite theme is solid. The Windows setting "Transparency effects" is read through `prefers-reduced-transparency` of WebView2, not through the system API; with it off, DWM draws a solid fallback, which was not checked here. Upgrade: a Tauri command that switches the effect to Mica Dark or Mica Light with the app theme, and reads the system setting.
 - Lab, analyzer: `analyze.ps1` has no unit tests; its rules are checked against the scenario verdicts, add a synthetic-run self-test if the rules change often.
+- Startup manager (`startup.rs`, `ops/broken.rs`, docs/startup.md; each is a `// shortcut:` line at the top of `startup.rs` unless noted):
+  1. Explorer-loaded items, Winlogon, AppInit, IFEO, Active Setup, tasks with other triggers, WMI consumers and drivers are not listed. Upgrade: the `who` places as report-only rows.
+  2. RunOnce, policy Run and reparse-point Startup files are report only.
+  3. Approved values with bit 2 (06 and 07) and unmeasured shapes are not toggled. Upgrade: after the Task Manager measurement (docs/manual-checks.md).
+  4. Package startup tasks are report only. Upgrade: the package toggle (S10) after its gate.
+  5. The last start time is read for tasks only. Upgrade: Prefetch through the helper or the Diagnostics-Performance log.
+  6. Services go to manual only (2 to 3); trigger-start services still start on their triggers.
+  7. A service is enabled only from our newest `Done` record with the same `ImagePath`; services set to manual elsewhere are not listed.
+  8. The helper enables a task only for the user's own principal or one it disabled.
+  9. Security products are recognised only through Security Center; unlisted agents (VPN, backup) can be switched to manual.
+  10. Orphan approved values of deleted entries stay (Windows leaves them too).
+  11. Journal records are never purged. Upgrade: a size cap past 1 MB per store.
+  12. Owner by folder containment (`scan::own_folder`) and the package list; no MSI component or Steam mapping (at its line).
+  13. Without rights the admin-only tasks are not listed; with rights the machine rows come from the helper.
+  14. HKCU `Wow6432Node` Run and HKCU `Run32` approved, and other users' Run keys, Startup folders and package states, are not read.
+  15. A Task Manager change between our read and write is caught only by `seen`.
+  16. Toggling never stops a running program or service.
+  17. Deleting stored-password tasks and own-account services is refused in the startup flow.
+  18. The sandbox's machine places are HKCU stand-ins; the real route is proven by the pipe tests and the lab (not run yet).
+  19. Signatures are not read (moved to 5c); the GUI has no journal view, row menu or export; `uni startup --journal` stays.
+  20. Lab: `uni-lab startup` calls the core directly as the guest administrator; the helper pipe route of the same requests is covered by `tests/helper.rs` only (`lab/guest/startup.ps1`).
+  21. A `StartupApproved` key created by a first switch stays after undo (an empty key is harmless). Upgrade: delete it when empty (`// shortcut:` in `write_setting`).

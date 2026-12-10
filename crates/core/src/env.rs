@@ -1,6 +1,6 @@
 //! The environment every operation runs against: folders, registry roots, data dir.
 //! Real system or a sandbox; destructive code never reads real locations except through `Env`.
-use crate::model::{Hive, RegPath, View};
+use crate::model::{Hive, RegPath, Scope, StartupKind, View};
 use crate::paths::{canonical, is_local_abs, is_real_dir, norm};
 use crate::{Error, Result};
 use std::collections::HashMap;
@@ -19,6 +19,8 @@ pub const APP_IDENTIFIER: &str = "io.github.takeshilp.uniinstaller";
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 const RUN_ONCE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
+const APPROVED: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+const SYSTEM_APP_DATA: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
 const POLICY_RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run";
 const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
 const SILENT_EXIT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit";
@@ -219,9 +221,41 @@ pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
+/// One key that holds startup commands: a value per command (docs/startup.md). `approved` is the StartupApproved key that holds the on/off flag of
+/// each value, `None` for a place that has none (RunOnce, policy).
+#[derive(Clone, Debug)]
+pub struct RunPlace {
+    pub key: RegPath,
+    pub approved: Option<RegPath>,
+    pub scope: Scope,
+    pub kind: StartupKind,
+}
+
+/// A Startup folder and the StartupApproved key of its files.
+#[derive(Clone, Debug)]
+pub struct FolderPlace {
+    pub dir: PathBuf,
+    pub approved: RegPath,
+    pub scope: Scope,
+}
+
+/// Where the startup manager reads and writes (`startup.rs`). In a sandbox every machine place is an HKCU stand-in; its `scope` says what the
+/// real place would be, so the GUI routes it through the helper.
+#[derive(Clone, Debug)]
+pub struct StartupPlaces {
+    pub keys: Vec<RunPlace>,
+    pub folders: Vec<FolderPlace>,
+    /// `...\AppModel\SystemAppData`: a key per package family, a key per startup task below it with a `State` value.
+    pub packages: RegPath,
+    /// The sandbox's stand-in for Security Center (a value per protected product folder); `None` on the real system, where WMI is asked.
+    pub security: Option<RegPath>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Env {
     pub folders: Folders,
+    /// Startup places (docs/startup.md).
+    pub startup: StartupPlaces,
     /// Preference order: HKLM64, HKLM32, HKCU64, HKCU32.
     pub uninstall_roots: Vec<RegPath>,
     pub run_roots: Vec<RegPath>,
@@ -287,8 +321,11 @@ impl Env {
         let both = |hives: &[(Hive, View)], p: &str| hives.iter().map(|(h, v)| RegPath::new(*h, *v, p)).collect::<Vec<_>>();
         use Hive::*;
         use View::*;
+        let folders = Folders::system(&data_dir)?;
+        let startup = real_startup(&folders);
         Ok(Env {
-            folders: Folders::system(&data_dir)?,
+            folders,
+            startup,
             uninstall_roots: both(&[(Hklm, V64), (Hklm, V32), (Hkcu, V64), (Hkcu, V32)], UNINSTALL),
             run_roots: both(&[(Hkcu, V64), (Hklm, V64), (Hklm, V32)], RUN),
             autoruns: [(Hkcu, V64), (Hklm, V64), (Hklm, V32)]
@@ -373,8 +410,10 @@ impl Env {
         folders.protected_trees.push(r(crate::store::SANDBOX_DIR));
         let base = format!(r"{TEST_KEY_PREFIX}\{tag}");
         let k = |name: &str, v: View| RegPath::new(Hive::Hkcu, v, format!(r"{base}\{name}"));
+        let startup = sandbox_startup(&folders, &k);
         Env {
             folders,
+            startup,
             uninstall_roots: vec![k("Uninstall", View::V64), k("Uninstall32", View::V32)],
             run_roots: vec![k("Run", View::V64)],
             autoruns: vec![k("Run", View::V64), k("RunOnce", View::V64), k("PolicyRun", View::V64)],
@@ -431,6 +470,57 @@ impl Env {
         }
         Ok(Env::sandbox(&p, "sandbox"))
     }
+}
+
+/// The real places: HKCU and HKLM `Run`, `RunOnce` and the policy `Run` (HKLM `Run` and `RunOnce` in both views), the two Startup folders, and
+/// StartupApproved always in the 64-bit view (`Run32` holds the flags of the 32-bit HKLM `Run`).
+fn real_startup(folders: &Folders) -> StartupPlaces {
+    use Hive::*;
+    use View::*;
+    let approved = |h: Hive, leaf: &str| RegPath::new(h, V64, format!(r"{APPROVED}\{leaf}"));
+    let place = |h: Hive, v: View, p: &str, ap: Option<RegPath>, scope: Scope, kind: StartupKind| RunPlace { key: RegPath::new(h, v, p), approved: ap, scope, kind };
+    let keys = vec![
+        place(Hkcu, V64, RUN, Some(approved(Hkcu, "Run")), Scope::User, StartupKind::Run),
+        place(Hkcu, V64, RUN_ONCE, None, Scope::User, StartupKind::RunOnce),
+        place(Hkcu, V64, POLICY_RUN, None, Scope::User, StartupKind::Policy),
+        place(Hklm, V64, RUN, Some(approved(Hklm, "Run")), Scope::Machine, StartupKind::Run),
+        place(Hklm, V32, RUN, Some(approved(Hklm, "Run32")), Scope::Machine, StartupKind::Run),
+        place(Hklm, V64, RUN_ONCE, None, Scope::Machine, StartupKind::RunOnce),
+        place(Hklm, V32, RUN_ONCE, None, Scope::Machine, StartupKind::RunOnce),
+        place(Hklm, V64, POLICY_RUN, None, Scope::Machine, StartupKind::Policy),
+    ];
+    let mut dirs = Vec::new();
+    if let Some(d) = folders.named.get("Startup") {
+        dirs.push(FolderPlace { dir: d.clone(), approved: approved(Hkcu, "StartupFolder"), scope: Scope::User });
+    }
+    if let Some(d) = folders.named.get("CommonStartup") {
+        dirs.push(FolderPlace { dir: d.clone(), approved: approved(Hklm, "StartupFolder"), scope: Scope::Machine });
+    }
+    StartupPlaces { keys, folders: dirs, packages: RegPath::new(Hkcu, V64, SYSTEM_APP_DATA), security: None }
+}
+
+/// The sandbox's stand-ins under `HKCU\Software\uniinstaller-tests\<tag>`: the user `Run` is the one `run_roots` names, the machine places are keys of
+/// their own whose `scope` stays `Machine` (the sandbox helper changes them), approved flags under `Approved` and `ApprovedMachine`.
+fn sandbox_startup(folders: &Folders, k: &dyn Fn(&str, View) -> RegPath) -> StartupPlaces {
+    use View::*;
+    let place = |name: &str, v: View, ap: Option<&str>, scope: Scope, kind: StartupKind| RunPlace { key: k(name, v), approved: ap.map(|a| k(a, V64)), scope, kind };
+    let keys = vec![
+        place("Run", V64, Some(r"Approved\Run"), Scope::User, StartupKind::Run),
+        place("RunOnce", V64, None, Scope::User, StartupKind::RunOnce),
+        place("PolicyRun", V64, None, Scope::User, StartupKind::Policy),
+        place("RunMachine", V64, Some(r"ApprovedMachine\Run"), Scope::Machine, StartupKind::Run),
+        place("RunMachine32", V32, Some(r"ApprovedMachine\Run32"), Scope::Machine, StartupKind::Run),
+        place("RunOnceMachine", V64, None, Scope::Machine, StartupKind::RunOnce),
+        place("PolicyRunMachine", V64, None, Scope::Machine, StartupKind::Policy),
+    ];
+    let mut dirs = Vec::new();
+    if let Some(d) = folders.named.get("Startup") {
+        dirs.push(FolderPlace { dir: d.clone(), approved: k(r"Approved\StartupFolder", V64), scope: Scope::User });
+    }
+    if let Some(d) = folders.named.get("CommonStartup") {
+        dirs.push(FolderPlace { dir: d.clone(), approved: k(r"ApprovedMachine\StartupFolder", V64), scope: Scope::Machine });
+    }
+    StartupPlaces { keys, folders: dirs, packages: k("PackageStartup", V64), security: Some(k("SecurityCenter", V64)) }
 }
 
 pub fn valid_tag(tag: &str) -> bool {

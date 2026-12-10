@@ -4,10 +4,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 use uni_core::env::{Env, SANDBOX_VAR};
-use uni_core::model::{EvidenceCode, ForceCheck, Group, Plan, SeenItem};
+use uni_core::model::{EvidenceCode, ForceCheck, Group, Plan, SeenEntry, SeenItem};
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{elevation, force, inventory, ops, paths, store, trace};
+use uni_core::{elevation, force, inventory, ops, paths, startup, store, trace};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
 use windows::core::PWSTR;
@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>...";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -549,6 +549,26 @@ fn run(args: &[String]) -> Result<i32, String> {
             pretty(&ops::restore_items(&env, &op.id, &items).map_err(core)?)
         }
         "purge" => pretty(&ops::purge(&env, arg(1)?).map_err(core)?),
+        // The startup manager (docs/startup.md): the core's own functions, run as the guest's administrator, so the machine places take their real route.
+        // The lab acts as a user who saw the entry just now: `seen` is read here, and the core still refuses an entry that is blocked or no longer what it read.
+        "startup" => match arg(1)? {
+            "list" => pretty(&startup::list(&env, None).map_err(core)?),
+            "set" => {
+                let (id, on) = (arg(2)?, match arg(3)? { "on" => true, "off" => false, _ => return Err(USAGE.to_string()) });
+                let e = startup::read_entry(&env, id).map_err(core)?.ok_or_else(|| format!("no startup entry {id}"))?;
+                pretty(&startup::set(&env, id, &e.seen, on).map_err(core)?)
+            }
+            "delete" => {
+                let entries = args[2..]
+                    .iter()
+                    .map(|id| startup::read_entry(&env, id).map_err(core)?.map(|e| SeenEntry { id: id.clone(), seen: e.seen_delete }).ok_or_else(|| format!("no startup entry {id}")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let op = ops::begin_startup(&env, &entries).map_err(core)?;
+                let ids = select(op.plan.as_ref().ok_or("no plan")?, "unblocked")?;
+                pretty(&ops::apply(&env, &op.id, &ids).map_err(core)?)
+            }
+            _ => Err(USAGE.to_string()),
+        },
         "show" => pretty(&ops::load(&env, arg(1)?).map_err(core)?),
         _ => Err(USAGE.to_string()),
     }?;

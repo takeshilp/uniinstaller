@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
+mod broken;
+pub use broken::*;
 mod package;
 pub use package::*;
 
@@ -237,6 +239,15 @@ pub fn is_package_op(op: &Operation) -> bool {
     crate::msix::family_of_id(&op.app.id).is_some()
 }
 
+/// Whether an operation deletes broken startup entries (docs/startup.md). Derived from the app id too, so an operation re-saved by an older build
+/// (which drops `startup`) is still recognised.
+pub fn is_startup_op(op: &Operation) -> bool {
+    op.startup.is_some() || op.app.id.starts_with(STARTUP_ID)
+}
+
+/// The id prefix of the synthetic app of a startup-entries operation.
+pub const STARTUP_ID: &str = "startup:";
+
 /// Dry run, read-only.
 pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let d = describe(env, app_id)?;
@@ -431,6 +442,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         backup_bytes: 0,
         links: vec![],
         restore_point: None,
+        startup: None,
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -483,7 +495,7 @@ fn forced_in_scope(env: &Env, op: &Operation) -> Result<()> {
 
 /// A forced operation without an uninstaller to run (`launch` is the empty placeholder): it goes straight to the leftover search.
 fn skips_native(op: &Operation) -> bool {
-    op.forced.is_some() && op.launch.exe.as_os_str().is_empty()
+    (op.forced.is_some() && op.launch.exe.as_os_str().is_empty()) || is_startup_op(op)
 }
 
 /// The uninstaller is run once, and only if one was chosen.
@@ -615,6 +627,9 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     // A rescan of a finished operation keeps its items; an item whose apply or restore was cut short is settled first (apply and restore recover it).
     if op.items.iter().any(|i| i.status == ItemStatus::InProgress || restore_interrupted(i)) {
         return Err(Error(RESCAN_UNSETTLED.into()));
+    }
+    if is_startup_op(&op) {
+        return broken::rescan(env, op);
     }
     // A launcher game whose window was closed during the wait has no run on record: if the game has left the launcher's library since, record the
     // removal now and go on (docs/launchers.md). A game still listed keeps the "has not run yet" refusal below.
@@ -777,8 +792,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
     let (app, launch) = (op.app.clone(), op.launch.clone());
     let pkg_root = crate::scan::package_root(&app);
-    let ctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), ref_dir: pkg_root.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
     recover_in_progress(env, &mut op);
+    let startup_op = is_startup_op(&op);
 
     let mut chosen: Vec<&Candidate> = Vec::new();
     for id in candidate_ids {
@@ -824,8 +839,13 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             refuse(&mut rec, ItemStatus::Changed, "the value no longer exists; the previous value was not written".into());
         } else if !target_exists(env, &c.target) {
             refuse(&mut rec, ItemStatus::NotFound, "already gone".into());
+        } else if let Some(why) = if startup_op { crate::startup::revived(env, &c.id)? } else { None } {
+            refuse(&mut rec, ItemStatus::Blocked, format!("{:?}: {why}", BlockCode::AppStillInstalled));
         } else {
-            let e = evaluate(&ctx, c.group, &c.target);
+            // a startup entry is judged against the folder its missing program lay in (one reference folder per candidate)
+            let own_ref = if startup_op { broken::ref_dir(env, &c.id) } else { None };
+            let sctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), ref_dir: own_ref.as_deref().or(pkg_root.as_deref()), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
+            let e = evaluate(&sctx, c.group, &c.target);
             if !e.blocks.is_empty() {
                 refuse(&mut rec, ItemStatus::Blocked, first_block(&e.blocks));
             } else if !same_ident(&e.ident, &c.ident) {
@@ -1651,7 +1671,7 @@ fn restore_system(env: &Env, t: &Target, backup: &Ident) -> (RestoreStatus, Opti
             sysobj::recreate_service(env, name, node)
         }
         (Target::Task { path }, Ident::Task { xml, actions, enabled }) => {
-            let bs = task_blocks(&sysobj::Task { path: path.clone(), actions: actions.clone(), dirs: vec![], other: 0, enabled: *enabled });
+            let bs = task_blocks(&sysobj::Task { path: path.clone(), actions: actions.clone(), dirs: vec![], other: 0, enabled: *enabled, info: Default::default() });
             if !bs.is_empty() {
                 return blocked(bs);
             }
@@ -1825,6 +1845,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         has_backup: has_backup(op),
         backup_deleted: op.backup_deleted,
         package: is_package_op(op),
+        startup: is_startup_op(op),
         retention_from_ms: None,
     }
 }
@@ -1896,6 +1917,7 @@ mod tests {
             removal_started: None,
             links: vec![],
             restore_point: None,
+            startup: None,
         }
     }
 

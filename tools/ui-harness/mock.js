@@ -213,7 +213,7 @@
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: is('mica', 'focussb') }),
-    helper_state: () => (is('bkupsb', 'popbackupdiff', 'popbackupbad') ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
+    helper_state: () => (is('bkupsb', 'popbackupdiff', 'popbackupbad') || (shotName.startsWith('startup') && !is('startuprightssb', 'startupkeyssb')) ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
     backup_settings: () => bkview(),
     backup_settings_set: (a) => {
       (window.__bkCalls = window.__bkCalls || []).push(a);
@@ -452,6 +452,62 @@
     });
   }
   // FINDER-MOCK-END
+  // STARTUP-MOCK-BEGIN: the startup manager (docs/startup.md). Test data only. window.__sx lets the self-test choose how a switch answers.
+  const sx = window.__sx = { mode: 'ok', calls: [] };
+  if (shotName.startsWith('startup')) {
+    let n = 0;
+    const se = (kind, scope, name, extra) => ({ id: kind + ':' + (++n), kind, scope, name, place: '', command: '"C:' + BSL + 'Program Files' + BSL + name + BSL + name + '.exe" --background', file: null, fileState: 'present', state: 'on', pkgState: null, disabledMs: null, lastRunMs: null,
+      owner: null, signer: null, system: false, reportOnly: null, trigger: null, start: null, blocks: [], deletable: false, byUs: null, seen: String(n).padStart(64, '0'), seenDelete: String(n + 100).padStart(64, '0'), ...extra });
+    const gone = { fileState: 'gone', deletable: true };
+    const entries = is('startupemptysb') ? [] : [
+      se('run', 'user', 'Cloud Sync Client', { owner: { id: 'HKCU64:c', name: 'Cloud Sync Client' } }),
+      se('run', 'user', 'Fast Zip Tray', { state: 'off', disabledMs: 1795000000000, owner: { id: 'HKCU64:e', name: 'Fast Zip' } }),
+      se('run', 'user', 'Old Updater', gone),
+      se('run', 'user', 'Unknown Format', { state: 'unknown', reportOnly: 'flags' }),
+      se('runOnce', 'user', 'Setup Once', { reportOnly: 'once' }),
+      se('policy', 'machine', 'Corporate Policy Tool', { reportOnly: 'policy' }),
+      se('run', 'machine', 'Audio Studio Helper', { owner: { id: 'HKCU64:a', name: 'Audio Studio' } }),
+      se('run', 'machine', 'Windows Security Notification', { system: true, state: 'off' }),
+      se('folder', 'user', 'Blue Notes.lnk', { owner: { id: 'HKCU64:b', name: 'Blue Notes' } }),
+      se('folder', 'user', 'Old Game.lnk', gone),
+      se('folder', 'user', 'Docs Link', { reportOnly: 'link' }),
+      se('package', 'user', 'Photo Viewer', { reportOnly: 'package', pkgState: 'enabled' }),
+      se('package', 'user', 'Weather', { reportOnly: 'package', pkgState: 'disabledByUser', state: 'off' }),
+      se('task', 'user', 'Cloud Sync Logon', { trigger: 'logon', lastRunMs: 1795000000000 }),
+      se('task', 'machine', 'Update Check', { trigger: 'boot' }),
+      se('task', 'machine', 'Old Task', { trigger: 'logon', ...gone }),
+      se('task', 'machine', 'Windows Maintenance', { trigger: 'both', system: true, blocks: [{ code: 'protectedPath', detail: 'a Windows task' }] }),
+      se('service', 'machine', 'Audio Service', { start: { delayed: true, triggered: false } }),
+      se('service', 'machine', 'Triggered Service', { start: { delayed: false, triggered: true } }),
+      se('service', 'machine', 'Gone Service', { start: { delayed: false, triggered: false }, ...gone }),
+      se('service', 'machine', 'Protected Service', { start: { delayed: false, triggered: false }, blocks: [{ code: 'protectedPath', detail: 'launch-protected' }] }),
+    ];
+    const list = () => ({ entries: entries.map((e) => ({ ...e })), unread: is('startupunreadsb') ? ['HKLM Run: Access is denied. (os error 5)', 'scheduled tasks: Access is denied. (os error 5)'] : [], elevated: false, viaHelper: false });
+    Object.assign(handlers, {
+      startup_list: () => (sx.lists = (sx.lists || 0) + 1, is('startuploadsb') ? never() : sx.slow ? new Promise((r) => setTimeout(() => r(list()), sx.slow)) : list()),
+      startup_set: (a) => {
+        sx.calls.push(a);
+        const e = entries.find((x) => x.id === a.id);
+        if (sx.mode === 'changed') return Promise.reject('STARTUP_CHANGED: it changed');
+        if (sx.mode === 'denied' && !a.retry) return Promise.reject('STARTUP_DENIED: Access is denied. (os error 5)');
+        e.state = a.on ? 'on' : 'off'; e.seen = String(++n).padStart(64, '0'); e.byUs = a.on ? null : 'sc-1';
+        return { change: { id: 'sc-' + n, outcome: 'done' }, entry: { ...e } };
+      },
+      startup_begin: (a) => {
+        sx.calls.push({ begin: a });
+        const cands = a.items.map((it, k) => ({ ...plan.candidates[2], id: it.id, selected: false, tier: 'weak', score: 15, evidence: [ev('targetMissing', 15)], target: { type: 'regValue', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Run'), name: entries.find((x) => x.id === it.id).name } }));
+        const sp = { ...plan, appId: 'startup:1', candidates: cands };
+        const o = { ...op, id: 'op-s1', app: { ...apps[1], id: 'startup:1', displayName: 'Startup entries', sources: [] }, status: 'awaitingReview', plan: sp, items: [], startup: { entries: a.items.map((i) => i.id) }, native: { exitCode: 0 } };
+        window.__sxOp = { ...o, status: 'completed', items: cands.map((c2) => ({ candidateId: c2.id, target: c2.target, status: 'removed', detail: null, quarantine: null, regBackup: { type: 'value', val: null }, restore: null, restoreDetail: null, atMs: 1795000000100 })) };
+        return o;
+      },
+    });
+    const origApply = handlers.apply;
+    handlers.apply = (a) => (window.__sxOp ? window.__sxOp : origApply ? origApply(a) : op);
+    const origHistory2 = handlers.history;
+    handlers.history = () => { const h = origHistory2(); return window.__sxOp ? [{ type: 'ok', op: summary('op-s1', 'Startup entries', 'completed', { startup: true, itemCount: 2 }) }, ...h] : h; };
+  }
+  // STARTUP-MOCK-END
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -521,7 +577,9 @@
       // tabs and the search field
       await click('[data-act="home"]'); await wait(200);
       const tab = document.querySelector('[role=tab][data-tab="programs"]'); tab.focus(); key(tab, 'ArrowRight'); await wait(200);
-      ok('ArrowRight opens the history tab and focuses it', is_('[role=tab][data-tab="history"]') && ae().getAttribute('aria-selected') === 'true');
+      ok('ArrowRight opens the startup tab and focuses it', is_('[role=tab][data-tab="startup"]') && ae().getAttribute('aria-selected') === 'true');
+      key(ae(), 'ArrowRight'); await wait(200);
+      ok('ArrowRight again opens the history tab and focuses it', is_('[role=tab][data-tab="history"]') && ae().getAttribute('aria-selected') === 'true');
       ok('only the selected tab is a Tab stop', document.querySelector('[role=tab][data-tab="programs"]').tabIndex === -1);
       await click('[role=tab][data-tab="programs"]'); await wait(200);
       const q = document.querySelector('#q'); q.focus(); q.value = 'abc'; q.setSelectionRange(1, 2); q.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1121,6 +1179,106 @@
     if (s === 'pkgforce') { await click('[data-act="force-open"]'); await click('[data-act="force-pick-folder"]'); await wait(300); }
     if (s === 'pkgwho') { await click('[data-act="who-open"]'); await type('#whopath', P + BSL + 'Local' + BSL + 'Packages' + BSL + 'Contoso.Notes_8wekyb3d8bbwe' + BSL + 'LocalState' + BSL + 'notes.db'); await click('[data-act="who-find"]'); await wait(300); }
     // PKG-SHOTS-END
+    // STARTUP-SHOTS-BEGIN: the startup manager (docs/startup.md). Shots first, then the self-test `startupkeyssb`.
+    if (s.startsWith('startup')) { await click('[role=tab][data-tab="startup"]'); await wait(300); }
+    if (s === 'startupsyssb') { await click('[data-act="show-system"]'); await wait(150); }
+    if (s === 'startupdelsb') { await click('[data-act="startup-del-ask"]'); await wait(150); }
+    if (s === 'startupsvcsb') { await click('[data-act="stoggle"][data-id="service:18"]'); await wait(150); }
+    if (s === 'startuptoastsb') { await click('[data-act="stoggle"][data-id="run:1"]'); await wait(200); }
+    if (s === 'startupkeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const kd = (el, k, extra) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
+      const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
+      const sw = (id) => q('button[data-act="stoggle"][data-id="' + id + '"]');
+      const calls = () => sx.calls.filter((c2) => c2.id);
+      // the tab
+      const tabs = qa('[role=tab]');
+      ok('tabs: Программы, Автозагрузка, История', tabs.map((t) => t.textContent).join('|') === 'Программы|Автозагрузка|История' && tabs[1].getAttribute('aria-selected') === 'true');
+      ok('tabs: ArrowRight from the Startup tab opens История', (() => { kd(tabs[1], 'ArrowRight'); return true; })());
+      await wait(300);
+      ok('tabs: ... and it did', /История/.test(txt('#main h1')));
+      await click('[role=tab][data-tab="startup"]'); await wait(300);
+      ok('the heading and the count', /Автозагрузка/.test(txt('#main h1')) && /Записей: \d+, скрыто системных: 2/.test(txt('#scount')));
+      ok('groups: five headings with aria-expanded', qa('.group-toggle').length === 5 && qa('.group-toggle').every((g) => g.getAttribute('aria-expanded') === 'true'));
+      ok('one Tab stop in the list', qa('#slist [tabindex="0"]').length === 1);
+      ok('report-only rows have no switch', qa('.srow.ro').length >= 6 && qa('.srow.ro').every((r) => !r.querySelector('[role=switch]')));
+      ok('every switch has a name and a state', qa('button[role=switch]').every((b) => b.getAttribute('aria-label') && ['true', 'false'].includes(b.getAttribute('aria-checked'))));
+      ok('system rows are hidden', !/Windows Security Notification/.test(txt('#slist')) && !/Windows Maintenance/.test(txt('#slist')));
+      ok('pills: broken, once, policy, rights, triggered', /БИТАЯ ЗАПИСЬ/.test(txt('#slist')) && /ОДИН РАЗ/.test(txt('#slist')) && /ПОЛИТИКА/.test(txt('#slist')) && /НУЖНЫ ПРАВА/.test(txt('#slist')) && /ПО СОБЫТИЮ/.test(txt('#slist')));
+      ok('rights strip with the grant button', /права администратора/.test(txt('#main .strip.info')) && !!q('#main .strip [data-act="grant"]'));
+      // a user switch: Space is the button's own click; the focus stays on the switch, the toast has the undo
+      sw('run:1').focus(); sw('run:1').click(); await wait(250);
+      ok('switch off: one call with on=false', calls().length === 1 && calls()[0].id === 'run:1' && calls()[0].on === false && calls()[0].retry === false);
+      ok('switch off: aria-checked false and the focus stays', sw('run:1').getAttribute('aria-checked') === 'false' && document.activeElement === sw('run:1'));
+      ok('toast: "Отключено" and the undo button', /Отключено: «Cloud Sync Client»/.test(txt('#toast')) && !!q('#toast [data-act="startup-undo"]'));
+      q('#toast [data-act="startup-undo"]').click(); await wait(250);
+      ok('undo: the opposite call with the new binding', calls().length === 2 && calls()[1].on === true && calls()[1].seen !== calls()[0].seen && sw('run:1').getAttribute('aria-checked') === 'true');
+      // a machine row without rights: no call
+      const m = sw('run:7'); m.focus(); m.click(); await wait(150);
+      ok('machine row without rights: no call, aria-disabled', calls().length === 2 && m.getAttribute('aria-disabled') === 'true');
+      // a stale binding reloads the list and says why
+      const lists = sx.lists; sx.mode = 'changed';
+      sw('run:2').click(); await wait(400);
+      ok('stale binding: the banner says it changed and the list is read again', /изменилась/.test(txt('#banner')) && sx.lists === lists + 1);
+      q('[data-act="dismiss-error"]')?.click(); await wait(100);
+      // access denied on a task: the strip offers the rights, the retry goes through the helper
+      sx.mode = 'denied';
+      sw('task:14').click(); await wait(300);
+      ok('denied: the strip names the rights', /без прав администратора/.test(txt('#main .strip.warn')) && !!q('#main .strip.warn [data-act="grant"]'));
+      emit('helper-state', { state: 'on', version: 't' }); await wait(500);
+      ok('helper on: machine rows have rights, the rights pills are gone', !/НУЖНЫ ПРАВА/.test(txt('#slist')));
+      ok('helper on: the strip offers the retry', !!q('[data-act="startup-retry"]'));
+      q('[data-act="startup-retry"]').click(); await wait(300);
+      sx.mode = 'ok';
+      ok('retry: the call goes with retry=true and the strip is gone', calls().some((c2) => c2.id === 'task:14' && c2.on === false && c2.retry === true) && !q('[data-act="startup-retry"]'));
+      // a service asks first, with the focus on Cancel
+      sw('service:18').focus(); sw('service:18').click(); await wait(200);
+      ok('service: a dialog asks, focus on Cancel', !!q('.dialog') && document.activeElement?.id === 'mcancel' && /ручной запуск/.test(txt('.dialog')));
+      const before = calls().length; q('#mcancel').click(); await wait(150);
+      ok('service: Cancel changes nothing', calls().length === before && sw('service:18').getAttribute('aria-checked') === 'true');
+      sw('service:18').click(); await wait(200); q('[data-act="startup-svc-go"]').click(); await wait(300);
+      ok('service: confirmed, one call with on=false', calls().filter((c2) => c2.id === 'service:18').length === 1 && sw('service:18').getAttribute('aria-checked') === 'false');
+      // system rows
+      q('[data-act="show-system"]').click(); await wait(150);
+      ok('show system: the rows come in and the count loses the hidden part', /Windows Security Notification/.test(txt('#slist')) && !/скрыто/.test(txt('#scount')));
+      q('[data-act="show-system"]').click(); await wait(150);
+      ok('system rows with a block have no switch', !sw('task:17'));
+      // search and groups
+      const box = q('#sq'); box.value = 'cloud'; box.dispatchEvent(new Event('input', { bubbles: true })); await wait(120);
+      ok('search: only matching rows stay', qa('.srow').length === 2 && /Cloud Sync/.test(txt('#slist')));
+      box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); await wait(120);
+      kd(box, 'ArrowDown'); await wait(80);
+      ok('ArrowDown from the search goes to the list', !!document.activeElement?.closest('#slist'));
+      const g1 = q('.group-toggle'); g1.focus(); kd(g1, 'ArrowLeft'); await wait(120);
+      ok('Left closes a group, Right opens it', q('.group-toggle').getAttribute('aria-expanded') === 'false' && !qa('.srow').some((r) => /Cloud Sync Client/.test(r.textContent)));
+      q('.group-toggle').focus(); kd(q('.group-toggle'), 'ArrowRight'); await wait(120);
+      ok('Right opens it again', q('.group-toggle').getAttribute('aria-expanded') === 'true');
+      const list = qa('#slist [tabindex]'); const last = list[list.length - 1]; last.focus(); kd(last, 'Home'); await wait(60);
+      ok('Home goes to the first stop', document.activeElement === qa('.group-toggle')[0]);
+      // the delete dialog
+      ok('the delete button counts broken entries', /Удалить битые записи \(\d+\)/.test(txt('.toolbar')));
+      q('[data-act="startup-del-ask"]').click(); await wait(200);
+      const tick = (id) => q('.dialog input[data-id="' + id + '"]');
+      ok('delete dialog: Run values and shortcuts ticked, tasks and services not', tick('run:3').checked && tick('folder:10').checked && !tick('task:16').checked && !tick('service:20').checked);
+      ok('delete dialog: focus on Cancel', document.activeElement?.id === 'mcancel');
+      kd(document.activeElement, 'Escape'); await wait(150);
+      ok('Esc closes it', !q('.dialog'));
+      const broken = q('.srow.ro, .srow'); const row = qa('.srow').find((r) => r.dataset.id === 'run:3');
+      row.querySelector('button[role=switch]')?.focus(); if (!document.activeElement.closest?.('.srow')) row.focus();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); await wait(200);
+      ok('Delete on a broken row opens the dialog with that row ticked only', !!q('.dialog') && qa('.dialog input[data-act="sdel-tick"]:checked').length === 1 && tick('run:3').checked);
+      q('#mcancel').click(); await wait(100);
+      q('[data-act="startup-del-ask"]').click(); await wait(200);
+      q('[data-act="startup-del-go"]').click(); await wait(600);
+      ok('delete: startup_begin with the seenDelete of both ticked rows, then the result', sx.calls.some((c2) => c2.begin && c2.begin.items.length === 2 && c2.begin.items.every((i) => /^0*\d+$/.test(i.seen))) && /Готово|Выполнено|Удалено|Всё убрано/i.test(txt('#main h1')));
+      ok('result shows the startup name, not the English one', /Автозагрузка: битые записи/.test(txt('#main')) && !/Startup entries/.test(txt('#main')));
+      await click('[data-act="home"]'); await wait(150);
+      await click('[role=tab][data-tab="history"]'); await wait(300);
+      ok('history: the row is named and has the АВТОЗАГРУЗКА pill', /Автозагрузка: битые записи/.test(txt('#hlist')) && /АВТОЗАГРУЗКА/.test(txt('#hlist')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // STARTUP-SHOTS-END
     // FINDER-SHOTS-BEGIN: find a program by its window (docs/window-pick.md). Shots first, then the self-test `findersb`.
     if (['findercardsb', 'findercardwebsb', 'findersteamsb', 'finderunreadsb', 'finderseveralsb', 'finderwindowssb', 'finderunlistedsb', 'finderwaitsb', 'findermapsb'].includes(s)) {
       await click('[data-act="finder-pick"]'); await wait(400);

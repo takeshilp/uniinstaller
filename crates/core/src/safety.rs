@@ -410,7 +410,9 @@ pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
         }
         Target::RegValue { key, name } => {
             // the default value of an extension key is a shape too (`references::ext_problem` judges it in `scan::evaluate`)
-            if (!name.is_empty() && env.run_roots.iter().any(|r| key.same(r))) || (name.is_empty() && ext_base(env, key).is_some()) || (!name.is_empty() && crate::usage::place_of(env, key).is_some()) {
+            // a named value of a Run or RunOnce key (never the policy key) is a shape too: the startup manager deletes broken ones (docs/startup.md)
+            let startup = !name.is_empty() && env.startup.keys.iter().any(|p| p.kind != StartupKind::Policy && key.same(&p.key));
+            if startup || (!name.is_empty() && env.run_roots.iter().any(|r| key.same(r))) || (name.is_empty() && ext_base(env, key).is_some()) || (!name.is_empty() && crate::usage::place_of(env, key).is_some()) {
                 vec![]
             } else {
                 block(BlockCode::ProtectedRegistry, "only named values directly inside a Run key are allowed")
@@ -668,7 +670,7 @@ mod tests {
 
     #[test]
     fn task_block_rules() {
-        let t = |path: &str, other: u32| Task { path: path.into(), actions: vec![r"C:\x\a.exe".into()], dirs: vec![], other, enabled: true };
+        let t = |path: &str, other: u32| Task { path: path.into(), actions: vec![r"C:\x\a.exe".into()], dirs: vec![], other, enabled: true, info: Default::default() };
         assert!(task_blocks(&t(r"\Lab Vendor\Update", 0)).is_empty());
         assert!(task_blocks(&t(r"\Microsoft Office\Update", 0)).is_empty(), "compared by component");
         let w = task_blocks(&t(r"\Microsoft\Windows\X", 0));

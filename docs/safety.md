@@ -76,6 +76,11 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
   product, of another user's installation or of any permanent component, or a SharedDLLs entry, or a file in the folder of such a component, is
   SharedWithOtherApp; one at or above a registration Windows Installer still keeps for the program itself is AppStillInstalled (docs/msi.md).
 
+## Startup entries (`startup.rs`, docs/startup.md)
+A startup entry is switched only when it is not `report_only` (RunOnce, policy Run, links, packages, unknown approved flags) and has no block: `ProtectedPath` for a Windows place (`system`), a security product (Security Center),
+an unverifiable state. Deleting adds the Windows place block and the `revived` check (the file must still be confirmed gone at apply) and refuses stored-password tasks and own-account services. Candidates of the
+broken-entry delete are Weak (`TargetMissing` +15) and never preselected. The registry rule accepts named values of the non-policy Run keys (`env.startup.keys`) as RegValue targets.
+
 ## Microsoft products
 
 `Software\Microsoft` is reserved, so a removed Microsoft program leaves its key behind. A short allow list (`safety::MS_PRODUCTS`: key name, owner names,

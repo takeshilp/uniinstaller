@@ -211,7 +211,12 @@ try {
     if ($sc.msix) { Save-Pkg 's1' }
     if ($sc.otherUsers) { Save-OtherUsers 's1' }
 
-    if ($sc.force) {
+    # Startup manager scenario (docs/startup.md): its own steps and snapshots, no uninstall of the program.
+    $startupOnly = [bool]$sc.startup
+    if ($startupOnly) { . "$lab\guest\startup.ps1"; Invoke-StartupScenario }
+
+    if ($startupOnly) {
+    } elseif ($sc.force) {
         # Forced removal: the program is named by path, not picked from the list. Every argument is quoted, because Start-Process
         # -ArgumentList joins the array without quoting in PowerShell 5.1 and these values hold spaces.
         $fargs = @('force', "`"$(X $sc.force.path)`"", "`"$($sc.force.name)`"")
@@ -244,7 +249,8 @@ try {
         if ($app.Count -ne 1) { throw "expected one program named '$($sc.target)', found $($app.Count)" }
         $code = Lab 'op-begin.json' @('begin', $app[0].id)
     }
-    if ($sc.expect_begin_error -or $sc.expect_force -or $sc.expectLaunchRefusal) {
+    if ($startupOnly) {
+    } elseif ($sc.expect_begin_error -or $sc.expect_force -or $sc.expectLaunchRefusal) {
         if ($sc.expectLaunchRefusal) {
             # steam-cold: the guest is elevated and no steam.exe runs, so the run must be refused before anything starts (D12); nothing else runs.
             if ($code -ne 0) { throw 'begin failed' }

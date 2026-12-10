@@ -25,7 +25,7 @@ pub const MAX_PER_KIND: usize = 300;
 pub const HARD_CAP: usize = 10 * MAX_PER_KIND;
 pub const MAX_UNCHECKED: usize = 20;
 const LABEL_MAX: usize = 200;
-const PROGRAM_EXT: &[&str] = &["exe", "com", "bat", "cmd", "dll", "ocx", "cpl", "scr"];
+pub(crate) const PROGRAM_EXT: &[&str] = &["exe", "com", "bat", "cmd", "dll", "ocx", "cpl", "scr"];
 const EVENT_VALUES: [&str; 3] = ["EventMessageFile", "CategoryMessageFile", "ParameterMessageFile"];
 /// EventLog keys that are never read: `State` and `Parameters` are not logs; `Security` is readable by administrators only, so a preview (always
 /// without rights) would say "not checked" every time while a scan with rights might read it.
@@ -57,6 +57,26 @@ pub fn rule_field<'a>(rule: &'a str, field: &str) -> Option<&'a str> {
 // shortcut: only rundll32 and msiexec are understood as hosts and other arguments are not matched (1 handler on the owner's machine names the folder
 // only in an argument); msiexec's unquoted package path is cut at the first space.
 pub fn program_of(cmd: &str, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    program_how(cmd, exists).map(|x| x.0)
+}
+
+/// How `program_how` found the program: the startup manager calls a file gone only for a path it is sure of (docs/startup.md, D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// A quoted first token.
+    Quoted,
+    /// The longest unquoted prefix that exists.
+    ExistingPrefix,
+    /// The first unquoted prefix that ends in a program extension (the file may be gone).
+    ExtensionCut,
+    /// The file a host (rundll32, msiexec) is told to load.
+    Host,
+    /// The whole text, or up to the first space: a guess.
+    FirstToken,
+}
+
+/// `program_of` and how the path was found.
+pub fn program_how(cmd: &str, exists: &dyn Fn(&Path) -> bool) -> Option<(PathBuf, How)> {
     let s = cmd.trim();
     if s.is_empty() {
         return None;
@@ -77,7 +97,7 @@ pub fn program_of(cmd: &str, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> 
                 None => a.split(',').next().unwrap_or(""),
             };
             let dll = dll.trim();
-            return (!dll.is_empty()).then(|| PathBuf::from(dll));
+            return (!dll.is_empty()).then(|| (PathBuf::from(dll), How::Host));
         }
         "msiexec.exe" | "msiexec" => {
             let mut t = rest.trim_start();
@@ -90,7 +110,7 @@ pub fn program_of(cmd: &str, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> 
                     None => t.split_once(char::is_whitespace).unwrap_or((t, "")),
                 };
                 if is_local_abs(Path::new(tok)) {
-                    return Some(PathBuf::from(tok));
+                    return Some((PathBuf::from(tok), How::Host));
                 }
                 t = next.trim_start();
             }
@@ -100,19 +120,18 @@ pub fn program_of(cmd: &str, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> 
     }
     if s.starts_with('"') {
         let f = first.trim();
-        return (!f.is_empty()).then(|| PathBuf::from(f));
+        return (!f.is_empty()).then(|| (PathBuf::from(f), How::Quoted));
     }
     let mut cuts: Vec<usize> = s.match_indices(' ').map(|(i, _)| i).collect();
     cuts.push(s.len());
     let has_ext = |p: &str| Path::new(p).extension().and_then(|e| e.to_str()).is_some_and(|e| PROGRAM_EXT.contains(&e.to_ascii_lowercase().as_str()));
-    let cut = cuts
-        .iter()
-        .rev()
-        .copied()
-        .find(|&c| is_local_abs(Path::new(&s[..c])) && exists(Path::new(&s[..c])))
-        .or_else(|| cuts.iter().copied().find(|&c| has_ext(&s[..c])))
-        .unwrap_or(s.len());
-    Some(PathBuf::from(&s[..cut]))
+    if let Some(c) = cuts.iter().rev().copied().find(|&c| is_local_abs(Path::new(&s[..c])) && exists(Path::new(&s[..c]))) {
+        return Some((PathBuf::from(&s[..c]), How::ExistingPrefix));
+    }
+    match cuts.iter().copied().find(|&c| has_ext(&s[..c])) {
+        Some(c) => Some((PathBuf::from(&s[..c]), How::ExtensionCut)),
+        None => Some((PathBuf::from(s), How::FirstToken)),
+    }
 }
 
 /// A value of a 32-bit COM root as a 32-bit process sees it: %ProgramFiles% and %CommonProgramFiles% name the x86 folders and the Windows System32

@@ -32,3 +32,15 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - Cause: (1) Segoe Fluent glyphs are private-use characters; pasted literally into `app.js` through an editor they were lost, leaving `ic('')`; (2) `dropOk()` tested the view but not the tab; (3) the stale-reply branch of `finderMap` only cleared `busy`.
 - Fix: glyphs written as `\uE76B`, `\uE76C`, `\uE8E5` escapes (grep `ic('')` after editing icon code); `dropOk()` also needs `tab === 'programs'`; a stale reply calls `finderIdle()`. A finder reply that opens a card must not leave `view: 'finder'` with `finder: null` (render throws): set the state in the same tick as `openCard`.
 - Verified: 2026-12-09, harness `findersb` (31 checks) and the finder shots in dark, light, forced colors and 900 px.
+
+## The headless Edge harness prints nothing from `--dump-dom` (2026-12-10)
+- Symptom: `python selftest.py <shot>` printed "NO SELFTEST OUTPUT" for every shot, old ones included; the page itself ran.
+- Cause: in this environment `msedge --headless=new --dump-dom` returns an empty document (not investigated further).
+- Fix: none in the harness yet; read the self-test from a screenshot (`VT=30000 THEME=dark python shoot.py st-<shot> 1280 1500 <shot>`, then view `target/ui-harness/st-<shot>-<shot>.png`: the PASS/FAIL lines are painted over the page). docs/ui.md says so.
+- Verified: the nine older self-tests and `startupkeyssb` read that way, all PASS.
+
+## A switch with the `disabled` attribute loses focus while it works; a reload cleared the retry strip (startup tab, 2026-12-10)
+- Symptom: the keyboard focus fell to the body while a switch was busy; after "access denied" the retry strip vanished on the first reload.
+- Cause: a `disabled` button cannot keep focus; `loadStartup` reset `sdenied`, the state the strip is drawn from.
+- Fix: the busy switch gets `aria-busy` and is ignored while busy; `loadStartup` leaves `sdenied` alone (the retry or a success clears it).
+- Verified: `startupkeyssb` (focus stays on the switch, the strip survives the helper-state reload).

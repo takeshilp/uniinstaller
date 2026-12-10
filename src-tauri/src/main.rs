@@ -19,7 +19,7 @@ use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, elevation, force, icon, inventory, now_ms, ops, paths, restore_point, settings, store, trace};
+use uni_core::{batch, elevation, force, icon, inventory, now_ms, ops, paths, restore_point, settings, startup, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -1292,6 +1292,114 @@ fn trace_cancel(slot: State<TraceSlot>) {
     *slot.get() = TraceState::default();
 }
 
+// ---------- the startup manager (docs/startup.md) ----------
+
+/// The list the Startup page shows: the user's rows are read here, the machine rows here or, when this process has no rights and the helper is on,
+/// from the helper (it can read what a user session cannot).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupView {
+    entries: Vec<StartupEntry>,
+    unread: Vec<String>,
+    /// This process has administrator rights.
+    elevated: bool,
+    /// The machine rows came from the helper.
+    via_helper: bool,
+}
+
+/// Where one startup change runs.
+#[derive(Debug, PartialEq)]
+enum StartupRoute {
+    /// This process writes (the user's own places, or any place when it is elevated).
+    Local,
+    Helper,
+    /// A machine place without rights and without the helper: the page asks for the rights.
+    NeedRights,
+}
+
+/// Pure, so that the table is tested for both rights cases. A user-scope entry is written here; a machine-scope one needs rights (this process's or the
+/// helper's). `retry`: the page asked for the helper after an "access denied" on a user's task (the helper accepts any task, nothing else of the user's).
+fn startup_route(scope: Scope, elevated: bool, helper_on: bool, retry: bool) -> StartupRoute {
+    if elevated || (scope == Scope::User && !retry) {
+        StartupRoute::Local
+    } else if helper_on {
+        StartupRoute::Helper
+    } else {
+        StartupRoute::NeedRights
+    }
+}
+
+#[tauri::command]
+async fn startup_list(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>) -> Res<StartupView> {
+    let (env, helper) = (env.inner().clone(), helper.inner().clone());
+    blocking(move || {
+        let elevated = elevation::is_elevated();
+        let mut list = s(startup::list(&env, Some(Scope::User)))?;
+        let via_helper = !elevated && helper.connected();
+        let machine = if via_helper {
+            match helper.call(&app, &Request::StartupList {})? {
+                Reply::Startup { list } => list,
+                other => return Err(format!("unexpected answer of the helper: {other:?}")),
+            }
+        } else {
+            s(startup::list(&env, Some(Scope::Machine)))?
+        };
+        // a task of the user's own is a user row in both lists: the first reading wins
+        for e in machine.entries {
+            if !list.entries.iter().any(|x| x.id == e.id) {
+                list.entries.push(e);
+            }
+        }
+        list.unread.extend(machine.unread);
+        Ok(StartupView { entries: list.entries, unread: list.unread, elevated, via_helper })
+    })
+    .await
+}
+
+/// Switches one entry as the page showed it. The scope comes from the entry read here, never from the page.
+#[tauri::command]
+async fn startup_set(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, id: String, seen: String, on: bool, retry: bool) -> Res<StartupSet> {
+    let (env, helper) = (env.inner().clone(), helper.inner().clone());
+    blocking(move || {
+        s(startup::check_id(&id))?;
+        let e = s(startup::read_entry(&env, &id))?.ok_or_else(|| format!("{}: it no longer exists", startup::STARTUP_CHANGED))?;
+        match startup_route(e.scope, elevation::is_elevated(), helper.connected(), retry) {
+            StartupRoute::Local => s(startup::set(&env, &id, &seen, on)),
+            StartupRoute::Helper => match helper.call(&app, &Request::StartupSet { id, seen, on })? {
+                Reply::StartupSet { set } => Ok(*set),
+                other => Err(format!("unexpected answer of the helper: {other:?}")),
+            },
+            StartupRoute::NeedRights => Err(helper::NEEDED.into()),
+        }
+    })
+    .await
+}
+
+/// Starts the deletion of broken entries: one operation, in the protected store when any entry is a machine one and this process has no rights. The
+/// page then applies and restores through the usual commands.
+#[tauri::command]
+async fn startup_begin(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, items: Vec<SeenEntry>) -> Res<Operation> {
+    let (env, helper) = (env.inner().clone(), helper.inner().clone());
+    blocking(move || {
+        let elevated = elevation::is_elevated();
+        let mut route = StartupRoute::Local;
+        for it in &items {
+            s(startup::check_id(&it.id))?;
+            let e = s(startup::read_entry(&env, &it.id))?.ok_or_else(|| format!("{}: it no longer exists", startup::STARTUP_CHANGED))?;
+            if startup_route(e.scope, elevated, helper.connected(), false) != StartupRoute::Local {
+                route = startup_route(e.scope, elevated, helper.connected(), false);
+                break;
+            }
+        }
+        match route {
+            StartupRoute::Local => s(ops::begin_startup(&env, &items)).map(|o| mark(o, env.protected)),
+            StartupRoute::Helper => helper.op(&app, &Request::BeginStartup { items }),
+            StartupRoute::NeedRights => Err(helper::NEEDED.into()),
+        }
+    })
+    .await
+}
+
 /// The UI ignores errors here (offline, no release yet).
 #[tauri::command]
 async fn update_check(app: AppHandle) -> Res<Option<String>> {
@@ -1409,6 +1517,9 @@ fn main() {
             restore,
             restore_links,
             history,
+            startup_list,
+            startup_set,
+            startup_begin,
             open_in_explorer,
             helper_state,
             helper_start,
@@ -1484,6 +1595,26 @@ mod tests {
     }
 
     /// The other store's backup settings are written through the helper (protected store, not elevated) or not at all.
+    #[test]
+    fn startup_route_table() {
+        // (scope, elevated, helper on, retry) -> route: both rights cases are stated, CI runners are elevated and this machine is not
+        use StartupRoute::*;
+        let cases = [
+            (Scope::User, false, false, false, Local),
+            (Scope::User, false, true, false, Local),
+            (Scope::User, false, true, true, Helper),
+            (Scope::User, false, false, true, NeedRights),
+            (Scope::Machine, false, false, false, NeedRights),
+            (Scope::Machine, false, true, false, Helper),
+            (Scope::Machine, true, false, false, Local),
+            (Scope::User, true, false, true, Local),
+            (Scope::Machine, true, true, true, Local),
+        ];
+        for (scope, elevated, helper_on, retry, want) in cases {
+            assert_eq!(startup_route(scope, elevated, helper_on, retry), want, "{scope:?} elevated={elevated} helper={helper_on} retry={retry}");
+        }
+    }
+
     #[test]
     fn settings_dest_table() {
         let (o, r) = store_env("sd_other");

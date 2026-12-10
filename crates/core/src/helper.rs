@@ -11,9 +11,9 @@
 // on the same store; `ops::lock_op`'s per-operation file lock serialises their changes to one operation.
 // shortcut: the helper has no idle timeout: it ends when the GUI drops the connection or exits, or 60 s after start without a valid Hello.
 use crate::env::Env;
-use crate::model::{Closed, ItemHolders, NativeRun, Operation, RestorePoint, SeenItem};
+use crate::model::{Closed, ItemHolders, NativeRun, Operation, RestorePoint, Scope, SeenEntry, SeenItem, StartupList, StartupSet};
 use crate::native::RunOptions;
-use crate::{Error, Result, elevation, now_ms, ops, paths, restore_point, rm, settings, store};
+use crate::{Error, Result, elevation, now_ms, ops, paths, restore_point, rm, settings, startup, store};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -88,6 +88,14 @@ pub enum Request {
     /// a package), names the point from the first program and makes at most one point in 10 minutes. The next `Begin` of a listed id notes the point on its
     /// operation. Additive, so `PROTO` stays 1.
     RestorePoint { app_ids: Vec<String> },
+    /// The machine-scope startup entries (`startup::list`): nothing to send. Additive, so `PROTO` stays 1.
+    StartupList {},
+    /// Switches one machine-scope startup entry or any task as it was shown (`startup::set_machine`, docs/startup.md): an id of 1 to 1024 characters with a
+    /// known prefix and a `seen` of 64 hex characters. The helper reads the entry itself and compares `seen`; a user-scope id is refused (`STARTUP_SCOPE`).
+    StartupSet { id: String, seen: String, on: bool },
+    /// Starts the deletion of broken startup entries (`ops::begin_startup`): 1 to 200 ids, each with the `seenDelete` it was shown with. Apply and restore
+    /// are the existing requests.
+    BeginStartup { items: Vec<SeenEntry> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +107,10 @@ pub enum Reply {
     Op { op: Box<Operation> },
     /// What came of a `RestorePoint` request.
     Point { point: RestorePoint },
+    /// The machine-scope startup entries.
+    Startup { list: StartupList },
+    /// What one startup switch wrote and read back.
+    StartupSet { set: Box<StartupSet> },
     Holders { items: Vec<ItemHolders> },
     Closed { closed: Box<Closed> },
     Error { message: String },
@@ -419,6 +431,9 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::RemovePackage { op_id, keep_data } => op_reply(ops::remove_package(env, &op_id, keep_data, &RunOptions { timeout: Duration::from_secs(15 * 60), ..Default::default() })),
         Request::Reconcile { op_id } => op_reply(ops::reconcile_package(env, &op_id)),
         Request::Reinstall { op_id, with_data } => op_reply(ops::reinstall_package(env, &op_id, with_data)),
+        Request::StartupList {} => startup::list(env, Some(Scope::Machine)).map(|list| Reply::Startup { list }),
+        Request::StartupSet { id, seen, on } => startup::set_machine(env, &id, &seen, on).map(|set| Reply::StartupSet { set: Box::new(set) }),
+        Request::BeginStartup { items } => op_reply(ops::begin_startup(env, &items)),
         Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed } => {
             settings::set(env, seen_ms, auto_delete, days, confirmed).map(|backups| Reply::Settings { backups })
         }

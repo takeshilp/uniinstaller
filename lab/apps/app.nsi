@@ -130,6 +130,20 @@ Section
   nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'LabControl TCP' -DisplayName 'Lab Svc Tool' -Direction Inbound -Action Allow -Protocol TCP -Program 'C:\LabControl\control.exe'"`
   Pop $0
 !endif
+!ifdef STARTUP
+  ; Startup manager places (docs/startup.md), next to the SERVICE ones (the HKLM Run value ${KEY} and the logon task are written above and by SERVICE):
+  ; a 32-bit Run value, a Run value of the current user, a common Startup shortcut, a Run value whose file is not there, a delayed-auto service.
+  SetRegView 32
+  WriteRegStr HKLM "${RUNKEY}" "${KEY}32" '"$INSTDIR\${EXE}" /tray32'
+  SetRegView 64
+  WriteRegStr HKCU "${RUNKEY}" "${KEY}User" '"$INSTDIR\${EXE}" /trayuser'
+  WriteRegStr HKLM "${RUNKEY}" "LabGone" '"C:\LabGone\gone.exe" /tray'
+  SetShellVarContext all
+  CreateShortCut "$SMSTARTUP\Lab Startup.lnk" "$INSTDIR\${EXE}"
+  SetShellVarContext current
+  nsExec::Exec '"$SYSDIR\sc.exe" config LabSvcTool start= delayed-auto'
+  Pop $0
+!endif
 !ifdef SHARED_DLL
   SetOutPath "$COMMONFILES64\Lab Vendor"
   File "/oname=labshared.dll" "${PAYLOAD}"

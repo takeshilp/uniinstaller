@@ -1,7 +1,9 @@
 import { S } from './strings.js';
 
 const T = window.__TAURI__;
-const invoke = (cmd, args) => T.core.invoke(cmd, args);
+// An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
+const nameStartup = (r) => { if (r && r.app && Array.isArray(r.items) && String(r.app.id).startsWith('startup:')) r.app.displayName = S.startupOpName; return r; };
+const invoke = async (cmd, args) => nameStartup(await T.core.invoke(cmd, args));
 const appWindow = T.window.getCurrentWindow();
 const $ = (s) => document.querySelector(s);
 
@@ -138,6 +140,7 @@ const state = {
   info: null, apps: null, appsError: null, query: '',
   details: null, detailsError: null,
   history: null, historyError: null,
+  startup: null, startupError: null, squery: '', sshowSystem: false, sclosed: new Set(), sbusy: null, sdenied: null, sdel: null, sask: null,
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
   selected: new Set(), expanded: new Set(),
@@ -414,7 +417,7 @@ const itemGroup = (op, i) => {
 const views = {};
 const dis = () => (state.busy ? 'disabled' : '');
 
-views.list = () => (state.tab === 'history' ? viewHistory() : viewPrograms());
+views.list = () => (state.tab === 'history' ? viewHistory() : state.tab === 'startup' ? viewStartup() : viewPrograms());
 
 function viewPrograms() {
   const tabs = tabsHtml();
@@ -457,7 +460,7 @@ const sortHead = () => {
 
 function tabsHtml() {
   const tab = (id, label) => `<button role="tab" class="${state.tab === id ? 'on' : ''}" aria-selected="${state.tab === id}" tabindex="${state.tab === id ? 0 : -1}" data-act="tab" data-tab="${id}">${label}</button>`;
-  return `<div class="seg" role="tablist" aria-label="${S.tabsLabel}">${tab('programs', S.tabPrograms)}${tab('history', S.tabHistory)}</div>`;
+  return `<div class="seg" role="tablist" aria-label="${S.tabsLabel}">${tab('programs', S.tabPrograms)}${tab('startup', S.tabStartup)}${tab('history', S.tabHistory)}</div>`;
 }
 
 const backupNote = (s) => (s.backupDeleted ? (s.hasBackup ? S.purgeUnfinishedShort : S.backupDeletedShort) : s.backupBytes ? S.backupSize(fmtSize(s.backupBytes)) : '');
@@ -472,6 +475,120 @@ function viewHistory() {
       <p class="count" id="hcount" role="status"></p><div id="hlist" data-rove="button.card.row, .card.row > .iconbtn" data-before="#hq"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${body}</div>`, bar: '' };
+}
+
+
+// ---------- startup manager (docs/startup.md) ----------
+const SGROUPS = ['run', 'folder', 'package', 'task', 'service'];
+const sgroupOf = (e) => (['run', 'runOnce', 'policy'].includes(e.kind) ? 'run' : e.kind);
+const sEntry = (id) => state.startup?.entries.find((e) => e.id === id);
+// A machine row or a service is changed with administrator rights (the window's own or the helper's); the sandbox's helper counts like the real one.
+const sLacksRights = (e) => e.scope === 'machine' && !state.info.elevated && !helperOn();
+// What the row shows instead of a switch: why it is only shown (a report-only reason, or a block of the core).
+const sNoSwitch = (e) => (e.reportOnly ? S.startupReadOnly[e.reportOnly] || S.startupPills.readonly : e.blocks.length ? S.startupBlock[e.blocks[0].code] || S.startupPills.protected : e.state === 'unknown' ? S.startupReadOnly.flags : '');
+const sVisible = (e) => state.sshowSystem || !e.system;
+const sMatch = (e, q) => !q || [e.name, e.command, e.owner?.name || ''].some((t) => t.toLowerCase().includes(q));
+function sPills(e) {
+  const P = S.startupPills, out = [];
+  if (e.fileState === 'gone') out.push(['danger', P.broken]);
+  if (e.fileState === 'unavailable') out.push(['warn', P.unavailable]);
+  if (e.system) out.push(['muted', P.system]);
+  if (e.kind === 'runOnce') out.push(['muted', P.once]);
+  if (e.kind === 'policy') out.push(['muted', P.policy]);
+  if (e.kind === 'package') out.push(['muted', S.pkgState[e.pkgState] || S.pkgState.unknown]);
+  if (e.start?.triggered) out.push(['muted', P.triggered]);
+  if (e.scope === 'machine' && e.kind !== 'service' && e.kind !== 'task') out.push(['muted', P.machine]);
+  if (e.scope === 'machine' && sLacksRights(e) && !e.reportOnly && !e.blocks.length) out.push(['warn', P.rights]);
+  const why = sNoSwitch(e);
+  if (why) out.push(['muted', e.reportOnly ? P.readonly : P.protected]);
+  return out.map(pill).join('');
+}
+function sSecond(e) {
+  const bits = [e.command];
+  if (e.kind === 'task' && e.trigger) bits.push(S.startupTrigger[e.trigger]);
+  if (e.kind === 'service' && e.start?.delayed) bits.push(S.startupServiceDelayed);
+  if (e.lastRunMs) bits.push(S.startupLastRun(fmtDate(e.lastRunMs)));
+  if (e.disabledMs && e.state === 'off') bits.push(S.startupDisabledAt(fmtDate(e.disabledMs)));
+  return bits.filter(Boolean).join(' · ');
+}
+function startupRow(e) {
+  const why = sNoSwitch(e), tip = why || e.command;
+  const owner = e.owner ? `<span class="muted sowner" title="${esc(e.owner.name)}">${esc(e.owner.name)}</span>` : '<span class="sowner"></span>';
+  const head = `<span class="grow"><div class="nameline"><span class="name">${esc(e.name)}</span>${sPills(e)}</div><div class="muted hideshort sline" title="${esc(tip)}">${esc(why && e.reportOnly ? `${why} · ${sSecond(e)}` : sSecond(e))}</div></span>${owner}`;
+  if (why) return `<div class="card row srow ro" data-act="sro" data-id="${esc(e.id)}" tabindex="-1" aria-label="${esc(`${e.name}: ${why}`)}">${head}<span class="chkgap"></span></div>`;
+  const on = e.state === 'on', lack = sLacksRights(e);
+  return `<div class="card row srow" data-id="${esc(e.id)}">${head}<button role="switch" class="sw" aria-checked="${on}" ${lack ? 'aria-disabled="true"' : ''} data-act="stoggle" data-id="${esc(e.id)}" aria-label="${esc(S.startupSwitchLabel(e.name))}" ${state.sbusy === e.id ? 'aria-busy="true"' : ''}><span class="knob"></span></button></div>`;
+}
+function viewStartup() {
+  const head = `<div class="head"><div><h1 class="display">${S.startupTitle}</h1><p class="subtitle hideshort">${S.startupSub}</p></div>${tabsHtml()}</div>`;
+  const st = state.startup, nBroken = st ? st.entries.filter((e) => e.deletable && sVisible(e)).length : 0;
+  const tool = st ? `<div class="toolbar"><div class="search"><label class="sr" for="sq">${S.startupSearch}</label>${ic('\uE721')}<input id="sq" type="search" autocomplete="off" placeholder="${S.startupSearch}" title="${S.tipSearch}" value="${esc(state.squery)}"></div>
+    <label class="check"><input type="checkbox" data-act="show-system" ${state.sshowSystem ? 'checked' : ''}> ${S.startupShowSystem}</label>
+    ${nBroken ? `<button class="btn secondary" data-act="startup-del-ask" ${dis()}>${S.startupDelBtn(nBroken)}</button>` : ''}</div>` : '';
+  let body;
+  if (state.startupError) body = `<div class="strip danger"><span>${S.startupLoadError}: ${esc(state.startupError)}</span><button class="btn secondary" data-act="startup-reload">${S.retry}</button></div>`;
+  else if (!st) body = loadingBlock(S.startupLoading);
+  else {
+    const unread = st.unread.length ? strip('warn', [S.startupUnread(st.unread.length), st.unread.join('\n')]) : '';
+    const rights = st.entries.some((e) => sLacksRights(e) && !e.reportOnly && sVisible(e)) ? strip('info', S.startupRights, grantBtn()) : '';
+    const denied = state.sdenied ? strip('warn', S.startupDenied, `${grantBtn()}${helperOn() ? `<button class="btn secondary" data-act="startup-retry" ${dis()}>${S.startupRetry}</button>` : ''}`) : '';
+    body = `${unread}${rights}${denied}<p class="count" id="scount" role="status"></p><div id="slist" data-rove=".group-toggle, button[role=switch], .srow.ro" data-before="#sq"></div>`;
+  }
+  return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${tool}${body}</div>`, bar: '' };
+}
+function renderStartupList() {
+  const list = $('#slist');
+  if (!list || !state.startup) return;
+  const q = state.squery.trim().toLowerCase(), all = state.startup.entries;
+  const shown = all.filter((e) => sVisible(e) && sMatch(e, q)), hiddenSys = all.filter((e) => !sVisible(e)).length;
+  $('#scount').textContent = S.startupCount(shown.length, state.sshowSystem ? 0 : hiddenSys);
+  const groups = SGROUPS.map((g) => [g, shown.filter((e) => sgroupOf(e) === g)]).filter(([, v]) => v.length);
+  list.innerHTML = !all.length ? `<div class="card muted">${S.startupEmpty}</div>` : !groups.length ? `<div class="card muted">${S.nothingFound}</div>` : groups.map(([g, rows]) => {
+    const open = !state.sclosed.has(g);
+    return `<section class="sgroup"><h3><button class="group-toggle" data-act="sgroup" data-group="${g}" aria-expanded="${open}"><span class="chev">${ic(open ? '\uE70D' : '\uE76C')}</span><span class="grow"><span class="gname">${S.startupGroups[g]}</span></span><span class="muted">${S.startupGroupCount(rows.length)}</span></button></h3>${open ? rows.map(startupRow).join('') : ''}</section>`;
+  }).join('');
+  roveApply(list);
+}
+async function loadStartup() {
+  set({ startup: null, startupError: null });
+  try { set({ startup: await invoke('startup_list') }); } catch (e) { set({ startupError: errText(e) }); }
+}
+// What a failed switch means to the page: a stale binding reloads the list, "access denied" offers the rights, anything else is the usual error banner.
+function startupFail(e, entry, on) {
+  const code = /^(STARTUP_[A-Z]+)/.exec(String(e))?.[1];
+  if (code === 'STARTUP_DENIED') { set({ sdenied: { id: entry.id, on }, sbusy: null }); return; }
+  if (String(e).startsWith('helper: administrator rights')) { set({ sbusy: null }); announce(S.startupNeedRights, true); return; }
+  set({ sbusy: null, error: code ? S.startupErrors[code] || errText(e) : errText(e) });
+  if (code === 'STARTUP_CHANGED') loadStartup();
+}
+async function startupApply(e, on, retry = false) {
+  set({ sbusy: e.id, sdenied: null });
+  try {
+    const r = await invoke('startup_set', { id: e.id, seen: e.seen, on, retry });
+    const entries = state.startup.entries.map((x) => (x.id === e.id && r.entry ? r.entry : x));
+    set({ startup: { ...state.startup, entries }, sbusy: null, error: null, toast: { text: on ? S.startupToastOn(e.name) : S.startupToastOff(e.name), undo: { id: e.id, on: !on } } });
+    announce(S.startupNotStopped);
+  } catch (err) { startupFail(err, e, on); }
+}
+function startupToggle(id) {
+  const e = sEntry(id);
+  if (!e || state.sbusy) return;
+  if (sLacksRights(e)) { announce(S.startupNeedRights, true); return; }
+  const on = e.state !== 'on';
+  if (e.kind === 'service' && !on) { set({ modal: 'startup-svc', sask: id }); return; }
+  startupApply(e, on);
+}
+const sDeletable = () => (state.startup?.entries || []).filter((e) => e.deletable && sVisible(e));
+// Run values and shortcuts are ticked, services and tasks are not (deleting those has effects beyond the entry).
+const sDelOpen = (only) => set({ modal: 'startup-del', sdel: new Set(only ? [only] : sDeletable().filter((e) => ['run', 'runOnce', 'folder'].includes(e.kind)).map((e) => e.id)) });
+async function startupDelete() {
+  const items = sDeletable().filter((e) => state.sdel.has(e.id)).map((e) => ({ id: e.id, seen: e.seenDelete }));
+  set({ modal: null, busy: true, view: 'working', working: { title: S.workTitle.apply, sub: S.startupOpName } });
+  try {
+    const op = await invoke('startup_begin', { items });
+    set({ op, plan: op.plan, busy: false });
+    await runOp('apply', { opId: op.id, ids: op.plan.candidates.filter((c) => c.blocks.length === 0).map((c) => c.id), planMs: op.plan.createdMs }, 'apply');
+  } catch (e) { set({ view: 'list', tab: 'startup', busy: false, working: null, error: errText(e) }); loadStartup(); }
 }
 
 // When the sweep deletes a row's backup: past due, or within 7 days (the next start of the program that owns the row's store). The store's period is
@@ -498,10 +615,10 @@ const historyRow = (h) => {
   const op = h.op, due = bkDue(op);
   return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
     <span class="tile letter sm">${letter(op.appName)}</span>
-    <span class="grow"><div class="name">${esc(op.appName)}</div>
+    <span class="grow"><div class="name">${esc(op.startup ? S.startupOpName : op.appName)}</div>
       <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op), due?.note].filter(Boolean).join(' · '))}</div></span>
     ${due?.due ? pill(['warn', S.histDuePill]) : ''}${op.package ? pill(['muted', S.srcStore]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
-    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
+    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${op.startup ? pill(['muted', S.startupOpPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
 };
 
 // The search and the total of the history: a plain filter by program name, the sum counts only backups that still exist.
@@ -1490,6 +1607,15 @@ function modalHtml() {
     const text = !im ? S.bkConfirmUnknown : im.n ? S.bkConfirmDue(im.n, im.bytes ? fmtSize(im.bytes) : '') : im.changed ? S.bkConfirmNone : S.bkConfirmNoChange;
     return dialogHtml({ title: esc(S.bkConfirmTitle(turningOn)), body: `<div class="muted">${esc(text)}</div>`, goAct: 'bk-confirm-go', goLabel: S.bkConfirmGo, danger: true });
   }
+  if (state.modal === 'startup-svc') {
+    const e = sEntry(state.sask), [t, d] = S.startupSvcConfirm(e?.name || '');
+    return dialogHtml({ title: esc(t), body: `<div class="muted">${esc(d)}</div>`, goAct: 'startup-svc-go', goLabel: S.startupSvcOk });
+  }
+  if (state.modal === 'startup-del') {
+    const rows = sDeletable(), n = rows.filter((e) => state.sdel.has(e.id)).length;
+    const row = (e) => `<label class="check sdelrow"><input type="checkbox" data-act="sdel-tick" data-id="${esc(e.id)}" ${state.sdel.has(e.id) ? 'checked' : ''}> <span><span class="name">${esc(e.name)}</span> <span class="muted">${esc(S.startupFlow[e.kind] || '')}</span><div class="muted sline">${esc(e.command)}</div></span></label>`;
+    return dialogHtml({ title: esc(S.startupDelTitle), body: `<div class="muted">${S.startupDelText}</div><div class="sdellist">${rows.map(row).join('')}</div>`, goAct: 'startup-del-go', goLabel: `${S.startupDelOk} (${n})`, goOff: !n, danger: true });
+  }
   if (state.modal === 'system') {
     const n = selectedCands().filter((c) => isSystem(c.target)).length;
     return dialogHtml({ title: esc(S.confirmSystemTitle(n)), body: `<div class="muted">${S.confirmSystemNote}</div>`, goAct: 'modal-system-go', goLabel: S.proceedSystem });
@@ -1599,7 +1725,7 @@ let toastShown = null, toastHold = false, toastTimer;
 const toastArm = () => { clearTimeout(toastTimer); if (state.toast && !toastHold) toastTimer = setTimeout(() => set({ toast: null }), 9000); };
 function renderToast() {
   const t = $('#toast');
-  setHtml(t, state.toast ? `<div class="t"><span class="mono">${esc(state.toast.text)}</span>${state.toast.path ? `<button class="link" data-act="folder" data-path="${esc(state.toast.path)}">${S.openFolder}</button>` : ''}<button class="iconbtn" data-act="toast-close" aria-label="${S.close}">${ic('\uE711')}</button></div>` : '');
+  setHtml(t, state.toast ? `<div class="t"><span class="mono">${esc(state.toast.text)}</span>${state.toast.path ? `<button class="link" data-act="folder" data-path="${esc(state.toast.path)}">${S.openFolder}</button>` : ''}${state.toast.undo ? `<button class="link" data-act="startup-undo">${S.startupUndo}</button>` : ''}<button class="iconbtn" data-act="toast-close" aria-label="${S.close}">${ic('\uE711')}</button></div>` : '');
   if (state.toast !== toastShown) {
     toastShown = state.toast;
     toastHold = false;
@@ -1867,7 +1993,7 @@ function render() {
   $('#modepill').innerHTML = state.info?.sandbox ? `<span class="pill warn">${S.sandboxPill}</span>`
     : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
-  if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); }
+  if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); }
   roveAll();
   renderPopover(); renderToast(); renderBanner(); renderDrop();
   const back = renderModal(fk);
@@ -2264,7 +2390,18 @@ const actions = {
     try { await navigator.clipboard.writeText(u); set({ toast: { text: S.copied } }); } catch { set({ toast: { text: S.copyManual } }); }
   },
   home: () => set({ view: 'list', tab: 'programs', popover: false }),
-  tab: (el) => { set({ tab: el.dataset.tab, view: 'list' }); if (el.dataset.tab === 'history') loadHistory(); },
+  tab: (el) => { set({ tab: el.dataset.tab, view: 'list' }); if (el.dataset.tab === 'history') loadHistory(); if (el.dataset.tab === 'startup') loadStartup(); },
+  stoggle: (el) => startupToggle(el.dataset.id),
+  sro: () => {},
+  sgroup: (el) => { const g = el.dataset.group, c = new Set(state.sclosed); if (c.has(g)) c.delete(g); else c.add(g); set({ sclosed: c }); },
+  'show-system': (el) => set({ sshowSystem: el.checked }),
+  'startup-reload': () => loadStartup(),
+  'startup-del-ask': () => sDelOpen(),
+  'startup-del-go': () => startupDelete(),
+  'sdel-tick': (el) => { const n = new Set(state.sdel); if (el.checked) n.add(el.dataset.id); else n.delete(el.dataset.id); set({ sdel: n }); },
+  'startup-svc-go': () => { const e = sEntry(state.sask); set({ modal: null, sask: null }); if (e) startupApply(e, false); },
+  'startup-undo': () => { const u = state.toast?.undo, e = u && sEntry(u.id); set({ toast: null }); if (e) startupApply(e, u.on); },
+  'startup-retry': () => { const d = state.sdenied, e = d && sEntry(d.id); if (e) startupApply(e, d.on, true); },
   open: (el) => openCard(el.dataset.id),
   'open-op': async (el) => {
     const seq = ++openSeq;
@@ -2471,6 +2608,7 @@ document.addEventListener('toggle', (e) => { if (e.target.id === 'keysd') state.
 document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { state.query = e.target.value; renderList(); }
   if (e.target.id === 'hq') { state.hquery = e.target.value; renderHistoryList(); }
+  if (e.target.id === 'sq') { state.squery = e.target.value; renderStartupList(); }
   if (e.target.id === 'whopath' && state.who) state.who.path = e.target.value;
   if (e.target.id === 'fname' || e.target.id === 'fpub') {
     state.force[e.target.id === 'fname' ? 'name' : 'publisher'] = e.target.value;
@@ -2521,7 +2659,7 @@ function trapTab(e) {
 }
 
 const editable = (el) => !!el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select, [contenteditable]');
-const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : $('#q')) : null);
+const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : state.tab === 'startup' ? $('#sq') : $('#q')) : null);
 const setSearch = (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
 
 // One step back: what the "back" link of the screen does. Screens that are waiting for something or hold unsaved work do not go back by key.
@@ -2569,7 +2707,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F5' || (e.ctrlKey && !e.altKey && ['r', 'f'].includes(e.key.toLowerCase()))) {
     e.preventDefault();
     const box = searchBox();
-    if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : loadApps)();
+    if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : state.tab === 'startup' ? loadStartup : loadApps)();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }
     return;
@@ -2602,7 +2740,7 @@ document.addEventListener('keydown', (e) => {
   }
   const box = searchBox();
   if (box && e.target === box && e.key === 'ArrowDown') {
-    const list = $(box.id === 'q' ? '#list' : '#hlist');
+    const list = $({ q: '#list', sq: '#slist' }[box.id] || '#hlist');
     const first = list && (roveItems(list).find((el) => el.tabIndex === 0) || roveItems(list)[0]);
     if (first) { e.preventDefault(); first.focus(); }
     return;
@@ -2625,6 +2763,13 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     setRsel([...t.closest('.card').querySelectorAll('input[data-act=rtoggle]')].map((x) => x.dataset.id), true);
     return;
+  }
+  if (state.view === 'list' && state.tab === 'startup' && !state.modal) {
+    const g = t.matches?.('.group-toggle') && t;
+    if (g && ((e.key === 'ArrowRight' && g.getAttribute('aria-expanded') === 'false') || (e.key === 'ArrowLeft' && g.getAttribute('aria-expanded') === 'true'))) { e.preventDefault(); g.click(); return; }
+    const row = e.key === 'Delete' && t.closest?.('.srow');
+    const en = row && sEntry(row.dataset.id);
+    if (en?.deletable) { e.preventDefault(); sDelOpen(en.id); return; }
   }
   if (state.view === 'list' && e.key === 'Delete' && !state.pick && t.matches?.('button[data-act=open]')) { e.preventDefault(); uninstallFromList(t.dataset.id); return; }
   // any letter on the list or the history goes to the search field (type to search)
@@ -2660,7 +2805,7 @@ T.event.listen('finder-drop', () => {
 });
 T.event.listen('finder-drop-busy', () => set({ drop: false, toast: { text: S.finderBusy } }));
 
-T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') bkReload(); });
+T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') { bkReload(); if (state.view === 'list' && state.tab === 'startup') loadStartup(); } });
 
 T.event.listen('batch-progress', (ev) => {
   const b = state.batch;

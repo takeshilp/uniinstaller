@@ -362,7 +362,7 @@ fn is_noise(path: &Path, roots: &[PathBuf]) -> bool {
     rest.split('\\').any(|c| NOISE_DIRS.contains(&c))
 }
 
-fn sha256_hex(b: &[u8]) -> Result<String> {
+pub(crate) fn sha256_hex(b: &[u8]) -> Result<String> {
     let mut out = [0u8; 32];
     // SAFETY: both slices are valid for the call; the pseudo handle needs no cleanup.
     let st = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut out) };

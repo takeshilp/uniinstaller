@@ -178,6 +178,7 @@ The owner reported "0 registry findings" after every real uninstall.
 - **Tests:** mapping from paths (unit); the capture UI in the harness.
 
 ### 3c Startup manager (L)
+- **Done 2026-12-10** (branch `claude/startup-manager`, docs/startup.md). Cut and left for later: signatures of the program files (`sig.rs`, moves to 5c), the toggle of packaged startup tasks (waits for the owner's Task Manager measurement), the GUI journal view (`uni startup --journal` stays), the row menu (Shift+F10) and the list export; the lab scenario `startup-toggle` is written but was not run (one run before the release).
 - **A new "Автозагрузка" tab** next to Программы and История. One list, grouped by kind:
   - HKCU/HKLM `Run`, `RunOnce` (32 and 64 bit);
   - Startup folders (user and common);

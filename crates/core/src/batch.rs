@@ -265,6 +265,7 @@ mod tests {
             removal_started: None,
             links: vec![],
             restore_point: None,
+            startup: None,
         }
     }
 

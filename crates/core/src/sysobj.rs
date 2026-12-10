@@ -43,6 +43,19 @@ pub struct Svc {
     pub marked: bool,
 }
 
+/// What the startup manager reads of a task besides its actions (docs/startup.md).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TaskInfo {
+    /// An enabled logon trigger / boot trigger.
+    pub logon: bool,
+    pub boot: bool,
+    /// `LastRunTime` (ms since the Unix epoch), `None` before 2000 or when the task never ran.
+    pub last_run_ms: Option<u64>,
+    pub principal: Principal,
+    /// `TASK_LOGON_TYPE` of the principal (1 and 6 keep a password), 0 when unknown.
+    pub logon_type: u32,
+}
+
 /// A scheduled task: its path (`\Vendor\Name`), the command line of every exec action, the number of other actions
 /// (COM handlers, e-mail, message boxes) and whether it is enabled.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +66,7 @@ pub struct Task {
     pub dirs: Vec<String>,
     pub other: u32,
     pub enabled: bool,
+    pub info: TaskInfo,
 }
 
 fn io_err(e: windows::core::Error) -> io::Error {
@@ -145,7 +159,7 @@ pub fn is_windows_task(path: &str) -> bool {
 }
 
 /// Who a task runs as: it decides whose environment expands its command lines (`task_text`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Principal {
     /// The current user.
     Me,
@@ -154,6 +168,7 @@ pub enum Principal {
     /// Another user or a group (not told apart: the rule is the same).
     Other,
     /// No principal, or one that could not be resolved.
+    #[default]
     Unknown,
 }
 
@@ -366,7 +381,16 @@ fn task_of_key(path: &str, k: &RegKey, profile: Option<&Path>) -> Option<(Task, 
     let xml = registry::read_string(k, "Xml", false)?;
     let mine = if stand_in_principal(k) == Principal::Me { profile } else { None };
     let actions = multi(k, "Actions").iter().map(|a| task_text(a, mine).trim().to_string()).collect();
-    let task = Task { path: path.to_string(), actions, dirs: vec![], other: read_dword(k, "Other").unwrap_or(0), enabled: read_dword(k, "Enabled").unwrap_or(1) != 0 };
+    let triggers = multi(k, "Triggers");
+    let has = |t: &str| triggers.iter().any(|x| x.eq_ignore_ascii_case(t));
+    let info = TaskInfo {
+        logon: has("logon"),
+        boot: has("boot"),
+        last_run_ms: k.get_value::<u64, _>("LastRun").ok().filter(|m| *m > 0),
+        principal: stand_in_principal(k),
+        logon_type: read_dword(k, "LogonType").unwrap_or(0),
+    };
+    let task = Task { path: path.to_string(), actions, dirs: vec![], other: read_dword(k, "Other").unwrap_or(0), enabled: read_dword(k, "Enabled").unwrap_or(1) != 0, info };
     Some((task, xml))
 }
 
@@ -415,6 +439,44 @@ pub fn sandbox_task_user(env: &Env, path: &str, sid: &str) -> crate::Result<()> 
     Ok(registry::set_string(&k, "User", sid, false)?)
 }
 
+/// Sets the startup-manager values of a task stand-in: its triggers (`logon`, `boot`), its last run (ms) and its logon type (1 and 6 keep a password).
+/// Sandbox only.
+pub fn sandbox_task_startup(env: &Env, path: &str, triggers: &[&str], last_run_ms: Option<u64>, logon_type: u32) -> crate::Result<()> {
+    let Some(root) = env.tasks.as_ref().filter(|_| env.sandbox) else { return Err("task stand-ins exist only in a sandbox".into()) };
+    check_path(path)?;
+    let k = registry::open(&stand_in_key(root, path), KEY_ALL_ACCESS)?;
+    let mut bytes: Vec<u8> = triggers.iter().flat_map(|a| a.encode_utf16().chain(Some(0))).flat_map(u16::to_le_bytes).collect();
+    bytes.extend([0, 0]);
+    k.set_raw_value("Triggers", &RegValue { bytes: std::borrow::Cow::Owned(bytes), vtype: RegType::REG_MULTI_SZ })?;
+    if let Some(ms) = last_run_ms {
+        k.set_value("LastRun", &ms)?;
+    }
+    registry::set_dword(&k, "LogonType", logon_type)?;
+    // the stand-in's Xml carries these values, so that a task recreated from its backup keeps them (`recreate_task`)
+    let user = registry::read_string(&k, "User", false).unwrap_or_default();
+    let xml = format!("<Task><!-- sandbox stand-in: {path} |triggers={}|logon={logon_type}|user={user}|last={} --></Task>", triggers.join(","), last_run_ms.unwrap_or(0));
+    registry::set_string(&k, "Xml", &xml, false)?;
+    Ok(())
+}
+
+/// Puts back the startup values a stand-in's Xml carries (`sandbox_task_startup`); a plain stand-in has none.
+fn restore_stand_in_extras(root: &RegPath, path: &str, xml: &str) -> io::Result<()> {
+    let Some(marks) = xml.split_once('|').map(|x| x.1) else { return Ok(()) };
+    let get = |name: &str| marks.split('|').find_map(|m| m.strip_prefix(name).and_then(|v| v.strip_prefix('='))).map(|v| v.trim_end_matches(" -->").trim_end_matches("-->").trim().to_string());
+    let k = registry::open(&stand_in_key(root, path), KEY_ALL_ACCESS)?;
+    if let Some(u) = get("user").filter(|u| !u.is_empty()) {
+        registry::set_string(&k, "User", &u, false)?;
+    }
+    let triggers: Vec<String> = get("triggers").unwrap_or_default().split(',').filter(|t| !t.is_empty()).map(str::to_string).collect();
+    let mut bytes: Vec<u8> = triggers.iter().flat_map(|a| a.encode_utf16().chain(Some(0))).flat_map(u16::to_le_bytes).collect();
+    bytes.extend([0, 0]);
+    k.set_raw_value("Triggers", &RegValue { bytes: std::borrow::Cow::Owned(bytes), vtype: RegType::REG_MULTI_SZ })?;
+    if let Some(ms) = get("last").and_then(|v| v.parse::<u64>().ok()).filter(|m| *m > 0) {
+        k.set_value("LastRun", &ms)?;
+    }
+    registry::set_dword(&k, "LogonType", get("logon").and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
 fn write_stand_in(root: &RegPath, path: &str, xml: &str, actions: &[String], other: u32, enabled: bool) -> io::Result<()> {
     let k = registry::create(&stand_in_key(root, path), KEY_ALL_ACCESS)?;
     registry::set_string(&k, "Xml", xml, false)?;
@@ -430,7 +492,7 @@ fn write_stand_in(root: &RegPath, path: &str, xml: &str, actions: &[String], oth
 // release build, are exercised only inside Windows Sandbox through the lab (`lab/lab.ps1`).
 
 /// A real service or task is never changed by a debug build, whatever the caller does (tests and `tauri dev` run in debug).
-fn real_guard() -> io::Result<()> {
+pub(crate) fn real_guard() -> io::Result<()> {
     if cfg!(debug_assertions) {
         return Err(io::Error::other("debug build: real services and tasks are never changed"));
     }
@@ -466,6 +528,38 @@ pub fn delete_task(env: &Env, path: &str) -> io::Result<()> {
             real::delete_task(path).map_err(io_err)
         }
     }
+}
+
+/// Enables or disables a task (the startup manager, docs/startup.md): the stand-in's `Enabled` value, or `IRegisteredTask::put_Enabled`. Nothing else
+/// about the task changes, and a running task is not stopped.
+pub fn set_task_enabled(env: &Env, path: &str, on: bool) -> io::Result<()> {
+    check_path(path)?;
+    match &env.tasks {
+        Some(root) if env.sandbox => registry::set_dword(&registry::open(&stand_in_key(root, path), KEY_ALL_ACCESS)?, "Enabled", u32::from(on)),
+        _ => {
+            real_guard()?;
+            real::set_task_enabled(path, on).map_err(io_err)
+        }
+    }
+}
+
+/// Sets a service's start type to automatic (2) or manual (3), and its delayed flag when `delayed` is given: the only two values the startup manager
+/// ever writes (never disabled, boot or system). A running service is not stopped.
+pub fn set_service_start(env: &Env, name: &str, start: u32, delayed: Option<bool>) -> io::Result<()> {
+    check_name(name)?;
+    if !matches!(start, 2 | 3) {
+        return Err(io::Error::other("only the automatic and manual start types are set"));
+    }
+    if env.sandbox {
+        let k = registry::open(&env.services.child(name), KEY_ALL_ACCESS)?;
+        registry::set_dword(&k, "Start", start)?;
+        return match delayed {
+            Some(d) => registry::set_dword(&k, "DelayedAutostart", u32::from(d)),
+            None => Ok(()),
+        };
+    }
+    real_guard()?;
+    real::set_service_start(name, start, delayed)
 }
 
 type Restored = (RestoreStatus, Option<String>);
@@ -564,7 +658,7 @@ pub fn recreate_task(env: &Env, path: &str, xml: &str, actions: &[String], enabl
     let conflict = || (RestoreStatus::Conflict, Some("a task with this name exists again; it was not changed".into()));
     match &env.tasks {
         Some(root) if env.sandbox => {
-            if let Err(e) = write_stand_in(root, path, xml, actions, 0, enabled) {
+            if let Err(e) = write_stand_in(root, path, xml, actions, 0, enabled).and_then(|()| restore_stand_in_extras(root, path, xml)) {
                 return fail(e.to_string());
             }
         }
@@ -704,8 +798,44 @@ mod real {
                 actions.push(task_text(&a, mine).trim().to_string());
                 dirs.push(task_text(&w, mine).trim().to_string());
             }
-            Some(Task { path, actions, dirs, other, enabled })
+            let info = task_info(t, &def, who);
+            Some(Task { path, actions, dirs, other, enabled, info })
         }
+    }
+
+    /// Triggers, last run and logon type of a definition. Every read that fails leaves its default: the task is still listed.
+    fn task_info(t: &IRegisteredTask, def: &ITaskDefinition, principal: Principal) -> TaskInfo {
+        let mut info = TaskInfo { principal, ..Default::default() };
+        // SAFETY: COM calls on live interfaces owned by this thread's apartment.
+        unsafe {
+            if let Ok(ts) = def.Triggers() {
+                let mut n = 0;
+                if ts.Count(&mut n).is_ok() {
+                    for i in 1..=n {
+                        let Ok(tr) = ts.get_Item(i) else { continue };
+                        let (mut kind, mut on) = (TASK_TRIGGER_TYPE2(0), windows::Win32::Foundation::VARIANT_BOOL(0));
+                        if tr.Type(&mut kind).is_err() || tr.Enabled(&mut on).is_err() || !on.as_bool() {
+                            continue;
+                        }
+                        info.logon |= kind == TASK_TRIGGER_LOGON;
+                        info.boot |= kind == TASK_TRIGGER_BOOT;
+                    }
+                }
+            }
+            // an OLE date; 36526 is 2000-01-01, anything earlier means "never ran" (30 December 1899 is the default)
+            if let Ok(last) = t.LastRunTime()
+                && last > 36526.0
+            {
+                info.last_run_ms = Some(((last - 25569.0) * 86_400_000.0) as u64);
+            }
+            if let Ok(p) = def.Principal() {
+                let mut lt = TASK_LOGON_TYPE(0);
+                if p.LogonType(&mut lt).is_ok() {
+                    info.logon_type = lt.0 as u32;
+                }
+            }
+        }
+        info
     }
 
     pub fn tasks(profile: Option<&Path>, mut sink: Option<&mut Vec<(String, Principal)>>) -> windows::core::Result<(Vec<Task>, u32)> {
@@ -831,6 +961,30 @@ mod real {
             .map_err(io_err)?);
             if num("DelayedAutostart", 0) == 1 {
                 let info = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: windows::core::BOOL(1) };
+                ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, Some(&info as *const _ as *const core::ffi::c_void)).map_err(io_err)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_task_enabled(path: &str, on: bool) -> windows::core::Result<()> {
+        let _com = ComGuard::new();
+        let svc = scheduler()?;
+        let (parent, leaf) = path.rsplit_once('\\').unwrap_or(("", path));
+        let parent = if parent.is_empty() { "\\" } else { parent };
+        // SAFETY: COM calls on live interfaces owned by this thread's apartment.
+        unsafe { svc.GetFolder(&BSTR::from(parent))?.GetTask(&BSTR::from(leaf))?.SetEnabled(windows::Win32::Foundation::VARIANT_BOOL::from(on)) }
+    }
+
+    pub fn set_service_start(name: &str, start: u32, delayed: Option<bool>) -> io::Result<()> {
+        let n = wide(name);
+        // SAFETY: `n` is NUL-terminated and outlives the calls; the handles are closed by `Sc`. Every field but the start type is "no change".
+        unsafe {
+            let scm = Sc(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).map_err(io_err)?);
+            let svc = Sc(OpenServiceW(scm.0, PCWSTR(n.as_ptr()), SERVICE_CHANGE_CONFIG | SERVICE_QUERY_CONFIG).map_err(io_err)?);
+            ChangeServiceConfigW(svc.0, ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE), SERVICE_START_TYPE(start), SERVICE_ERROR(SERVICE_NO_CHANGE), PCWSTR::null(), PCWSTR::null(), None, PCWSTR::null(), PCWSTR::null(), PCWSTR::null(), PCWSTR::null()).map_err(io_err)?;
+            if let Some(d) = delayed {
+                let info = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: windows::core::BOOL(i32::from(d)) };
                 ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, Some(&info as *const _ as *const core::ffi::c_void)).map_err(io_err)?;
             }
         }

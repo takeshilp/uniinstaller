@@ -881,6 +881,10 @@ pub struct Operation {
     /// Set only by the GUI after loading (`ops::backup_bytes`), like `protected`: never read from or written to a manifest.
     #[serde(default, skip_deserializing, skip_serializing_if = "is_zero")]
     pub backup_bytes: u64,
+    /// Only on an operation that deletes broken startup entries (docs/startup.md): the ids that were offered. Absent otherwise, so other manifests
+    /// stay byte-identical; an older build drops it at its next save, so `ops::is_startup_op` also reads the app id (`startup:<ms>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<StartupDelete>,
 }
 
 /// What came of a request for a Windows restore point (`restore_point::create`).
@@ -1205,6 +1209,9 @@ pub struct OpSummary {
     /// A Store or MSIX package operation (the History list shows its pill).
     #[serde(default, skip_serializing_if = "is_false")]
     pub package: bool,
+    /// A startup-entries operation (the History list shows its pill).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub startup: bool,
     /// Set only by `ops::history`: when the backup starts to age (`ops::retention_from`); None when the sweep never ages it out. Never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_from_ms: Option<u64>,
@@ -1399,4 +1406,204 @@ pub struct Batch {
     /// None while the queue runs, after a crash or a closed window, and after an uninstaller started a restart: the next start offers the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// The startup manager (docs/startup.md). Transient unless marked stored.
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StartupKind {
+    Run,
+    RunOnce,
+    Policy,
+    Folder,
+    Package,
+    Task,
+    Service,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scope {
+    User,
+    Machine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnOff {
+    On,
+    Off,
+    Unknown,
+}
+
+/// What the file an entry runs looks like now (`startup::file_state`): `Gone` only for a confident path (docs/startup.md, D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileState {
+    Present,
+    Gone,
+    Unavailable,
+    Unresolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskTrigger {
+    Logon,
+    Boot,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceStart {
+    pub delayed: bool,
+    pub triggered: bool,
+}
+
+/// `State` of a package startup task: 0 to 4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PkgState {
+    Disabled,
+    DisabledByUser,
+    Enabled,
+    DisabledByPolicy,
+    EnabledByPolicy,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SigState {
+    Valid,
+    None,
+    Bad,
+    Unchecked,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The signature of an entry's file (`sig`, only computed by a non-elevated GUI process).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Signer {
+    pub name: String,
+    pub microsoft: bool,
+    pub state: SigState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupEntry {
+    pub id: String,
+    pub kind: StartupKind,
+    pub scope: Scope,
+    pub name: String,
+    /// Where it lives, for display: a registry key, a folder, a task folder, "Services" or the package family.
+    pub place: String,
+    pub command: String,
+    pub file: Option<PathBuf>,
+    pub file_state: FileState,
+    pub state: OnOff,
+    pub pkg_state: Option<PkgState>,
+    pub disabled_ms: Option<u64>,
+    pub last_run_ms: Option<u64>,
+    pub owner: Option<AppRef>,
+    pub signer: Option<Signer>,
+    /// Hidden by default (display only, D9).
+    pub system: bool,
+    /// Why it is shown but never changed (an English code the page maps: `policy`, `once`, `link`, `package`, `flags`, `protected`, `service`).
+    pub report_only: Option<String>,
+    pub trigger: Option<TaskTrigger>,
+    pub start: Option<ServiceStart>,
+    pub blocks: Vec<Block>,
+    pub deletable: bool,
+    /// The journal record that switched it off, when it was Uniinstaller.
+    pub by_us: Option<String>,
+    /// 64 hex: binds a toggle to what was read (`startup::seen_toggle`).
+    pub seen: String,
+    /// 64 hex: binds a deletion to what was read, the file state included.
+    pub seen_delete: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupList {
+    pub entries: Vec<StartupEntry>,
+    /// English notes of places that could not be read.
+    pub unread: Vec<String>,
+}
+
+/// A request to change or delete one entry as it was shown (`startup_set`, `startup_begin`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeenEntry {
+    pub id: String,
+    pub seen: String,
+}
+
+/// What one switch wrote and read back (stored in the journal).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Setting {
+    /// The raw bytes of a StartupApproved value (None = absent).
+    Approved { bytes: Option<Vec<u8>> },
+    Task { enabled: bool },
+    Service { start: u32, delayed: bool },
+    Package { state: u32 },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeOutcome {
+    Done,
+    Failed,
+    Changed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Stored: `<store>\startup\sc-<ms>.json`, one per switch (docs/startup.md, "The journal").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupChange {
+    pub schema: u32,
+    pub id: String,
+    pub at_ms: u64,
+    pub entry: String,
+    pub kind: StartupKind,
+    pub scope: Scope,
+    pub name: String,
+    /// The raw command (for a service the raw `ImagePath`, which the enable check compares).
+    pub command: String,
+    /// The state the switch aimed at.
+    pub on: bool,
+    pub before: Setting,
+    pub after: Setting,
+    pub outcome: Option<ChangeOutcome>,
+    pub detail: Option<String>,
+}
+
+/// Stored in an `Operation` that deletes broken startup entries: the entry ids that were offered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupDelete {
+    pub entries: Vec<String>,
+}
+
+/// What `startup::set` answers: the journal record and the entry as read back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupSet {
+    pub change: StartupChange,
+    pub entry: Option<StartupEntry>,
 }

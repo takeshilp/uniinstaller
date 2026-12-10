@@ -1,0 +1,3 @@
+{ "about": "Startup manager (docs/startup.md): per-machine NSIS app with a service (delayed-auto), a logon task, HKLM Run and Run32 values, an HKCU Run value, a common Startup shortcut and a broken HKLM Run value (LabGone). uni-lab switches every entry off and on as the guest administrator and deletes and restores the broken one; the analyzer (rule 29) reads StartupApproved bytes, the task's Enabled and the service's Start and DelayedAutostart from the guest's own reads and proves that nothing else changed. The program is never uninstalled here. The helper pipe route and package tasks are sandbox and pipe tests only.",
+  "install": ["labstartup.exe"], "after_install": [], "startup": true,
+  "owned": [], "userdoc": [], "control": [], "gap": [] }

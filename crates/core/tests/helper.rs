@@ -511,3 +511,102 @@ fn remove_package_through_the_pipe() {
     drop(c);
     s.thread.join().unwrap().unwrap();
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// The startup manager through the pipe (docs/startup.md)
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+
+fn startup_list(c: &mut Client) -> StartupList {
+    match call(c, Request::StartupList {}) {
+        Reply::Startup { list } => list,
+        other => panic!("expected the startup list, got {other:?}"),
+    }
+}
+
+fn startup_row(l: &StartupList, kind: StartupKind, name: &str) -> StartupEntry {
+    l.entries.iter().find(|e| e.kind == kind && e.name == name).unwrap_or_else(|| panic!("no {kind:?} row {name}")).clone()
+}
+
+#[test]
+fn startup_set_through_the_pipe() {
+    let f = Fixture::new();
+    uni_core::sandbox::seed_startup(&f.env).unwrap();
+    let s = start(&f);
+    let mut c = connect(&s);
+    // the list holds machine rows only
+    let l = startup_list(&mut c);
+    assert!(!l.entries.is_empty() && l.entries.iter().all(|e| e.scope == Scope::Machine || e.kind == StartupKind::Task && e.scope == Scope::User));
+    assert!(!l.entries.iter().any(|e| matches!(e.kind, StartupKind::Folder | StartupKind::Package) && e.scope == Scope::User));
+    assert!(!l.entries.iter().any(|e| e.name == "Sandbox Startup App"), "a user Run value is not a machine row");
+    // a machine Run value goes off and on, and the journal is in the protected store
+    let m = startup_row(&l, StartupKind::Run, "Sandbox Machine App");
+    let off = match call(&mut c, Request::StartupSet { id: m.id.clone(), seen: m.seen.clone(), on: false }) {
+        Reply::StartupSet { set } => *set,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(off.entry.as_ref().unwrap().state, OnOff::Off);
+    assert!(f.root.join("pstore").join("startup").is_dir() && !f.env.data_dir.join("startup").exists(), "journalled in the protected store only");
+    let e = off.entry.unwrap();
+    assert!(matches!(call(&mut c, Request::StartupSet { id: e.id.clone(), seen: e.seen.clone(), on: true }), Reply::StartupSet { .. }));
+    // a user-scope id is refused by scope, and nothing changed
+    let user = uni_core::startup::list(&f.env, Some(Scope::User)).unwrap();
+    let u = user.entries.iter().find(|e| e.name == "Sandbox Startup App").unwrap();
+    let err = error_of(call(&mut c, Request::StartupSet { id: u.id.clone(), seen: u.seen.clone(), on: false }));
+    assert!(err.contains(uni_core::startup::STARTUP_SCOPE), "{err}");
+    let pkg = user.entries.iter().find(|e| e.kind == StartupKind::Package).unwrap();
+    assert!(error_of(call(&mut c, Request::StartupSet { id: pkg.id.clone(), seen: pkg.seen.clone(), on: true })).contains(uni_core::startup::STARTUP_SCOPE));
+    assert_eq!(uni_core::startup::list(&f.env, Some(Scope::User)).unwrap(), user);
+    // a stale binding, a short binding and an oversized id are normal errors; the session goes on
+    assert!(error_of(call(&mut c, Request::StartupSet { id: m.id.clone(), seen: m.seen.clone(), on: false })).contains(uni_core::startup::STARTUP_CHANGED));
+    assert!(!error_of(call(&mut c, Request::StartupSet { id: m.id.clone(), seen: "abc".into(), on: false })).is_empty());
+    assert!(!error_of(call(&mut c, Request::StartupSet { id: format!("value:{}", "x".repeat(5000)), seen: m.seen.clone(), on: false })).is_empty());
+    // a task is switched whatever its scope
+    let t = startup_row(&startup_list(&mut c), StartupKind::Task, "Boot Check");
+    assert!(matches!(call(&mut c, Request::StartupSet { id: t.id.clone(), seen: t.seen.clone(), on: false }), Reply::StartupSet { .. }));
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn begin_startup_through_the_pipe() {
+    let f = Fixture::new();
+    uni_core::sandbox::seed_startup(&f.env).unwrap();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let l = startup_list(&mut c);
+    let gone = startup_row(&l, StartupKind::Run, "Sandbox Machine Gone");
+    assert!(gone.deletable);
+    let item = SeenEntry { id: gone.id.clone(), seen: gone.seen_delete.clone() };
+    // a request with a field it should not have ends the session; 0 and 201 items are normal errors
+    assert!(!error_of(call(&mut c, Request::BeginStartup { items: vec![] })).is_empty());
+    let many: Vec<SeenEntry> = (0..201).map(|i| SeenEntry { id: format!("value:x{i}"), seen: "0".repeat(64) }).collect();
+    assert!(!error_of(call(&mut c, Request::BeginStartup { items: many })).is_empty());
+    let op = op_of(call(&mut c, Request::BeginStartup { items: vec![item] }));
+    assert!(ops::is_startup_op(&op));
+    assert!(f.root.join("pstore").join("operations").join(&op.id).join("manifest.json").is_file());
+    let plan = op.plan.as_ref().unwrap();
+    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: plan.created_ms, ids: vec![plan.candidates[0].id.clone()] }));
+    assert_eq!(applied.items[0].status, ItemStatus::Removed, "{:?}", applied.items[0].detail);
+    let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
+    assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);
+    assert!(startup_list(&mut c).entries.iter().any(|e| e.id == gone.id));
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn startup_requests_are_strict() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    put_bytes(&mut p, br#"{"type":"startupSet","id":"value:x","seen":"00","on":true,"path":"C:\\Windows"}"#);
+    assert!(error_of(get(&mut p).unwrap()).contains("bad request"));
+    assert!(s.thread.join().unwrap().is_err());
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    put_bytes(&mut p, br#"{"type":"startupList","scope":"user"}"#);
+    assert!(error_of(get(&mut p).unwrap()).contains("bad request"));
+    assert!(s.thread.join().unwrap().is_err());
+}

@@ -468,6 +468,145 @@ pub fn seed_packages(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// Where the startup manager's stand-in programs live (`seed_startup`).
+pub fn startup_dir(env: &Env) -> PathBuf {
+    pf(env).join("Sandbox Startup")
+}
+
+/// A StartupApproved value: the flag byte and a FILETIME (12 bytes, REG_BINARY).
+fn approved_value(flag: u8, ms: u64) -> Vec<u8> {
+    let mut b = vec![0u8; 12];
+    b[0] = flag;
+    if ms > 0 {
+        b[4..12].copy_from_slice(&((ms + 11_644_473_600_000) * 10_000).to_le_bytes());
+    }
+    b
+}
+
+fn put_binary(key: &RegPath, name: &str, bytes: &[u8]) -> Result<()> {
+    let k = registry::create(key, KEY_ALL_ACCESS)?;
+    k.set_raw_value(name, &RegValue { bytes: std::borrow::Cow::Borrowed(bytes), vtype: RegType::REG_BINARY })?;
+    Ok(())
+}
+
+/// Stand-ins for the startup manager (docs/startup.md): Run, RunOnce and policy values (user and machine), approved flags, Startup folder files, package
+/// startup tasks, scheduled tasks with logon and boot triggers, and automatic services. On request only, like `seed_who`: tests that count what `seed`
+/// made never see them. Needs `seed` (the Sandbox Notes program). Refuses a real environment.
+pub fn seed_startup(env: &Env) -> Result<()> {
+    if !env.sandbox || env.startup.security.is_none() {
+        return Err(Error("startup stand-ins exist only in a sandbox".into()));
+    }
+    seed_packages(env)?;
+    let sd = startup_dir(env);
+    let keep = sd.join("keep.exe");
+    write(&keep, b"MZ fake")?;
+    let spaced = sd.join("Spaced App").join("Space App.exe");
+    write(&spaced, b"MZ fake")?;
+    let gone = sd.join("Gone App").join("gone.exe");
+    let notes = notes_dir(env).join("Sandbox Notes.exe");
+    let (user_run, once, policy) = (&env.startup.keys[0], &env.startup.keys[1], &env.startup.keys[2]);
+    let (mrun, mrun32, monce, mpolicy) = (&env.startup.keys[3], &env.startup.keys[4], &env.startup.keys[5], &env.startup.keys[6]);
+    let sz = |key: &RegPath, name: &str, v: &str| -> Result<()> { Ok(set_string(&registry::create(key, KEY_ALL_ACCESS)?, name, v, false)?) };
+    // the user Run key: a program on, a Windows program, a gone one, an unquoted path with spaces (exists), a guess that cannot be judged, and a path behind
+    // a junction whose target is gone
+    sz(&user_run.key, "Sandbox Startup App", &format!("\"{}\" --background", keep.display()))?;
+    sz(&user_run.key, "Sandbox System Notepad", r"%SystemRoot%\System32\notepad.exe")?;
+    sz(&user_run.key, "Sandbox Broken Entry", &format!("\"{}\" --tray", gone.display()))?;
+    sz(&user_run.key, "Sandbox Spaces", &format!("{} --RunInBackground", spaced.display()))?;
+    sz(&user_run.key, "Sandbox First Token", &format!("{} --go", sd.join("Nowhere Dir").join("tool").display()))?;
+    let (target, link) = (sd.join("Junction Target"), sd.join("Junction App"));
+    fs::create_dir_all(&target)?;
+    make_junction(&link, &target)?;
+    fs::remove_dir(&target)?;
+    sz(&user_run.key, "Sandbox Junction", &format!("\"{}\"", link.join("app.exe").display()))?;
+    sz(&once.key, "Sandbox Once", &format!("\"{}\" --first-run", keep.display()))?;
+    sz(&policy.key, "Sandbox Policy", &format!("\"{}\"", keep.display()))?;
+    // machine places: a program, a gone one; the 32-bit view holds a System32 file that exists natively only
+    sz(&mrun.key, "Sandbox Machine App", &format!("\"{}\" --service-mode", keep.display()))?;
+    sz(&mrun.key, "Sandbox Machine Gone", &format!("\"{}\"", gone.display()))?;
+    sz(&mrun32.key, "Sandbox Run32", r"%SystemRoot%\System32\ntoskrnl.exe")?;
+    sz(&monce.key, "Sandbox Machine Once", &format!("\"{}\"", keep.display()))?;
+    sz(&mpolicy.key, "Sandbox Machine Policy", &format!("\"{}\"", keep.display()))?;
+    // the approved flags: the parent keys exist (Windows makes them), the values are what Task Manager left
+    let ua = user_run.approved.as_ref().expect("approved key of the user Run");
+    for k in env.startup.keys.iter().filter_map(|p| p.approved.as_ref()).chain(env.startup.folders.iter().map(|f| &f.approved)) {
+        registry::create(&RegPath::new(k.hive, k.view, k.path.rsplit_once('\\').map_or("", |x| x.0)), KEY_ALL_ACCESS)?;
+    }
+    registry::create(ua, KEY_ALL_ACCESS)?;
+    put_binary(ua, "Sandbox System Notepad", &approved_value(3, 1_700_000_000_000))?;
+    put_binary(ua, "Sandbox Spaces", &approved_value(7, 1_700_000_000_000))?;
+    put_binary(ua, "Sandbox First Token", &[2, 0, 0, 0, 0, 0, 0, 0])?;
+    put_binary(ua, "Sandbox Orphan", &approved_value(2, 0))?;
+    registry::create(mrun.approved.as_ref().expect("approved key"), KEY_ALL_ACCESS)?;
+    registry::create(mrun32.approved.as_ref().expect("approved key"), KEY_ALL_ACCESS)?;
+    // the Startup folders: a shortcut that works, one whose target is gone, a script, desktop.ini, a link; the common folder has one shortcut
+    let (user_dir, common_dir) = (&env.startup.folders[0].dir, &env.startup.folders[1].dir);
+    fs::create_dir_all(user_dir)?;
+    fs::create_dir_all(common_dir)?;
+    shortcuts::create(&user_dir.join("Sandbox Startup.lnk"), &keep)?;
+    shortcuts::create(&user_dir.join("Sandbox Gone Link.lnk"), &gone)?;
+    write(&user_dir.join("Sandbox Script.bat"), b"@echo off\r\n")?;
+    write(&user_dir.join("desktop.ini"), b"[.ShellClassInfo]\r\n")?;
+    let jt = sd.join("Link Target");
+    fs::create_dir_all(&jt)?;
+    make_junction(&user_dir.join("Sandbox Link"), &jt)?;
+    shortcuts::create(&common_dir.join("Sandbox Common.lnk"), &keep)?;
+    put_binary(&env.startup.folders[0].approved, "Sandbox Script.bat", &approved_value(3, 1_700_000_100_000))?;
+    registry::create(&env.startup.folders[1].approved, KEY_ALL_ACCESS)?;
+    // package startup tasks of Sandbox Store Notes: enabled, disabled by the user, disabled, disabled by policy; the manifest names the first
+    let dir = package_dir(env, STORE_NOTES_FULL);
+    write(
+        &dir.join("AppxManifest.xml"),
+        b"<Package><Applications><Application><Extensions><uap5:Extension Category=\"windows.startupTask\" Executable=\"Notes\\notes.exe\"><uap5:StartupTask TaskId=\"NotesTask\" Enabled=\"false\" DisplayName=\"Notes\"/></uap5:Extension></Extensions></Application></Applications></Package>",
+    )?;
+    for (task, state) in [("NotesTask", 2), ("NotesUser", 1), ("NotesOff", 0), ("NotesPolicy", 3)] {
+        set_dword(&registry::create(&env.startup.packages.child(STORE_NOTES_FAMILY).child(task), KEY_ALL_ACCESS)?, "State", state)?;
+    }
+    // a key of a package that is not registered: never listed
+    set_dword(&registry::create(&env.startup.packages.child("Sandbox.Unregistered_sbxtest3d8bbw").child("Task"), KEY_ALL_ACCESS)?, "State", 2)?;
+    // scheduled tasks
+    let me = crate::elevation::user_sid()?;
+    let act = |p: &Path| vec![format!("\"{}\" --startup", p.display())];
+    let mk = |path: &str, p: &Path, triggers: &[&str], user: &str, logon_type: u32, last: Option<u64>| -> Result<()> {
+        sysobj::sandbox_task(env, path, &act(p), 0)?;
+        sysobj::sandbox_task_user(env, path, user)?;
+        sysobj::sandbox_task_startup(env, path, triggers, last, logon_type)
+    };
+    mk(r"\Sandbox Soft\Sandbox Notes Logon", &notes, &["logon"], &me, 3, Some(1_700_000_000_000))?;
+    mk(r"\Sandbox Soft\Boot Check", &notes, &["boot"], "S-1-5-18", 5, None)?;
+    mk(r"\Sandbox Soft\Gone Boot", &gone, &["boot"], "S-1-5-18", 5, None)?;
+    mk(r"\Sandbox Soft\Password Logon", &gone, &["logon"], &me, 1, None)?;
+    mk(r"\Sandbox Soft\Daily", &notes, &[], &me, 3, None)?;
+    mk(r"\Microsoft\Windows\Sandbox Logon", &notes, &["logon", "boot"], "S-1-5-18", 5, None)?;
+    // services: delayed automatic, gone, gone under an account with a password, launch-protected, a security product, a Windows one; a driver and a
+    // per-user template (never listed)
+    let av_dir = pf(env).join("Sandbox AV");
+    let av = av_dir.join("av.exe");
+    write(&av, b"MZ fake")?;
+    registry::create(env.startup.security.as_ref().expect("security key"), KEY_ALL_ACCESS)?;
+    sz(env.startup.security.as_ref().expect("security key"), "av", &av_dir.to_string_lossy())?;
+    let svc = |name: &str, kind: u32, start: u32, image: &str, account: &str| -> Result<winreg::RegKey> {
+        let k = registry::create(&env.services.child(name), KEY_ALL_ACCESS)?;
+        set_dword(&k, "Type", kind)?;
+        set_dword(&k, "Start", start)?;
+        set_dword(&k, "ErrorControl", 1)?;
+        set_string(&k, "ImagePath", image, true)?;
+        set_string(&k, "ObjectName", account, false)?;
+        set_string(&k, "DisplayName", &format!("{name} display"), false)?;
+        Ok(k)
+    };
+    let q = |p: &Path| format!("\"{}\" --service", p.display());
+    set_dword(&svc("SandboxStartSvc", 0x10, 2, &q(&keep), "LocalSystem")?, "DelayedAutostart", 1)?;
+    svc("SandboxGoneSvc", 0x10, 2, &q(&gone), "LocalSystem")?;
+    svc("SandboxAcctSvc", 0x10, 2, &q(&gone), r".\svcuser")?;
+    set_dword(&svc("SandboxProtSvc", 0x10, 2, &q(&keep), "LocalSystem")?, "LaunchProtected", 2)?;
+    svc("SandboxAvSvc", 0x10, 2, &q(&av), "LocalSystem")?;
+    svc("SandboxWinSvc", 0x10, 2, r"%SystemRoot%\System32\sandboxwin.exe", "LocalSystem")?;
+    svc("SandboxDriverSvc", 0x01, 2, r"\SystemRoot\System32\drivers\sandbox.sys", "")?;
+    svc("SandboxTemplateSvc", 0x50, 2, &q(&keep), "LocalSystem")?;
+    Ok(())
+}
+
 fn installers(env: &Env) -> PathBuf {
     env.data_dir.parent().expect("sandbox root").join("installers")
 }

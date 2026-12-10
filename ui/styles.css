@@ -387,3 +387,29 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
   button.card.row:hover, label.card.row:hover, .btn:hover:not(:disabled), .iconbtn:hover, .cbtn:hover, .seg button:hover:not(.on), .link:hover { outline: 1px solid Highlight; }
   .cbtn.close:hover { background: transparent; color: CanvasText; }
 }
+
+/* startup manager (docs/startup.md): groups of rows with a switch at the end; a report-only row has no switch and keeps its place */
+.sgroup h3 { margin: 16px 0 8px; }
+.sgroup .group-toggle .muted { font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.srow { cursor: default; }
+.srow .sowner { width: 160px; flex: none; font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srow .sline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow .nameline .pill { flex: none; }
+@media (max-width: 1000px) { .srow .sowner { display: none; } }
+.sw { position: relative; width: 40px; height: 20px; flex: none; padding: 0; border-radius: 10px; border: 1px solid var(--stroke-strong); background: transparent; cursor: pointer; }
+.sw .knob { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: transform var(--t-fast); }
+.sw[aria-checked=true] { background: var(--accent); border-color: var(--accent); }
+.sw[aria-checked=true] .knob { transform: translateX(20px); background: var(--on-accent); }
+.sw[aria-disabled=true] { opacity: .55; cursor: not-allowed; }
+.sw[aria-busy=true] { opacity: .7; }
+.sdellist { margin-top: 12px; max-height: 320px; overflow: auto; }
+.sdelrow { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; white-space: normal; }
+.sdelrow .sline { overflow-wrap: anywhere; font-size: var(--fs-s); }
+@media (forced-colors: active) {
+  .sw { forced-color-adjust: none; border-color: ButtonText; background: Canvas; }
+  .sw .knob { background: ButtonText; }
+  .sw[aria-checked=true] { background: Highlight; border-color: ButtonText; }
+  .sw[aria-checked=true] .knob { background: HighlightText; }
+  .sw[aria-disabled=true] { border-color: GrayText; opacity: 1; }
+  .sw[aria-disabled=true] .knob { background: GrayText; }
+}

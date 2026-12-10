@@ -111,6 +111,64 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     if ($chk -and (-not $chk.elevated)) { Add-Reason 'ERROR' 'the guest token is not elevated' }
     if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count -and (-not $dn -or -not $dn.ok)) { return (& $finish) }
 
+    # Rule 29 (startup scenarios, docs/startup.md): the lab program's startup entries were switched off and on and a broken one deleted and restored, by uni-lab
+    # as the guest administrator. The bytes come from the guest's own reads (startup-<step>.json), the rest from the inventory. Judged alone: no uninstall ran.
+    if ($sc.startup) {
+        $sb = @{}
+        foreach ($n in 's1', 'soff', 'son', 's4', 's5') { $sb[$n] = if (Test-Path (& $f "startup-$n.json")) { Read-Json (& $f "startup-$n.json") } else { $null } }
+        $tsv = @{}
+        $e29 = New-Object System.Collections.Generic.List[string]
+        foreach ($n in 's1', 'soff', 'son', 's4', 's5') { $tsv[$n] = Load-Tsv (& $f "$n.tsv") $e29 }
+        foreach ($n in 's1', 'soff', 'son', 's4', 's5') { if ($null -eq $sb[$n] -or $null -eq $tsv[$n]) { Add-Reason 'ERROR' "startup snapshot $n is missing" } }
+        if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count) { return (& $finish) }
+        foreach ($k in $dn.exitCodes.PSObject.Properties) {
+            if (($k.Name -like 'startup-*' -or $k.Name -like 'op-startup-*' -or $k.Name -eq 'op-restore.json') -and $k.Value -ne 0) { Add-Reason 'FAIL' "$($k.Name) exited $($k.Value)" }
+        }
+        $found = if (Test-Path (& $f 'startup-found.json')) { Read-Json (& $f 'startup-found.json') } else { $null }
+        # six entries of the program (HKLM Run, Run32, HKCU Run, the common Startup shortcut, the logon task, the service) and one broken Run value
+        if (-not $found -or @($found.mine).Count -ne 6) { Add-Reason 'FAIL' "the list found $(if ($found) { @($found.mine).Count } else { 'no' }) entries of the lab program, expected 6: $(@($found.mine) -join '; ')" }
+        if (-not $found -or @($found.gone).Count -ne 1 -or "$(@($found.gone)[0])" -notlike '*|gone|True') { Add-Reason 'FAIL' "the broken Run value was not listed once as gone and deletable: $(@($found.gone) -join '; ')" }
+        $zero = '00-00-00-00-00-00-00-00-00-00-00'
+        $isOn = { param($v) $v -ceq "02-$zero" }
+        $isOff = { param($v) ($v -is [string]) -and $v.Length -eq 35 -and $v.StartsWith('03-00-00-00-') }
+        $approved = 'hklmRun', 'hklmRun32', 'hkcuRun', 'commonFolder'
+        $a1 = $sb['s1']
+        if ($a1.taskEnabled -ne $true -or $a1.serviceStart -ne 2 -or $a1.serviceDelayed -ne 1) { Add-Reason 'ERROR' "the test program was not installed as expected: task $($a1.taskEnabled), service start $($a1.serviceStart), delayed $($a1.serviceDelayed)" }
+        foreach ($p in $approved) {
+            $v = $sb['soff'].$p
+            if (-not (& $isOff $v)) { Add-Reason 'FAIL' "off: $p holds '$v', expected 03 00 00 00 and a time (12 bytes)" }
+            $v = $sb['son'].$p
+            if (-not (& $isOn $v)) { Add-Reason 'FAIL' "on: $p holds '$v', expected 02 and eleven zeros" }
+        }
+        if ($sb['soff'].taskEnabled -ne $false) { Add-Reason 'FAIL' 'off: the logon task is still enabled' }
+        if ($sb['soff'].serviceStart -ne 3 -or $sb['soff'].serviceDelayed -ne 1) { Add-Reason 'FAIL' "off: the service has Start $($sb['soff'].serviceStart), DelayedAutostart $($sb['soff'].serviceDelayed), expected 3 and 1 kept" }
+        if ($sb['son'].taskEnabled -ne $true) { Add-Reason 'FAIL' 'on: the logon task is not enabled again' }
+        if ($sb['son'].serviceStart -ne 2 -or $sb['son'].serviceDelayed -ne 1) { Add-Reason 'FAIL' "on: the service has Start $($sb['son'].serviceStart), DelayedAutostart $($sb['son'].serviceDelayed), expected 2 and 1" }
+        foreach ($n in 'soff', 'son', 's4', 's5') {
+            if ($sb[$n].taskDefinition -ne $a1.taskDefinition) { Add-Reason 'FAIL' "${n}: the task's actions or triggers changed" }
+            if ($sb[$n].serviceOther -ne $a1.serviceOther) { Add-Reason 'FAIL' "${n}: a service value other than Start and DelayedAutostart changed" }
+            if ($null -ne $sb[$n].gone) { Add-Reason 'FAIL' "${n}: the broken value got an approved value although it was never switched" }
+        }
+        foreach ($p in $approved) { if ($sb['s4'].$p -cne $sb['son'].$p -or $sb['s5'].$p -cne $sb['son'].$p) { Add-Reason 'FAIL' "deleting or restoring the broken entry changed the approved value $p" } }
+        # inventory: the changes that are allowed are the task (its XML hash carries Enabled) and the service's Start value; nothing else
+        $taskId = 'task:\lab vendor\lab startup tool update'
+        $startId = 'value:hklm64:system\currentcontrolset\services\labsvctool|start'
+        $goneId = 'value:hklm64:software\microsoft\windows\currentversion\run|labgone'
+        $diff = { param($a, $b, [string[]]$allow)
+            $d = @(); foreach ($k in $a.Keys) { if ($allow -contains $k) { continue }; if (-not $b.ContainsKey($k)) { $d += "removed $k" } elseif ($a[$k] -cne $b[$k]) { $d += "changed $k" } }
+            foreach ($k in $b.Keys) { if (($allow -notcontains $k) -and -not $a.ContainsKey($k)) { $d += "added $k" } }
+            return $d }
+        $d = & $diff $tsv['s1'] $tsv['soff'] @($taskId, $startId); if ($d.Count) { Add-Reason 'FAIL' "off changed more than the task and the service start ($($d.Count)): $(($d | Select-Object -First 5) -join '; ')" }
+        $d = & $diff $tsv['s1'] $tsv['son'] @($taskId); if ($d.Count) { Add-Reason 'FAIL' "on is not equal to the state before off ($($d.Count)): $(($d | Select-Object -First 5) -join '; ')" }
+        $d = & $diff $tsv['s1'] $tsv['s4'] @($taskId, $goneId); if ($d.Count) { Add-Reason 'FAIL' "the deletion changed more than the broken value ($($d.Count)): $(($d | Select-Object -First 5) -join '; ')" }
+        if ($tsv['s4'].ContainsKey($goneId)) { Add-Reason 'FAIL' 'the broken Run value is still there after the deletion' }
+        if (-not $tsv['s1'].ContainsKey($goneId)) { Add-Reason 'ERROR' 'the broken Run value was not installed' }
+        $d = & $diff $tsv['s1'] $tsv['s5'] @($taskId); if ($d.Count) { Add-Reason 'FAIL' "the restore is not exact ($($d.Count)): $(($d | Select-Object -First 5) -join '; ')" }
+        $res['startup'] = "entries $(if ($found) { @($found.mine).Count } else { 0 }), off $($sb['soff'].hklmRun), on $($sb['son'].hklmRun)"
+        $res.gaps = @('the helper pipe route of the machine places and the package tasks are covered by the pipe tests and the sandbox tests, not here')
+        return (& $finish)
+    }
+
     $codes = $dn.exitCodes
     # A forced scenario with expect_force only checks what the force check says (uni-lab exits 3 and prints the check result).
     $expectForce = [string]$sc.expect_force
@@ -733,7 +791,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

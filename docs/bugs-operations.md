@@ -118,3 +118,9 @@ Uninstall runs, applying removals, locked files, restore and the store. Entry te
 - Fix: `app.js` `pkgWaits` and `restorableNow`: the waiting data row has no checkbox and is left out of the ids of "restore all" and of the group tick; the strip offers "Вернуть данные" once `reinstall_options` says the family is registered. Purge still counts it (its backup exists).
 - Verified: harness shots `pkgresult` (no checkbox, wait note) and `pkgback` (checkbox, strip button), self-test `pkgresguikeyssb`. The core refusal is covered by `tests/msix_ops.rs` `reinstall`. Not tried against a real Windows registration.
 
+
+## A startup switch returned `by_us` unset, and a restored stand-in task lost its triggers (2026-12-10)
+- Symptom: right after turning an entry off, the returned entry did not carry the journal record that did it (the toggle's "Вернуть" had nothing to bind); a task restored through the sandbox stand-in came back without triggers.
+- Cause: the entry was re-read before the outcome record was rewritten; the stand-in task kept only its path.
+- Fix: `startup::set` re-reads the entry after the rewrite; the stand-in task stores its triggers, logon type, user and last run in an Xml marker that `recreate_task` restores.
+- Verified: `crates/core/tests/startup.rs` `task_round_trip` and the journal tests.
