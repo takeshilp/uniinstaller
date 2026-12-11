@@ -211,6 +211,8 @@ fn golden(f: &Fixture, p: &Path) -> serde_json::Value {
     }
     // how many processes of this machine cannot be read changes from run to run; the entry itself stays in the comparison
     if let Some(u) = v["unchecked"].as_array_mut() {
+        // an elevated process (the CI runner) reads every scheduled task; a plain one gets task/rights: token-dependent, so dropped
+        u.retain(|e| !(e["source"] == "task" && e["why"] == "rights"));
         for e in u.iter_mut().filter(|e| e["source"] == "process") {
             e["count"] = 0.into();
         }

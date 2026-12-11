@@ -23,6 +23,16 @@ const EDGE_HOST: &str = r"Software\Microsoft\Edge\NativeMessagingHosts";
 const CHROME_LIST: &str = r"Software\Policies\Google\Chrome\ExtensionInstallForcelist";
 const EDGE_LIST: &str = r"Software\Policies\Microsoft\Edge\ExtensionInstallForcelist";
 
+/// The runner of CI is elevated, and an elevated process (or the protected store) captures extension ids from machine-wide keys only (HKCU is user-writable);
+/// in the sandbox the machine places are HKCU stand-ins, flagged `machine`. So a host key that must name its ids goes into a machine slot when elevated.
+fn elevated() -> bool {
+    uni_core::elevation::is_elevated()
+}
+
+fn host_slot() -> Slot {
+    if elevated() { Slot::Hklm64 } else { Slot::Hkcu }
+}
+
 fn opts() -> RunOptions {
     RunOptions { show_window: false, poll: Duration::from_millis(50), ..Default::default() }
 }
@@ -108,7 +118,7 @@ fn a_key_is_tied_by_the_id_a_host_manifest_named_before_the_uninstall() {
     let f = fixture();
     let m = notes_dir(&f.env).join("host.json");
     write(&m, &manifest(&[A, B], "host.exe"));
-    put(&key(&f, CHROME_HOST, Slot::Hkcu, "com.sandbox.host"), &[("", &m.to_string_lossy())]);
+    put(&key(&f, CHROME_HOST, host_slot(), "com.sandbox.host"), &[("", &m.to_string_lossy())]);
     let a = key(&f, CHROME_EXT, Slot::Hklm64, A);
     put(&a, &[("update_url", "https://clients2.google.com/service/update2/crx")]);
     let stranger = key(&f, CHROME_EXT, Slot::Hklm64, C);
@@ -134,7 +144,7 @@ fn an_install_location_that_is_a_junction_yields_no_extension_ids() {
     write(&real.join("host.json"), &manifest(&[A], "host.exe"));
     let link = f.second_dir().join("link");
     uni_core::paths::make_junction(&link, &real).unwrap();
-    put(&key(&f, CHROME_HOST, Slot::Hkcu, "com.sandbox.junction"), &[("", &real.join("host.json").to_string_lossy())]);
+    put(&key(&f, CHROME_HOST, host_slot(), "com.sandbox.junction"), &[("", &real.join("host.json").to_string_lossy())]);
     let k = registry::create(&f.env.uninstall_roots[0].child("JunctionApp"), KEY_ALL_ACCESS).unwrap();
     registry::set_string(&k, "DisplayName", "Junction App", false).unwrap();
     registry::set_string(&k, "UninstallString", "cmd.exe /c exit 0", false).unwrap();
@@ -152,7 +162,7 @@ fn another_programs_manifest_outside_the_folder_blocks_the_key() {
     let f = fixture();
     let m = notes_dir(&f.env).join("host.json");
     write(&m, &manifest(&[A], "host.exe"));
-    put(&key(&f, CHROME_HOST, Slot::Hkcu, "com.sandbox.host"), &[("", &m.to_string_lossy())]);
+    put(&key(&f, CHROME_HOST, host_slot(), "com.sandbox.host"), &[("", &m.to_string_lossy())]);
     let a = key(&f, CHROME_EXT, Slot::Hklm64, A);
     put(&a, &[("update_url", "u")]);
     // an orphan program (no Uninstall entry) in ProgramData names the same id
@@ -312,6 +322,27 @@ fn the_capture_of_a_trusted_process_ignores_user_keys() {
     assert_eq!(ids(true), [B], "only machine-wide keys count in an elevated process or the protected store");
 }
 
+/// The same rule through `ops::begin`, on the protected-store branch (`env.protected`) so it runs unelevated too; elevated it holds for the token alone.
+#[test]
+fn begin_captures_machine_wide_host_keys_only_when_protected_or_elevated() {
+    for protected in [false, true] {
+        let mut f = fixture();
+        f.env.protected = protected;
+        let m = notes_dir(&f.env).join("host.json");
+        write(&m, &manifest(&[A], "host.exe"));
+        let m2 = notes_dir(&f.env).join("host2.json");
+        write(&m2, &manifest(&[B], "host.exe"));
+        put(&key(&f, CHROME_HOST, Slot::Hkcu, "com.user.host"), &[("", &m.to_string_lossy())]);
+        put(&key(&f, CHROME_HOST, Slot::Hklm64, "com.machine.host"), &[("", &m2.to_string_lossy())]);
+        let ids: Vec<String> = ops::begin(&f.env, NOTES, false).unwrap().ext_ids.into_iter().map(|e| e.id).collect();
+        if protected || elevated() {
+            assert_eq!(ids, [B], "protected {protected}, elevated {}: the HKCU key names nothing", elevated());
+        } else {
+            assert_eq!(ids, [A, B], "a plain user process reads both");
+        }
+    }
+}
+
 #[test]
 fn a_forced_begin_captures_the_picked_folder() {
     let f = fixture();
@@ -360,7 +391,7 @@ fn forcelist(f: &Fixture, logical: &str, slot: Slot, entries: &[(&str, &str)]) -
 fn policy_flow(f: &Fixture) -> Operation {
     let m = notes_dir(&f.env).join("host.json");
     write(&m, &manifest(&[A], "host.exe"));
-    put(&key(f, CHROME_HOST, Slot::Hkcu, "com.sandbox.host"), &[("", &m.to_string_lossy())]);
+    put(&key(f, CHROME_HOST, host_slot(), "com.sandbox.host"), &[("", &m.to_string_lossy())]);
     flow(f)
 }
 
@@ -553,6 +584,11 @@ fn a_profile_file_over_the_cap_is_unread() {
 fn usage_names_the_profile_an_id_is_installed_in() {
     let f = fixture();
     let u = browser::usage(&f.env, &[FIXTURE_STORE_EXT.to_string(), "short".to_string()]);
+    if elevated() {
+        // an elevated process reads no profile (`an_elevated_process_reads_no_profile` covers the same rule through `list_with`)
+        assert!(u.is_empty(), "{u:?}");
+        return;
+    }
     assert_eq!(u.len(), 1);
     assert_eq!((u[0].browser.as_str(), u[0].profile.as_str()), ("Google Chrome", "Person 1"));
 }
@@ -631,6 +667,12 @@ fn the_page_launch_is_checked_against_the_list_and_never_starts_a_browser_in_a_t
     for (b, p, id) in [("chrome", "Nope", FIXTURE_STORE_EXT), ("chrome", "-Default", FIXTURE_STORE_EXT), ("chrome", "Default", "not an id"), ("opera", "Default", FIXTURE_STORE_EXT), ("chrome", "..", FIXTURE_STORE_EXT)] {
         let e = browser::page_launch(&f.env, b, p, id).unwrap_err();
         assert!(e.0.contains(browser::BROWSER_REFUSED), "{b} {p} {id}: {}", e.0);
+    }
+    if elevated() {
+        // an elevated process never starts a browser (it would run with administrator rights), and nothing is written to the launch file
+        assert_eq!(browser::launch(&f.env, &l).unwrap_err().0, browser::BROWSER_ELEVATED);
+        assert!(!f.env.browsers.launched.clone().unwrap().exists());
+        return;
     }
     browser::launch(&f.env, &l).unwrap();
     let text = fs::read_to_string(f.env.browsers.launched.clone().unwrap()).unwrap();
