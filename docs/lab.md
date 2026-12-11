@@ -1,6 +1,6 @@
 # Windows Sandbox lab
 
-The lab that runs real installers inside Windows Sandbox: the commands, the guard, the host and guest split, snapshots and tracing. The scenarios and analyzer rules are in `docs/lab-scenarios.md`.
+The lab that runs real installers inside Windows Sandbox: the commands, the guard, the host and guest split, snapshots and tracing. The scenarios and analyzer rules are in `docs/lab-scenarios.md` and, for Store packages, launchers, the startup manager and browser extensions, in `docs/lab-scenarios-managers.md`.
 
 ## When to run the lab
 Keep lab runs to a minimum (owner's rule, 2026-11-28). Prove everything that fixtures can prove with `cargo test`, the fixture sandbox
@@ -41,5 +41,5 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   restore) and the policy `default+reverts` (the preselection plus every unblocked revert). The NSIS test app gets `MODIFY` (points two vendor values at
   itself) and `BACKGROUND` (creates `{PF86}\Other Updater` and changes an unrelated value, a stand-in for a background writer); both are used only by
   `labtrace.exe`. The inventory also covers `LocalLow`.
-- Scenarios, analyzer rules and the measured runs (trace, services and tasks, locked files, registry traces, firewall, store probe, helper restore, restore point, other users, hidden entries, MSI, purge, Store packages, launchers, startup manager): `docs/lab-scenarios.md`.
+- Scenarios, analyzer rules and the measured runs (trace, services and tasks, locked files, registry traces, firewall, store probe, helper restore, restore point, other users, hidden entries, MSI, purge): `docs/lab-scenarios.md`; Store packages, launchers, startup manager, browser extensions: `docs/lab-scenarios-managers.md`.
 - Lab shortcuts: see the list below (the ones marked "lab").

@@ -144,6 +144,35 @@ Section
   nsExec::Exec '"$SYSDIR\sc.exe" config LabSvcTool start= delayed-auto'
   Pop $0
 !endif
+!ifdef BROWSER
+  ; Browser extensions (docs/browser-extensions.md). A = the id with a local crx, B = an update_url id, C = an id the app's host also names but another program
+  ; owns, D = another program's own id. Chrome ids are 32 letters a to p. The app's host manifest names A, B and C and the Firefox id lab@labvendor.test.
+  SetOutPath "$INSTDIR"
+  File "/oname=ext.crx" "${PAYLOAD}"
+  File "/oname=labhost.exe" "${PAYLOAD}"
+  FileOpen $9 "$INSTDIR\host.json" w
+  FileWrite $9 '{"name":"com.labvendor.host","description":"lab","path":"labhost.exe","type":"stdio","allowed_origins":["chrome-extension://abcdefghijklmnopabcdefghijklmnop/","chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/","chrome-extension://cccccccccccccccccccccccccccccccc/"],"allowed_extensions":["lab@labvendor.test"]}'
+  FileClose $9
+  WriteRegStr HKLM "SOFTWARE\Google\Chrome\Extensions\abcdefghijklmnopabcdefghijklmnop" "path" "$INSTDIR\ext.crx"
+  WriteRegStr HKLM "SOFTWARE\Google\Chrome\Extensions\abcdefghijklmnopabcdefghijklmnop" "version" "1.0"
+  WriteRegStr HKLM "SOFTWARE\Google\Chrome\Extensions\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "update_url" "https://clients2.google.com/service/update2/crx"
+  WriteRegStr HKLM "SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist" "2" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;https://clients2.google.com/service/update2/crx"
+  WriteRegStr HKLM "SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist" "1" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;https://edge.microsoft.com/extensionwebstorebase/v1/crx"
+  WriteRegStr HKCU "Software\Google\Chrome\NativeMessagingHosts\com.labvendor.host" "" "$INSTDIR\host.json"
+  WriteRegStr HKLM "SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.labvendor.host" "" "$INSTDIR\host.json"
+  WriteRegStr HKLM "SOFTWARE\Mozilla\NativeMessagingHosts\com.labvendor.host" "" "$INSTDIR\host.json"
+  WriteRegStr HKCU "Software\Mozilla\Firefox\Extensions" "lab@labvendor.test" "$INSTDIR\ext.crx"
+  SetRegView 32
+  WriteRegStr HKLM "SOFTWARE\Microsoft\Edge\Extensions\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "update_url" "https://edge.microsoft.com/extensionwebstorebase/v1/crx"
+  SetRegView 64
+  ; The other program (controls): a host manifest in ProgramData that names C, its Chrome extension key for C, and its Chrome host key.
+  CreateDirectory "C:\ProgramData\Other Vendor"
+  FileOpen $9 "C:\ProgramData\Other Vendor\host-other.json" w
+  FileWrite $9 '{"name":"com.othervendor.host","description":"other","path":"C:\\Windows\\System32\\whoami.exe","type":"stdio","allowed_origins":["chrome-extension://cccccccccccccccccccccccccccccccc/"]}'
+  FileClose $9
+  WriteRegStr HKLM "SOFTWARE\Google\Chrome\NativeMessagingHosts\com.othervendor.host" "" "C:\ProgramData\Other Vendor\host-other.json"
+  WriteRegStr HKLM "SOFTWARE\Google\Chrome\Extensions\cccccccccccccccccccccccccccccccc" "update_url" "https://clients2.google.com/service/update2/crx"
+!endif
 !ifdef SHARED_DLL
   SetOutPath "$COMMONFILES64\Lab Vendor"
   File "/oname=labshared.dll" "${PAYLOAD}"
@@ -209,6 +238,11 @@ Section "Uninstall"
   !insertmacro Context
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\uninstall.exe"
+!ifdef BROWSER
+  ; The uninstaller removes the host and its manifest but, like many, not the registry entries that point at them.
+  Delete "$INSTDIR\host.json"
+  Delete "$INSTDIR\labhost.exe"
+!endif
   Delete "$SMPROGRAMS\Lab Vendor\${NAME}.lnk"
   RMDir "$SMPROGRAMS\Lab Vendor"
 !ifdef SHARED_DLL

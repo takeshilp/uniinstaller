@@ -306,6 +306,8 @@ pub struct Env {
     pub user_assist: RegPath,
     /// HKCU `Software\Valve\Steam\ActiveProcess`: `ActiveUser` is the account number of the signed-in Steam user (docs/launchers.md).
     pub steam: RegPath,
+    /// Browser extension places (docs/browser-extensions.md): the registry roots browsers read, Group Policy files, management facts.
+    pub browsers: crate::browser::BrowserPlaces,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -323,6 +325,7 @@ impl Env {
         use View::*;
         let folders = Folders::system(&data_dir)?;
         let startup = real_startup(&folders);
+        let browsers = crate::browser::real_places(&folders);
         Ok(Env {
             folders,
             startup,
@@ -354,6 +357,7 @@ impl Env {
             steam: RegPath::new(Hkcu, V64, r"Software\Valve\Steam\ActiveProcess"),
             package_repo: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"),
             packages: None,
+            browsers,
             data_dir,
             sandbox: false,
             protected: false,
@@ -411,6 +415,7 @@ impl Env {
         let base = format!(r"{TEST_KEY_PREFIX}\{tag}");
         let k = |name: &str, v: View| RegPath::new(Hive::Hkcu, v, format!(r"{base}\{name}"));
         let startup = sandbox_startup(&folders, &k);
+        let browsers = crate::browser::sandbox_places(&k, &root);
         Env {
             folders,
             startup,
@@ -439,6 +444,7 @@ impl Env {
             user_assist: k("UserAssist", View::V64),
             steam: k("SteamActive", View::V64),
             packages: Some(k("Packages", View::V64)),
+            browsers,
             data_dir,
             sandbox: true,
             protected: false,

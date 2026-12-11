@@ -94,6 +94,18 @@
   }
   if (is('blocked')) { plan.candidates[6].blocks = [{ code: 'sharedWithOtherApp', detail: 'another program uses this folder: Contoso Suite' }]; plan.candidates[6].tier = 'review'; }
   if (is('reviewempty')) plan.candidates = [];
+  if (is('reviewbrowsersb')) {
+    // browser extensions (docs/browser-extensions.md): an extension key and a policy value never ticked, a host key ticked (Safe), a key another program owns
+    const ID = (ch) => ch.repeat(32), blk = (code, detail) => [{ code, detail }];
+    const extk = (id) => ({ type: 'regKey', key: key('Software\\Google\\Chrome\\Extensions\\' + id, 'hklm') });
+    plan.candidates.push(
+      c('40', 'browser', extk(ID('a')), 'review', 60, 0, false, [ev('refersToInstallDir', 60)]),
+      c('41', 'browser', extk(ID('c')), 'blocked', 60, 0, false, [ev('refersToInstallDir', 60)]),
+      c('42', 'policies', { type: 'regValue', key: key('Software\\Policies\\Google\\Chrome\\ExtensionInstallForcelist', 'hklm'), name: '2' }, 'review', 60, 0, false, [ev('refersToInstallDir', 60)]),
+      c('43', 'registry', { type: 'regKey', key: key('Software\\Google\\Chrome\\NativeMessagingHosts\\com.bluenotes.host') }, 'safe', 80, 0, true, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]));
+    plan.candidates[plan.candidates.length - 3].blocks = blk('sharedWithOtherApp', 'another program owns this extension');
+    plan.candidates[plan.candidates.length - 2].tier = 'review';
+  }
   if (is('reviewwarn')) { plan.stillRunning = ['unins000.exe', 'au_.exe']; plan.installDirStatus = { type: 'notSet' }; }
   const items = plan.candidates.filter((x) => x.selected).map((x) => ({ candidateId: x.id, target: x.target, status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null }));
   const op = { id: 'op-1', createdMs: 1795000000000, app: apps[1], status: 'completed', statusDetail: null, plan, items, native: { exitCode: 0 }, forced: null, protected: false, launch: { exe: 'x', args: '' }, verify: { appStillListed: false, reappeared: [] }, backupBytes: 52428800 };
@@ -508,6 +520,54 @@
     handlers.history = () => { const h = origHistory2(); return window.__sxOp ? [{ type: 'ok', op: summary('op-s1', 'Startup entries', 'completed', { startup: true, itemCount: 2 }) }, ...h] : h; };
   }
   // STARTUP-MOCK-END
+  // BROWSER-MOCK-BEGIN: the browser extension manager (docs/browser-extensions.md). Test data only. window.__bx lets the self-test see the calls.
+  const bx = window.__bx = { calls: [] };
+  if (shotName.startsWith('browser') || shotName === 'reviewbrowsersb') {
+    const ID = (ch) => ch.repeat(32);
+    let bn = 0;
+    const be = (kind, name, extra) => ({ id: 'bk:' + (++bn), kind, name, place: 'HKLM' + BSL + 'Software' + BSL + 'Google' + BSL + 'Chrome' + BSL + (kind === 'host' ? 'NativeMessagingHosts' : 'Extensions') + BSL + name + ' (64)', target: null, state: 'ok', readers: ['chrome'], verified: true, scope: 'machine', needsAdmin: true, owner: null, blocks: [], deletable: true, seen: String(bn).padStart(64, '0'), ...extra });
+    const ext = (id, name, kind, extra) => ({ id, name, version: '1.2.3', kind, enabled: true, ...extra });
+    const entries = is('browseremptysb') ? [] : [
+      be('ext', ID('a'), { state: 'broken', target: 'C:' + BSL + 'Gone' + BSL + 'ext.crx' }),
+      be('ext', ID('b'), { state: 'empty', scope: 'user', needsAdmin: false, place: 'HKCU' + BSL + 'Software' + BSL + 'Google' + BSL + 'Chrome' + BSL + 'Extensions' + BSL + ID('b') + ' (64)' }),
+      be('ext', ID('c'), { target: 'C:' + BSL + 'Program Files' + BSL + 'Blue Notes' + BSL + 'ext.crx', owner: 'Blue Notes' }),
+      be('host', 'com.bluenotes.host', { target: 'C:' + BSL + 'Program Files' + BSL + 'Blue Notes' + BSL + 'host.json', owner: 'Blue Notes' }),
+      be('host', 'com.gone.host', { state: 'broken', target: 'C:' + BSL + 'Gone' + BSL + 'host.json' }),
+      be('moz', 'lab@vendor.test', { place: 'HKCU' + BSL + 'Software' + BSL + 'Mozilla' + BSL + 'Firefox' + BSL + 'Extensions (64)', scope: 'user', needsAdmin: false, readers: ['firefox'], verified: false }),
+      be('force', '1', { place: 'HKLM' + BSL + 'Software' + BSL + 'Policies' + BSL + 'Google' + BSL + 'Chrome' + BSL + 'ExtensionInstallForcelist (64)', target: ID('d') + ';https://clients2.google.com/service/update2/crx', deletable: false, blocks: [{ code: 'unsupported', detail: 'managed' }] }),
+    ];
+    const run = is('browserrunningsb');
+    const browsers = is('browseremptysb') ? [] : is('browserelevsb') ? [
+      { key: 'chrome', name: 'Google Chrome', chromium: true, exe: 'C:' + BSL + 'Chrome' + BSL + 'chrome.exe', running: false, verified: true, profiles: [], unread: 'elevated' },
+    ] : [
+      { key: 'chrome', name: 'Google Chrome', chromium: true, exe: 'C:' + BSL + 'Chrome' + BSL + 'chrome.exe', running: run, verified: true, unread: null, profiles: [
+        { dir: 'Default', name: 'Person 1', unread: null, extensions: [ext(ID('p'), 'Store Extension', 'store'), ext(ID('o'), 'External Extension', 'external'), ext(ID('m'), 'Unpacked Extension', 'unpacked', { enabled: false }), ext(ID('q'), null, 'unknown', { version: null })] },
+        { dir: 'Profile 1', name: 'Work', unread: is('browserunreadsb') ? 'tooLarge' : 'parse', extensions: [] },
+      ] },
+      { key: 'edge', name: 'Microsoft Edge', chromium: true, exe: 'C:' + BSL + 'Edge' + BSL + 'msedge.exe', running: false, verified: true, unread: null, profiles: [{ dir: 'Default', name: 'Profile 1', unread: null, extensions: [] }] },
+      { key: 'firefox', name: 'Mozilla Firefox', chromium: false, exe: null, running: false, verified: false, unread: null, profiles: [{ dir: 'abc.default', name: 'default', unread: null, extensions: [ext('uBlock0@raymondhill.net', 'uBlock Origin', 'store')] }] },
+    ];
+    const list = () => ({ browsers: browsers.map((b) => ({ ...b })), entries: entries.map((e) => ({ ...e })), unread: is('browserunreadsb') ? ['HKLM Policies: Access is denied. (os error 5)'] : [], elevated: is('browserelevsb') });
+    Object.assign(handlers, {
+      browser_list: () => (bx.lists = (bx.lists || 0) + 1, is('browserloadsb') ? never() : list()),
+      browser_open: (a) => { bx.calls.push({ open: a }); if (bx.fail) return Promise.reject('BROWSER_ELEVATED'); return null; },
+      browser_usage: () => [{ id: ID('a'), browser: 'Google Chrome', profile: 'Person 1', enabled: true }],
+      browser_begin: (a) => {
+        bx.calls.push({ begin: a });
+        if (bx.fail === 'changed') return Promise.reject('BROWSER_CHANGED');
+        const cands = a.items.map((it) => ({ ...plan.candidates[2], id: it.id, selected: false, tier: 'weak', score: 15, evidence: [ev('targetMissing', 15)], target: { type: 'regKey', key: key('Software\\Google\\Chrome\\Extensions\\' + entries.find((x) => x.id === it.id).name, 'hklm') } }));
+        const sp = { ...plan, appId: 'browser:1', candidates: cands };
+        const o = { ...op, id: 'op-b1', app: { ...apps[1], id: 'browser:1', displayName: 'Browser extension entries', sources: [] }, status: 'awaitingReview', plan: sp, items: [], browser: { entries: [] }, native: { exitCode: 0 } };
+        window.__bxOp = { ...o, status: 'completed', items: cands.map((c2) => ({ candidateId: c2.id, target: c2.target, status: 'removed', detail: null, quarantine: null, regBackup: { type: 'key', val: null }, restore: null, restoreDetail: null, atMs: 1795000000100 })) };
+        return o;
+      },
+    });
+    const origApplyB = handlers.apply;
+    handlers.apply = (a) => (window.__bxOp ? window.__bxOp : origApplyB ? origApplyB(a) : op);
+    const origHistoryB = handlers.history;
+    handlers.history = () => { const h = origHistoryB(); return window.__bxOp ? [{ type: 'ok', op: summary('op-b1', 'Browser extension entries', 'completed', { browser: true, itemCount: 2 }) }, ...h] : h; };
+  }
+  // BROWSER-MOCK-END
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -579,7 +639,9 @@
       const tab = document.querySelector('[role=tab][data-tab="programs"]'); tab.focus(); key(tab, 'ArrowRight'); await wait(200);
       ok('ArrowRight opens the startup tab and focuses it', is_('[role=tab][data-tab="startup"]') && ae().getAttribute('aria-selected') === 'true');
       key(ae(), 'ArrowRight'); await wait(200);
-      ok('ArrowRight again opens the history tab and focuses it', is_('[role=tab][data-tab="history"]') && ae().getAttribute('aria-selected') === 'true');
+      ok('ArrowRight again opens the extensions tab and focuses it', is_('[role=tab][data-tab="browser"]') && ae().getAttribute('aria-selected') === 'true');
+      key(ae(), 'ArrowRight'); await wait(200);
+      ok('ArrowRight once more opens the history tab and focuses it', is_('[role=tab][data-tab="history"]') && ae().getAttribute('aria-selected') === 'true');
       ok('only the selected tab is a Tab stop', document.querySelector('[role=tab][data-tab="programs"]').tabIndex === -1);
       await click('[role=tab][data-tab="programs"]'); await wait(200);
       const q = document.querySelector('#q'); q.focus(); q.value = 'abc'; q.setSelectionRange(1, 2); q.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1100,14 +1162,14 @@
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await openB();
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await openB();
     if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="confirm"]');
     if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
-    if (['previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
+    if (['previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
     if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
     if (s === 'blocked') await click('[data-act="expand"][data-group="data"]');
-    if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewwarn'].includes(s)) { await wait(300); await expandAll(); }
+    if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
     if (s === 'rights' || s === 'rightsop' || s === 'rightsopsb') { await wait(300); for (const g of ['registry', 'services', 'handlers']) await click('[data-act="expand"][data-group="' + g + '"]'); }
     if (s === 'applying') { await wait(300); await click('[data-act="apply"]'); }
     if (s === 'modalsb') { await wait(300); await click('[data-act="toggle-group"][data-group="services"]'); await click('[data-act="apply"]'); }
@@ -1194,10 +1256,10 @@
       const calls = () => sx.calls.filter((c2) => c2.id);
       // the tab
       const tabs = qa('[role=tab]');
-      ok('tabs: Программы, Автозагрузка, История', tabs.map((t) => t.textContent).join('|') === 'Программы|Автозагрузка|История' && tabs[1].getAttribute('aria-selected') === 'true');
-      ok('tabs: ArrowRight from the Startup tab opens История', (() => { kd(tabs[1], 'ArrowRight'); return true; })());
+      ok('tabs: Программы, Автозагрузка, Расширения, История', tabs.map((t) => t.textContent).join('|') === 'Программы|Автозагрузка|Расширения|История' && tabs[1].getAttribute('aria-selected') === 'true');
+      ok('tabs: ArrowRight from the Startup tab opens Расширения', (() => { kd(tabs[1], 'ArrowRight'); return true; })());
       await wait(300);
-      ok('tabs: ... and it did', /История/.test(txt('#main h1')));
+      ok('tabs: ... and it did', /Расширения браузеров/.test(txt('#main h1')));
       await click('[role=tab][data-tab="startup"]'); await wait(300);
       ok('the heading and the count', /Автозагрузка/.test(txt('#main h1')) && /Записей: \d+, скрыто системных: 2/.test(txt('#scount')));
       ok('groups: five headings with aria-expanded', qa('.group-toggle').length === 5 && qa('.group-toggle').every((g) => g.getAttribute('aria-expanded') === 'true'));
@@ -1279,6 +1341,59 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // STARTUP-SHOTS-END
+    // BROWSER-SHOTS-BEGIN: the browser extension manager (docs/browser-extensions.md). Shots first, then the self-test `browserkeyssb`.
+    if (s.startsWith('browser')) { await click('[role=tab][data-tab="browser"]'); await wait(300); }
+    if (s === 'browserbrokensb') { for (const g of ['b:chrome', 'b:edge', 'b:firefox']) await click('[data-act="bgroup"][data-group="' + g + '"]'); await wait(100); }
+    if (s === 'browserdelsb') { await click('.toolbar [data-act="browser-del-ask"]'); await wait(150); }
+    if (s === 'browsertoastsb') { await click('[data-act="browser-open"]'); await wait(200); }
+    if (s === 'browserkeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const kd = (el, k, extra) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
+      const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
+      const tick = (id) => q('.dialog input[data-id="' + id + '"]');
+      ok('tab: Расширения is selected and the page is named', q('[role=tab][data-tab="browser"]').getAttribute('aria-selected') === 'true' && /Расширения браузеров/.test(txt('#main h1')));
+      ok('groups: three browsers and the registry groups', qa('.group-toggle').map((g) => g.textContent).join('|').includes('Google Chrome') && /Microsoft Edge/.test(txt('#blist')) && /Mozilla Firefox/.test(txt('#blist')) && /Записи реестра и политики/.test(txt('#blist')) && /Связь с программами/.test(txt('#blist')));
+      ok('an unreadable profile says why and never says "no extensions"', /Файл профиля повреждён/.test(txt('#blist')) && qa('.sgroup').some((g) => /Work/.test(g.textContent) && !/нет расширений/.test(g.querySelector('h4 + .card')?.textContent || '')));
+      ok('a profile with no extensions says so', /В профиле нет расширений/.test(txt('#blist')));
+      ok('extension rows: name, id, kind', /Store Extension/.test(txt('#blist')) && /из магазина/.test(txt('#blist')) && /внешнее/.test(txt('#blist')) && /отключено/.test(txt('#blist')));
+      ok('the blocked policy row has no button and says why', !q('.brow.ro button') && /Эту запись здесь менять нельзя/.test(txt('.brow.ro')));
+      ok('the rights strip is shown for machine entries', /только с правами администратора/.test(txt('#main')));
+      // the keyboard
+      const first = q('.group-toggle'); first.focus(); kd(first, 'ArrowLeft'); await wait(120);
+      ok('Left closes a group', q('.group-toggle').getAttribute('aria-expanded') === 'false');
+      kd(q('.group-toggle'), 'ArrowRight'); await wait(120);
+      ok('Right opens it again', q('.group-toggle').getAttribute('aria-expanded') === 'true');
+      const stops = qa('#blist [tabindex]'); const last = stops[stops.length - 1]; last.focus(); kd(last, 'Home'); await wait(60);
+      ok('Home goes to the first stop', document.activeElement === qa('.group-toggle')[0]);
+      // open in the browser
+      q('[data-act="browser-open"]').click(); await wait(250);
+      ok('open: browser_open with the browser, the profile and the id', bx.calls.some((c2) => c2.open && c2.open.browser === 'chrome' && c2.open.profile === 'Default' && c2.open.extId === 'p'.repeat(32)));
+      ok('open: a toast names the browser', /Открыто в Google Chrome/.test(txt('#toast')));
+      // the delete dialog: nothing is ticked
+      ok('the toolbar button counts the empty and broken entries', /Удалить пустые и битые записи \(3\)/.test(txt('.toolbar')));
+      q('.toolbar [data-act="browser-del-ask"]').click(); await wait(200);
+      ok('delete dialog: nothing is ticked and the button is off', qa('.dialog input[data-act="bdel-tick"]:checked').length === 0 && q('#mgo')?.disabled !== false);
+      ok('delete dialog: focus on Cancel', document.activeElement?.id === 'mcancel');
+      tick('bk:1').click(); tick('bk:2').click(); await wait(100);
+      ok('a user key with a machine key is refused in the dialog', /одного вида/.test(txt('.dialog')) && q('#mgo')?.disabled === true);
+      tick('bk:2').click(); tick('bk:5').click(); await wait(100);
+      ok('two machine entries: the dialog accepts', !/одного вида/.test(txt('.dialog')) && q('#mgo')?.disabled !== true);
+      kd(document.activeElement, 'Escape'); await wait(150);
+      ok('Esc closes it', !q('.dialog'));
+      const row = qa('.brow').find((r) => r.dataset.id === 'bk:1'); row.querySelector('button').focus();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); await wait(200);
+      ok('Delete on a row opens the dialog with that row ticked only', !!q('.dialog') && qa('.dialog input[data-act="bdel-tick"]:checked').length === 1 && tick('bk:1').checked);
+      tick('bk:5').click(); await wait(100);
+      q('[data-act="browser-del-go"]').click(); await wait(600);
+      ok('delete: browser_begin with the seen of both rows, then the result', bx.calls.some((c2) => c2.begin && c2.begin.items.length === 2 && c2.begin.items.every((i) => /^0*\d+$/.test(i.seen))) && /Готово|Выполнено|Удалено|Всё убрано/i.test(txt('#main h1')));
+      ok('result shows the manager name, not the English one', /Расширения браузеров: записи реестра/.test(txt('#main')) && !/Browser extension entries/.test(txt('#main')));
+      await click('[data-act="home"]'); await wait(150);
+      await click('[role=tab][data-tab="history"]'); await wait(300);
+      ok('history: the row is named and has the РАСШИРЕНИЯ pill', /Расширения браузеров: записи реестра/.test(txt('#hlist')) && /РАСШИРЕНИЯ/.test(txt('#hlist')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // BROWSER-SHOTS-END
     // FINDER-SHOTS-BEGIN: find a program by its window (docs/window-pick.md). Shots first, then the self-test `findersb`.
     if (['findercardsb', 'findercardwebsb', 'findersteamsb', 'finderunreadsb', 'finderseveralsb', 'finderwindowssb', 'finderunlistedsb', 'finderwaitsb', 'findermapsb'].includes(s)) {
       await click('[data-act="finder-pick"]'); await wait(400);

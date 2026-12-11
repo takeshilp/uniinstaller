@@ -8,6 +8,10 @@ Cargo lives in `%USERPROFILE%\.cargo\bin` and is not on PATH by default:
 
 Environment variables do not survive between separate shell calls; set what a command needs in the same call.
 
+A toolchain binary can go missing while its `.pdb` stays (seen 2026-12-11: `clippy-driver.exe`, then `rustdoc.exe`, so doctests failed
+with "the 'rustdoc.exe' binary ... is not applicable"). `rustup update stable --force` alone rolls back ("failure removing component ...
+does not exist"); create an empty file at the missing path (`$(rustc --print sysroot)/bin/<name>.exe`) first, then run it.
+
 ## Build, test, run
 ```bash
 npm install                                   # only @tauri-apps/cli

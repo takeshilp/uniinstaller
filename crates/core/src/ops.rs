@@ -22,6 +22,9 @@ use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify
 
 mod broken;
 pub use broken::*;
+mod browser;
+pub use browser::begin_browser;
+pub(crate) use browser::judge;
 mod package;
 pub use package::*;
 
@@ -248,6 +251,12 @@ pub fn is_startup_op(op: &Operation) -> bool {
 /// The id prefix of the synthetic app of a startup-entries operation.
 pub const STARTUP_ID: &str = "startup:";
 
+/// Whether an operation deletes browser registry entries picked in the manager (docs/browser-extensions.md). Derived from the app id too, so an
+/// operation re-saved by an older build (which drops `browser`) is still recognised.
+pub fn is_browser_op(op: &Operation) -> bool {
+    op.browser.is_some() || op.app.id.starts_with(crate::browser::MANAGER_ID)
+}
+
 /// Dry run, read-only.
 pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let d = describe(env, app_id)?;
@@ -399,9 +408,15 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
         v.truncate(50);
         v
     });
+    // The extension ids the program's own host manifests and extension keys name, read before the uninstaller removes them (docs/browser-extensions.md).
+    // shortcut: only the folder `scan::own_folder` knows is read, and an elevated process or the protected store reads machine-wide keys only (HKCU keys
+    // are user-writable and could tie a foreign extension); a failed read means no ids, exactly as before 3d.
+    let ext_ids = crate::scan::own_folder(env, &d.app).filter(|dir| crate::scan::dir_problem(env, dir, &Default::default()).is_none()).map(|dir| crate::browser::capture_ids(env, &dir, env.protected || crate::elevation::is_elevated()));
     let mut op = create(env, d.app, launch, None, msi)?;
-    if let Some(v) = links.filter(|v| !v.is_empty()) {
-        op.links = v;
+    let ext_ids = ext_ids.unwrap_or_default();
+    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() {
+        op.links = links.unwrap_or_default();
+        op.ext_ids = ext_ids;
         save(env, &op)?;
     }
     Ok(op)
@@ -443,6 +458,8 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         links: vec![],
         restore_point: None,
         startup: None,
+        browser: None,
+        ext_ids: vec![],
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -482,7 +499,13 @@ pub fn begin_forced(env: &Env, picked: &Path, name: &str, publisher: Option<&str
     let mut forced = found.forced;
     forced.search_names = crate::force::search_names(&name, &forced.picked, forced.folder.as_deref(), found.product.as_deref());
     let app = crate::force::app_for(&forced, &name, publisher.as_deref(), found.file_version.as_deref());
-    create(env, app, launch, Some(forced), None)
+    let ext_ids = forced.folder.as_deref().map(|dir| crate::browser::capture_ids(env, dir, env.protected || crate::elevation::is_elevated())).unwrap_or_default();
+    let mut op = create(env, app, launch, Some(forced), None)?;
+    if !ext_ids.is_empty() {
+        op.ext_ids = ext_ids;
+        save(env, &op)?;
+    }
+    Ok(op)
 }
 
 /// A forced operation in a sandbox must still point inside the sandbox folder (a manifest copied in cannot aim at real folders).
@@ -495,7 +518,7 @@ fn forced_in_scope(env: &Env, op: &Operation) -> Result<()> {
 
 /// A forced operation without an uninstaller to run (`launch` is the empty placeholder): it goes straight to the leftover search.
 fn skips_native(op: &Operation) -> bool {
-    (op.forced.is_some() && op.launch.exe.as_os_str().is_empty()) || is_startup_op(op)
+    (op.forced.is_some() && op.launch.exe.as_os_str().is_empty()) || is_startup_op(op) || is_browser_op(op)
 }
 
 /// The uninstaller is run once, and only if one was chosen.
@@ -631,6 +654,9 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     if is_startup_op(&op) {
         return broken::rescan(env, op);
     }
+    if is_browser_op(&op) {
+        return browser::rescan(env, op);
+    }
     // A launcher game whose window was closed during the wait has no run on record: if the game has left the launcher's library since, record the
     // removal now and go on (docs/launchers.md). A game still listed keeps the "has not run yet" refusal below.
     if op.native.is_none() && !skips_native(&op) && !is_package_op(&op) && crate::launcher::game_state(&op.launch) == Some(crate::launcher::GameState::Gone) {
@@ -658,7 +684,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let (others, unread) = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
-    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), &op.links)?;
+    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), &op.links, &op.ext_ids)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
@@ -787,6 +813,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     let (others, _) = others(env, &op.app)?;
     let mut anchors = anchors_of(env, &others);
     anchors.links = op.links.clone();
+    anchors.ext_ids = op.ext_ids.clone();
     // Read once per call; `evaluate` checks every item against it right before acting.
     let live = op.msi.as_ref().map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
@@ -846,8 +873,10 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             let own_ref = if startup_op { broken::ref_dir(env, &c.id) } else { None };
             let sctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), ref_dir: own_ref.as_deref().or(pkg_root.as_deref()), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
             let e = evaluate(&sctx, c.group, &c.target);
-            if !e.blocks.is_empty() {
-                refuse(&mut rec, ItemStatus::Blocked, first_block(&e.blocks));
+            // a candidate a traced install created is tied by that trace (docs/browser-extensions.md)
+            let blocks = crate::browser::untie(e.blocks, &c.evidence);
+            if !blocks.is_empty() {
+                refuse(&mut rec, ItemStatus::Blocked, first_block(&blocks));
             } else if !same_ident(&e.ident, &c.ident) {
                 refuse(&mut rec, ItemStatus::Changed, CHANGED.into());
             }
@@ -1846,6 +1875,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         backup_deleted: op.backup_deleted,
         package: is_package_op(op),
         startup: is_startup_op(op),
+        browser: is_browser_op(op),
         retention_from_ms: None,
     }
 }
@@ -1918,6 +1948,8 @@ mod tests {
             links: vec![],
             restore_point: None,
             startup: None,
+            browser: None,
+            ext_ids: vec![],
         }
     }
 

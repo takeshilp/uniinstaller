@@ -81,6 +81,11 @@ A startup entry is switched only when it is not `report_only` (RunOnce, policy R
 an unverifiable state. Deleting adds the Windows place block and the `revived` check (the file must still be confirmed gone at apply) and refuses stored-password tasks and own-account services. Candidates of the
 broken-entry delete are Weak (`TargetMissing` +15) and never preselected. The registry rule accepts named values of the non-policy Run keys (`env.startup.keys`) as RegValue targets.
 
+## Browser extensions (`browser.rs`, docs/browser-extensions.md)
+- Shapes: `browser::shape_of` recognises an extension key (`...\Extensions\<id>`), a Firefox sideload value, a native messaging host key and a numbered force-install value, each only at its exact depth and only in a place of the table. `registry_blocks` lets such a target through (no hard block) and `browser::problem` judges it: untied, claimed by another program, Windows' own, and the five policy rules (managed machine, local Group Policy, a gap in the numbered list, another hive's list, bad data).
+- Groups `Browser` and `Policies` are never preselected. Host keys are `Group::Registry` and follow the ordinary rule.
+- A reading rule for everything here: the registry is read, a browser profile is read only by the manager and only in a non-elevated process; no browser is started by the scan.
+
 ## Microsoft products
 
 `Software\Microsoft` is reserved, so a removed Microsoft program leaves its key behind. A short allow list (`safety::MS_PRODUCTS`: key name, owner names,
@@ -111,7 +116,7 @@ holds it or lies inside it, or also has positive heuristic evidence; +50 (`W_TRA
 MsiComponent (docs/msi.md) only tops up: to 50 (`W_MSI`) for a registered file or a component folder named like the program, to 35 (`W_MSI_FOLDER`) for any other component folder, never above the other evidence; it never makes a candidate Safe.
 A package's own leftovers (docs/store-apps.md): its AUMID shortcuts (`shell:AppsFolder\<family>!<app>`, RefersToInstallDir +30, ExactName +20, TargetMissing +15
 once the family is gone) and, when Windows left it, its data folder (ExactAnchor +60, TargetMissing +15 = 75): Review, never preselected.
-Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert, Services, Handlers or Package group and without
+Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert, Services, Handlers, Package, Traces, Firewall, Browser or Policies group and without
 `UserDataLikely` (`default_selected`), so install-dir children (at most 45 without a trace) are never preselected. Expected values are asserted in
 `tests/scan.rs` and `tests/trace.rs`. The weights are calibrations, not measurements.
 

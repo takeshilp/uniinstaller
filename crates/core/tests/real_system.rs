@@ -979,3 +979,31 @@ fn real_system_finder() {
     }
     println!("{} processes own a window: {kinds:?}, {no_handle} read without a handle", pids.len());
 }
+
+/// The browser manager's read on this machine (docs/browser-extensions.md): the browsers found, their profiles and the registry entries, with the time. Reads
+/// the registry, the Group Policy folders, `Local State`, `Preferences` and `Secure Preferences` (capped, never written); nothing is started or changed. Prints
+/// counts only, no extension names or ids.
+#[test]
+#[ignore = "reads the real registry and the browsers' profile files"]
+fn real_system_browser() {
+    let env = Env::system().unwrap();
+    let t = Instant::now();
+    let l = uni_core::browser::list(&env);
+    let ms = t.elapsed().as_millis();
+    for b in &l.browsers {
+        println!(
+            "{}: exe {}, running {}, profiles {} ({} unread: {:?}), extensions {}",
+            b.name,
+            b.exe.is_some(),
+            b.running,
+            b.profiles.len(),
+            b.profiles.iter().filter(|p| p.unread.is_some()).count(),
+            b.unread,
+            b.profiles.iter().map(|p| p.extensions.len()).sum::<usize>()
+        );
+    }
+    let by = |s: &str| l.entries.iter().filter(|e| e.kind == s).count();
+    println!("{} registry entries (ext {}, moz {}, host {}, force {}), {} broken, {} empty, {} blocked, unread notes {:?}, {ms} ms", l.entries.len(), by("ext"), by("moz"), by("host"), by("force"), l.entries.iter().filter(|e| e.state == "broken").count(), l.entries.iter().filter(|e| e.state == "empty").count(), l.entries.iter().filter(|e| !e.blocks.is_empty()).count(), l.unread);
+    assert!(l.entries.iter().all(|e| e.seen.len() == 64 && !e.id.is_empty()));
+    assert!(l.entries.iter().all(|e| e.deletable == e.blocks.is_empty()));
+}

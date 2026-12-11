@@ -20,6 +20,8 @@ function Norm-Id([string]$id) {
     $x = (($id.ToLower() -replace '^revert:', 'value:') -replace '^service:', 'key:hklm64:system\currentcontrolset\services\') -replace '^(key|value):hkcu32:', '$1:hkcu64:'
     # A rule made by netsh has a random GUID for an id: the lab app makes exactly one such rule, so all of them fold to one name (docs/firewall.md).
     $x = $x -replace '^firewall:\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$', 'firewall:{random-guid}'
+    # HKLM\SOFTWARE\Policies is shared between the views (not redirected): the 32-bit snapshot read is the 64-bit key (docs/bugs-lab.md).
+    $x = $x -replace '^(key|value):hklm32:(software\\policies\\)', '$1:hklm64:$2'
     return ($x -replace '^(key|value):hklm32:(software\\microsoft\\windows\\currentversion\\app paths\\)', '$1:hklm64:$2')
 }
 function New-Map { New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal) }
@@ -67,7 +69,7 @@ function Get-Sel($Plan, [string]$Policy) {
         $free = (@($_.blocks).Count -eq 0)
         if ($Policy -eq 'default') { $_.selected }
         elseif ($Policy -eq 'default+reverts') { $_.selected -or ($_.group -eq 'revert' -and $free) }
-        elseif ($Policy -eq 'default+system') { $_.selected -or (($_.group -eq 'services' -or $_.group -eq 'handlers') -and $free) }
+        elseif ($Policy -eq 'default+system') { $_.selected -or (($_.group -eq 'services' -or $_.group -eq 'handlers' -or $_.group -eq 'browser' -or $_.group -eq 'policies') -and $free) }
         else { $free -and -not (@($_.evidence | Where-Object { $_.code -eq 'userDataLikely' }).Count) }
     } | ForEach-Object { Norm-Id $_.id })
 }
@@ -501,6 +503,24 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     foreach ($c in @($cands | Where-Object { ($_.group -eq 'services' -or $_.group -eq 'handlers') -and $_.selected })) { Add-Reason 'FAIL' "a service, task or file-type shell is preselected: $($c.nid)" }
     $res['systemRemoved'] = @($R | Where-Object { $_.target.type -eq 'service' -or $_.target.type -eq 'task' }).Count
 
+    # Rule 30 (browser scenarios, docs/browser-extensions.md): an extension key, a Firefox value and a forcelist value are never preselected, whatever their tier;
+    # the native-messaging host keys that are Safe are preselected (their manifest is gone); the id C that another program owns is SharedWithOtherApp; the Edge
+    # forcelist value 1 is Unsupported (a higher number stands after it); no object is offered twice (the 32-bit HKCU view is the 64-bit one).
+    if ($sc.browser) {
+        foreach ($c in @($cands | Where-Object { ($_.group -eq 'browser' -or $_.group -eq 'policies') -and $_.selected })) { Add-Reason 'FAIL' "a browser extension or policy candidate is preselected: $($c.nid)" }
+        foreach ($c in @($cands | Where-Object { $_.nid -match '\\nativemessaginghosts\\' -and $_.tier -eq 'safe' -and @($_.blocks).Count -eq 0 -and -not $_.selected })) { Add-Reason 'FAIL' "a Safe native-messaging host key is not preselected: $($c.nid)" }
+        # App Paths is mirrored between the views and Norm-Id folds the two onto one id (docs/bugs-scan.md): only the browser places must not repeat.
+        $dup = @($cands | Where-Object { $_.group -eq 'browser' -or $_.group -eq 'policies' -or $_.nid -match '\\nativemessaginghosts\\' } | Group-Object nid | Where-Object { $_.Count -gt 1 })
+        if ($dup.Count) { Add-Reason 'FAIL' "an object is offered twice: $($dup[0].Name)" }
+        $cc = @($cands | Where-Object { $_.nid -match '\\extensions\\c{32}$' })
+        if ($cc.Count -eq 0) { Add-Reason 'FAIL' 'the extension key of C (another program) is not offered with a block' }
+        foreach ($c in $cc) { if (-not (@($c.blocks | Where-Object { $_.code -eq 'sharedWithOtherApp' }).Count)) { Add-Reason 'FAIL' "the key of C is not SharedWithOtherApp: $($c.nid)" } }
+        $e1 = @($cands | Where-Object { $_.nid -ceq 'value:hklm64:software\policies\microsoft\edge\extensioninstallforcelist|1' })
+        if ($e1.Count -eq 0) { Add-Reason 'FAIL' 'the Edge forcelist value 1 is not listed (it must carry an Unsupported block)' }
+        foreach ($c in $e1) { if (-not (@($c.blocks | Where-Object { $_.code -eq 'unsupported' }).Count)) { Add-Reason 'FAIL' "the Edge forcelist value 1 is not Unsupported: $($c.nid)" } }
+        $res['browser'] = "browser $(@($cands | Where-Object { $_.group -eq 'browser' }).Count), policies $(@($cands | Where-Object { $_.group -eq 'policies' }).Count), hosts $(@($cands | Where-Object { $_.nid -match '\\nativemessaginghosts\\' }).Count), preselected $(@($cands | Where-Object { ($_.group -eq 'browser' -or $_.group -eq 'policies') -and $_.selected }).Count)"
+    }
+
     # Rule 28 (launcher scenarios, docs/launchers.md): the entry was read as a Steam game, the wait saw the game go (the run holds no process and no exit code),
     # the acf is gone in s2, the saves are reported but never offered, and nothing but the orphaned own key is preselected (D8).
     if ($sc.launcher) {
@@ -791,7 +811,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'browser') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

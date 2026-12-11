@@ -35,9 +35,9 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 
 ## The headless Edge harness prints nothing from `--dump-dom` (2026-12-10)
 - Symptom: `python selftest.py <shot>` printed "NO SELFTEST OUTPUT" for every shot, old ones included; the page itself ran.
-- Cause: in this environment `msedge --headless=new --dump-dom` returns an empty document (not investigated further).
-- Fix: none in the harness yet; read the self-test from a screenshot (`VT=30000 THEME=dark python shoot.py st-<shot> 1280 1500 <shot>`, then view `target/ui-harness/st-<shot>-<shot>.png`: the PASS/FAIL lines are painted over the page). docs/ui.md says so.
-- Verified: the nine older self-tests and `startupkeyssb` read that way, all PASS.
+- Cause: transient. `msedge --headless=new --dump-dom` returned an empty document on 2026-12-10, most likely while Edge 158 was updating; it worked again on 2026-12-11 (Edge 158.0.4370.61, every flag combination probed).
+- Fix: none needed. If it recurs, rerun after Edge finishes updating; meanwhile a self-test can be read from a screenshot (`VT=30000 THEME=dark python shoot.py st-<shot> 1280 1500 <shot>`, then view `target/ui-harness/st-<shot>-<shot>.png`: the PASS/FAIL lines are painted over the page).
+- Verified: 2026-12-10 the nine older self-tests and `startupkeyssb` read from screenshots, all PASS; 2026-12-11 `selftest.py exportsb` prints its PASS lines again.
 
 ## A switch with the `disabled` attribute loses focus while it works; a reload cleared the retry strip (startup tab, 2026-12-10)
 - Symptom: the keyboard focus fell to the body while a switch was busy; after "access denied" the retry strip vanished on the first reload.

@@ -103,11 +103,12 @@ pub fn tier(score: i32, has_blocks: bool) -> Tier {
 
 /// The settings and user-data group, previous-value reverts, services and tasks, file-type command shells, and anything that looks like
 /// user data are never preselected: stopping and deleting a system object has effects beyond files, and nothing is traced for it
-/// (spec 7, stage 3); a removed shell makes Windows ask how to open the file type (docs/handlers.md).
+/// (spec 7, stage 3); a removed shell makes Windows ask how to open the file type (docs/handlers.md); a removed extension key makes a browser uninstall
+/// the extension and its data, and a removed policy value changes what every user's browser enforces (docs/browser-extensions.md).
 // shortcut: install-dir leftovers are never preselected unless a trace journal confirms them (they score at most Review otherwise),
 // the user ticks them.
 pub fn default_selected(tier: Tier, group: Group, user_data: bool) -> bool {
-    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package | Group::Traces | Group::Firewall) && !user_data
+    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package | Group::Traces | Group::Firewall | Group::Browser | Group::Policies) && !user_data
 }
 
 /// Top-level Classes keys that are no file type: never the base of a handler shell.
@@ -245,6 +246,8 @@ pub struct Anchors {
     pub derived_dirs: Vec<PathBuf>,
     /// The target's own shortcut paths recorded at `begin` (`Operation.links`); a usage trace may name one of them. Empty for every other use.
     pub links: Vec<String>,
+    /// The extension ids the target's own files named at `begin` (`Operation.ext_ids`); read by `browser::problem`. Empty for every other use.
+    pub ext_ids: Vec<ExtId>,
 }
 
 impl Anchors {
@@ -355,6 +358,7 @@ pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
         // Services and tasks are removed only through the Service Control Manager and the Task Scheduler, never as registry keys (spec 9.7):
         // their Services keys stay `ProtectedRegistry` below, and nothing routes these targets here.
         Target::Path { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => block(BlockCode::OutsideAllowedZone, "not a registry target"),
+        Target::RegKey { .. } | Target::RegValue { .. } if crate::browser::shape_of(env, target).is_some() => vec![], // the shape only; `browser::problem` judges the content
         Target::RegKey { key } => {
             // The command shell of a file type, or a protocol or file-type key: their own rules (`references::shell_problem`, `type_problem`) run
             // in `scan::evaluate`; every other key under Classes keeps the blocks below.

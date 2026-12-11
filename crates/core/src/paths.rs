@@ -323,6 +323,46 @@ pub(crate) fn info(f: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     Ok(info)
 }
 
+/// Why `read_capped` did not return the file's bytes. A fixed code: callers show it, never the OS text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapErr {
+    NotFound,
+    Io,
+    /// A link, a folder or a file with more than one hard link.
+    Link,
+    TooLarge,
+}
+
+/// The bytes of a plain file of at most `max` bytes. Opened as itself (a link is not followed), with the default share mode so a writer's rename over
+/// it never fails because a reader has it open; it must be a plain file with one hard link (an elevated reader is never pointed at an admin-only file
+/// through a link).
+pub fn read_capped(p: &Path, max: u64) -> Result<Vec<u8>, CapErr> {
+    use std::io::Read as _;
+    let mut f = match fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(p) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(CapErr::NotFound),
+        Err(_) => return Err(CapErr::Io),
+    };
+    let i = info(&f).map_err(|_| CapErr::Io)?;
+    if i.dwFileAttributes & (REPARSE_ATTR | 0x10) != 0 || i.nNumberOfLinks != 1 {
+        return Err(CapErr::Link);
+    }
+    if (u64::from(i.nFileSizeHigh) << 32 | u64::from(i.nFileSizeLow)) > max {
+        return Err(CapErr::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    (&mut f).take(max + 1).read_to_end(&mut bytes).map_err(|_| CapErr::Io)?;
+    if bytes.len() as u64 > max {
+        return Err(CapErr::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Untrusted text for display: control characters dropped, at most `max` characters (format and bidi characters stay; the GUI makes them visible).
+pub fn show_text(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
 fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> FileId {
     FileId { volume: info.dwVolumeSerialNumber, index: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64 }
 }

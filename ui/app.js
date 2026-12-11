@@ -2,7 +2,7 @@ import { S } from './strings.js';
 
 const T = window.__TAURI__;
 // An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
-const nameStartup = (r) => { if (r && r.app && Array.isArray(r.items) && String(r.app.id).startsWith('startup:')) r.app.displayName = S.startupOpName; return r; };
+const nameStartup = (r) => { if (r && r.app && Array.isArray(r.items)) { const id = String(r.app.id); if (id.startsWith('startup:')) r.app.displayName = S.startupOpName; else if (id.startsWith('browser:')) r.app.displayName = S.browserOpName; } return r; };
 const invoke = async (cmd, args) => nameStartup(await T.core.invoke(cmd, args));
 const appWindow = T.window.getCurrentWindow();
 const $ = (s) => document.querySelector(s);
@@ -119,7 +119,7 @@ function loadIcons() {
   }
 }
 const pill = ([kind, text]) => `<span class="pill ${kind}">${esc(text)}</span>`;
-const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'data', 'traces', 'revert', 'package'];
+const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'browser', 'policies', 'data', 'traces', 'revert', 'package'];
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 // a long path breaks after a backslash first, so a folder name stays in one piece
 const pathWbr = (p) => esc(p).replace(/\\/g, '\\<wbr>');
@@ -140,6 +140,7 @@ const state = {
   info: null, apps: null, appsError: null, query: '',
   details: null, detailsError: null,
   history: null, historyError: null,
+  browser: null, browserError: null, bquery: '', bclosed: new Set(), bdel: null, bbusy: false, busage: [],
   startup: null, startupError: null, squery: '', sshowSystem: false, sclosed: new Set(), sbusy: null, sdenied: null, sdel: null, sask: null,
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
@@ -241,7 +242,7 @@ const isRevert = (c) => c.target.type === 'regRevert';
 // Rows only a process with administrator rights can change: services, tasks and registry records under HKLM (machine-wide). `t` is a target.
 // shortcut: files under Program Files and other admin-only folders are not marked (the GUI cannot know a path's ACL); roadmap item 2 (interface
 // overhaul) can move the decision into the core.
-const needsRights = (t) => isSystem(t) || t.type === 'firewallRule' || (['regKey', 'regValue', 'regRevert'].includes(t.type) && t.key?.hive === 'hklm');
+const needsRights = (t) => isSystem(t) || t.type === 'firewallRule' || (['regKey', 'regValue', 'regRevert'].includes(t.type) && (t.key?.hive === 'hklm' || /^software\\policies\\/i.test(t.key?.path || '')));
 // This window cannot change them: no administrator rights. An operation lives in the store it was made in (docs/elevation.md): one of the user
 // store never gains rights, even when the helper is on; a preview (`op` null) only looks at the helper.
 const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op ? !op.protected : !helperOn());
@@ -417,7 +418,7 @@ const itemGroup = (op, i) => {
 const views = {};
 const dis = () => (state.busy ? 'disabled' : '');
 
-views.list = () => (state.tab === 'history' ? viewHistory() : state.tab === 'startup' ? viewStartup() : viewPrograms());
+views.list = () => (state.tab === 'history' ? viewHistory() : state.tab === 'startup' ? viewStartup() : state.tab === 'browser' ? viewBrowser() : viewPrograms());
 
 function viewPrograms() {
   const tabs = tabsHtml();
@@ -460,7 +461,7 @@ const sortHead = () => {
 
 function tabsHtml() {
   const tab = (id, label) => `<button role="tab" class="${state.tab === id ? 'on' : ''}" aria-selected="${state.tab === id}" tabindex="${state.tab === id ? 0 : -1}" data-act="tab" data-tab="${id}">${label}</button>`;
-  return `<div class="seg" role="tablist" aria-label="${S.tabsLabel}">${tab('programs', S.tabPrograms)}${tab('startup', S.tabStartup)}${tab('history', S.tabHistory)}</div>`;
+  return `<div class="seg" role="tablist" aria-label="${S.tabsLabel}">${tab('programs', S.tabPrograms)}${tab('startup', S.tabStartup)}${tab('browser', S.tabBrowser)}${tab('history', S.tabHistory)}</div>`;
 }
 
 const backupNote = (s) => (s.backupDeleted ? (s.hasBackup ? S.purgeUnfinishedShort : S.backupDeletedShort) : s.backupBytes ? S.backupSize(fmtSize(s.backupBytes)) : '');
@@ -591,6 +592,117 @@ async function startupDelete() {
   } catch (e) { set({ view: 'list', tab: 'startup', busy: false, working: null, error: errText(e) }); loadStartup(); }
 }
 
+// ---------- browser extension manager (docs/browser-extensions.md) ----------
+const bEntry = (id) => state.browser?.entries.find((e) => e.id === id);
+const bLacks = (e) => e.needsAdmin && !state.info.elevated && !helperOn();
+const bMatch = (q, parts) => !q || parts.some((t) => String(t || '').toLowerCase().includes(q));
+function bPills(e) {
+  const P = S.browserPills, out = [['muted', S.browserKinds[e.kind] || e.kind]];
+  if (e.state === 'broken') out.push(['danger', P.broken]);
+  if (e.state === 'empty') out.push(['warn', P.empty]);
+  if (e.scope === 'machine') out.push(['muted', P.machine]);
+  if (bLacks(e) && e.deletable) out.push(['warn', P.rights]);
+  if (e.blocks.length) out.push(['muted', P.blocked]);
+  return out.map(pill).join('');
+}
+function browserEntryRow(e) {
+  const why = e.blocks.length ? S.browserBlock[e.blocks[0].code] || S.browserPills.blocked : '';
+  const second = [e.place, e.target, e.owner ? S.browserOwner(e.owner) : ''].filter(Boolean).join(' · ');
+  const head = `<span class="grow"><div class="nameline"><span class="name">${esc(e.name)}</span>${bPills(e)}</div><div class="muted hideshort sline" title="${esc(second)}">${esc(why ? `${why} · ${second}` : second)}</div></span>`;
+  if (!e.deletable) return `<div class="card row srow brow ro" data-act="bro" data-id="${esc(e.id)}" tabindex="-1" aria-label="${esc(`${e.name}: ${why}`)}">${head}<span class="chkgap"></span></div>`;
+  return `<div class="card row srow brow" data-id="${esc(e.id)}">${head}<button class="btn secondary" data-act="browser-del-ask" data-id="${esc(e.id)}" aria-label="${esc(S.browserDelLabel(e.name))}" ${dis()}>${S.browserDel}</button></div>`;
+}
+function browserExtRow(b, p, x) {
+  const second = [x.id, x.version, S.browserExtKinds[x.kind]].filter(Boolean).join(' · ');
+  const off = x.enabled === false ? pill(['muted', S.browserPills.disabled]) : '';
+  const name = x.name || x.id;
+  return `<div class="card row srow brow" data-id="x:${esc(b.key)}:${esc(p.dir)}:${esc(x.id)}"><span class="grow"><div class="nameline"><span class="name">${esc(name)}</span>${off}</div><div class="muted hideshort sline" title="${esc(second)}">${esc(second)}</div></span>
+    <button class="btn secondary" data-act="browser-open" data-browser="${esc(b.key)}" data-profile="${esc(p.dir)}" data-id="${esc(x.id)}" data-name="${esc(b.name)}" title="${esc(S.browserOpenHint)}" aria-label="${esc(S.browserOpenLabel(name, b.name))}" ${dis()}>${S.browserOpen}</button></div>`;
+}
+const bDeletable = () => (state.browser?.entries || []).filter((e) => e.deletable);
+const bBroken = () => bDeletable().filter((e) => e.state !== 'ok');
+// Nothing is ticked beforehand: only the row the user asked about.
+const bDelOpen = (only) => set({ modal: 'browser-del', bdel: new Set(only ? [only] : []) });
+const bMixed = () => new Set(bDeletable().filter((e) => state.bdel?.has(e.id)).map((e) => e.scope)).size > 1;
+function viewBrowser() {
+  const head = `<div class="head"><div><h1 class="display">${S.browserTitle}</h1><p class="subtitle hideshort">${S.browserSub}</p></div>${tabsHtml()}</div>`;
+  const br = state.browser, nBroken = br ? bBroken().length : 0;
+  const tool = br ? `<div class="toolbar"><div class="search"><label class="sr" for="bq">${S.browserSearch}</label>${ic('\uE721')}<input id="bq" type="search" autocomplete="off" placeholder="${S.browserSearch}" title="${S.tipSearch}" value="${esc(state.bquery)}"></div>
+    ${nBroken ? `<button class="btn secondary" data-act="browser-del-ask" ${dis()}>${S.browserDelBtn(nBroken)}</button>` : ''}</div>` : '';
+  let body;
+  if (state.browserError) body = `<div class="strip danger"><span>${S.browserLoadError}: ${esc(state.browserError)}</span><button class="btn secondary" data-act="browser-reload">${S.retry}</button></div>`;
+  else if (!br) body = loadingBlock(S.browserLoading);
+  else {
+    const unread = br.unread.length ? strip('warn', [S.browserUnread(br.unread.length), br.unread.join('\n')]) : '';
+    const elev = br.elevated ? strip('info', S.browserElevated) : '';
+    const run = br.browsers.filter((b) => b.running).map((b) => b.name);
+    const running = run.length ? strip('warn', S.browserRunning(run.join(', '))) : '';
+    const rights = br.entries.some((e) => bLacks(e) && e.deletable) ? strip('info', S.browserRights, grantBtn()) : '';
+    body = `${unread}${elev}${running}${rights}<p class="count" id="bcount" role="status"></p><div id="blist" data-rove=".group-toggle, .brow button, .brow.ro" data-before="#bq"></div>`;
+  }
+  return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${tool}${body}</div>`, bar: '' };
+}
+function renderBrowserList() {
+  const list = $('#blist');
+  if (!list || !state.browser) return;
+  const q = state.bquery.trim().toLowerCase(), br = state.browser;
+  const section = (g, title, rows, inner) => {
+    const open = !state.bclosed.has(g);
+    return `<section class="sgroup"><h3><button class="group-toggle" data-act="bgroup" data-group="${esc(g)}" aria-expanded="${open}"><span class="chev">${ic(open ? '\uE70D' : '\uE76C')}</span><span class="grow"><span class="gname">${esc(title)}</span></span><span class="muted">${S.browserGroupCount(rows)}</span></button></h3>${open ? inner : ''}</section>`;
+  };
+  const parts = [];
+  for (const b of br.browsers) {
+    const profs = b.profiles.map((p) => ({ p, xs: p.extensions.filter((x) => bMatch(q, [x.name, x.id, p.name])) })).filter(({ p, xs }) => xs.length || (!q && (p.unread || !p.extensions.length)));
+    const total = profs.reduce((n, { xs }) => n + xs.length, 0);
+    if (q && !total) continue;
+    const inner = [b.unread ? `<div class="card muted">${esc(S.browserProfileUnread[b.unread] || b.unread)}</div>` : '', !b.unread && !b.profiles.length ? `<div class="card muted">${S.browserNoProfile}</div>` : '']
+      .concat(profs.map(({ p, xs }) => `<h4 class="subgroup">${esc(p.name)}</h4>${p.unread ? `<div class="card muted">${esc(S.browserProfileUnread[p.unread] || p.unread)}</div>` : xs.length ? xs.map((x) => browserExtRow(b, p, x)).join('') : `<div class="card muted">${S.browserProfileEmpty}</div>`}`)).join('');
+    parts.push(section(`b:${b.key}`, b.name, total, inner));
+  }
+  const regs = br.entries.filter((e) => bMatch(q, [e.name, e.place, e.target, e.owner]));
+  const plain = regs.filter((e) => !e.owner), linked = regs.filter((e) => e.owner);
+  if (plain.length) parts.push(section('reg', S.browserGroupReg, plain.length, plain.map(browserEntryRow).join('')));
+  if (linked.length) parts.push(section('link', S.browserGroupLink, linked.length, linked.map(browserEntryRow).join('')));
+  $('#bcount').textContent = S.browserCount(br.entries.length);
+  list.innerHTML = parts.length ? parts.join('') : `<div class="card muted">${q ? S.nothingFound : S.browserEmpty}</div>`;
+  roveApply(list);
+}
+async function loadBrowser() {
+  set({ browser: null, browserError: null });
+  try { set({ browser: await invoke('browser_list') }); } catch (e) { set({ browserError: errText(e) }); }
+}
+async function browserOpen(browser, profile, id, name) {
+  try {
+    await invoke('browser_open', { browser, profile, extId: id });
+    set({ toast: { text: S.browserOpened(name) } });
+  } catch (e) {
+    const code = /(BROWSER_[A-Z]+)/.exec(String(e))?.[1];
+    set({ error: code ? S.browserErrors[code] || errText(e) : errText(e) });
+  }
+}
+async function browserDelete() {
+  if (bMixed()) return;
+  const items = bDeletable().filter((e) => state.bdel.has(e.id)).map((e) => ({ id: e.id, seen: e.seen }));
+  if (!items.length) return;
+  set({ modal: null, busy: true, view: 'working', working: { title: S.workTitle.apply, sub: S.browserOpName } });
+  try {
+    const op = await invoke('browser_begin', { items });
+    set({ op, plan: op.plan, busy: false });
+    await runOp('apply', { opId: op.id, ids: op.plan.candidates.filter((c) => c.blocks.length === 0).map((c) => c.id), planMs: op.plan.createdMs }, 'apply');
+  } catch (e) {
+    const code = /(BROWSER_[A-Z]+)/.exec(String(e))?.[1];
+    const needs = String(e).startsWith('helper: administrator rights');
+    set({ view: 'list', tab: 'browser', busy: false, working: null, error: needs ? S.browserNeedRights : code ? S.browserErrors[code] || errText(e) : errText(e) });
+    loadBrowser();
+  }
+}
+// The review's usage line: where the extension ids of the offered Browser candidates are installed (read from the profile files, never written).
+async function loadBrowserUsage(plan) {
+  const ids = (plan?.candidates || []).filter((c) => c.group === 'browser').map((c) => (c.target.type === 'regValue' ? c.target.name : String(c.target.key?.path || '').split('\\').pop())).filter(Boolean);
+  if (!ids.length) return;
+  try { const busage = await invoke('browser_usage', { ids }); if (state.plan === plan) set({ busage }); } catch { /* the line is a hint only */ }
+}
+
 // When the sweep deletes a row's backup: past due, or within 7 days (the next start of the program that owns the row's store). The store's period is
 // the one the core reports for it (`state.bk`); the row's age starts at `retentionFromMs`.
 // shortcut: the mark is computed here from the time the core reported and may differ from the sweep (another instance running, the protected
@@ -615,10 +727,10 @@ const historyRow = (h) => {
   const op = h.op, due = bkDue(op);
   return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
     <span class="tile letter sm">${letter(op.appName)}</span>
-    <span class="grow"><div class="name">${esc(op.startup ? S.startupOpName : op.appName)}</div>
+    <span class="grow"><div class="name">${esc(op.startup ? S.startupOpName : op.browser ? S.browserOpName : op.appName)}</div>
       <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op), due?.note].filter(Boolean).join(' · '))}</div></span>
     ${due?.due ? pill(['warn', S.histDuePill]) : ''}${op.package ? pill(['muted', S.srcStore]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
-    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${op.startup ? pill(['muted', S.startupOpPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
+    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${op.startup ? pill(['muted', S.startupOpPill]) : ''}${op.browser ? pill(['muted', S.browserOpPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
 };
 
 // The search and the total of the history: a plain filter by program name, the sum counts only backups that still exist.
@@ -1213,10 +1325,11 @@ function childRow(c) {
     ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" tabindex="-1" title="${S.showInFolder} (Enter)" aria-label="${S.showInFolder}">${ic('')}</button>` : '';
   const was = c.target.type === 'regRevert' ? `<div class="s">${esc(S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)))}</div>` : '';
   const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
+  const bnote = c.group === 'browser' ? `<div class="s bnote">${esc(S.browserRowNote)}</div>` : c.group === 'policies' ? `<div class="s bnote">${esc(S.policiesRowNote)}</div>` : '';
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}"` : ''}>
     ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || noRightsRow(c) ? 'disabled' : ''}>`}
     <span class="grow"><div class="t">${esc(candName(c))}${needsRights(c.target) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${esc(candWhere(c))}</div>${was}${sys}
-      <div class="s">${esc(why)}</div>${blocked}</span>
+      <div class="s">${esc(why)}</div>${bnote}${blocked}</span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
 
@@ -1319,6 +1432,7 @@ views.review = () => {
     if (!op.forced.searchNames.length) strips.push(strip('warn', S.forceNoNameSearch(op.app.displayName)));
   }
   strips.push(...rightsStrips(op, plan.candidates.some((c) => needsRights(c.target))));
+  if (state.busage?.length) strips.push(strip('info', S.browserUsage(state.busage)));
   if (plan.packagesUnread) strips.push(strip('warn', S.packagesUnread));
   const tu = plan.trace;
   if (tu) {
@@ -1615,6 +1729,11 @@ function modalHtml() {
     const rows = sDeletable(), n = rows.filter((e) => state.sdel.has(e.id)).length;
     const row = (e) => `<label class="check sdelrow"><input type="checkbox" data-act="sdel-tick" data-id="${esc(e.id)}" ${state.sdel.has(e.id) ? 'checked' : ''}> <span><span class="name">${esc(e.name)}</span> <span class="muted">${esc(S.startupFlow[e.kind] || '')}</span><div class="muted sline">${esc(e.command)}</div></span></label>`;
     return dialogHtml({ title: esc(S.startupDelTitle), body: `<div class="muted">${S.startupDelText}</div><div class="sdellist">${rows.map(row).join('')}</div>`, goAct: 'startup-del-go', goLabel: `${S.startupDelOk} (${n})`, goOff: !n, danger: true });
+  }
+  if (state.modal === 'browser-del') {
+    const rows = bDeletable(), n = rows.filter((e) => state.bdel.has(e.id)).length, mixed = bMixed();
+    const row = (e) => `<label class="check sdelrow"><input type="checkbox" data-act="bdel-tick" data-id="${esc(e.id)}" ${state.bdel.has(e.id) ? 'checked' : ''}> <span><span class="name">${esc(e.name)}</span> <span class="muted">${esc(S.browserKinds[e.kind] || '')}</span><div class="muted sline">${esc(e.place)}</div></span></label>`;
+    return dialogHtml({ title: esc(S.browserDelTitle), body: `<div class="muted">${S.browserDelText}</div><div class="muted" style="margin-top:8px">${S.browserDelWarn}</div>${mixed ? `<div class="strip warn" role="alert" style="margin-top:8px">${S.browserMixed}</div>` : ''}<div class="sdellist">${rows.map(row).join('')}</div>`, goAct: 'browser-del-go', goLabel: `${S.browserDelOk} (${n})`, goId: 'mgo', goOff: !n || mixed, danger: true });
   }
   if (state.modal === 'system') {
     const n = selectedCands().filter((c) => isSystem(c.target)).length;
@@ -1993,7 +2112,7 @@ function render() {
   $('#modepill').innerHTML = state.info?.sandbox ? `<span class="pill warn">${S.sandboxPill}</span>`
     : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
-  if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); }
+  if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); if (state.tab === 'browser') renderBrowserList(); }
   roveAll();
   renderPopover(); renderToast(); renderBanner(); renderDrop();
   const back = renderModal(fk);
@@ -2053,7 +2172,8 @@ async function doPreview() {
   set({ view: 'loading', loading: S.previewLoading(state.details?.app.displayName || state.op?.app.displayName || ''), busy: true });
   try {
     const plan = await invoke('preview_plan', { id: state.appId });
-    set({ view: 'review', plan, preview: true, op: null, busy: false, loading: null, selected: initialSelection(plan), expanded: new Set() });
+    set({ view: 'review', plan, preview: true, op: null, busy: false, loading: null, selected: initialSelection(plan), expanded: new Set(), busage: [] });
+    loadBrowserUsage(plan);
   } catch (e) { set({ view: 'card', busy: false, loading: null, error: errText(e) }); }
 }
 
@@ -2140,7 +2260,8 @@ async function scanOp(opId, stay = false) {
   set({ view: 'loading', loading: S.scanLoading(state.op?.app.displayName || ''), busy: true });
   try {
     const op = await invoke('scan_leftovers', { opId });
-    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan, op), expanded: new Set() });
+    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan, op), expanded: new Set(), busage: [] });
+    loadBrowserUsage(op.plan);
   } catch (e) {
     const still = stay && /^(the program is still installed|the uninstaller has not run yet)$/.test(String(e));
     set({ view: stay ? 'outcome' : state.op ? 'result' : 'list', busy: false, loading: null, error: still ? S.steamStillListed : errText(e) });
@@ -2390,9 +2511,16 @@ const actions = {
     try { await navigator.clipboard.writeText(u); set({ toast: { text: S.copied } }); } catch { set({ toast: { text: S.copyManual } }); }
   },
   home: () => set({ view: 'list', tab: 'programs', popover: false }),
-  tab: (el) => { set({ tab: el.dataset.tab, view: 'list' }); if (el.dataset.tab === 'history') loadHistory(); if (el.dataset.tab === 'startup') loadStartup(); },
+  tab: (el) => { set({ tab: el.dataset.tab, view: 'list' }); if (el.dataset.tab === 'history') loadHistory(); if (el.dataset.tab === 'startup') loadStartup(); if (el.dataset.tab === 'browser') loadBrowser(); },
   stoggle: (el) => startupToggle(el.dataset.id),
   sro: () => {},
+  bro: () => {},
+  bgroup: (el) => { const g = el.dataset.group, c = new Set(state.bclosed); if (c.has(g)) c.delete(g); else c.add(g); set({ bclosed: c }); },
+  'browser-reload': () => loadBrowser(),
+  'browser-open': (el) => browserOpen(el.dataset.browser, el.dataset.profile, el.dataset.id, el.dataset.name),
+  'browser-del-ask': (el) => bDelOpen(el.dataset.id),
+  'browser-del-go': () => browserDelete(),
+  'bdel-tick': (el) => { const n = new Set(state.bdel); if (el.checked) n.add(el.dataset.id); else n.delete(el.dataset.id); set({ bdel: n }); },
   sgroup: (el) => { const g = el.dataset.group, c = new Set(state.sclosed); if (c.has(g)) c.delete(g); else c.add(g); set({ sclosed: c }); },
   'show-system': (el) => set({ sshowSystem: el.checked }),
   'startup-reload': () => loadStartup(),
@@ -2609,6 +2737,7 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'q') { state.query = e.target.value; renderList(); }
   if (e.target.id === 'hq') { state.hquery = e.target.value; renderHistoryList(); }
   if (e.target.id === 'sq') { state.squery = e.target.value; renderStartupList(); }
+  if (e.target.id === 'bq') { state.bquery = e.target.value; renderBrowserList(); }
   if (e.target.id === 'whopath' && state.who) state.who.path = e.target.value;
   if (e.target.id === 'fname' || e.target.id === 'fpub') {
     state.force[e.target.id === 'fname' ? 'name' : 'publisher'] = e.target.value;
@@ -2659,7 +2788,7 @@ function trapTab(e) {
 }
 
 const editable = (el) => !!el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select, [contenteditable]');
-const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : state.tab === 'startup' ? $('#sq') : $('#q')) : null);
+const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : state.tab === 'startup' ? $('#sq') : state.tab === 'browser' ? $('#bq') : $('#q')) : null);
 const setSearch = (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
 
 // One step back: what the "back" link of the screen does. Screens that are waiting for something or hold unsaved work do not go back by key.
@@ -2707,7 +2836,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F5' || (e.ctrlKey && !e.altKey && ['r', 'f'].includes(e.key.toLowerCase()))) {
     e.preventDefault();
     const box = searchBox();
-    if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : state.tab === 'startup' ? loadStartup : loadApps)();
+    if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : state.tab === 'startup' ? loadStartup : state.tab === 'browser' ? loadBrowser : loadApps)();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }
     return;
@@ -2771,6 +2900,13 @@ document.addEventListener('keydown', (e) => {
     const en = row && sEntry(row.dataset.id);
     if (en?.deletable) { e.preventDefault(); sDelOpen(en.id); return; }
   }
+  if (state.view === 'list' && state.tab === 'browser' && !state.modal) {
+    const g = t.matches?.('.group-toggle') && t;
+    if (g && ((e.key === 'ArrowRight' && g.getAttribute('aria-expanded') === 'false') || (e.key === 'ArrowLeft' && g.getAttribute('aria-expanded') === 'true'))) { e.preventDefault(); g.click(); return; }
+    const row = e.key === 'Delete' && t.closest?.('.brow[data-id]');
+    const en = row && bEntry(row.dataset.id);
+    if (en?.deletable) { e.preventDefault(); bDelOpen(en.id); return; }
+  }
   if (state.view === 'list' && e.key === 'Delete' && !state.pick && t.matches?.('button[data-act=open]')) { e.preventDefault(); uninstallFromList(t.dataset.id); return; }
   // any letter on the list or the history goes to the search field (type to search)
   if (box && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !state.popover) { e.preventDefault(); box.focus(); setSearch(box, box.value + e.key); }
@@ -2805,7 +2941,7 @@ T.event.listen('finder-drop', () => {
 });
 T.event.listen('finder-drop-busy', () => set({ drop: false, toast: { text: S.finderBusy } }));
 
-T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') { bkReload(); if (state.view === 'list' && state.tab === 'startup') loadStartup(); } });
+T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') { bkReload(); if (state.view === 'list' && state.tab === 'startup') loadStartup(); if (state.view === 'list' && state.tab === 'browser') loadBrowser(); } });
 
 T.event.listen('batch-progress', (ev) => {
   const b = state.batch;

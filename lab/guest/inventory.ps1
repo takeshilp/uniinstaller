@@ -153,6 +153,11 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
         foreach ($s in 'Uninstall', 'App Paths', 'Run', 'RunOnce') { Add-Reg $h $v "$cv\$s" @() $false $L }
     }
     Add-Reg 'hklm' '64' "$cv\SharedDLLs" @() $false $L
+    # Browser extensions (rule 30): the Edge keys are under Microsoft, which the SOFTWARE walk skips. The Chrome, Mozilla and Policies keys are walked above.
+    foreach ($hv in 'hklm64', 'hklm32', 'hkcu64') {
+        $h = $hv.Substring(0, 4); $v = $hv.Substring(4)
+        foreach ($b in 'Extensions', 'NativeMessagingHosts') { Add-Reg $h $v "SOFTWARE\Microsoft\Edge\$b" @() $false $L }
+    }
     Add-Reg 'hklm' '64' 'SOFTWARE\Classes' @() $true $L
     foreach ($b in '.labsvc', 'LabSvcTool.File') { Add-Reg 'hklm' '64' "SOFTWARE\Classes\$b" @() $false $L }
     Add-Reg 'hkcu' '64' 'Software\Classes' @() $true $L

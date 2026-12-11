@@ -29,6 +29,7 @@ $nsis = @(
     @{ Out = 'labportable.exe'; D = @('NAME=Lab Portable', 'KEY=LabPortable', 'EXE=labportable.exe', 'USER', 'NOARP') },
     @{ Out = 'labsvc.exe';     D = @('NAME=Lab Service Tool', 'KEY=LabServiceTool', 'EXE=labsvc.exe', 'SERVICE') },
     @{ Out = 'labstartup.exe'; D = @('NAME=Lab Startup Tool', 'KEY=LabStartup', 'EXE=labstartup.exe', 'SERVICE', 'STARTUP') },
+    @{ Out = 'labbrowser.exe'; D = @('NAME=Lab Browser Tool', 'KEY=LabBrowser', 'EXE=labbrowser.exe', 'BROWSER') },
     @{ Out = 'labmachine.exe'; D = @('NAME=Lab Machine', 'KEY=LabMachine', 'EXE=labmachine.exe') },
     @{ Out = 'labsuite.exe';   D = @('NAME=Lab Suite', 'KEY=LabSuite', 'EXE=labsuite.exe', 'SHARED_DLL') },
     @{ Out = 'labplugin.exe';  D = @('NAME=Lab Suite Plugin', 'KEY=LabSuitePlugin', 'EXE=labplugin.exe', 'SHARED_DLL',

@@ -610,3 +610,38 @@ fn startup_requests_are_strict() {
     assert!(error_of(get(&mut p).unwrap()).contains("bad request"));
     assert!(s.thread.join().unwrap().is_err());
 }
+
+#[test]
+fn begin_browser_through_the_pipe_takes_machine_places_only() {
+    use uni_core::browser::{self, Slot};
+    use uni_core::registry;
+    use winreg::enums::KEY_ALL_ACCESS;
+    let f = Fixture::new();
+    uni_core::sandbox::seed_browser(&f.env).unwrap();
+    let hkcu_list = f.env.browsers.roots.iter().find(|r| r.logical == r"Software\Policies\Google\Chrome\ExtensionInstallForcelist" && r.slot == Slot::Hkcu).unwrap().key.clone();
+    let k = registry::create(&hkcu_list, KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "1", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;https://u", false).unwrap();
+    let l = browser::list_with(&f.env, false);
+    let policy = l.entries.iter().find(|e| e.kind == "force").expect("the HKCU policy value");
+    assert!(policy.needs_admin, "a policy root always needs administrator rights, in HKCU too");
+    let empty = l.entries.iter().find(|e| e.name == uni_core::sandbox::FIXTURE_EMPTY_KEY).unwrap();
+    assert!(!empty.needs_admin);
+    let s = start(&f);
+    let mut c = connect(&s);
+    // a user's own key is not the helper's to delete
+    let err = error_of(call(&mut c, Request::BeginBrowser { items: vec![SeenEntry { id: empty.id.clone(), seen: empty.seen.clone() }] }));
+    assert!(err.contains(browser::BROWSER_SCOPE), "{err}");
+    assert!(registry::exists(&f.env.browsers.roots.iter().find(|r| r.logical == r"Software\Google\Chrome\Extensions" && r.slot == Slot::Hkcu).unwrap().key.child(uni_core::sandbox::FIXTURE_EMPTY_KEY)));
+    assert!(!error_of(call(&mut c, Request::BeginBrowser { items: vec![] })).is_empty());
+    let op = op_of(call(&mut c, Request::BeginBrowser { items: vec![SeenEntry { id: policy.id.clone(), seen: policy.seen.clone() }] }));
+    assert!(ops::is_browser_op(&op));
+    assert!(f.root.join("pstore").join("operations").join(&op.id).join("manifest.json").is_file());
+    let plan = op.plan.as_ref().unwrap();
+    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: plan.created_ms, ids: vec![plan.candidates[0].id.clone()] }));
+    assert_eq!(applied.items[0].status, ItemStatus::Removed, "{:?}", applied.items[0].detail);
+    let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
+    assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);
+    assert_eq!(registry::read_string(&registry::open(&hkcu_list, winreg::enums::KEY_READ).unwrap(), "1", false).as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;https://u"));
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}

@@ -8,8 +8,7 @@ use crate::{Error, Result, now_ms, ops};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs;
-use std::io::{Read as _, Write as _};
-use std::os::windows::fs::OpenOptionsExt;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 /// The shortest period the core takes (a hand edit or a later build); the GUI offers 30 and more.
@@ -20,8 +19,6 @@ pub const DAYS_DEFAULT: u32 = 90;
 const MAX_BYTES: u64 = 64 * 1024;
 /// `changedMs` above this would be rounded by JavaScript, so the compare-and-set could never match.
 const MAX_MS: u64 = 1 << 53;
-const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-const DIRECTORY_ATTR: u32 = 0x10;
 
 pub const SETTINGS_DAYS: &str = "the period must be between 7 and 3650 days";
 pub const SETTINGS_CONFIRM: &str = "a shorter period or turning automatic deletion on needs a confirmation";
@@ -77,23 +74,14 @@ fn path(env: &Env) -> PathBuf {
 /// rename over it never fails because a reader has it open; it must be a plain file with one hard link (an elevated reader is never pointed at
 /// an admin-only file through a link) of at most 64 KB.
 fn fetch(env: &Env) -> std::result::Result<Option<String>, Why> {
-    let mut f = match fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(path(env)) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Why::Io),
+    use crate::paths::CapErr;
+    let bytes = match crate::paths::read_capped(&path(env), MAX_BYTES) {
+        Ok(b) => b,
+        Err(CapErr::NotFound) => return Ok(None),
+        Err(CapErr::Io) => return Err(Why::Io),
+        Err(CapErr::Link) => return Err(Why::Link),
+        Err(CapErr::TooLarge) => return Err(Why::Size),
     };
-    let info = crate::paths::info(&f).map_err(|_| Why::Io)?;
-    if info.dwFileAttributes & (crate::paths::REPARSE_ATTR | DIRECTORY_ATTR) != 0 || info.nNumberOfLinks != 1 {
-        return Err(Why::Link);
-    }
-    if (u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow)) > MAX_BYTES {
-        return Err(Why::Size);
-    }
-    let mut bytes = Vec::new();
-    (&mut f).take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|_| Why::Io)?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(Why::Size);
-    }
     String::from_utf8(bytes).map(Some).map_err(|_| Why::Parse)
 }
 

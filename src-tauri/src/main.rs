@@ -19,7 +19,7 @@ use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, elevation, force, icon, inventory, now_ms, ops, paths, restore_point, settings, startup, store, trace};
+use uni_core::{batch, browser, elevation, force, icon, inventory, now_ms, ops, paths, restore_point, settings, startup, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -1400,6 +1400,59 @@ async fn startup_begin(app: AppHandle, env: State<'_, Env>, helper: State<'_, He
     .await
 }
 
+// ---------- the browser extension manager (docs/browser-extensions.md) ----------
+
+/// The browsers, their profiles' extensions and the registry entries they read. Read in this process (the machine places are readable without rights);
+/// an elevated process reads no profile and says so.
+#[tauri::command]
+async fn browser_list(env: State<'_, Env>) -> Res<uni_core::model::BrowserList> {
+    let env = env.inner().clone();
+    blocking(move || Ok(browser::list(&env))).await
+}
+
+/// Starts the deletion of registry entries as the page showed them. All entries must route the same way (this process, or the helper for the machine
+/// places); the page sends a mixed selection as two calls. The entries are read again here, never taken from the page.
+#[tauri::command]
+async fn browser_begin(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, items: Vec<SeenEntry>) -> Res<Operation> {
+    let (env, helper) = (env.inner().clone(), helper.inner().clone());
+    blocking(move || {
+        let elevated = elevation::is_elevated();
+        let mut route: Option<StartupRoute> = None;
+        for it in &items {
+            let e = browser::read_entry(&env, &it.id).ok_or_else(|| browser::BROWSER_CHANGED.to_string())?;
+            let r = startup_route(e.scope, elevated, helper.connected(), false);
+            if route.as_ref().is_some_and(|x| *x != r) {
+                return Err(browser::BROWSER_SCOPE.into());
+            }
+            route = Some(r);
+        }
+        match route.unwrap_or(StartupRoute::Local) {
+            StartupRoute::Local => s(ops::begin_browser(&env, &items)).map(|o| mark(o, env.protected)),
+            StartupRoute::Helper => helper.op(&app, &Request::BeginBrowser { items }),
+            StartupRoute::NeedRights => Err(helper::NEEDED.into()),
+        }
+    })
+    .await
+}
+
+/// Opens an extension's page in its browser and profile (the user presses the browser's own remove button). Never from an elevated window.
+#[tauri::command]
+async fn browser_open(env: State<'_, Env>, browser: String, profile: String, ext_id: String) -> Res<()> {
+    let env = env.inner().clone();
+    blocking(move || {
+        let l = s(browser::page_launch(&env, &browser, &profile, &ext_id))?;
+        s(browser::launch(&env, &l))
+    })
+    .await
+}
+
+/// Where these extension ids are installed (the review's usage line). Empty for an elevated process.
+#[tauri::command]
+async fn browser_usage(env: State<'_, Env>, ids: Vec<String>) -> Res<Vec<uni_core::model::ExtUse>> {
+    let env = env.inner().clone();
+    blocking(move || Ok(browser::usage(&env, &ids))).await
+}
+
 /// The UI ignores errors here (offline, no release yet).
 #[tauri::command]
 async fn update_check(app: AppHandle) -> Res<Option<String>> {
@@ -1520,6 +1573,10 @@ fn main() {
             startup_list,
             startup_set,
             startup_begin,
+            browser_list,
+            browser_begin,
+            browser_open,
+            browser_usage,
             open_in_explorer,
             helper_state,
             helper_start,

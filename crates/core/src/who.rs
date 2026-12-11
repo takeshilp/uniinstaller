@@ -70,7 +70,7 @@ fn verbatim(p: &Path) -> PathBuf {
 
 /// Untrusted text for display: control characters dropped, at most `SHOW_TEXT` characters (format and bidi characters stay; the GUI makes them visible).
 fn show(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).take(SHOW_TEXT).collect()
+    crate::paths::show_text(s, SHOW_TEXT)
 }
 
 /// `s` cut to at most `max` bytes at a character boundary.

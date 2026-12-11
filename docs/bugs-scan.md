@@ -100,3 +100,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
   state that reads an emptied key as `Gone`, and the own-key block that follows the library instead of the exe (docs/launchers.md).
 - Verified: `crates/core/tests/launcher.rs` (the wait, the entry-state table, a moved library, the Steam root as a folder, a closed window); the lab scenarios
   `steam-handoff` and `steam-cold` are written and not yet run.
+
+## HKCU read in both registry views offers every key twice (browser extensions, 2026-12-11)
+- Symptom (found while designing 3d, asserted in `tests/browser.rs` `hkcu_is_one_root_and_hklm_has_two_views`): scanning the browser places in both views listed each HKCU key twice.
+- Cause: `HKCU\Software` is one key in both views (the 32-bit view is a redirect only for `HKLM\Software` and a few classes keys); a second read returns the same key.
+- Fix: HKCU roots are read once, in the 64-bit view; HKLM roots are read in both. The lab analyzer rule 30 also fails when a candidate id appears twice (`Norm-Id` already folds `hkcu32` onto `hkcu64`).
+- Verified: `cargo test -p uni-core --test browser`; the lab scenario `browser-ext` is written, not run yet.

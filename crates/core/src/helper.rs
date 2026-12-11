@@ -96,6 +96,11 @@ pub enum Request {
     /// Starts the deletion of broken startup entries (`ops::begin_startup`): 1 to 200 ids, each with the `seenDelete` it was shown with. Apply and restore
     /// are the existing requests.
     BeginStartup { items: Vec<SeenEntry> },
+    /// Starts the deletion of browser registry entries picked in the manager (`ops::begin_browser`, docs/browser-extensions.md): 1 to 200 ids, each with
+    /// the `seen` it was shown with. Only entries of a place that needs administrator rights are accepted (`BROWSER_SCOPE` otherwise: a user's own key is
+    /// the client's to delete); the helper reads every entry again and recomputes the blocks, and it never reads a browser profile. Additive, so
+    /// `PROTO` stays 1.
+    BeginBrowser { items: Vec<SeenEntry> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -434,11 +439,23 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::StartupList {} => startup::list(env, Some(Scope::Machine)).map(|list| Reply::Startup { list }),
         Request::StartupSet { id, seen, on } => startup::set_machine(env, &id, &seen, on).map(|set| Reply::StartupSet { set: Box::new(set) }),
         Request::BeginStartup { items } => op_reply(ops::begin_startup(env, &items)),
+        Request::BeginBrowser { items } => begin_browser(env, &items).map(|op| Reply::Op { op: Box::new(op) }),
         Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed } => {
             settings::set(env, seen_ms, auto_delete, days, confirmed).map(|backups| Reply::Settings { backups })
         }
     };
     r.unwrap_or_else(|e| Reply::Error { message: e.0 })
+}
+
+/// The helper takes only the machine places: each entry must exist and need administrator rights (a user's own key is the client's to delete).
+fn begin_browser(env: &Env, items: &[SeenEntry]) -> Result<Operation> {
+    for it in items {
+        let e = crate::browser::read_entry(env, &it.id).ok_or_else(|| Error(crate::browser::BROWSER_CHANGED.into()))?;
+        if !e.needs_admin {
+            return Err(Error(crate::browser::BROWSER_SCOPE.into()));
+        }
+    }
+    ops::begin_browser(env, items)
 }
 
 /// Starts an operation, but never for the program the client itself lives in.

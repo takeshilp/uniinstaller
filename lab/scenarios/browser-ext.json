@@ -1,0 +1,49 @@
+{
+ "about": "Browser extensions (docs/browser-extensions.md, rule 30): per-machine NSIS app that leaves browser registration behind: Chrome extension keys for A (local crx path) and B (update_url), the Edge key for B in the 32-bit view, a Chrome forcelist value (2) and an Edge forcelist value (1) naming B, the native-messaging host com.labvendor.host in HKCU Chrome, HKLM Edge and HKLM Mozilla, and a Firefox extension value in HKCU. The app's host manifest also names C, which another program owns (a host manifest in ProgramData\\Other Vendor, its Chrome key for C, its Chrome host key, a Chrome forcelist value 1 and an Edge forcelist value 2 for D, written before the install). Policy default+system ticks the unblocked extension keys and forcelist values like a user who confirms those groups. Expected: everything owned is offered and removed, nothing of the browser or policies groups is preselected, the host keys are preselected when Safe, C is SharedWithOtherApp, the Edge value 1 is Unsupported (a gap: the Edge list has a higher number), the controls survive, the restore is exact. No browser runs and no browser profile is read.",
+ "install": [
+  "labbrowser.exe"
+ ],
+ "browser": true,
+ "target": "Lab Browser Tool",
+ "select": "default+system",
+ "before_install": [
+  {
+   "regval": "hklm64:SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist|1",
+   "data": "dddddddddddddddddddddddddddddddd;https://clients2.google.com/service/update2/crx"
+  },
+  {
+   "regval": "hklm64:SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist|2",
+   "data": "dddddddddddddddddddddddddddddddd;https://edge.microsoft.com/extensionwebstorebase/v1/crx"
+  }
+ ],
+ "after_install": [],
+ "owned": [
+  "{PF}\\Lab Vendor",
+  "{PUBDESKTOP}\\Lab Browser Tool.lnk",
+  "{COMMONPROGRAMS}\\Lab Vendor",
+  "{APPDATA}\\Lab Vendor",
+  "key:hklm64:software\\lab vendor",
+  "value:hklm64:software\\microsoft\\windows\\currentversion\\run|labbrowser",
+  "key:hklm64:software\\microsoft\\windows\\currentversion\\app paths\\labbrowser.exe",
+  "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\labbrowser",
+  "key:hklm64:software\\google\\chrome\\extensions\\abcdefghijklmnopabcdefghijklmnop",
+  "key:hklm64:software\\google\\chrome\\extensions\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "key:hklm32:software\\microsoft\\edge\\extensions\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "value:hklm64:software\\policies\\google\\chrome\\extensioninstallforcelist|2",
+  "key:hkcu64:software\\google\\chrome\\nativemessaginghosts\\com.labvendor.host",
+  "key:hklm64:software\\microsoft\\edge\\nativemessaginghosts\\com.labvendor.host",
+  "key:hklm64:software\\mozilla\\nativemessaginghosts\\com.labvendor.host",
+  "value:hkcu64:software\\mozilla\\firefox\\extensions|lab@labvendor.test"
+ ],
+ "userdoc": [],
+ "control": [
+  "{PD}\\Other Vendor",
+  "key:hklm64:software\\google\\chrome\\extensions\\cccccccccccccccccccccccccccccccc",
+  "key:hklm64:software\\google\\chrome\\nativemessaginghosts\\com.othervendor.host",
+  "value:hklm64:software\\policies\\google\\chrome\\extensioninstallforcelist|1",
+  "value:hklm64:software\\policies\\microsoft\\edge\\extensioninstallforcelist|2"
+ ],
+ "gap": [
+  "value:hklm64:software\\policies\\microsoft\\edge\\extensioninstallforcelist|1"
+ ]
+}

@@ -426,6 +426,10 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
         Target::RegKey { key } => {
             let mut blocks = registry_blocks(ctx.env, target);
             blocks.extend(ms_key_problem(ctx, key));
+            let browser = crate::browser::shape_of(ctx.env, target);
+            if let Some(sh) = &browser {
+                blocks.extend(crate::browser::problem(ctx, sh, target));
+            }
             if handler_base(ctx.env, key).is_some() {
                 match ctx.refs_dir() {
                     Some(d) => blocks.extend(crate::references::shell_problem(ctx.env, key, d)),
@@ -468,7 +472,9 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
                         blocks.extend(crate::references::user_dependent_block(key.hive, &raw));
                     }
                     // The target's own Uninstall entry may name another app's folder (a launcher's uninstaller): not shared.
+                    // The manager's delete of a browser entry only warns about a program that uses it (docs/browser-extensions.md): its own rules ran above.
                     if !ctx.app.sources.iter().any(|s| s.same(key))
+                        && !(browser.is_some() && crate::browser::is_manager(ctx))
                         && let Some(why) = tree_refers(ctx, &node)
                     {
                         blocks.push(block(BlockCode::SharedWithOtherApp, why));
@@ -484,6 +490,10 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
         }
         Target::RegValue { key, name } | Target::RegRevert { key, name, .. } => {
             let mut blocks = registry_blocks(ctx.env, target);
+            let browser = crate::browser::shape_of(ctx.env, target);
+            if let Some(sh) = &browser {
+                blocks.extend(crate::browser::problem(ctx, sh, target));
+            }
             if matches!(target, Target::RegValue { .. }) && !name.is_empty() && crate::usage::place_of(ctx.env, key).is_some() {
                 blocks.extend(crate::usage::problem(ctx, key, name));
             }
@@ -498,7 +508,9 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
             }
             match registry::read_value(key, name) {
                 Ok(val) => {
-                    if let Some(why) = value_refers(ctx, &val) {
+                    if !(browser.is_some() && crate::browser::is_manager(ctx))
+                        && let Some(why) = value_refers(ctx, &val)
+                    {
                         blocks.push(block(BlockCode::SharedWithOtherApp, why));
                     }
                     // an HKLM Run value is run for every user at logon (machine-wide text)
@@ -785,7 +797,9 @@ impl TraceScan<'_> {
     fn reg_group(&self, k: &RegPath) -> Group {
         let env = self.env;
         let under = |r: &RegPath| k.same(r) || k.below(r).is_some();
-        if env.uninstall_roots.iter().chain(&env.app_paths_roots).chain(&env.run_roots).any(under) {
+        if let Some(sh) = crate::browser::shape_of(env, &Target::RegKey { key: k.clone() }) {
+            sh.group()
+        } else if env.uninstall_roots.iter().chain(&env.app_paths_roots).chain(&env.run_roots).any(under) {
             Group::Registry
         } else if env.software_roots.iter().any(|r| k.below(r).is_some()) {
             Group::Data
@@ -850,8 +864,8 @@ impl TraceScan<'_> {
                 if let Ok(live) = registry::read_value(key, name)
                     && value_print(&live).ok() == c.after
                 {
-                    let (group, evidence) = (self.reg_group(key), self.evidence());
-                    self.out.push(Raw { group, target: c.target.clone(), evidence });
+                    let group = crate::browser::shape_of(self.env, &c.target).map_or_else(|| self.reg_group(key), |s| s.group());
+                    self.out.push(Raw { group, target: c.target.clone(), evidence: self.evidence() });
                 }
             }
             Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => {}
@@ -861,14 +875,16 @@ impl TraceScan<'_> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>) -> Result<Plan> {
-    scan_links(env, app, launch, others, dry_run, trace, forced, msi, &[])
+    scan_links(env, app, launch, others, dry_run, trace, forced, msi, &[], &[])
 }
 
-/// `scan` with the shortcut paths recorded at `begin` (`Operation.links`), which usage traces may name.
+/// `scan` with the shortcut paths and the extension ids recorded at `begin` (`Operation.links`, `Operation.ext_ids`), which usage traces and browser extension
+/// keys may be tied by.
 #[allow(clippy::too_many_arguments)]
-pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, links: &[String]) -> Result<Plan> {
+pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, links: &[String], ext_ids: &[ExtId]) -> Result<Plan> {
     let mut anchors = anchors_of(env, others);
     anchors.links = links.to_vec();
+    anchors.ext_ids = ext_ids.to_vec();
     let anchor = find_anchor(env, app, launch, &anchors);
     let confirmed: Option<PathBuf> = matches!(anchor.status, DirStatus::Confirmed {}).then(|| anchor.dir.clone()).flatten();
     // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated, never preselected.
@@ -1018,6 +1034,15 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
             evidence.push(ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the uninstaller no longer exists"));
         }
         raw.push(Raw { group: Group::Registry, target: Target::RegKey { key: src.clone() }, evidence });
+    }
+
+    // B2. Browser extensions the program registered (docs/browser-extensions.md): external-extension keys and Firefox sideload values that point into the folder or
+    // whose id the program's own files named at `begin`, native messaging host keys that point to its manifest or program, and force-install policy values of
+    // those ids. Extensions and policies are never preselected (`default_selected`); a host key is an ordinary registry entry. No profile is read.
+    if let Some(d) = &refs {
+        for t in crate::browser::leftovers(env, d, ext_ids) {
+            raw.push(Raw { group: t.shape.group(), target: t.target, evidence: refers(t.detail, t.missing) });
+        }
     }
 
     // H. Windows services and scheduled tasks that run something from the install folder (or the picked file): by reference only
@@ -1274,7 +1299,8 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
     let live = msi.map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), ref_dir: pkg_root.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
     let make = |r: Raw| -> Candidate {
-        let e = evaluate(&ctx, r.group, &r.target);
+        let mut e = evaluate(&ctx, r.group, &r.target);
+        e.blocks = crate::browser::untie(e.blocks, &r.evidence);
         let mut evidence = r.evidence;
         if e.user_data {
             evidence.push(ev(EvidenceCode::UserDataLikely, W_USER_DATA, "looks like documents, saves or other user data"));

@@ -64,7 +64,7 @@ A history row of a deleted-entries operation shows the pill "АВТОЗАГРУ�
 - Rights-dependent tests state both cases (CI runners are elevated, this machine is not).
 
 ## Lab
-`startup-toggle` (rule 29, docs/lab-scenarios.md): run 20261210-141423 PASS (the first run 20261210-140929 found the missing `StartupApproved` key and a lab hash bug, both fixed). `uni-lab startup list|set <id> on|off|delete <id>...` calls the core directly as the guest administrator.
+`startup-toggle` (rule 29, docs/lab-scenarios-managers.md): run 20261210-141423 PASS (the first run 20261210-140929 found the missing `StartupApproved` key and a lab hash bug, both fixed). `uni-lab startup list|set <id> on|off|delete <id>...` calls the core directly as the guest administrator.
 
 ## Gates (owner, the agent only reads)
 - Task Manager and `06`/`07`: the owner enables and disables SecurityHealth in Task Manager; the agent reads the HKLM approved bytes before and after. If Task Manager writes `06` and `02`, the rule and the shortcut change.

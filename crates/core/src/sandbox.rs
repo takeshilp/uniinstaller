@@ -607,6 +607,71 @@ pub fn seed_startup(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// Stand-ins for the browser extension places (docs/browser-extensions.md): the Group Policy folders, the management key and the "running" key, all empty:
+/// the browser roots are created by whoever puts an entry there. On request only, like `seed_who`. Refuses a real environment.
+pub fn seed_browser(env: &Env) -> Result<()> {
+    let b = &env.browsers;
+    if !env.sandbox || b.running_fake.is_none() || b.managed.domain.is_none() {
+        return Err(Error("browser stand-ins exist only in a sandbox".into()));
+    }
+    for d in [b.gp.dir.join("Machine"), b.gp.dir.join("User"), b.gp.users.clone()] {
+        fs::create_dir_all(d)?;
+    }
+    for k in [b.managed.domain.as_ref(), b.running_fake.as_ref()].into_iter().flatten().chain([&b.managed.enrollments, &b.managed.aad, &b.managed.gpo_history]) {
+        registry::create(k, KEY_ALL_ACCESS)?;
+    }
+    seed_browser_manager(env)?;
+    Ok(())
+}
+
+/// Chrome's fixture for the manager (docs/browser-extensions.md): a program file, its `StartMenuInternet` key, a data folder with two profiles
+/// (`Default` with a store extension, an external one, a component and an unpacked one; `Profile 1` unreadable on purpose) and an empty extension key.
+/// The ids: `STORE_EXT`, `EXTERNAL_EXT`, `COMPONENT_EXT`, `UNPACKED_EXT`.
+pub const FIXTURE_STORE_EXT: &str = "pppppppppppppppppppppppppppppppp";
+pub const FIXTURE_EXTERNAL_EXT: &str = "ooooooooooooooooooooooooooooooop";
+pub const FIXTURE_COMPONENT_EXT: &str = "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnp";
+pub const FIXTURE_UNPACKED_EXT: &str = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmp";
+pub const FIXTURE_EMPTY_KEY: &str = "llllllllllllllllllllllllllllllll";
+
+fn seed_browser_manager(env: &Env) -> Result<()> {
+    let b = &env.browsers;
+    let exe = env.folders.program_files[0].join(r"Google\Chrome\Application\chrome.exe");
+    if let Some(d) = exe.parent() {
+        fs::create_dir_all(d)?;
+    }
+    fs::write(&exe, b"stand-in")?;
+    if let Some(root) = b.internet.first() {
+        let k = registry::create(&root.child("Google Chrome"), KEY_ALL_ACCESS)?;
+        k.set_value("", &"Google Chrome")?;
+        let c = registry::create(&root.child(r"Google Chrome\shell\open\command"), KEY_ALL_ACCESS)?;
+        c.set_value("", &format!("\"{}\"", exe.display()))?;
+    }
+    let data = env.folders.named.get("LocalAppData").ok_or_else(|| Error("no LocalAppData".into()))?.join(r"Google\Chrome\User Data");
+    fs::create_dir_all(data.join("Default"))?;
+    fs::create_dir_all(data.join("Profile 1"))?;
+    fs::write(
+        data.join("Local State"),
+        r#"{"profile":{"info_cache":{"Default":{"name":"Person 1"},"Profile 1":{"name":"Work"}}}}"#,
+    )?;
+    let rec = |id: &str, location: u8, name: &str| format!(r#""{id}":{{"location":{location},"state":1,"path":"{id}\\1.0","manifest":{{"name":"{name}","version":"1.0"}}}}"#);
+    let settings = [
+        rec(FIXTURE_STORE_EXT, 1, "Store Extension"),
+        rec(FIXTURE_EXTERNAL_EXT, 3, "External Extension"),
+        rec(FIXTURE_COMPONENT_EXT, 5, "Component"),
+        rec(FIXTURE_UNPACKED_EXT, 4, "Unpacked Extension"),
+    ]
+    .join(",");
+    fs::write(data.join(r"Default\Secure Preferences"), format!(r#"{{"extensions":{{"settings":{{{settings}}}}}}}"#))?;
+    fs::write(data.join(r"Default\Preferences"), r#"{"extensions":{"ui":{"developer_mode":true}}}"#)?;
+    // `Profile 1` has a Preferences file that does not parse: the manager says so and never reads it as "no extensions"
+    fs::write(data.join(r"Profile 1\Preferences"), b"{ not json")?;
+    // an external extension key with nothing in it, in the user's own Chrome root
+    if let Some(r) = b.roots.iter().find(|r| r.kind == crate::browser::RootKind::Ext && r.slot == crate::browser::Slot::Hkcu && r.readers.contains(&"chrome")) {
+        registry::create(&r.key.child(FIXTURE_EMPTY_KEY), KEY_ALL_ACCESS)?;
+    }
+    Ok(())
+}
+
 fn installers(env: &Env) -> PathBuf {
     env.data_dir.parent().expect("sandbox root").join("installers")
 }

@@ -1,4 +1,4 @@
-//! Read-only CLI: list, show, plan, startup, history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
+//! Read-only CLI: list, show, plan, startup, browser, history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -23,6 +23,7 @@ fn run() -> Result<(), String> {
             sandbox::seed_packages(&env).map_err(|e| e.0)?;
             sandbox::seed_steam(&env).map_err(|e| e.0)?;
             sandbox::seed_startup(&env).map_err(|e| e.0)?;
+            sandbox::seed_browser(&env).map_err(|e| e.0)?;
             println!("sandbox seeded at {}", dir.display());
         }
         "sandbox-clean" => {
@@ -82,6 +83,11 @@ fn run() -> Result<(), String> {
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }
+        "browser" => {
+            // read only: the browsers, their profiles' extensions and the registry entries browsers read (docs/browser-extensions.md)
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            println!("{}", serde_json::to_string_pretty(&uni_core::browser::list(&env)).map_err(|e| e.to_string())?);
+        }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             let json = match args.get(1) {
@@ -90,7 +96,7 @@ fn run() -> Result<(), String> {
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | startup [--journal] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | startup [--journal] | browser | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }

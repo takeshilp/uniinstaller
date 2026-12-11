@@ -266,6 +266,8 @@ mod tests {
             links: vec![],
             restore_point: None,
             startup: None,
+            browser: None,
+            ext_ids: vec![],
         }
     }
 

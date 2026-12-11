@@ -121,10 +121,61 @@ pub fn parse_uninstall(raw: &str, system_dir: &Path, product_code: Option<&str>)
     Ok(l)
 }
 
+/// One argument of a command line, quoted so `CommandLineToArgvW` (and the C runtime) reads it back as exactly `s`: quoted when it is empty or holds a
+/// space, tab or quote; backslashes before a quote and at the end of a quoted text are doubled, every quote gets a backslash.
+pub fn quote_arg(s: &str) -> String {
+    if !s.is_empty() && !s.contains([' ', '\t', '"', '\n', '\u{b}']) {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0usize;
+    for c in s.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', slashes));
+                slashes = 0;
+                out.push(c);
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn quote_arg_round_trips_through_the_windows_parser() {
+        for s in ["plain", "", "two words", r"C:\Program Files\x", r"trail\", r"trail \", r#"a"b"#, r#"a\"b"#, r#"a\\"b c"#, "tab\there", r"--profile-directory=Profile 1"] {
+            let line = format!("x.exe {}", quote_arg(s));
+            assert_eq!(argv_via_windows(&line).get(1).map(String::as_str), Some(s), "{line}");
+        }
+        assert_eq!(quote_arg("plain"), "plain");
+        assert_eq!(quote_arg(r"a b\"), r#""a b\\""#);
+    }
+
+    /// The arguments Windows itself makes of a command line.
+    fn argv_via_windows(line: &str) -> Vec<String> {
+        let w: Vec<u16> = line.encode_utf16().chain(Some(0)).collect();
+        let mut n = 0i32;
+        // SAFETY: `w` is NUL terminated; the returned block is freed with LocalFree after copying.
+        unsafe {
+            let p = CommandLineToArgvW(PCWSTR(w.as_ptr()), &mut n);
+            let v = (0..n as usize).map(|i| (*p.add(i)).to_string().unwrap()).collect();
+            let _ = LocalFree(Some(HLOCAL(p as *mut _)));
+            v
+        }
+    }
 
     const SYS: &str = r"C:\Windows\System32";
     fn fs(files: &[&str]) -> impl Fn(&Path) -> bool {

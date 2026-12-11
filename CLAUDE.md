@@ -5,7 +5,7 @@ Windows uninstaller in Rust: runs a program's own uninstaller, waits for its pro
 Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core crate (`uni-core`), read-only CLI (`uni`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
 
 ## Layout
-- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|startup [--journal]|sandbox-seed|sandbox-clean`.
+- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|startup [--journal]|browser|sandbox-seed|sandbox-clean`.
 - `src-tauri`: thin Tauri commands plus updater. `ui/`: `index.html`, `styles.css`, `app.js`, `strings.js`.
 - `crates/lab`: `uni-lab`, lab-only driver, never shipped. `lab/`: Windows Sandbox lab (test installers, guest runner, scenarios, host driver).
 
@@ -43,12 +43,14 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, shortcuts.
 - `docs/elevation-checks.md`: elevation measurements, the lab probe and results, the owner's manual checks.
 - `docs/lab.md`: Windows Sandbox lab: commands, guard, snapshots, trace and hidden-entry scenarios.
+- `docs/lab-scenarios.md` and `docs/lab-scenarios-managers.md`: what each lab scenario and analyzer rule proves, with the measured runs (the second: Store packages, launchers, startup manager, browser extensions).
 - `docs/locked.md`: locked files: who holds them (Restart Manager), close and retry, continuing after a restart, measurements.
 - `docs/services.md`: Windows services and scheduled tasks as leftovers: detection, blocks, apply, restore, measurements.
 - `docs/profiles.md`: other users' leftovers (report only): what is read, access states, never loading a hive, invariants, next steps, shortcuts.
 - `docs/firewall.md`: firewall rules of a removed program's folder, removed by id: the unit, the field mapping, WMI delete and create, the switch, the lab, measurements, shortcuts.
 - `docs/references.md`: references into a program's folder from firewall rules, handlers, COM servers and event sources: report only, what is read, matching, measurements, shortcuts.
 - `docs/window-pick.md`: uninstall by window (roadmap 3b): the overlay picker, the window list, drops, the mapping to a card or a forced removal, the finder state and its binding, the focus protocol, tests, known gaps.
+- `docs/browser-extensions.md`: browser extensions (roadmap 3d): the registry places, ties and blocks, force-install policies, the manager tab, sandbox stand-ins, tests, lab rule 30.
 - `docs/startup.md`: the startup manager (roadmap 3c): places, StartupApproved format, scopes and the helper, the change journal, broken-entry deletion, GUI, lab, gates, shortcuts.
 - `docs/launchers.md`: launcher games (Steam): detection, the launcher-aware wait, entry state, Steam's per-game places, the account rule, saves (report only), measurements, other launchers, shortcuts.
 - `docs/handlers.md`: removable file-type command shells (stage 6): value, unit, rules, apply, restore, rights, measurements, shortcuts.

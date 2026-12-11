@@ -1213,6 +1213,8 @@ fn new_variants_round_trip() {
     assert_eq!(serde_json::to_string(&i).unwrap(), r#"{"type":"rule","text":"v2.31|Action=Allow|"}"#);
     assert_eq!(serde_json::from_str::<Ident>(&serde_json::to_string(&i).unwrap()).unwrap(), i);
     assert_eq!(serde_json::to_string(&Group::Firewall).unwrap(), "\"firewall\"");
+    assert_eq!(serde_json::to_string(&Group::Browser).unwrap(), "\"browser\"");
+    assert_eq!(serde_json::to_string(&Group::Policies).unwrap(), "\"policies\"");
     assert_eq!(serde_json::to_string(&Group::Traces).unwrap(), "\"traces\"");
     assert_eq!(ops::target_key(&t), "firewall:{id-1}");
 }

@@ -139,3 +139,6 @@ the store, no RedirectionGuard (stage 2b in docs/research.md, not built: owner's
 not exercised by the lab (the guest has UAC off); they are the owner's manual checks above.
 
 - Package requests (docs/store-apps.md, "The operation (S5)"): `RemovePackage`, `Reconcile`, `Reinstall` carry an operation id and a flag only; `Native` refuses a package operation, so the helper never records a result it did not produce.
+
+## Browser extension entries (roadmap 3d)
+The request `BeginBrowser { items }` is additive (`PROTO` stays 1, `deny_unknown_fields`). It takes 1 to 200 `SeenEntry` of browser registry entries; each is read again by the helper and must be in a place that needs administrator rights (HKLM, and every policy root, HKCU's included), else `BROWSER_SCOPE`: a user's own key is the client's to delete. The blocks are recomputed in the helper (`scan::evaluate`, manager mode), no profile file is read, and apply and restore are the existing requests. Test: `tests/helper.rs` `begin_browser_through_the_pipe_takes_machine_places_only`.

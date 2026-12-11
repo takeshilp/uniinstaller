@@ -298,6 +298,11 @@ pub enum Group {
     /// Firewall rules that allow a file of the program that is gone (docs/firewall.md); never preselected, administrator rights.
     /// Appended last: it sorts after every other group.
     Firewall,
+    /// Browser extensions the program installed by registry: external-extension keys and Firefox sideload values (docs/browser-extensions.md). Removing
+    /// one makes a browser uninstall the extension and its data, so it is never preselected, whatever the score. Appended last.
+    Browser,
+    /// Extension force-install policy values (docs/browser-extensions.md); never preselected, administrator rights. Appended last.
+    Policies,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -885,6 +890,23 @@ pub struct Operation {
     /// stay byte-identical; an older build drops it at its next save, so `ops::is_startup_op` also reads the app id (`startup:<ms>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup: Option<StartupDelete>,
+    /// Only on an operation of the browser extension manager (docs/browser-extensions.md): the entries it was made for. Absent otherwise; an older build
+    /// drops it at its next save, so `ops::is_browser_op` also reads the app id (`browser:<ms>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserOp>,
+    /// The extension ids the program's own native messaging host manifests and external-extension keys named, read by `begin` before the uninstaller ran
+    /// (docs/browser-extensions.md): they tie an extension key to the removed program. At most 100; absent when none, so other manifests stay
+    /// byte-identical; an older build drops it at its next save (fewer ties: fails closed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ext_ids: Vec<ExtId>,
+}
+
+/// An extension id a removed program's files named, and what named it (a manifest path or a registry key, for display).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtId {
+    pub id: String,
+    pub by: String,
 }
 
 /// What came of a request for a Windows restore point (`restore_point::create`).
@@ -1212,6 +1234,9 @@ pub struct OpSummary {
     /// A startup-entries operation (the History list shows its pill).
     #[serde(default, skip_serializing_if = "is_false")]
     pub startup: bool,
+    /// A browser-extension-entries operation (the History list shows its pill).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub browser: bool,
     /// Set only by `ops::history`: when the backup starts to age (`ops::retention_from`); None when the sweep never ages it out. Never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_from_ms: Option<u64>,
@@ -1606,4 +1631,112 @@ pub struct StartupDelete {
 pub struct StartupSet {
     pub change: StartupChange,
     pub entry: Option<StartupEntry>,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// The browser extension manager (docs/browser-extensions.md). Transient unless marked stored.
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+
+/// Stored in an `Operation` of the manager: the registry entries it was made for (rescan reads them again).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserOp {
+    pub entries: Vec<BrowserRef>,
+}
+
+/// One entry of a manager operation: what to delete and whether it was shown as broken or empty (the only evidence it gets).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserRef {
+    pub target: Target,
+    pub group: Group,
+    pub weak: bool,
+}
+
+/// One registry entry the browsers read (an extension key, a Firefox value, a native messaging host key, a force-install value).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserEntry {
+    /// The candidate id of its target (`ops::target_key`).
+    pub id: String,
+    /// `ext`, `moz`, `host` or `force`.
+    pub kind: String,
+    /// The extension id, the host name or the list number.
+    pub name: String,
+    /// The registry place as Windows spells it, with the hive.
+    pub place: String,
+    /// What it points at: the file or folder, the manifest, or the policy text.
+    pub target: Option<String>,
+    /// `ok`, `broken` (the file it names is gone) or `empty` (a key with nothing in it).
+    pub state: String,
+    /// The browsers (`BROWSERS` keys) that read this place; empty when none is known to.
+    pub readers: Vec<String>,
+    /// The readers were measured.
+    pub verified: bool,
+    pub scope: Scope,
+    pub needs_admin: bool,
+    /// The program whose folder the file lies in (its display name), when one is installed there.
+    pub owner: Option<String>,
+    pub blocks: Vec<Block>,
+    pub deletable: bool,
+    /// 64 hex: binds a deletion to what was read.
+    pub seen: String,
+}
+
+/// An extension of one browser profile, read from the profile's files (never written).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileExt {
+    pub id: String,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    /// `store`, `external`, `policy`, `unpacked` or `unknown`; built-in components are not listed.
+    pub kind: String,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserProfile {
+    /// The folder name below the browser's data folder (`Default`, `Profile 1`); a Firefox profile's last path part.
+    pub dir: String,
+    pub name: String,
+    pub extensions: Vec<ProfileExt>,
+    /// Why the extensions are not known: `tooLarge`, `io`, `notFound`, `parse`, `link` or `elevated`. Never "no extensions".
+    pub unread: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserInfo {
+    pub key: String,
+    pub name: String,
+    pub chromium: bool,
+    pub exe: Option<String>,
+    pub running: bool,
+    pub verified: bool,
+    pub profiles: Vec<BrowserProfile>,
+    /// Why the profiles are not known (see `BrowserProfile.unread`).
+    pub unread: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserList {
+    pub browsers: Vec<BrowserInfo>,
+    pub entries: Vec<BrowserEntry>,
+    /// English notes of places that could not be read.
+    pub unread: Vec<String>,
+    /// This process has administrator rights: profiles are not read.
+    pub elevated: bool,
+}
+
+/// Where an extension id is installed (`browser_usage`): one line per browser and profile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtUse {
+    pub id: String,
+    pub browser: String,
+    pub profile: String,
+    pub enabled: Option<bool>,
 }

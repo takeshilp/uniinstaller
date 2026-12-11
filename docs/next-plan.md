@@ -205,6 +205,7 @@ The owner reported "0 registry findings" after every real uninstall.
 - **Lab:** one scenario with a Run key, a Startup shortcut, a logon task and a service, toggled off and on through the helper.
 
 ### 3d Browser extensions (L)
+- **Done 2026-12-10 (branch `claude/browser-extensions`, see `docs/browser-extensions.md`):** part 1 (leftovers, ties, blocks, five policy rules, lab scenario `browser-ext`, run 20261211-210838 PASS after the lab fixes in docs/bugs-lab.md (15 found, 0 missed, 0 false deletions, one expected gap)) and part 2 (the manager tab, delete with backup, helper request, open in browser, usage line in the review). Cut: S7 (other users' extensions), S8 (Firefox xpi files), S9b (lab steps for the manager).
 - **Two parts.**
 - **Part 1 (more valuable): leftovers.** Extensions a program force-installed become findings of that program, through:
   - `Software\Google\Chrome\Extensions\<id>` and the same for Edge, Brave, Opera, Vivaldi (HKCU and HKLM, both views);

@@ -413,3 +413,4 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
   .sw[aria-disabled=true] { border-color: GrayText; opacity: 1; }
   .sw[aria-disabled=true] .knob { background: GrayText; }
 }
+.subgroup { margin: 12px 0 6px; font-size: var(--fs-s); font-weight: 600; color: var(--muted); }
