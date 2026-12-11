@@ -123,3 +123,21 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Fix: `lockholder.exe` takes an optional fourth argument `share` (read, write and delete sharing, the way an ordinary reader holds a file); `batch-quiet` uses it.
   The `close` scenario keeps the exclusive hold. A quiet MSI removal next to an exclusively held file is a known outcome (docs/quiet.md).
 - Verified: run 20261211-225632 PASS (Lab Msi exit 0, the bystander alive).
+
+## Tests that spawn cmd with quoted arguments (3i)
+- Symptom: a `native` test that passed an inline quoted command line through `Command::args` hung for minutes. Cause: `cmd /c` saw mangled quotes and waited on an interactive prompt. Fix: the test writes a `.bat` file and runs that. Verified: `crates/core/tests/native.rs` `a_descendant_that_prints_late_is_waited_for`.
+
+## `Expand-Archive` does not load in the guest (`managers-probe`, 2026-12-12)
+- Symptom: run 20261212-014503 FAIL: "The 'Expand-Archive' (then 'Compress-Archive') command was found in the module 'Microsoft.PowerShell.Archive', but the module could not be loaded".
+- Cause: the Windows PowerShell 5.1 archive module fails to load in the Windows Sandbox guest session the lab runs in.
+- Fix: `lab/guest/managers.ps1` unzips and zips with `[IO.Compression.ZipFile]` (`ExtractToDirectory`, `CreateFromDirectory`); no module, and a `.nupkg` needs no `.zip` copy.
+- Verified: run 20261212-014728 `managers-probe` PASS.
+
+## Chocolatey reported success and removed nothing (`choco-batch`, 2026-12-12)
+- Symptom: run 20261212-014919 FAIL: "Lab Machine: the Uninstall entry is still there at s2"; `choco uninstall` exit 0, "successfully uninstalled".
+- Cause: the test package `labchoco.install` had no `chocolateyUninstall.ps1`. Free Chocolatey's auto uninstaller could not detect the NSIS type, asked
+  "Uninstall may not be silent (could not detect). Proceed?", took the default No under `-y`, removed nothing and still reported success. Real behaviour: the
+  product verified the entry, reported `failed`, "program still installed", and showed the tool output. Community packages for exe installers ship an uninstall script.
+- Fix: the package gets the usual script (`Get-UninstallRegistryKey` + `Uninstall-ChocolateyPackage ... /S`). Also `scoop-app` classifies Scoop's cache file
+  of the app (`{SCOOP}\cache\labscoop#1.0.0#ce1c454.zip`, offered unchecked as the scenario's text says) as owned.
+- Verified: run 20261212-015214, `scoop-app` and `choco-batch` PASS.

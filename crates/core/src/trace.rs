@@ -973,6 +973,7 @@ mod tests {
             per_user: true,
             hidden: None,
             package: None,
+            manager: None,
         }
     }
     fn key_path(key: &str) -> RegPath {

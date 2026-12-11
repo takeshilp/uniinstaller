@@ -265,6 +265,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 - **Lab:** NSIS and Inno test installers in quiet mode, plus an unknown type falling back to its UI. Add `batch-quiet`.
 
 ### 3i Package managers (M)
+- **Built 2026-12-12** as docs/package-managers.md describes (Q1 upgrades yes: the "Обновить" button). Left: run the lab (`managers-probe` first, then `scoop-app,choco-batch`), the owner's checks in docs/manual-checks.md. The text below is the original sketch.
 - **Scoop.** `~\scoop\apps\<name>\current` (and `SCOOP`, `SCOOP_GLOBAL`).
   - These apps have no uninstall entry: list them as their own source;
   - uninstall = `scoop uninstall <name>`, run hidden, with output captured into the operation report;

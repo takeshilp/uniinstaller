@@ -92,3 +92,9 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   4. A quiet batch with two per-machine MSI programs in an unelevated GUI: a prompt per program, in the queue's order; the summary shows "Без окон" per item and the restart line when one returns 3010.
   5. A program that runs (its tray icon): the box is disabled with the names; close it and press "проверить ещё раз": the box works. In a batch the item is skipped with "программа была запущена".
   6. Real NSIS, Inno and Burn programs of your own (a small tool, not a runtime): the removal shows no window; a vendor that asks about user data in its silent mode decides by itself (the dialog says so).
+
+- Package managers (owner, docs/package-managers.md; a program you are happy to upgrade, never an agent):
+  1. One real winget upgrade of a program winget offers one for (for example 7-Zip): the card strip shows both versions and "Обновить"; the dialog shows the exact `winget upgrade --id ... --version ...` command; the installer may show its window or a UAC prompt; the outcome shows winget's output and the record appears in History with the "обновление" pill and the version after.
+  2. Decline the UAC prompt of that upgrade: the record ends `failed` with winget's exit code and the program keeps its version.
+  3. Settings: untick "Читать данные winget при запуске", restart: no winget read starts, the card offers "Проверить winget" and the button reads it on demand.
+  4. With Scoop or Chocolatey installed on your machine: the rows appear with their pills and the filter; open one and look at the dialog's command, do not run it unless the program is expendable.

@@ -196,12 +196,18 @@ pub fn anchors_of(env: &Env, others: &[InstalledApp]) -> Anchors {
 /// The folder a program is seen through when it has no confirmed install folder of its own: its InstallLocation, else its uninstaller's folder when
 /// the icon sits beside it (outside the Windows folder), as `anchors_of` derives it. Used by `ops::others` for the sparse-package exclusion.
 pub(crate) fn own_folder(env: &Env, app: &InstalledApp) -> Option<PathBuf> {
+    own_folder_raw(env, app).map(|d| canon_if_exists(&d))
+}
+
+/// `own_folder` as the program wrote it, before any junction, symlink or 8.3 name is resolved: what a gate such as `dir_problem` must judge (judged
+/// after resolving, an alias in the raw path passes as its target).
+pub(crate) fn own_folder_raw(env: &Env, app: &InstalledApp) -> Option<PathBuf> {
     if let Some(d) = app.install_location.as_deref().filter(|d| !d.as_os_str().is_empty()) {
-        return is_local_abs(d).then(|| canon_if_exists(d));
+        return is_local_abs(d).then(|| d.to_path_buf());
     }
     let l = app.uninstall_string.as_deref().and_then(|s| parse_uninstall(s, &env.folders.system_dir, app.product_code.as_deref()).ok())?;
     let p = l.exe.parent()?;
-    (icon_path(app).as_deref().and_then(Path::parent).is_some_and(|ip| norm(ip) == norm(p)) && is_local_abs(p) && !is_inside(p, &env.folders.windows_dir)).then(|| canon_if_exists(p))
+    (icon_path(app).as_deref().and_then(Path::parent).is_some_and(|ip| norm(ip) == norm(p)) && is_local_abs(p) && !is_inside(p, &env.folders.windows_dir)).then(|| p.to_path_buf())
 }
 
 /// The folder a package's references are looked for in (docs/store-apps.md, section 7): its installed folder, except for a development-mode package
@@ -602,6 +608,14 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
         blocks.retain(|b| b.code != BlockCode::OutsideAllowedZone);
         if crate::launcher::game_state(l) != Some(crate::launcher::GameState::Gone) {
             blocks.push(block(BlockCode::AppStillInstalled, "the game is still in the Steam library"));
+        }
+    }
+    // A package manager's own places for this program (Scoop's persist folder and cache files, Chocolatey's record): exactly these paths lose that one
+    // block, and not while the program is still installed.
+    if ctx.app.manager.is_some() && crate::manager::places::is_place(ctx.env, ctx.app, path) {
+        blocks.retain(|b| b.code != BlockCode::OutsideAllowedZone);
+        if let Some(why) = crate::manager::places::still_installed(ctx.app) {
+            blocks.push(block(BlockCode::AppStillInstalled, why));
         }
     }
     // A shortcut that opens a Store app (`shell:AppsFolder\<family>!<app>`) belongs to that package: ours, or another app's (fail closed).
@@ -1287,6 +1301,23 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         }
     }
 
+    // M. A package manager's places (docs/package-managers.md): Scoop's persist folder and cache files, Chocolatey's record of a package whose own
+    // uninstaller ran. Exact paths, each only when it exists, Data group (never preselected); the Chocolatey record is one choice (`together`).
+    let mut together: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if forced.is_none() {
+        for p in crate::manager::places::place_paths(env, app) {
+            let (Some(_), Some(kind)) = (p.path.to_str(), path_kind(&p.path)) else { continue };
+            let mut evidence = vec![ev(EvidenceCode::ExactAnchor, W_EXACT_ANCHOR, p.detail)];
+            if crate::manager::places::still_installed(app).is_none() {
+                evidence.push(ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the program is no longer installed"));
+            }
+            if let Some(t) = p.together {
+                together.insert(target_key(&Target::Path { path: p.path.clone(), kind }), t);
+            }
+            raw.push(Raw { group: p.group, target: Target::Path { path: p.path, kind }, evidence });
+        }
+    }
+
     // Finish: drop nested path candidates (keep the outer one) and duplicates.
     let all_paths: Vec<PathBuf> = raw.iter().filter_map(|r| if let Target::Path { path, .. } = &r.target { Some(path.clone()) } else { None }).collect();
     raw.retain(|r| match &r.target {
@@ -1328,9 +1359,15 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
             tier,
             selected: forced.is_none() && default_selected(tier, r.group, e.user_data),
             ident: e.ident,
+            together: None,
         }
     };
     let mut candidates: Vec<Candidate> = raw.into_iter().map(&make).collect();
+    if !together.is_empty() {
+        for c in &mut candidates {
+            c.together = together.get(&c.id).cloned();
+        }
+    }
 
     // I. Other users' profiles (docs/profiles.md): reported, never candidates.
     let other_users = if forced.is_none() && crate::profiles::machine_wide(env.sandbox, app) { crate::profiles::look(env, app, confirmed.as_deref(), others) } else { vec![] };
@@ -1462,6 +1499,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         other_users,
         references,
         packages_unread: None,
+        managers_unread: None,
         saves: match launch {
             Some(l) if forced.is_none() => l.launcher.as_ref().zip(crate::launcher::root(l)).filter(|_| crate::launcher::steam_id(l).is_some())
                 .map(|(g, root)| crate::launcher::saves(env, g, &app.display_name, root, crate::launcher::account(env, root))).unwrap_or_default(),

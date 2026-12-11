@@ -112,3 +112,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: the mapping used `to_string_lossy` facts and never asked whether the path was valid Unicode.
 - Fix: `from_path` refuses it first: `Refused BadPath "not valid Unicode"`, facts without an exe.
 - Verified: `cargo test -p uni-core --test finder` (`a_path_that_is_not_unicode_is_refused_and_serializes`).
+
+## A junction in a program's InstallLocation passed the extension-id capture gate (3d, found 2026-12-11)
+- Symptom: a program whose `InstallLocation` was a junction (or symlink, or 8.3 alias) to a folder holding a native-messaging host manifest had that manifest's extension ids captured at `begin`, although `dir_problem` rejects such a folder everywhere else.
+- Cause: `ops::begin` judged `scan::own_folder(..)` with `dir_problem`, but `own_folder` already returns `canon_if_exists(..)`, so the gate saw the resolved target and the alias in the raw path was invisible. (`links` right above it judged the raw InstallLocation and was fine.)
+- Fix: `scan::own_folder_raw` returns the path as the program wrote it (`own_folder` is now `own_folder_raw` plus the canonical form); `begin` runs `dir_problem` on the raw path and reads the canonical folder only when it passes. The other callers (`ops::others`, `quiet_run::quiet_folder`, `startup`) keep the canonical form: they want containment, not a gate.
+- Verified: `cargo test -p uni-core --test browser` (`an_install_location_that_is_a_junction_yields_no_extension_ids`: fails without the fix, passes with it, and the same program with the real folder does capture the id).

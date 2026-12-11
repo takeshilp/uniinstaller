@@ -194,10 +194,58 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     }
 
     $codes = $dn.exitCodes
+    # Rule 36 (managers probe, docs/package-managers.md slice 0): no uninstall flow; the summary of the dumps. Judged alone; only a manager that could not be laid out fails.
+    if ($sc.managersProbe) {
+        if (-not (Test-Path (& $f 'managers-probe.json'))) { Add-Reason 'ERROR' 'managers-probe.json is missing'; return (& $finish) }
+        $mp = Read-Json (& $f 'managers-probe.json')
+        $res['managers'] = "scoop $(if ($mp.scoop.error) { 'ERROR ' + $mp.scoop.error } else { 'ok, uninstall (running) exit ' + $mp.scoop.uninstallRunningExit + ', left ' + $mp.scoop.leftAfterRunning + ', persist after ' + $mp.scoop.persistAfter + ', cache files after ' + $mp.scoop.cacheAfter }) / choco $(if ($mp.choco.error) { 'ERROR ' + $mp.choco.error } else { $mp.choco.version + ', uninstall two ids exit ' + $mp.choco.uninstallTwoIdExit + ', portable exit ' + $mp.choco.uninstallPortExit + ', lib after ' + (@($mp.choco.libAfter) -join ',') })"
+        if ($mp.scoop.error) { Add-Reason 'FAIL' "Scoop could not be laid out or run: $($mp.scoop.error)" }
+        if ($mp.choco.error) { Add-Reason 'FAIL' "Chocolatey could not be laid out or run: $($mp.choco.error)" }
+        return (& $finish)
+    }
+
+    # Rule 35b (choco-batch, docs/package-managers.md): a batch with the managers box ticked. Judged alone: no scan and no apply ran. Every item went through its manager
+    # (launch.manager set, native.tool kind chocolatey, output captured), in order, one at a time; each folder named in "gone" and the Uninstall entry are gone at s2;
+    # the environment the portable package's uninstall script saw holds ChocolateyInstall of the default root.
+    if ($sc.batch -and $sc.batch.managers) {
+        $tok35 = @{}; foreach ($p in $envj.tokens.PSObject.Properties) { $tok35[$p.Name] = [string]$p.Value }
+        $e35 = New-Object System.Collections.Generic.List[string]
+        $m1 = Load-Tsv (& $f 's1.tsv') $e35; $m2 = Load-Tsv (& $f 's2.tsv') $e35
+        if ($null -eq $m1 -or $null -eq $m2 -or -not (Test-Path (& $f 'op-batch.json'))) { Add-Reason 'ERROR' 'the batch snapshots or op-batch.json are missing'; return (& $finish) }
+        $mj = Read-Json (& $f 'op-batch.json')
+        $want35 = @($sc.batch.expect); $it35 = @($mj.items)
+        if ($codes -and $codes.'op-batch.json' -ne 0) { Add-Reason 'ERROR' "op-batch exited $($codes.'op-batch.json')" }
+        if (-not $mj.managers) { Add-Reason 'FAIL' 'the batch record does not have managers=true' }
+        if ($it35.Count -ne $want35.Count) { Add-Reason 'FAIL' "the batch has $($it35.Count) items, expected $($want35.Count)"; return (& $finish) }
+        $ops35 = @()
+        for ($i = 0; $i -lt $want35.Count; $i++) {
+            $w = $want35[$i]; $it = $it35[$i]
+            if ($it.name -ne $w.name) { Add-Reason 'FAIL' "item $($i + 1) is '$($it.name)', expected '$($w.name)'"; continue }
+            if ($it.skipped) { Add-Reason 'FAIL' "$($w.name) was skipped: $($it.skipped)"; continue }
+            if (-not $it.viaManager) { Add-Reason 'FAIL' "$($w.name) was not run through its manager (viaManager false)" }
+            if (-not (Test-Path (& $f "op-batch-$($i + 1).json"))) { Add-Reason 'FAIL' "$($w.name) has no operation"; continue }
+            $o = Read-Json (& $f "op-batch-$($i + 1).json"); $ops35 += $o
+            if (-not $o.launch.manager -or $o.launch.manager.kind -ne $w.manager) { Add-Reason 'FAIL' "$($w.name): the stored launch has manager '$($o.launch.manager.kind)', expected '$($w.manager)'" }
+            if ($o.native.exitCode -ne 0) { Add-Reason 'FAIL' "$($w.name): the manager exited $($o.native.exitCode)" }
+            if (-not $o.native.tool -or -not $o.native.tool.output) { Add-Reason 'FAIL' "$($w.name): no manager output was captured" }
+            foreach ($g in @($w.gone)) { $gp = [string]$g; foreach ($k in $tok35.Keys) { $gp = $gp.Replace("{$k}", $tok35[$k]) }
+                if ($m2.ContainsKey((Norm-Id "path:$gp"))) { Add-Reason 'FAIL' "$($w.name): $gp is still there at s2" } }
+            if ($w.key) { $k = Norm-Id $w.key
+                if (-not $m1.ContainsKey($k)) { Add-Reason 'ERROR' "$($w.name): the Uninstall entry was not there at s1 ($k)" } elseif ($m2.ContainsKey($k)) { Add-Reason 'FAIL' "$($w.name): the Uninstall entry is still there at s2" } }
+        }
+        for ($i = 1; $i -lt $ops35.Count; $i++) { if ($ops35[$i].native.startedMs -lt $ops35[$i - 1].native.endedMs) { Add-Reason 'FAIL' "item $($i + 1) started before item $i ended" } }
+        if ($mj.stopped) { Add-Reason 'FAIL' "the queue stopped: $($mj.stopped | ConvertTo-Json -Compress)" }
+        $ce = & $f 'choco-env.txt'
+        if (-not (Test-Path $ce)) { Add-Reason 'FAIL' "the portable package's uninstall script did not record its environment (choco-env.txt)" }
+        elseif (-not ((Get-Content -LiteralPath $ce -Raw) -match [regex]::Escape("ChocolateyInstall=$($tok35['PD'])\chocolatey"))) { Add-Reason 'FAIL' "the child environment lacks ChocolateyInstall=$($tok35['PD'])\chocolatey: $(Get-Content -LiteralPath $ce -Raw)" }
+        $res['managers'] = "items $($it35.Count), via manager $(@($it35 | Where-Object { $_.viaManager }).Count), stopped $(if ($mj.stopped) { 'yes' } else { 'no' })"
+        return (& $finish)
+    }
+
     # Rule 33 (quiet batch, docs/quiet.md): a queue of four programs run by uni-lab's batch with the box ticked. Judged alone: no scan and no apply ran.
     # Every item ran in order and none overlapped the next, the quiet ones recorded their kind and `native.quiet`, the one without a known uninstaller ran
     # with its window (exactly one click of the guest clicker), the bystander survived the Windows Installer, and every Uninstall entry is gone at s2.
-    if ($sc.batch) {
+    if ($sc.batch -and -not $sc.batch.managers) {
         $e33 = New-Object System.Collections.Generic.List[string]
         $b1 = Load-Tsv (& $f 's1.tsv') $e33; $b2 = Load-Tsv (& $f 's2.tsv') $e33
         if ($null -eq $b1 -or $null -eq $b2 -or -not (Test-Path (& $f 'op-batch.json'))) { Add-Reason 'ERROR' 'the batch snapshots or op-batch.json are missing'; return (& $finish) }
@@ -378,6 +426,21 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $res['quiet'] = "kind $($qo.launch.kind), from $($qo.launch.quiet.from), args $($qo.launch.quiet.args)"
     }
 
+
+    # Rule 35 (scoop-app, docs/package-managers.md): the run used the row's stored manager command: launch.manager is Scoop's, native.tool holds the captured output,
+    # apps\<name> is gone at s2, and the environment Scoop's pre_uninstall saw carried SCOOP of the default root.
+    if ($sc.viaManager) {
+        $mo = Read-Json (& $f 'op-native.json')
+        if (-not $mo.launch.manager) { Add-Reason 'FAIL' 'the operation has no stored manager command' }
+        elseif ($mo.launch.manager.kind -ne 'scoop') { Add-Reason 'FAIL' "the stored manager is '$($mo.launch.manager.kind)', expected scoop" }
+        if ($mo.native.exitCode -ne 0) { Add-Reason 'FAIL' "scoop uninstall exited $($mo.native.exitCode)" }
+        if (-not $mo.native.tool -or -not $mo.native.tool.output) { Add-Reason 'FAIL' 'no manager output was captured' }
+        $se = & $f 'scoop-env.txt'
+        if (-not (Test-Path $se)) { Add-Reason 'FAIL' 'the pre_uninstall script did not record its environment (scoop-env.txt): did Scoop run it?' }
+        elseif (-not ((Get-Content -LiteralPath $se -Raw) -match [regex]::Escape("SCOOP=$($tok['SCOOP'])"))) { Add-Reason 'FAIL' "the child environment lacks SCOOP=$($tok['SCOOP']): $(Get-Content -LiteralPath $se -Raw)" }
+        if ($s2.ContainsKey((Norm-Id "path:$($tok['SCOOP'])\apps\labscoop"))) { Add-Reason 'FAIL' 'apps\labscoop is still there at s2' }
+        $res['managers'] = "kind $($mo.launch.manager.kind), exit $($mo.native.exitCode), output $($mo.native.tool.output.Length) chars"
+    }
 
     $cands = @($plan.candidates | ForEach-Object { $_ | Add-Member -NotePropertyName nid -NotePropertyValue (Norm-Id $_.id) -PassThru -Force })
     $items = @($app.items | ForEach-Object { $_ | Add-Member -NotePropertyName nid -NotePropertyValue (Norm-Id $_.candidateId) -PassThru -Force })
@@ -898,7 +961,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

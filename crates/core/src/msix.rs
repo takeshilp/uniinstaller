@@ -206,6 +206,7 @@ pub(crate) fn to_app(r: &Raw) -> std::result::Result<InstalledApp, Skipped> {
     let installer_uri = (!r.installer_uri.is_empty() && r.installer_uri.chars().count() <= MAX_INSTALLER_URI && !r.installer_uri.chars().any(char::is_control)).then(|| r.installer_uri.clone());
     let date_ok = r.install_date.len() == 8 && r.install_date.bytes().all(|b| b.is_ascii_digit());
     Ok(InstalledApp {
+        manager: None,
         id: app_id(&family),
         key_name: family.clone(),
         sources: vec![],

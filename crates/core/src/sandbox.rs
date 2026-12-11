@@ -333,6 +333,92 @@ pub fn seed_quiet(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// The folder of the package-manager stand-ins (`seed_managers`): `scoop`, `scoop-global`, `choco` and `winget` under it (docs/package-managers.md).
+pub fn managers_dir(env: &Env) -> PathBuf {
+    // the same folder `manager::Inputs::sandbox` names
+    env.managers.winget_stand_in.as_deref().and_then(|p| p.parent()).and_then(|p| p.parent()).map(Path::to_path_buf).expect("a sandbox Env")
+}
+
+/// Stand-ins for the package managers (roadmap 3i): a Scoop root with `scoop.ps1`, apps with and without a `current` junction, a global root, a
+/// Chocolatey root with `choco.cmd` (a registry-mapped package, a portable one, a meta package) and a `winget.cmd`. The scripts do what the real tools do
+/// to the folders and write `ran.txt` (the arguments and the variables they got) beside the root. Not in `seed`, so the counts of what `seed` made do
+/// not move. Refuses a real environment.
+pub fn seed_managers(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("the package manager stand-ins exist only in a sandbox".into()));
+    }
+    let m = managers_dir(env);
+    let app = |root: &Path, name: &str, version: &str, with_current: bool| -> Result<()> {
+        let d = root.join("apps").join(name);
+        write(&d.join(version).join("manifest.json"), format!("{{\"version\": \"{version}\", \"description\": \"stand-in {name}\"}}").as_bytes())?;
+        write(&d.join(version).join("install.json"), br#"{"bucket": "main", "architecture": "64bit"}"#)?;
+        write(&d.join(version).join(format!("{name}.exe")), b"MZ fake")?;
+        if with_current {
+            make_junction(&d.join("current"), &d.join(version))?;
+        }
+        Ok(())
+    };
+    // Scoop
+    let sc = m.join("scoop");
+    let ps = "param([string]$Cmd, [string]$Name)\r\n\
+$o = \"$Cmd $Name`r`nSCOOP=$env:SCOOP`r`nSCOOP_CACHE=$env:SCOOP_CACHE`r`nSCOOP_GLOBAL=$env:SCOOP_GLOBAL`r`nChocolateyInstall=$env:ChocolateyInstall\"\r\n\
+Set-Content -LiteralPath (Join-Path $env:SCOOP 'ran.txt') -Value $o\r\n\
+if ($Cmd -eq 'uninstall') { & cmd.exe /c rmdir /s /q (Join-Path (Join-Path $env:SCOOP 'apps') $Name); exit $LASTEXITCODE }\r\n\
+exit 1\r\n";
+    write(&sc.join(r"apps\scoop\0.5.0\bin\scoop.ps1"), ps.as_bytes())?;
+    make_junction(&sc.join(r"apps\scoop\current"), &sc.join(r"apps\scoop\0.5.0"))?;
+    app(&sc, "sandbox-git", "2.40.0", true)?;
+    write(&sc.join(r"persist\sandbox-git\config.txt"), b"keep")?;
+    write(&sc.join(r"cache\sandbox-git#2.40.0#abc.zip"), b"zip")?;
+    app(&sc, "sandbox-nocurrent", "1.0", false)?;
+    app(&m.join("scoop-global"), "sandbox-global", "3.0", true)?;
+    // Chocolatey
+    let ch = m.join("choco");
+    let ck = hkcu(env, "Uninstall\\SandboxChoco");
+    let cmd = format!(
+        "@echo off\r\n(echo %*& echo ChocolateyInstall=%ChocolateyInstall%& echo SCOOP=%SCOOP%) > \"%~dp0ran.txt\"\r\n\
+for %%a in (%*) do (\r\n  if /i not \"%%a\"==\"uninstall\" if /i not \"%%a\"==\"--yes\" if /i not \"%%a\"==\"--no-progress\" if /i not \"%%a\"==\"--no-color\" (\r\n    rmdir /s /q \"%~dp0lib\\%%a\" 2>nul\r\n    for /d %%d in (\"%~dp0.chocolatey\\%%a.*\") do rmdir /s /q \"%%d\"\r\n  )\r\n)\r\n\
+reg delete \"{ck}\" /f >nul 2>nul\r\necho done\r\nexit /b 0\r\n"
+    );
+    write(&ch.join("choco.cmd"), cmd.as_bytes())?;
+    let nuspec = |id: &str, deps: &[&str]| {
+        let d: String = deps.iter().map(|x| format!("<dependency id=\"{x}\" version=\"1.0\" />")).collect();
+        format!("<?xml version=\"1.0\"?>\r\n<package><metadata><id>{id}</id><version>1.0.0</version><title>{id}</title><authors>Sandbox Soft</authors><dependencies>{d}</dependencies></metadata></package>\r\n")
+    };
+    let lib = |id: &str, deps: &[&str], payload: bool| -> Result<()> {
+        write(&ch.join("lib").join(id).join(format!("{id}.nuspec")), nuspec(id, deps).as_bytes())?;
+        if payload {
+            write(&ch.join("lib").join(id).join(r"tools\app.exe"), b"MZ fake")?;
+        }
+        Ok(())
+    };
+    lib("sandbox-choco", &[], true)?;
+    write(
+        &ch.join(r".chocolatey\sandbox-choco.1.0.0\.registry"),
+        b"<?xml version=\"1.0\"?>\r\n<registrySnapshot><keys><key><KeyPath>HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SandboxChoco</KeyPath></key></keys></registrySnapshot>\r\n",
+    )?;
+    lib("sandbox-portable", &[], true)?;
+    write(&ch.join(r".chocolatey\sandbox-portable.1.0.0\.registry"), b"<?xml version=\"1.0\"?>\r\n<registrySnapshot><keys /></registrySnapshot>\r\n")?;
+    lib("sandbox-meta", &["sandbox-choco"], false)?;
+    write(&ch.join(r"lib\sandbox-meta\sandbox-meta.1.0.0.nupkg"), b"PK")?;
+    let cd = ch.join("lib").join("sandbox-choco");
+    register(env, &Entry { key: "SandboxChoco", name: Some("Sandbox Choco"), version: "1.0.0", publisher: "Sandbox Soft", location: Some(&cd), icon: None, uninstall: Some(format!("{} /c exit 0", "%SystemRoot%\\System32\\cmd.exe")) }, false)?;
+    // winget: `list` prints the block of "Sandbox Notes" (installed version from `version.txt`, the upgrade to 1.3.0 while it is older); `upgrade` writes
+    // `ran.txt`, then, unless a `fail.flag` or `nochange.flag` is there, sets the version in `version.txt` and in the program's Uninstall key.
+    let key = hkcu(env, "Uninstall\\SandboxNotes");
+    let wg = format!(
+        "@echo off\r\nsetlocal\r\nset /p V=<\"%~dp0version.txt\"\r\n\
+if /i \"%~1\"==\"list\" goto list\r\nif /i \"%~1\"==\"upgrade\" goto up\r\necho %* > \"%~dp0ran.txt\"\r\nexit /b 0\r\n\
+:list\r\necho (1/1) Sandbox Notes [Sandbox.Notes]\r\necho Version: %V%\r\necho Local Identifier: ARP\\User\\X64\\SandboxNotes\r\n\
+if not \"%V%\"==\"1.3.0\" (echo Available Upgrades:& echo   winget [1.3.0])\r\nexit /b 0\r\n\
+:up\r\necho %* > \"%~dp0ran.txt\"\r\nif exist \"%~dp0fail.flag\" exit /b 1\r\nif exist \"%~dp0nochange.flag\" exit /b 0\r\n\
+echo 1.3.0> \"%~dp0version.txt\"\r\nreg add \"{key}\" /v DisplayVersion /d 1.3.0 /f >nul\r\nexit /b 0\r\n"
+    );
+    write(&m.join(r"winget\winget.cmd"), wg.as_bytes())?;
+    write(&m.join(r"winget\version.txt"), b"1.2.3\r\n")?;
+    Ok(())
+}
+
 /// The folder of the "who references this file" stand-ins (`seed_who`).
 pub fn suspect_dir(env: &Env) -> PathBuf {
     env.data_dir.parent().expect("sandbox root").join("suspect")

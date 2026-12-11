@@ -6,6 +6,9 @@ use std::path::PathBuf;
 // shortcut: there is no downgrade path: 0.1.x lists a schema-2 manifest that uses the new variants as Broken; keep new variants additive
 // (the service and task variants are additive too: an older build lists an operation whose plan holds one as Broken).
 pub const SCHEMA: u32 = 2;
+/// The schema of an operation on a package-manager program (`scoop:`, `scoop-global:` and `choco:` ids, docs/package-managers.md): older builds refuse it
+/// instead of judging the program gone from its empty `sources`. Every other manifest keeps `SCHEMA`; `ops::load` accepts both.
+pub const MANAGER_SCHEMA: u32 = 3;
 /// Trace journals (`trace::load` refuses a newer one).
 pub const TRACE_SCHEMA: u32 = 1;
 
@@ -97,6 +100,66 @@ pub struct InstalledApp {
     /// byte-identical. An older build drops it at its next save: `ops::is_package_op` derives the kind from the id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<PackageInfo>,
+    /// Only for a program a package manager (Scoop, Chocolatey) knows (docs/package-managers.md); absent for every other program, so those manifests stay
+    /// byte-identical. An older build drops it at its next save: `ops::is_manager_op` derives the kind from the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<ManagerInfo>,
+}
+
+/// Which package manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ManagerKind {
+    Scoop,
+    Chocolatey,
+    Winget,
+    /// A kind written by a later build: no route (fail closed).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where a manager's root folder was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RootFrom {
+    Env,
+    Config,
+    Default,
+}
+
+/// What a package manager says about a program (`manager::scoop::read`, `manager::choco::read`). Everything but `kind`, `id`, `root` and `route` is display.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerInfo {
+    pub kind: ManagerKind,
+    /// The Scoop app name or the Chocolatey package id.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// A Scoop app installed for all users: listed, never run (docs/package-managers.md, B3).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub global: bool,
+    pub root: PathBuf,
+    pub root_from: RootFrom,
+    /// Untrusted text from the app's manifest, sanitized and cut: shown as plain text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The meta package of a Chocolatey package folded into its row (`git` for `git.install`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    /// Chocolatey dependencies that stay installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deps: Vec<String>,
+    /// The manager can remove this program from here (`manager::can_run` says whether it may in this process).
+    pub route: bool,
+    /// Why there is no route: an error code of `manager`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_route: Option<String>,
+    /// The user's own `ChocolateyInstall` differs from the system's: the run goes to the system folder.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub user_override: bool,
 }
 
 /// Why Apps & Features hides an Uninstall entry that the program list shows only on request.
@@ -112,6 +175,9 @@ pub enum HiddenReason {
     Stub,
     Sparse,
     NoAppEntry,
+    /// A part of a Chocolatey package that is not a program of its own: `*.extension`, `*.template`, an unmapped dependency. Appended: an older build
+    /// lists such an operation as `Broken`.
+    ManagerPart,
 }
 
 /// How a package is signed (`PackageSignatureKind`).
@@ -191,14 +257,43 @@ pub struct Launch {
     /// The command that removes the program without windows (args only; the exe is `exe`, and an MSI run rebuilds its whole command). The user opts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<QuietCmd>,
+    /// The package manager's command for this program (docs/package-managers.md): the bound inputs `manager::command` rebuilds the command from. On a
+    /// manager-only row (`only`) `exe`, `args` and `raw` are that command; on a program with its own uninstaller it is the alternative the user may
+    /// choose. Absent otherwise, so other manifests stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<ManagerRun>,
+}
+
+/// The inputs of a package manager's command, bound at `describe` and compared by `Launch::same_run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerRun {
+    pub kind: ManagerKind,
+    /// The Scoop app name, the Chocolatey package id, or the Uninstall key name of a winget portable package.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    /// The manager's root folder the command acts on: set into the child's environment (`SCOOP`, `ChocolateyInstall`).
+    pub root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_root: Option<PathBuf>,
+    /// The manager's command is the program's only way (`exe`, `args` and `raw` of the launch are it).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub only: bool,
+    /// The command as the dialog shows it (`scoop uninstall git`); `manager::shown` compares it with what the dialog showed.
+    #[serde(default)]
+    pub display: String,
 }
 
 impl Launch {
     /// Whether `other` is the same run to start: every field but `kind` (a detection that differs between the elevated helper and the unelevated GUI
     /// must not stop a normal run); `quiet` is compared only when `quiet` is true (a quiet queue binds the quiet command). Destructured, so a new
-    /// field cannot be forgotten: 3i adds its `manager` here the same way as `quiet`.
-    pub fn same_run(&self, other: &Launch, quiet: bool) -> bool {
-        let Launch { raw, exe, args, argv, msi_product, package_full_name, launcher, kind: _, quiet: q } = self;
+    /// field cannot be forgotten. `manager` is compared whenever this launch is a manager-only command, and for a program with its own uninstaller when
+    /// the run is via the manager (`via_manager`, the same flag as `quiet`'s).
+    pub fn same_run(&self, other: &Launch, quiet: bool, via_manager: bool) -> bool {
+        let Launch { raw, exe, args, argv, msi_product, package_full_name, launcher, kind: _, quiet: q, manager } = self;
         *raw == other.raw
             && *exe == other.exe
             && *args == other.args
@@ -207,6 +302,7 @@ impl Launch {
             && *package_full_name == other.package_full_name
             && *launcher == other.launcher
             && (!quiet || *q == other.quiet)
+            && (!(via_manager || manager.as_ref().is_some_and(|m| m.only)) || *manager == other.manager)
     }
 }
 
@@ -276,6 +372,10 @@ pub struct AppDetails {
     pub launch_error: Option<String>,
     #[serde(default)]
     pub trace: Option<TraceUse>,
+    /// The code why the package manager's command in `launch.manager` may not run in this process (rights, a root that is not trusted); None when it may,
+    /// or when the launch has no manager command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_refused: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -309,6 +409,21 @@ pub struct NativeRun {
     /// The uninstaller was started with its command without windows (docs/quiet.md). Absent (false) otherwise.
     #[serde(default, skip_serializing_if = "is_false")]
     pub quiet: bool,
+    /// The output of a package manager's tool (docs/package-managers.md); absent for every other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolRun>,
+}
+
+/// What a package manager's command printed: the first and last 32 KB (`native::run_tool`), decoded and cleaned.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRun {
+    pub kind: Option<ManagerKind>,
+    pub output: String,
+    /// Bytes between the kept head and tail that were read and dropped.
+    pub dropped: u64,
+    /// More than the whole capture limit was printed (the winget read keeps 4 MB at most).
+    pub truncated: bool,
 }
 
 /// What a package removal adds to its `NativeRun`.
@@ -513,6 +628,9 @@ pub struct Candidate {
     pub tier: Tier,
     pub selected: bool,
     pub ident: Ident,
+    /// Candidates with the same value are applied and restored only together (the Chocolatey record of a package, docs/package-managers.md). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub together: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -554,6 +672,10 @@ pub struct Plan {
     /// other program.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saves: Vec<PathBuf>,
+    /// Why Chocolatey could not be read when this plan was made (docs/package-managers.md): its packages are then not seen as other programs, so nothing
+    /// is preselected. None, and absent from the JSON, otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managers_unread: Option<String>,
 }
 
 /// One other user's profile as the report sees it (docs/profiles.md). Nothing in it is ever removed, moved or restored.
@@ -1299,6 +1421,9 @@ pub struct OpSummary {
     /// A browser-extension-entries operation (the History list shows its pill).
     #[serde(default, skip_serializing_if = "is_false")]
     pub browser: bool,
+    /// The operation ran a package manager's command (the History list shows its pill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<ManagerKind>,
     /// Set only by `ops::history`: when the backup starts to age (`ops::retention_from`); None when the sweep never ages it out. Never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_from_ms: Option<u64>,
@@ -1322,6 +1447,51 @@ pub struct Retained {
 pub enum HistoryEntry {
     Ok { op: OpSummary },
     Broken { id: String, path: PathBuf, error: String },
+    /// A winget upgrade record (docs/package-managers.md): appended; the GUI is the only consumer.
+    Upgrade { up: UpgradeSummary },
+}
+
+/// How a winget upgrade ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpgradeStatus {
+    Done,
+    Failed,
+    NotChanged,
+    StillRunning,
+    /// Saved before the run and never settled (a crash), or written by a later build.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `upgrades\up-<ms>.json` in the user store: one winget upgrade the user started (docs/package-managers.md). Older builds never read that folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Upgrade {
+    pub schema: u32,
+    pub id: String,
+    pub app_id: String,
+    pub name: String,
+    pub winget_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub started_ms: u64,
+    pub run: NativeRun,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_version: Option<String>,
+    pub status: UpgradeStatus,
+}
+
+/// One row of History for an upgrade record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeSummary {
+    pub id: String,
+    pub started_ms: u64,
+    pub name: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub status: UpgradeStatus,
 }
 
 /// Why a trace journal was found but not used.
@@ -1451,6 +1621,10 @@ pub struct BatchEntry {
     pub app: Option<InstalledApp>,
     pub launch: Option<Launch>,
     pub excluded: Option<String>,
+    /// The package manager's command will run instead of the program's own uninstaller (a manager-only row always; a program with its own
+    /// uninstaller when the queue's "via Chocolatey" box is ticked and the manager may run here).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub via_manager: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1468,6 +1642,9 @@ pub struct BatchItem {
     /// Why it was not started (an English core text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// The item runs the package manager's command (see `BatchEntry.via_manager`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub via_manager: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1496,6 +1673,9 @@ pub struct Batch {
     /// The queue was confirmed with "without windows" (summary text and pills); never used to pre-tick anything.
     #[serde(default, skip_serializing_if = "is_false")]
     pub quiet: bool,
+    /// The queue was confirmed with "remove through Chocolatey where possible" (summary text and pills).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub managers: bool,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------

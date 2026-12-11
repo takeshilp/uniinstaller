@@ -367,6 +367,7 @@ fn history_key(h: &HistoryEntry) -> u64 {
     match h {
         HistoryEntry::Ok { op } => op.created_ms,
         HistoryEntry::Broken { id, .. } => id.get(3..).and_then(|n| n.parse().ok()).unwrap_or(0),
+        HistoryEntry::Upgrade { up } => up.started_ms,
     }
 }
 
@@ -889,10 +890,12 @@ async fn restore_point_create(app: AppHandle, env: State<'_, Env>, helper: State
 }
 
 /// begin + run_native in one blocking call; progress goes out as `native-progress` events. `quiet` is the command without windows the dialog showed
-/// (None: the program's own windows); after `begin` it must be exactly the one the operation stored, else nothing runs (docs/quiet.md).
+/// (None: the program's own windows); after `begin` it must be exactly the one the operation stored, else nothing runs (docs/quiet.md). `via` is the
+/// package manager command the dialog showed (docs/package-managers.md): required for a manager-only program, and it makes the run go through the
+/// manager for a program with its own uninstaller; it too must be the stored one.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<String>) -> Res<Operation> {
+async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<String>, via: Option<String>) -> Res<Operation> {
     let env = env.inner().clone();
     let protected = env.protected;
     let helper = helper.inner().clone();
@@ -907,6 +910,7 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
                 let _ = progress.emit("native-progress", p.to_vec());
             })),
             quiet: quiet.is_some(),
+            via_manager: via.is_some(),
             keep_data: keep_data.unwrap_or(true),
             // the percent Windows reports while it removes a package (local route only; the helper's answer comes at the end)
             on_progress: Some(Box::new({
@@ -924,19 +928,27 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             if uni_core::ops::is_package_op(&op) {
                 return helper.op(&app, &Request::RemovePackage { op_id: op.id, keep_data: opts.keep_data });
             }
-            if let Some(shown) = &quiet {
-                s(ops::quiet_shown(&op, shown))?;
-            }
+            s(shown_checks(&op, &quiet, &via))?;
             let run = s(ops::run_launch_op(&env, &op, &opts))?;
             return helper.report_native(&app, op.id, run);
         }
         let op = attach_point(&env, &pending, &id, s(ops::begin(&env, &id, hidden_ok))?);
-        if let Some(shown) = &quiet {
-            s(ops::quiet_shown(&op, shown))?;
-        }
+        s(shown_checks(&op, &quiet, &via))?;
         s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
     })
     .await
+}
+
+/// What the dialog showed must be what the operation stored: the quiet command, and the package manager command (always for a manager-only program,
+/// never silently the program's own uninstaller instead).
+fn shown_checks(op: &Operation, quiet: &Option<String>, via: &Option<String>) -> uni_core::Result<()> {
+    if let Some(shown) = quiet {
+        ops::quiet_shown(op, shown)?;
+    }
+    if via.is_some() || ops::is_manager_launch(&op.launch) {
+        uni_core::manager::shown(op, via.as_deref().unwrap_or(""))?;
+    }
+    Ok(())
 }
 
 /// The image names of the programs running from a program's folder, for the dialog's "close it first" line and its re-check (read-only; docs/quiet.md).
@@ -953,9 +965,10 @@ fn stop_waiting(stop: State<StopFlag>) {
 
 /// Describes the ticked programs for the confirmation screen and remembers what was shown (read-only).
 #[tauri::command]
-async fn batch_prepare(env: State<'_, Env>, slot: State<'_, BatchSlot>, ids: Vec<String>) -> Res<Vec<BatchEntry>> {
+async fn batch_prepare(env: State<'_, Env>, slot: State<'_, BatchSlot>, ids: Vec<String>, managers: Option<bool>) -> Res<Vec<BatchEntry>> {
     let env = env.inner().clone();
-    let entries = blocking(move || Ok(batch::prepare(&env, &ids))).await?;
+    let managers = managers.unwrap_or(false);
+    let entries = blocking(move || Ok(batch::prepare(&env, &ids, managers))).await?;
     *lock(&slot.shown) = Some(entries.clone());
     Ok(entries)
 }
@@ -964,7 +977,7 @@ async fn batch_prepare(env: State<'_, Env>, slot: State<'_, BatchSlot>, ids: Vec
 /// the uninstaller's processes as `native-progress`. Only ids come back from the UI; they must be exactly the runnable ids that were shown.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<bool>) -> Res<Batch> {
+async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<bool>, managers: Option<bool>) -> Res<Batch> {
     let entries = s(batch::confirmed(lock(&slot.shown).take(), &ids))?;
     if slot.running.swap(true, Ordering::SeqCst) {
         return Err(batch::RUNNING.into());
@@ -992,7 +1005,7 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             ..Default::default()
         };
         let quiet = quiet.unwrap_or(false);
-        let mut b = s(batch::create(&env, &entries, quiet))?;
+        let mut b = s(batch::create(&env, &entries, quiet, managers.unwrap_or(false)))?;
         let begin = |it: &BatchItem| {
             if via_helper {
                 helper.op(&app, &Request::Begin { app_id: it.app_id.clone(), hidden_ok }).map_err(uni_core::Error)
@@ -1000,9 +1013,10 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
                 ops::begin(&env, &it.app_id, hidden_ok).map(|o| mark(attach_point(&env, &pending, &it.app_id, o), protected))
             }
         };
-        let native = |op: &Operation| {
-            // a quiet queue runs the quiet command of the items that have one; the others show their own window
+        let native = |it: &BatchItem, op: &Operation| {
+            // a quiet queue runs the quiet command of the items that have one; the others show their own window; a manager item runs the manager's command
             opts.quiet = quiet && op.launch.quiet.is_some();
+            opts.via_manager = it.via_manager;
             if via_helper && ops::is_package_op(op) {
                 // a package is removed by the helper itself, in one request (docs/store-apps.md, D11)
                 helper.op(&app, &Request::RemovePackage { op_id: op.id.clone(), keep_data: opts.keep_data }).map_err(uni_core::Error)
@@ -1025,6 +1039,53 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
 #[tauri::command]
 fn batch_stop_after(slot: State<BatchSlot>) {
     slot.stop_after.store(true, Ordering::SeqCst);
+}
+
+/// winget's data for the program list: the installed version, its id and the upgrade it offers, per program id (docs/package-managers.md). Read-only;
+/// refused in an elevated window. The error is a code the UI maps ("WINGET_MISSING", "WINGET_TOO_OLD", "WINGET_FAILED", `MANAGER_NO_ELEVATED_WINGET`,
+/// `UPGRADE_BUSY`).
+#[tauri::command]
+async fn winget_info(env: State<'_, Env>) -> Res<uni_core::manager::winget::WingetInfo> {
+    let env = env.inner().clone();
+    blocking(move || uni_core::manager::winget::read(&env).map_err(|e| e.code())).await
+}
+
+/// Whether the list reads winget at start (`winget.autoRead`, off by default), and the write of it. The user's own store's file.
+#[tauri::command]
+fn winget_auto(env: State<Env>) -> bool {
+    settings::winget_auto(&env)
+}
+
+#[tauri::command]
+fn winget_auto_set(env: State<Env>, on: bool) -> Res<()> {
+    s(settings::set_winget_auto(&env, on))
+}
+
+/// One winget upgrade of exactly what the dialog showed (`from` -> `to`); `uni_core::manager::winget::upgrade` re-reads and refuses a change. It runs
+/// here, in this unelevated process, never in the helper; nothing is killed.
+#[tauri::command]
+async fn winget_upgrade(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, app_id: String, winget_id: String, from: String, to: String) -> Res<Upgrade> {
+    let env = env.inner().clone();
+    let flag = stop.0.clone();
+    flag.store(false, Ordering::SeqCst);
+    blocking(move || {
+        let opts = RunOptions {
+            stop: flag,
+            on_poll: Some(Box::new(move |p| {
+                let _ = app.emit("native-progress", p.to_vec());
+            })),
+            ..Default::default()
+        };
+        s(uni_core::manager::winget::upgrade(&env, &app_id, &winget_id, &from, &to, &opts))
+    })
+    .await
+}
+
+/// One upgrade record of History (its output and exit code).
+#[tauri::command]
+async fn upgrade_record(env: State<'_, Env>, id: String) -> Res<Upgrade> {
+    let env = env.inner().clone();
+    blocking(move || s(uni_core::manager::winget::load_upgrade(&env, &id))).await
 }
 
 /// Records that never ended, in this process's own store only (docs/batch.md shortcut 5); none while a queue runs.
@@ -1679,6 +1740,11 @@ fn main() {
             retention_run,
             backup_settings,
             backup_settings_set,
+            winget_info,
+            winget_auto,
+            winget_auto_set,
+            winget_upgrade,
+            upgrade_record,
             packages_reconcile,
             package_reconcile,
             package_reinstall,

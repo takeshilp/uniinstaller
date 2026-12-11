@@ -124,3 +124,8 @@ Uninstall runs, applying removals, locked files, restore and the store. Entry te
 - Cause: the entry was re-read before the outcome record was rewritten; the stand-in task kept only its path.
 - Fix: `startup::set` re-reads the entry after the rewrite; the stand-in task stores its triggers, logon type, user and last run in an Xml marker that `recreate_task` restores.
 - Verified: `crates/core/tests/startup.rs` `task_round_trip` and the journal tests.
+
+## Package managers (3i)
+- Symptom: upgrade records in `upgrades\` did not show in History of a fresh store. Cause: `ops::history()` returned early when the `operations` folder was missing. Fix: the early return was removed; the upgrade folder is read on its own. Verified: `crates/core/tests/managers.rs` (upgrade history entry).
+- Symptom: tests of two winget upgrades failed with `UPGRADE_BUSY` when run in parallel. Cause: `ops::is_busy` is process-wide, so tests that run an operation overlap. Fix: the manager tests serialize with a static mutex (a `Seeded` guard). Verified: `cargo test -p uni-core --test managers` repeated.
+- Symptom: an `exit 0` of `scoop uninstall` with the folder still present would have read as success. Cause: status was taken from the exit code. Fix: status comes from the manager's folders only (`manager::entry_state`). Verified: `exit_zero_with_the_folder_still_there_is_present` in `tests/managers.rs`.

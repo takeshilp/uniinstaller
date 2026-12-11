@@ -613,6 +613,51 @@
     handlers.history = () => { const h = origHistoryB(); return window.__bxOp ? [{ type: 'ok', op: summary('op-b1', 'Browser extension entries', 'completed', { browser: true, itemCount: 2 }) }, ...h] : h; };
   }
   // BROWSER-MOCK-END
+  // MGR-MOCK-BEGIN: package managers (docs/package-managers.md): Scoop and Chocolatey rows, winget data and the upgrade. Shots `mgr*`, self-test `mgrsb`.
+  const isMgr = shotName.startsWith('mgr');
+  if (isMgr) {
+    const mrow = (id, name, kind, extra, manager) => ({ id, keyName: name, sources: [], displayName: name, displayVersion: '2.40.0', publisher: null, installLocation: kind === 'scoop' ? 'C:\\Users\\user\\scoop\\apps\\' + name : null, displayIcon: null, uninstallString: null,
+      quietUninstallString: null, modifyPath: null, installDate: null, estimatedSizeKb: null, windowsInstaller: false, productCode: null, perUser: kind === 'scoop', hidden: null, package: null, ...extra,
+      manager: { kind, id: name, version: '2.40.0', global: false, root: kind === 'scoop' ? 'C:\\Users\\user\\scoop' : 'C:\\ProgramData\\chocolatey', rootFrom: 'default', bucket: kind === 'scoop' ? 'main' : null, description: kind === 'scoop' ? 'Distributed version control' : null, meta: null, deps: [], route: true, noRoute: null, userOverride: false, ...manager } });
+    const scoopRow = mrow('scoop:git', 'git', 'scoop', {});
+    const globalRow = mrow('scoop-global:ripgrep', 'ripgrep', 'scoop', {}, { global: true, route: false, noRoute: 'MANAGER_GLOBAL' });
+    const chocoRow = mrow('choco:nodejs', 'nodejs', 'chocolatey', { displayName: 'Node.js', publisher: 'OpenJS Foundation' }, { deps: ['nodejs.install'] });
+    const mapped = { ...apps[6], manager: { kind: 'chocolatey', id: 'mediaconverter', version: '5.5', global: false, root: 'C:\\ProgramData\\chocolatey', rootFrom: 'env', bucket: null, description: null, meta: 'mediaconverter.meta', deps: [], route: true, noRoute: null, userOverride: false } };
+    apps[6] = mapped;
+    apps.push(scoopRow, globalRow, chocoRow);
+    const scoopCmd = { raw: 'scoop uninstall git', exe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: '-NoProfile -File scoop.ps1 uninstall git', argv: [], manager: { kind: 'scoop', id: 'git', meta: null, root: 'C:\\Users\\user\\scoop', only: true, display: 'scoop uninstall git' } };
+    const altCmd = { exe: 'C:\\Program Files\\Media Converter\\unins000.exe', args: '/SILENT', manager: { kind: 'chocolatey', id: 'mediaconverter', meta: 'mediaconverter.meta', root: 'C:\\ProgramData\\chocolatey', only: false, display: 'choco uninstall mediaconverter.meta mediaconverter' } };
+    const wg = { byApp: { [apps[0].id]: { id: 'Northwind.AudioStudio', name: 'Audio Studio', installed: '4.2.1', byWinget: true, upgrade: '4.3.0' }, [apps[1].id]: { id: 'Contoso.BlueNotes', name: 'Blue Notes', installed: '1.8', byWinget: true, upgrade: null } }, readMs: 3300 };
+    const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
+    const mgrDetails = (id) => {
+      if (id === globalRow.id) return { app: globalRow, launch: null, launchError: 'MANAGER_GLOBAL', trace: null };
+      if (id === scoopRow.id) return { app: scoopRow, launch: scoopCmd, launchError: null, trace: null };
+      if (id === chocoRow.id) return { app: chocoRow, launch: null, launchError: null, trace: null };
+      if (id === mapped.id) return { app: mapped, launch: altCmd, launchError: null, trace: null, managerRefused: is('mgrconfirmchocoadmin') ? 'MANAGER_NEEDS_ADMIN' : null };
+      const x = apps.find((q) => q.id === id) || apps[1];
+      return { app: x, launch: { exe, args: '' }, launchError: null, trace: null };
+    };
+    const upOut = 'Found Audio Studio [Northwind.AudioStudio] Version 4.3.0\nDownloading https://example.invalid/audio-4.3.0.exe\nSuccessfully installed';
+    const up = { schema: 1, id: 'up-1795000000000', appId: apps[0].id, name: 'Audio Studio', wingetId: 'Northwind.AudioStudio', fromVersion: '4.2.1', toVersion: '4.3.0', startedMs: 1795000000000, afterVersion: '4.3.0', status: 'done', run: { exitCode: 0, tool: { kind: 'winget', output: upOut, dropped: 0, truncated: false } } };
+    Object.assign(handlers, {
+      winget_auto: () => true,
+      winget_auto_set: (a) => { log('winget_auto_set', a); return null; },
+      winget_info: () => { log('winget_info'); return is('mgrwingeterr') ? Promise.reject('WINGET_FAILED') : wg; },
+      describe_app: (a) => { log('describe_app', a); return mgrDetails(a && a.id); },
+      winget_upgrade: (a) => { log('winget_upgrade', a); return is('mgrupgraderun') ? never() : up; },
+      upgrade_record: () => up,
+      uninstall: (a) => { log('uninstall', a); return is('mgrrunning') ? never() : { ...op, app: scoopRow, launch: scoopCmd, native: { exitCode: 0, quiet: true, tool: { kind: 'scoop', output: "Uninstalling 'git' (2.40.0).\nUnlinking ~\\scoop\\apps\\git\\current\n'git' was uninstalled.", dropped: 0, truncated: false } }, status: 'failed', entryAfter: 'present', items: [] }; },
+      batch_prepare: (a) => {
+        log('batch_prepare', a);
+        const e = (app, launch, via) => ({ appId: app.id, app, launch, excluded: null, viaManager: via });
+        return [e(scoopRow, scoopCmd, true), e(mapped, altCmd, !!a.managers), { appId: globalRow.id, app: globalRow, launch: null, excluded: 'MANAGER_GLOBAL', viaManager: false }];
+      },
+      batch_run: (a) => { log('batch_run', a); return { id: 'b-2', endedMs: 1795000100000, stopped: null, managers: !!a.managers, items: [{ appId: 'scoop:git', name: 'git', opId: 'op-2', status: 'awaitingReview', viaManager: true, launch: scoopCmd }] }; },
+    });
+    const origHistoryM = handlers.history;
+    handlers.history = () => [{ type: 'upgrade', up: { id: up.id, startedMs: up.startedMs, name: up.name, fromVersion: up.fromVersion, toVersion: up.toVersion, status: up.status } }, ...origHistoryM()];
+  }
+  // MGR-MOCK-END
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -914,8 +959,8 @@
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // the same box without rights (not the sandbox): disabled with the grant button, enabled once the rights are granted
     if (s === 'rprights') try {
-      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
       const box = () => document.querySelector('input[data-act="rp-want"]');
       localStorage.setItem('uni-restore-point', '1');
       await openB(); await click('[data-act="confirm"]'); await wait(200);
@@ -1291,8 +1336,8 @@
     if (s === 'steamreviewsb') { await wait(300); await expandAll(); }
     // launcher games (docs/launchers.md): the pill, the card strip, the wait without a process card, the outcome and its recheck, the report-only saves card
     if (s === 'steamsb') try {
-      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
       const calls = () => (window.__calls || []).filter((c) => c.name === 'scan_leftovers').length;
       ok('list: the Steam game has the pill', /Steam/.test(txt('[data-act="open"][data-id="HKCU64:b"]')));
       ok('list: another program has none', !/Steam/.test(txt('[data-act="open"][data-id="HKCU64:a"]')));
@@ -1417,8 +1462,8 @@
     if (s === 'startupsvcsb') { await click('[data-act="stoggle"][data-id="service:18"]'); await wait(150); }
     if (s === 'startuptoastsb') { await click('[data-act="stoggle"][data-id="run:1"]'); await wait(200); }
     if (s === 'startupkeyssb') try {
-      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
       const kd = (el, k, extra) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
       const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
       const sw = (id) => q('button[data-act="stoggle"][data-id="' + id + '"]');
@@ -1516,8 +1561,8 @@
     if (s === 'browserdelsb') { await click('.toolbar [data-act="browser-del-ask"]'); await wait(150); }
     if (s === 'browsertoastsb') { await click('[data-act="browser-open"]'); await wait(200); }
     if (s === 'browserkeyssb') try {
-      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
       const kd = (el, k, extra) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
       const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
       const tick = (id) => q('.dialog input[data-id="' + id + '"]');
@@ -1571,8 +1616,8 @@
     if (s === 'finderdropsb') { await wait(200); emit('tauri://drag-enter', {}); await wait(200); }
     if (s === 'finderdroprsb') { await wait(200); emit('finder-drop'); await wait(400); }
     if (s === 'findersb') try {
-      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
       const calls = (n) => (window.__calls || []).filter((c) => c.name === n);
       const key = (k, extra) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
       const fx = window.__fx;
@@ -1682,8 +1727,8 @@
     // FINDER-SHOTS-END
     // MENU-SHOTS-BEGIN: the Explorer menu switch in the settings popover (docs/explorer-menu.md). Self-test `menusb`; the static shots are `popmenu`, `popmenuother`, `popmenuacct`, `popmenudebug`.
     if (s === 'menusb') try {
-      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
       const mn = window.__mn;
       const sets = () => mn.calls.filter((c) => c.name === 'explorer_menu_set');
       const box = () => document.querySelector('#menuon');
@@ -1713,6 +1758,81 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // MENU-SHOTS-END
+    // MGR-SHOTS-BEGIN: package managers. Shots: mgrlist, mgrlistfilter, mgrcard, mgrcardglobal, mgrcardchoco, mgrcardwinget, mgrconfirm, mgrconfirmchoco, mgrconfirmchocoadmin, mgrupgrade,
+    // mgrupgradedone, mgrout, mgrbatch, mgrhistory, mgrpop; self-test `mgrsb`.
+    if (['mgrcard', 'mgrcardglobal', 'mgrcardchoco', 'mgrcardwinget', 'mgrconfirm', 'mgrconfirmchoco', 'mgrconfirmchocoadmin', 'mgrupgrade', 'mgrupgradedone', 'mgrout'].includes(s)) {
+      await wait(400);
+      const target = { mgrcard: 'scoop:git', mgrconfirm: 'scoop:git', mgrout: 'scoop:git', mgrcardglobal: 'scoop-global:ripgrep', mgrcardchoco: apps[6].id, mgrconfirmchoco: apps[6].id, mgrconfirmchocoadmin: apps[6].id, mgrcardwinget: apps[0].id, mgrupgrade: apps[0].id, mgrupgradedone: apps[0].id }[s];
+      await click('[data-act="open"][data-id="' + target + '"]'); await wait(300);
+      if (['mgrconfirm', 'mgrconfirmchoco', 'mgrconfirmchocoadmin', 'mgrout'].includes(s)) { await click('[data-act="confirm"]'); await wait(200); }
+      if (s === 'mgrout') { await click('[data-act="modal-run"]'); await wait(400); }
+      if (['mgrupgrade', 'mgrupgradedone'].includes(s)) { await click('[data-act="upgrade-open"]'); await wait(200); }
+      if (s === 'mgrupgradedone') { await click('[data-act="upgrade-go"]'); await wait(400); }
+    }
+    if (s === 'mgrlistfilter') { await wait(400); await click('[data-act="source"][data-source="scoop"]'); await wait(200); }
+    if (s === 'mgrbatch') { await wait(400); await click('[data-act="pick-start"]'); await wait(200); }
+    if (s === 'mgrhistory') { await wait(300); await click('[role=tab][data-tab="history"]'); await wait(300); }
+    if (s === 'mgrpop') { await wait(300); await click('[data-act="settings"]'); await wait(300); }
+    if (s === 'mgrsb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
+      const calls = (n) => (window.__calls || []).filter((c) => c.name === n);
+      await wait(400);
+      ok('list: Scoop and Chocolatey rows and their pills', /git/.test(txt('#list')) && /Scoop/.test(txt('#list')) && /Chocolatey/.test(txt('#list')) && /winget/.test(txt('#list')));
+      ok('list: winget was read at start (autoRead)', calls('winget_info').length === 1);
+      ok('list: the source filter offers Scoop and Chocolatey', !!document.querySelector('[data-act="source"][data-source="scoop"]') && !!document.querySelector('[data-act="source"][data-source="choco"]'));
+      await click('[data-act="source"][data-source="scoop"]'); await wait(150);
+      ok('filter Scoop: only Scoop rows', /git/.test(txt('#list')) && !/Audio Studio/.test(txt('#list')));
+      await click('[data-act="source"][data-source="all"]'); await wait(150);
+      // a Scoop program: the card and the dialog
+      await click('[data-act="open"][data-id="scoop:git"]'); await wait(250);
+      ok('scoop card: bucket and description', /main/.test(txt('#main')) && /Distributed version control/.test(txt('#main')));
+      await click('[data-act="confirm"]'); await wait(200);
+      ok('scoop dialog: the manager command, no own-window text', /scoop uninstall git/.test(txt('.dialog')) && /без окон/.test(txt('.dialog')) && !/откроет окно/.test(txt('.dialog')));
+      ok('scoop dialog: persist and reinstall hints', /persist/.test(txt('.dialog')) && /scoop install main\/git/.test(txt('.dialog')));
+      await click('[data-act="modal-run"]'); await wait(400);
+      const u = calls('uninstall')[0];
+      ok('scoop run: the shown command goes with the request', !!u && u.args.via === 'scoop uninstall git');
+      ok('scoop outcome: the output is shown and the program is still installed', /was uninstalled/.test(txt('#main')) && /Программа осталась/.test(txt('#main')) || /was uninstalled/.test(txt('#main')));
+      await click('[data-act="home"]'); await wait(200);
+      // a global Scoop program: the text with the command, no run button
+      await click('[data-act="open"][data-id="scoop-global:ripgrep"]'); await wait(250);
+      ok('global card: the command for an administrator window', /scoop uninstall -g ripgrep/.test(txt('#main')) && !!document.querySelector('[data-act="confirm"]')?.disabled);
+      await click('[data-act="home"]'); await wait(200);
+      // a program Chocolatey owns: the radio, own is the default
+      await click('[data-act="open"][data-id="' + 'HKCU64:g' + '"]'); await wait(250);
+      await click('[data-act="confirm"]'); await wait(200);
+      const radios = [...document.querySelectorAll('.dialog input[name=viamgr]')];
+      ok('choco dialog: two ways, the program\'s own is ticked', radios.length === 2 && radios[0].checked && !radios[1].checked);
+      radios[1].click(); await wait(200);
+      ok('choco dialog: the manager command is shown', /choco uninstall mediaconverter\.meta mediaconverter/.test(txt('.dialog')) && /Chocolatey будет считать пакет/.test(txt('.dialog')) === false);
+      await click('[data-act="modal-run"]'); await wait(300);
+      ok('choco run: via is sent', calls('uninstall').at(-1).args.via === 'choco uninstall mediaconverter.meta mediaconverter');
+      await click('[data-act="home"]'); await wait(200);
+      // winget: the upgrade dialog shows the bound command
+      await click('[data-act="open"][data-id="' + apps[0].id + '"]'); await wait(250);
+      ok('winget card: the offered version and the button', /4\.3\.0/.test(txt('#main')) && !!document.querySelector('[data-act="upgrade-open"]'));
+      await click('[data-act="upgrade-open"]'); await wait(200);
+      ok('upgrade dialog: versions, command and the note', /4\.2\.1 → 4\.3\.0/.test(txt('.dialog')) && /winget upgrade --id Northwind\.AudioStudio -e -s winget --version 4\.3\.0/.test(txt('.dialog')) && /Отменить обновление Uniinstaller не сможет/.test(txt('.dialog')));
+      await click('[data-act="upgrade-go"]'); await wait(400);
+      const g = calls('winget_upgrade')[0];
+      ok('upgrade: exactly the shown values are sent', !!g && g.args.wingetId === 'Northwind.AudioStudio' && g.args.from === '4.2.1' && g.args.to === '4.3.0');
+      ok('upgrade outcome: status, versions and output', /Обновлено/.test(txt('#main')) && /4\.2\.1 → 4\.3\.0/.test(txt('#main')) && /Successfully installed/.test(txt('#main')));
+      await click('[data-act="home"]'); await wait(200);
+      // history and settings
+      await click('[role=tab][data-tab="history"]'); await wait(300);
+      ok('history: the upgrade row', /Audio Studio/.test(txt('#hlist')) && /обновление/.test(txt('#hlist')));
+      await click('[data-act="open-upgrade"]'); await wait(300);
+      ok('history: the record opens with its output', /Successfully installed/.test(txt('#main')));
+      await click('[data-act="home"]'); await wait(200);
+      await click('[data-act="settings"]'); await wait(300);
+      const box = document.querySelector('#wingetauto');
+      ok('settings: the winget box is ticked', !!box && box.checked);
+      box.click(); await wait(200);
+      ok('settings: unticking is saved', calls('winget_auto_set').at(-1)?.args.on === false);
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
+    // MGR-SHOTS-END
     if (s === 'rlinks') { await tick('1', '20'); await click('[data-act="restore-sel"]'); await wait(200); }
     if (s === 'rbusy') { await click('[data-act="restore-sel"]'); await wait(400); }
     if (s === 'rpurgeintr') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }

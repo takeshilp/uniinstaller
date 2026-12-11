@@ -83,6 +83,9 @@ when its turn comes is skipped with `PKG_RUNNING:<names>` (the summary says "Ð¿Ñ
 stopped or timed out stops the queue like any `StillRunning`; its package operation stays unsettled until reconcile. Test: `batch_with_packages`
 (`tests/msix_ops.rs`: exclusions, bound full name, running skip, removal with kept data).
 
+## Package managers (roadmap 3i, docs/package-managers.md)
+`prepare(env, ids, managers)` sets `via_manager` per entry: a manager-only row (`scoop:`, `choco:`) always, a Chocolatey-mapped registry row only when the box (`managers`) is ticked and `can_run` allows it here; a manager-only entry that cannot run is excluded with its code. `create` stores `via_manager` only when the launch has a manager part, and `Batch.managers`. The `native` closure of `batch::run` takes `(&BatchItem, &Operation)`. `MANAGER_*`, `UPGRADE_*` and `QUIET_RUNNING` from the native step are item skips. Manager rows are not listed among the windowed programs of the quiet confirmation.
+
 ## The record
 `<own data_dir>\batches\b-<ms>.json` (sandbox: `<root>\data\batches`; an elevated GUI: the protected store). Ids `^b-[0-9]{1,20}$`, pretty JSON,
 written to `.tmp`, synced, renamed (the same six lines as `ops::save`; not refactored). Types `Batch`, `BatchItem`, `BatchStop`, `BatchEntry`

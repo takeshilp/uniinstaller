@@ -37,8 +37,10 @@ fn path(env: &Env, id: &str) -> PathBuf {
     dir(env).join(format!("{id}.json"))
 }
 
-/// Describes the programs for the confirmation screen, in the given order without duplicates. Read-only, like `ops::preview`.
-pub fn prepare(env: &Env, ids: &[String]) -> Vec<BatchEntry> {
+/// Describes the programs for the confirmation screen, in the given order without duplicates. Read-only, like `ops::preview`. A package manager's
+/// command runs for a manager-only program (`scoop:`, `choco:`) always, and, with `managers`, for a program with its own uninstaller that Chocolatey
+/// owns one-to-one when the manager may run in this process; the others never.
+pub fn prepare(env: &Env, ids: &[String], managers: bool) -> Vec<BatchEntry> {
     let mut seen: Vec<&String> = Vec::new();
     let mut out = Vec::new();
     for id in ids {
@@ -48,11 +50,12 @@ pub fn prepare(env: &Env, ids: &[String]) -> Vec<BatchEntry> {
         seen.push(id);
         out.push(match ops::describe(env, id) {
             // Fail closed: a program that cannot be read is never started.
-            Err(_) => BatchEntry { app_id: id.clone(), app: None, launch: None, excluded: Some(GONE.into()) },
+            Err(_) => BatchEntry { app_id: id.clone(), app: None, launch: None, excluded: Some(GONE.into()), via_manager: false },
             Ok(d) => {
                 let excluded = if ops::is_self(&d.app) { Some(ops::SELF.to_string()) } else if d.launch.is_none() { d.launch_error } else { None };
                 let launch = d.launch.filter(|_| excluded.is_none());
-                BatchEntry { app_id: id.clone(), app: Some(d.app), launch, excluded }
+                let via_manager = launch.as_ref().and_then(|l| l.manager.as_ref()).is_some_and(|m| m.only || (managers && crate::manager::can_run(env, m, crate::manager::RunCtx::of(env)).is_ok()));
+                BatchEntry { app_id: id.clone(), app: Some(d.app), launch, excluded, via_manager }
             }
         });
     }
@@ -69,12 +72,12 @@ pub fn confirmed(shown: Option<Vec<BatchEntry>>, ids: &[String]) -> Result<Vec<B
 
 /// Starts the record for the confirmed entries. The guard comes first: debug builds refuse outside the sandbox, an elevated process
 /// refuses the user store.
-pub fn create(env: &Env, entries: &[BatchEntry], quiet: bool) -> Result<Batch> {
+pub fn create(env: &Env, entries: &[BatchEntry], quiet: bool, managers: bool) -> Result<Batch> {
     ops::guard(env)?;
     let items: Vec<BatchItem> = entries
         .iter()
         .filter_map(|e| match (&e.app, &e.launch) {
-            (Some(app), Some(launch)) => Some(BatchItem { app_id: e.app_id.clone(), name: app.display_name.clone(), launch: launch.clone(), op_id: None, status: None, skipped: None }),
+            (Some(app), Some(launch)) => Some(BatchItem { app_id: e.app_id.clone(), name: app.display_name.clone(), launch: launch.clone(), op_id: None, status: None, skipped: None, via_manager: e.via_manager && launch.manager.is_some() }),
             _ => None,
         })
         .collect();
@@ -85,7 +88,7 @@ pub fn create(env: &Env, entries: &[BatchEntry], quiet: bool) -> Result<Batch> {
     while path(env, &format!("b-{ms}")).exists() {
         ms += 1;
     }
-    let b = Batch { id: format!("b-{ms}"), created_ms: ms, items, stopped: None, ended_ms: None, quiet };
+    let b = Batch { id: format!("b-{ms}"), created_ms: ms, items, stopped: None, ended_ms: None, quiet, managers };
     save(env, &b)?;
     Ok(b)
 }
@@ -168,7 +171,7 @@ pub fn run(
     stop: &AtomicBool,
     stop_after: &AtomicBool,
     mut begin: impl FnMut(&BatchItem) -> Result<Operation>,
-    mut native: impl FnMut(&Operation) -> Result<Operation>,
+    mut native: impl FnMut(&BatchItem, &Operation) -> Result<Operation>,
     mut progress: impl FnMut(&Batch, Option<usize>),
 ) -> Result<()> {
     for i in 0..b.items.len() {
@@ -182,7 +185,7 @@ pub fn run(
         let live = ops::describe(env, &b.items[i].app_id);
         let why = match &live {
             Err(_) => Some(GONE),
-            Ok(d) if !d.launch.as_ref().is_some_and(|l| l.same_run(&b.items[i].launch, b.quiet)) => Some(CHANGED),
+            Ok(d) if !d.launch.as_ref().is_some_and(|l| l.same_run(&b.items[i].launch, b.quiet, b.items[i].via_manager)) => Some(CHANGED),
             Ok(_) => None,
         };
         if let Some(w) = why {
@@ -208,7 +211,7 @@ pub fn run(
             }
         };
         b.items[i].op_id = Some(op.id.clone());
-        if !op.launch.same_run(&b.items[i].launch, b.quiet) {
+        if !op.launch.same_run(&b.items[i].launch, b.quiet, b.items[i].via_manager) {
             b.items[i].skipped = Some(CHANGED.into());
             save(env, b)?;
             continue;
@@ -224,10 +227,10 @@ pub fn run(
         // uninstaller may overlap them; a Windows Installer 1618 is that item's failure, not retried (a quiet MSI waits for the installer mutex first, docs/quiet.md);
         // the lab scenario batch-quiet runs four programs, one of them an MSI. Upgrade: a settle wait or a retry, plus a lab scenario with two MSI products back to
         // back, if it shows up.
-        let op = match native(&op) {
+        let op = match native(&b.items[i], &op) {
             Ok(op) => op,
-            // the program started between the look above and the run: this item is skipped, not a failure of the queue
-            Err(e) if e.0.starts_with(ops::QUIET_RUNNING) => {
+            // the program started between the look above and the run, or the manager may not run here: this item is skipped, not a failure of the queue
+            Err(e) if e.0.starts_with(ops::QUIET_RUNNING) || crate::manager::code_of(&e.0).is_some() => {
                 b.items[i].skipped = Some(e.0);
                 save(env, b)?;
                 continue;
@@ -264,7 +267,7 @@ mod tests {
             app: InstalledApp {
                 id: "HKCU64:X".into(), key_name: "X".into(), sources: vec![], display_name: "X".into(), display_version: None, publisher: None,
                 install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
-                install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None,
+                install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,
             },
             launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() },
             native: run,
@@ -323,6 +326,7 @@ mod tests {
             app: None,
             launch: runnable.then(|| Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() }),
             excluded: (!runnable).then(|| "no uninstall command".to_string()),
+            via_manager: false,
         };
         let shown = || Some(vec![entry("a", true), entry("x", false), entry("b", true)]);
         let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

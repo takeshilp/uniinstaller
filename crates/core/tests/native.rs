@@ -161,3 +161,64 @@ fn images_inside_a_folder() {
     let _ = c.kill();
     let _ = c.wait();
 }
+
+fn tool(args: &[&str]) -> uni_core::manager::ToolCmd {
+    uni_core::manager::ToolCmd { exe: cmd(), args: args.iter().map(|a| a.to_string()).collect(), display: "test".into(), env_set: vec![], env_remove: vec![], cwd: std::env::temp_dir() }
+}
+
+fn each(n: usize) -> CaptureMode {
+    CaptureMode::HeadTail { each: n }
+}
+
+#[test]
+fn a_tool_run_reports_the_exit_code_and_the_output() {
+    let run = run_tool(&tool(&["/c", "echo hello & exit 3010"]), &opts(), each(1024));
+    assert_eq!((run.exit_code, run.launch_error.as_deref(), run.quiet), (Some(3010), None, true));
+    assert!(run.tool.unwrap().output.contains("hello"));
+    let run = run_tool(&uni_core::manager::ToolCmd { exe: PathBuf::from(r"C:\no\such\tool.exe"), ..tool(&[]) }, &opts(), each(10));
+    assert!(run.launch_error.is_some());
+}
+
+#[test]
+fn two_megabytes_of_output_are_drained_and_only_the_ends_kept() {
+    let t = Instant::now();
+    let run = run_tool(&tool(&["/c", "for /l %i in (1,1,50000) do @echo line %i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]), &opts(), each(4096));
+    let tool_run = run.tool.unwrap();
+    assert_eq!(run.exit_code, Some(0), "the child never blocked on a full pipe ({:?})", t.elapsed());
+    assert!(tool_run.dropped > 1_500_000, "{}", tool_run.dropped);
+    assert!(tool_run.output.len() < 9000, "{}", tool_run.output.len());
+    assert!(tool_run.output.starts_with("line 1 ") && tool_run.output.trim_end().ends_with("xxxx"));
+}
+
+#[test]
+fn a_descendant_that_prints_late_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let bat = dir.path().join("late.bat");
+    std::fs::write(&bat, "@echo off\r\nstart /b cmd /c \"ping -n 2 127.0.0.1 >nul & echo late\"\r\nexit /b 0\r\n").unwrap();
+    let run = run_tool(&tool(&["/c", &bat.to_string_lossy()]), &opts(), each(1024));
+    assert!(run.tool.unwrap().output.contains("late"));
+    assert!(run.processes.len() >= 2, "{:?}", run.processes);
+}
+
+#[test]
+fn a_tool_gets_the_environment_it_was_given_and_nothing_else_added() {
+    let mut c = tool(&["/c", "echo [%UNI_TOOL_VAR%] [%windir%]"]);
+    c.env_set = vec![("UNI_TOOL_VAR".into(), "set-here".into())];
+    c.env_remove = vec!["windir".into()];
+    let out = run_tool(&c, &opts(), each(1024)).tool.unwrap().output;
+    assert!(out.contains("[set-here] [%windir%]"), "{out}");
+}
+
+#[test]
+fn the_stop_flag_stops_waiting_and_kills_nothing() {
+    let o = opts();
+    let stop = o.stop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        stop.store(true, Ordering::Relaxed);
+    });
+    let t = Instant::now();
+    let run = run_tool(&tool(&["/c", "ping -n 8 127.0.0.1 >nul"]), &o, each(1024));
+    assert!(run.stopped_by_user && t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(run.exit_code.is_none());
+}

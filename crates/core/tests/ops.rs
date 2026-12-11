@@ -638,7 +638,7 @@ fn debug_guard_refuses_system_env() {
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::begin_forced(&env, std::path::Path::new(r"C:\x"), "X", None, None).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
-    let e = uni_core::batch::create(&env, &[], false).unwrap_err();
+    let e = uni_core::batch::create(&env, &[], false, false).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
 }
 
@@ -723,7 +723,7 @@ fn add_revert(f: &Fixture, op: &Operation, key: &RegPath, name: &str, previous: 
     let target = Target::RegRevert { key: key.clone(), name: name.into(), previous };
     let id = ops::target_key(&target);
     let mut o = ops::load(&f.env, &op.id).unwrap();
-    let c = Candidate { id: id.clone(), group: Group::Revert, target, size: 0, evidence: vec![], blocks: vec![], score: 50, tier: Tier::Review, selected: false, ident: Ident::Value { val: live } };
+    let c = Candidate { id: id.clone(), group: Group::Revert, target, size: 0, evidence: vec![], blocks: vec![], score: 50, tier: Tier::Review, selected: false, ident: Ident::Value { val: live }, together: None };
     o.plan.as_mut().unwrap().candidates.push(c);
     ops::save(&f.env, &o).unwrap();
     id
@@ -874,7 +874,12 @@ fn newer_manifest_schema_is_refused() {
     let f = Fixture::new();
     let op = ops::begin(&f.env, NOTES, false).unwrap();
     let mut o = ops::load(&f.env, &op.id).unwrap();
-    o.schema = SCHEMA + 1;
+    assert_eq!(o.schema, SCHEMA, "a registry program keeps the old schema");
+    // Schema 3 belongs to manager-only manifests and is readable; 4 is from a newer version.
+    o.schema = uni_core::model::MANAGER_SCHEMA;
+    ops::save(&f.env, &o).unwrap();
+    ops::load(&f.env, &op.id).unwrap();
+    o.schema = uni_core::model::MANAGER_SCHEMA + 1;
     ops::save(&f.env, &o).unwrap();
     let e = ops::load(&f.env, &op.id).unwrap_err();
     assert!(e.0.contains("newer version"), "{e}");

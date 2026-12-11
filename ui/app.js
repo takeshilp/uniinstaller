@@ -160,6 +160,7 @@ const state = {
   bk: null, bkDraft: null, bkMsg: '', bkAsk: null, bkBusy: false,
   rsel: null, rlinks: null,
   rpWant: false, rpStatus: null, runPhase: null, pointFail: null,
+  viaMgr: false, runMgr: null, winget: null, wingetErr: null, wingetBusy: false, wingetAuto: false, upg: null,
 };
 
 function set(patch) { Object.assign(state, patch); render(); }
@@ -248,7 +249,10 @@ const needsRights = (t) => isSystem(t) || t.type === 'firewallRule' || (['regKey
 const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op ? !op.protected : !helperOn());
 // In an operation such a row cannot succeed: it is not ticked, not in the group tick, not retried.
 const noRightsRow = (c, op = state.op) => !!op && needsRights(c.target) && rightsMissing(op);
-const groupable = (c) => c.blocks.length === 0 && (c.tier === 'safe' || c.tier === 'review') && !noRightsRow(c);
+const okAlone = (c) => c.blocks.length === 0 && (c.tier === 'safe' || c.tier === 'review') && !noRightsRow(c);
+// The Chocolatey record of a package is one choice (docs/package-managers.md): its parts are ticked, applied and restored together.
+const togetherOf = (c) => (c.together ? (state.plan?.candidates || []).filter((x) => x.together === c.together) : [c]);
+const groupable = (c) => okAlone(c) && togetherOf(c).every(okAlone);
 const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === g);
 const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && c.blocks.length === 0 && !noRightsRow(c));
 const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0 && !noRightsRow(c, op)).map((c) => c.id));
@@ -451,14 +455,20 @@ function viewPrograms() {
 }
 
 // The source filter: one radio group, one Tab stop (Left, Right, Home and End move and select), shown when the list has packages.
-const SOURCES = ['all', 'programs', 'store'];
+const SOURCES = ['all', 'programs', 'store', 'scoop', 'choco'];
+const mgrKind = (a) => a.manager?.kind || null;
 const sourceFilter = () => {
-  if (!state.apps || state.appsError || !state.apps.some((a) => a.package)) return '';
-  const label = { all: S.filterAll, programs: S.filterPrograms, store: S.filterPackages };
+  if (!state.apps || state.appsError) return '';
+  const has = { all: true, programs: true, store: state.apps.some((a) => a.package), scoop: state.apps.some((a) => mgrKind(a) === 'scoop'), choco: state.apps.some((a) => mgrKind(a) === 'chocolatey') };
+  const ids = SOURCES.filter((id) => has[id]);
+  if (ids.length < 3) return '';
+  const label = { all: S.filterAll, programs: S.filterPrograms, store: S.filterPackages, scoop: S.filterScoop, choco: S.filterChoco };
   const radio = (id) => `<button role="radio" class="${state.source === id ? 'on' : ''}" aria-checked="${state.source === id}" tabindex="${state.source === id ? 0 : -1}" data-act="source" data-source="${id}" ${dis()}>${label[id]}</button>`;
-  return `<div class="seg" role="radiogroup" aria-label="${S.filterLabel}">${SOURCES.map(radio).join('')}</div>`;
+  return `<div class="seg" role="radiogroup" aria-label="${S.filterLabel}">${ids.map(radio).join('')}</div>`;
 };
-const packagesErrorLine = () => (state.packagesError ? strip('info', S.packagesError(state.packagesError), `<button class="btn secondary" data-act="reload">${S.retry}</button>`) : '');
+const packagesErrorLine = () => (state.packagesError ? strip('info', S.packagesError(state.packagesError), `<button class="btn secondary" data-act="reload">${S.retry}</button>`) : '') + wingetLine();
+// The winget read of the list (docs/package-managers.md): a note while it runs, the code of why it did not, what it found.
+const wingetLine = () => (state.wingetBusy ? `<p class="muted" role="status">${S.wingetReading}</p>` : state.wingetErr ? strip('info', S.errors[state.wingetErr] || S.wingetFailed, `<button class="btn secondary" data-act="winget-load">${S.retry}</button>`) : '');
 
 // Column heads of the list: the three sortable ones are buttons (a second press reverses the order); the scope column only labels.
 const sortHead = () => {
@@ -735,6 +745,13 @@ const historyRow = (h) => {
       ${pill(['danger', S.broken])}
       <button class="iconbtn" data-act="folder" data-path="${esc(h.path)}" title="${S.openFolder}" aria-label="${S.openFolder}">${ic('')}</button></div>`;
   }
+  if (h.type === 'upgrade') {
+    const u = h.up;
+    return `<button class="card row" data-act="open-upgrade" data-id="${esc(u.id)}">
+      <span class="tile letter sm">${letter(u.name)}</span>
+      <span class="grow"><div class="name">${esc(u.name)}</div><div class="muted">${esc([fmtDate(u.startedMs), S.histUpgrade(u.fromVersion, u.toVersion)].join(' · '))}</div></span>
+      ${pill(['muted', S.upgradePill])}${pill([u.status === 'done' ? 'accent' : u.status === 'failed' ? 'danger' : 'warn', S.upgradeStatus[u.status] || u.status])}${ic('')}</button>`;
+  }
   const op = h.op, due = bkDue(op);
   return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
     <span class="tile letter sm">${letter(op.appName)}</span>
@@ -749,7 +766,7 @@ function renderHistoryList() {
   const list = $('#hlist');
   if (!list || !state.history) return;
   const q = state.hquery.trim().toLowerCase();
-  const rows = state.history.filter((h) => !q || (h.type === 'broken' ? h.id : h.op.appName).toLowerCase().includes(q));
+  const rows = state.history.filter((h) => !q || (h.type === 'broken' ? h.id : h.type === 'upgrade' ? h.up.name : h.op.appName).toLowerCase().includes(q));
   const bytes = state.history.reduce((n, h) => n + (h.type === 'ok' && !h.op.backupDeleted ? h.op.backupBytes || 0 : 0), 0);
   $('#hcount').textContent = S.historyCount(rows.length) + (bytes ? S.historyTotal(fmtSize(bytes)) : '');
   list.innerHTML = rows.length ? rows.map(historyRow).join('') : `<div class="card muted">${S.nothingFound}</div>`;
@@ -772,7 +789,7 @@ const sortApps = (apps) => {
 // A program's size in bytes: the registry's estimate, or the installed size of a package once `package_sizes` answered.
 // shortcut: package sizes are lazy (one call after each load), so a sort by size puts packages last until they are known; upgrade: none needed unless the call gets slow.
 const sizeBytes = (a) => (a.estimatedSizeKb != null ? a.estimatedSizeKb * 1024 : state.pkgSizes[a.id] ?? null);
-const inSource = (a) => state.source === 'all' || (state.source === 'store') === !!a.package;
+const inSource = (a) => state.source === 'all' || (state.source === 'scoop' ? mgrKind(a) === 'scoop' : state.source === 'choco' ? mgrKind(a) === 'chocolatey' : (state.source === 'store') === !!a.package);
 function filtered() {
   const q = state.query.trim().toLowerCase();
   return sortApps((state.apps || []).filter(inSource).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)));
@@ -780,7 +797,14 @@ function filtered() {
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
 // A game that Steam removes: told from the uninstall command alone (no describe per row), the card reads the launcher's own files.
 const isSteamEntry = (a) => /steam:\/\/uninstall\/\d+/i.test(a.uninstallString || '');
-const hiddenPill = (a) => (isSteamEntry(a) ? `<span class="pill muted">${S.launcherPill}</span>` : '') + (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a);
+const hiddenPill = (a) => (isSteamEntry(a) ? `<span class="pill muted">${S.launcherPill}</span>` : '') + (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a) + mgrPills(a);
+// Scoop and Chocolatey (a program of the list a Chocolatey package owns gets the pill too) and what winget knows: its id and an offered upgrade.
+const mgrPills = (a) => {
+  const m = a.manager, w = state.winget?.byApp?.[a.id];
+  return (m ? `<span class="pill muted" title="${esc(S.mgrRow(S.mgrName[m.kind] || m.kind, m.id, m.version))}">${esc(S.mgrName[m.kind] || m.kind)}</span>` : '')
+    + (w ? `<span class="pill muted" title="${esc(S.wingetId(w.id))}">winget</span>` : '')
+    + (w?.upgrade ? `<span class="pill warn" title="${esc(S.wingetUpgrade(w.upgrade))}">${S.upgradePill}</span>` : '');
+};
 // Where a package comes from (the title is the source's name) and a warn pill when Windows says the package is damaged.
 const sourcePill = (a) => {
   const p = a.package;
@@ -820,7 +844,7 @@ views.card = () => {
   const sub = [a.publisher, a.displayVersion, a.installDate && longYmd(a.installDate)].filter(Boolean).map(esc).join(' · ');
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn()
     ? strip('warn', S.perMachineWarn, grantBtn()) : '';
-  const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
+  const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? `${strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))}`
       : `${strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}`) : '';
@@ -829,12 +853,13 @@ views.card = () => {
     <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
       ${appTile(a, 'lg')}
       <div><h1 class="display">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
-    ${finderCardStrips(a)}${hid}${warn}${pkgStrips(d)}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${err}${tr}
+    ${finderCardStrips(a)}${hid}${warn}${mgrCardStrips(d)}${pkgStrips(d)}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${err}${tr}
     <div class="card"><h3 style="margin-bottom:16px">${S.details}</h3><dl class="kv">
       ${a.package ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
       ${row(S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown)}
-      ${!a.package && d.launch && !d.launch.launcher ? row(S.kInstaller, esc(d.launch.kind ? kindLabel(d.launch) : d.launch.quiet ? S.installerOwnQuiet : S.installerUnknown)) : ''}
+      ${mgrRows(a, row)}
+      ${!a.package && d.launch && !d.launch.launcher && !isMgrOnly(d.launch) ? row(S.kInstaller, esc(d.launch.kind ? kindLabel(d.launch) : d.launch.quiet ? S.installerOwnQuiet : S.installerUnknown)) : ''}
       </dl>
       <details class="more"><summary>${S.techDetails}</summary><dl class="kv" style="margin-top:8px">
       ${row(S.kId, esc(a.id), true)}
@@ -848,9 +873,43 @@ views.card = () => {
       </dl></details></div></div>`;
   const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : '—'}</div></div>
     <div class="acts"><button class="btn secondary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
-    <button class="btn primary" data-act="confirm" ${dis()} ${d.launchError || (a.package && state.pkg?.id === a.id && state.pkg.running.length) ? 'disabled' : ''}>${a.package ? S.pkgRun : S.runUninstaller}</button></div>`;
+    <button class="btn primary" data-act="confirm" ${dis()} ${d.launchError || (isMgrOnly(d.launch) && d.managerRefused) || (a.package && state.pkg?.id === a.id && state.pkg.running.length) ? 'disabled' : ''}>${a.package ? S.pkgRun : S.runUninstaller}</button></div>`;
   return { html, bar };
 };
+
+// ---------- package managers (docs/package-managers.md) ----------
+const isMgrOnly = (l) => !!l?.manager?.only;
+const altRun = (l) => (l?.manager && !l.manager.only ? l.manager : null); // a program with its own uninstaller that Chocolatey owns: the manager is a second way
+const mgrRoute = (d = state.details) => !!d && (isMgrOnly(d.launch) || (!!state.viaMgr && !!altRun(d.launch)));
+const mgrErr = (d) => (d.launchError === 'MANAGER_GLOBAL' && d.app.manager ? S.scoopGlobal(d.app.manager.id) : d.launchError === 'MANAGER_NO_CURRENT' && d.app.manager ? S.scoopNoCurrent(d.app.manager.id) : null);
+const wingetOf = (a) => state.winget?.byApp?.[a.id] || null;
+const upgradeCmd = (w) => `winget upgrade --id ${w.id} -e -s winget --version ${w.upgrade} --disable-interactivity`;
+// Strips of a card: what the manager says about the program, why its command cannot run here, and the upgrade winget offers.
+function mgrCardStrips(d) {
+  const a = d.app, m = a.manager, w = wingetOf(a);
+  let out = '';
+  if (m) {
+    if (m.noRoute === 'MANAGER_LABEL_ONLY') out += strip('info', S.chocoLabelOnly);
+    if (m.userOverride) out += strip('info', S.chocoOverride);
+    if (m.kind === 'chocolatey' && m.deps?.length) out += strip('info', S.chocoDeps(m.deps.join(', ')));
+    if (isMgrOnly(d.launch) && d.managerRefused) out += strip('warn', S.errors[d.managerRefused] || d.managerRefused);
+  }
+  if (w?.upgrade) out += strip('info', `${S.wingetUpgrade(w.upgrade)}. ${S.upgradeFromTo(w.installed || a.displayVersion || '?', w.upgrade)}`, state.info.elevated && !state.info.sandbox ? '' : `<button class="btn secondary" data-act="upgrade-open" ${dis()}>${S.upgradeBtn}</button>`);
+  return out;
+}
+function mgrRows(a, row) {
+  const m = a.manager, w = wingetOf(a);
+  let out = '';
+  if (m) {
+    out += row(S.kPackage, esc(S.mgrRow(S.mgrName[m.kind] || m.kind, m.id, m.version)), true);
+    if (m.bucket) out += row(S.kBucket, esc(m.bucket));
+    if (m.description) out += row(S.kDescription, esc(m.description));
+    if (m.meta) out += row(S.kMeta, esc(S.chocoMeta(m.meta)));
+    out += row(S.kManagerRoot, esc(m.root), true, m.root);
+  }
+  if (w) out += row('winget', esc(`${S.wingetBy}: ${w.id}`), true);
+  return out;
+}
 
 // The package part of a card (docs/store-apps.md). Strips: what a package is, a launch error code, the programs that run it.
 const pkgStrips = (d) => {
@@ -887,7 +946,7 @@ const pointRunningView = () => ({
 views.running = () => (state.runPhase === 'point' ? pointRunningView() : state.runPkg ? pkgRunningView()
   : state.runLauncher ? runningView(esc(S.waitingSteamTitle(state.runName || '')), S.waitingSteamSub, S.stopWaiting, S.stopNote, '', true)
   : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, state.runQuiet ? quietSub() : S.waitingSub));
-const quietSub = () => (state.elapsed >= QUIET_SLOW_S ? S.quietSlow : S.quietRunning);
+const quietSub = () => (state.runMgr ? S.mgrRunning(S.mgrName[state.runMgr] || state.runMgr) : state.elapsed >= QUIET_SLOW_S ? S.quietSlow : S.quietRunning);
 
 // A step the core does by itself (apply, restore, retry): what is happening and to which program. The core reports no progress, so the bar is indeterminate.
 views.working = () => {
@@ -1287,7 +1346,7 @@ function renderDrop() {
 // What can be done next after an uninstaller that did not finish the job: the actions are named by the case (afterNative), not guessed here.
 const outcomeBtn = { launcherRecheck: ['launcher-recheck', 'recheck'], recheck: ['pkg-reconcile', 'recheck'], scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
 views.outcome = () => {
-  const o = state.outcome, name = state.op?.app?.displayName;
+  const o = state.outcome, name = o.name ?? state.op?.app?.displayName;
   const btns = (o.next || ['home']).map((k, i) => `<button class="btn ${i === 0 ? 'primary' : 'secondary'}" data-act="${outcomeBtn[k][0]}" ${k === 'home' ? '' : dis()}>${S[outcomeBtn[k][1]]}</button>`).join('');
   return {
     html: `<div class="col"><div class="center" style="align-items:flex-start;text-align:left">
@@ -1296,6 +1355,7 @@ views.outcome = () => {
       ${o.sub ? `<p class="subtitle">${esc(o.sub)}</p>` : ''}
       ${state.op?.restorePoint ? `<div style="align-self:stretch;margin-top:12px">${rpStrip(state.op)}</div>` : ''}
       ${o.detail ? `<div class="card muted pre" style="margin-top:12px">${esc(o.detail)}${moreBlock(o.raw)}</div>` : ''}
+      ${o.output ? `<details class="more" style="align-self:stretch;margin-top:12px" open><summary>${esc(o.outputName || S.outOutput)}</summary>${o.dropped ? `<div class="muted">${esc(S.mgrDropped(o.dropped))}</div>` : ''}<pre class="mono muted pre" style="white-space:pre-wrap;word-break:break-all">${esc(o.output)}</pre></details>` : ''}
       <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap">${btns}</div></div></div>`,
     bar: '',
   };
@@ -1330,6 +1390,8 @@ function reviewGroupCard(g) {
 }
 
 function childRow(c) {
+  const tg = togetherOf(c);
+  if (c.together && tg[0].id !== c.id) return ''; // the other parts of the record are in its one row
   const best = [...c.evidence].sort((a, b) => b.points - a.points)[0];
   const tip = [...c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`), S.score(c.score)].join('\n');
   const why = c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
@@ -1342,8 +1404,8 @@ function childRow(c) {
   const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
   const bnote = c.group === 'browser' ? `<div class="s bnote">${esc(S.browserRowNote)}</div>` : c.group === 'policies' ? `<div class="s bnote">${esc(S.policiesRowNote)}</div>` : '';
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}"` : ''}>
-    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.blocks.length || noRightsRow(c) ? 'disabled' : ''}>`}
-    <span class="grow"><div class="t">${esc(candName(c))}${needsRights(c.target) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${esc(candWhere(c))}</div>${was}${sys}
+    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.some((x) => x.blocks.length || noRightsRow(x)) ? 'disabled' : ''}>`}
+    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${needsRights(c.target) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>${was}${sys}
       <div class="s">${esc(why)}</div>${bnote}${blocked}</span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
@@ -1719,6 +1781,18 @@ async function menuSet(on) {
   announce(err || (state.info.menu.state === 'on' ? S.menuIsOn : S.menuIsOff), !!err);
 }
 
+// winget's data at start (docs/package-managers.md): off unless ticked; the user store's settings file keeps it.
+function wingetMarkup() {
+  return `<fieldset class="themeset bkset"><legend>winget</legend>
+    <label class="check"><input type="checkbox" id="wingetauto" ${state.wingetAuto ? 'checked' : ''}> ${S.wingetAuto}</label>
+    <p class="muted">${S.wingetAutoNote}</p>
+    <button class="btn secondary" data-act="winget-load" ${state.wingetBusy ? 'disabled' : ''}>${S.wingetCheck}</button></fieldset>`;
+}
+async function wingetAutoSet(on) {
+  try { await invoke('winget_auto_set', { on }); state.wingetAuto = on; if (on && !state.winget) loadWinget(); } catch (e) { fail(e); }
+  render();
+}
+
 let popoverShown = false;
 function renderPopover() {
   const p = $('#popover');
@@ -1741,7 +1815,7 @@ function renderPopover() {
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span></dd>` : ''}
     ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${pathWbr(i.protectedDir)}</span></dd>` : ''}
     <dt>${S.dataFolder}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span><button class="btn secondary" data-act="folder" data-path="${esc(i.dataDir)}">${S.openFolder}</button></dd></dl>
-    ${bkMarkup()}${menuMarkup()}${themeSet}${keys}
+    ${bkMarkup()}${menuMarkup()}${wingetMarkup()}${themeSet}${keys}
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
   const rewritten = setHtml(p, html);
@@ -1828,13 +1902,18 @@ function modalHtml() {
       goAct: 'point-go', goLabel: f.batch ? S.rpGoWithoutBatch : S.rpGoWithout, goId: 'mgo',
     });
   }
+  if (state.modal === 'upgrade') {
+    const u = state.upg;
+    return dialogHtml({ title: esc(S.upgradeTitle(u.name)), body: `<div class="muted">${esc(S.upgradeFromTo(u.from, u.to))}</div><div class="muted" style="margin-top:8px">${S.upgradeWill}</div><div class="cmd">${esc(u.cmd)}</div><div class="muted">${S.upgradeNote}</div>`, goAct: 'upgrade-go', goLabel: S.upgradeBtn, goId: 'mgo' });
+  }
   const d = state.details;
   if (d.app.package) return pkgDialog(d);
-  const cmd = d.launch ? (d.launch.quiet && state.quietOn ? quietCmd(d.launch) : [d.launch.exe, d.launch.args].filter(Boolean).join(' ')) : '';
+  const mgr = mgrRoute(d);
+  const cmd = d.launch ? (mgr ? d.launch.manager.display : d.launch.quiet && state.quietOn ? quietCmd(d.launch) : [d.launch.exe, d.launch.args].filter(Boolean).join(' ')) : '';
   return dialogHtml({
     title: esc(S.confirmTitle(d.app.displayName)),
-    body: `<div class="muted">${S.willRun}</div><div class="cmd">${esc(cmd)}</div><div class="muted">${S.confirmNote}</div>
-    ${quietBlock(d)}${dependsOn([d]).length ? strip('warn', S.dependsWarn(d.app.displayName)) : ''}
+    body: `<div class="muted">${mgr ? S.mgrWill : S.willRun}</div><div class="cmd">${esc(cmd)}</div>${mgr ? '' : `<div class="muted">${S.confirmNote}</div>`}
+    ${mgr ? mgrBlock(d) : `${mgrVia(d)}${quietBlock(d)}`}${dependsOn([d]).length ? strip('warn', S.dependsWarn(d.app.displayName)) : ''}
     ${rpBox('rp-want', state.rpWant)}
     ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
     goAct: 'modal-run', goLabel: S.run, goId: 'mrun', goOff: runOff(d),
@@ -1852,12 +1931,27 @@ function quietBlock(d) {
     ${on ? strip('warn', S.quietNote) : ''}${on && mayRestart(l) ? strip('warn', S.quietMayRestart) : ''}${on && needsUac(d.app) ? strip('info', S.quietUac) : ''}
     ${on && run.length ? strip('warn', S.quietRunningApps(run.join(', ')), `<button class="btn secondary" data-act="quiet-recheck" ${dis()}>${S.recheck}</button>`) : ''}`;
 }
-const runOff = (d) => (!!d.app.hidden && !state.hiddenOk) || (!!state.quietOn && !!d.launch?.quiet && !!state.quietRun?.length);
+const runOff = (d) => (!!d.app.hidden && !state.hiddenOk) || (!!state.quietOn && !!d.launch?.quiet && !!state.quietRun?.length) || (mgrRoute(d) && (!!state.quietRun?.length || !!d.managerRefused));
+// The choice of a program Chocolatey owns: its own uninstaller (the default) or the manager's command without windows.
+function mgrVia(d) {
+  const alt = altRun(d.launch);
+  if (!alt) return '';
+  const why = d.managerRefused ? S.errors[d.managerRefused] || d.managerRefused : '';
+  const radio = (v, label, off) => `<label class="check"><input type="radio" name="viamgr" data-act="via-set" data-via="${v}" ${(v === 'mgr') === !!state.viaMgr ? 'checked' : ''} ${off ? 'disabled' : ''}> ${label}</label>`;
+  return `<div style="margin-top:8px"><div class="muted">${S.mgrViaLabel}</div>${radio('own', S.mgrViaOwn, false)}${radio('mgr', S.mgrViaChoco, !!d.managerRefused)}${why ? `<div class="muted">${esc(why)}</div>` : ''}
+    <div class="muted">${S.mgrOwnNote}</div></div>`;
+}
+// What a manager's command says before it runs: no windows and no stop, a restart may follow (Chocolatey), what Scoop keeps, the programs to close.
+function mgrBlock(d) {
+  const m = d.launch.manager, run = state.quietRun || [], a = d.app.manager;
+  return `${strip('warn', S.mgrQuiet)}${m.kind === 'chocolatey' ? strip('warn', S.quietMayRestart) : ''}${m.kind === 'scoop' ? `<div class="muted">${esc(S.scoopPersist)}</div><div class="muted">${esc(S.scoopReinstall(a?.bucket, m.id))}</div>` : ''}${d.managerRefused ? strip('warn', S.errors[d.managerRefused] || d.managerRefused) : ''}
+    ${run.length ? strip('warn', S.quietRunningApps(run.join(', ')), `<button class="btn secondary" data-act="quiet-recheck" ${dis()}>${S.recheck}</button>`) : ''}`;
+}
 async function quietCheck() {
   const id = state.appId;
   try {
     const names = await invoke('quiet_running', { id });
-    if (state.modal === 'uninstall' && state.appId === id && state.quietOn) set({ quietRun: names });
+    if (state.modal === 'uninstall' && state.appId === id && (state.quietOn || mgrRoute())) set({ quietRun: names });
   } catch { /* the run asks again and refuses by itself */ }
 }
 
@@ -1995,8 +2089,8 @@ const subLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(
 async function batchPrepare(ids) {
   set({ view: 'loading', loading: S.batchPreparing, busy: true });
   try {
-    const entries = await invoke('batch_prepare', { ids });
-    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true, quiet: false, rpWant: rpStored() }, busy: false, loading: null });
+    const entries = await invoke('batch_prepare', { ids, managers: false });
+    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true, quiet: false, managers: false, rpWant: rpStored() }, busy: false, loading: null });
     loadRpStatus();
   } catch (e) { set({ view: 'list', tab: 'programs', batch: null, busy: false, loading: null, error: errText(e) }); }
 }
@@ -2007,8 +2101,9 @@ function batchConfirm(b) {
   const hidden = ready.filter((e) => e.app.hidden);
   const perMachine = ready.some((e) => !e.app.perUser) && !state.info.elevated && !state.info.sandbox && !helperOn();
   // quiet queue (docs/quiet.md): only programs with a quiet command run without windows; the others show theirs, in the user's order
-  const quietItems = ready.filter((e) => e.launch.quiet), qOn = !!b.quiet && quietItems.length > 0;
-  const windowed = ready.filter((e) => !e.app.package && !e.launch.quiet), uacN = quietItems.filter((e) => !e.app.perUser).length, deps = dependsOn(ready);
+  const mgrItems = ready.filter((e) => e.viaManager), mappedItems = ready.filter((e) => altRun(e.launch));
+  const quietItems = ready.filter((e) => e.launch.quiet && !e.viaManager), qOn = !!b.quiet && quietItems.length > 0;
+  const windowed = ready.filter((e) => !e.app.package && !e.launch.quiet && !e.viaManager), uacN = quietItems.filter((e) => !e.app.perUser).length, deps = dependsOn(ready);
   let n = 0;
   const cards = b.entries.map((e) => {
     if (!e.launch) {
@@ -2019,12 +2114,14 @@ function batchConfirm(b) {
     const mv = (dir, label, glyph, off) => `<button class="iconbtn" tabindex="-1" data-act="batch-move" data-dir="${dir}" data-id="${esc(e.appId)}" title="${label} (Alt+${dir < 0 ? '↑' : '↓'})" aria-label="${label}" ${off || state.busy ? 'disabled' : ''}>${ic(glyph)}</button>`;
     return `<div class="card row" tabindex="-1" data-act="brow" data-id="${esc(e.appId)}" aria-label="${esc(S.batchRowLabel(e.app.displayName, n, ready.length))}"><span class="sizeval muted" style="min-width:28px;text-align:center">${n}</span>${appTile(e.app, 'sm')}
       <span class="grow"><div class="name">${esc(e.app.displayName)}</div><div class="muted">${subLine(e.app)}</div>
-        <div class="mono muted" style="word-break:break-all">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : qOn && e.launch.quiet ? quietCmd(e.launch) : cmdText(e.launch))}</div></span>
-      ${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}
+        <div class="mono muted" style="word-break:break-all">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : e.viaManager ? e.launch.manager.display : qOn && e.launch.quiet ? quietCmd(e.launch) : cmdText(e.launch))}</div></span>
+      ${e.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[e.launch.manager.kind] || '')]) : ''}${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}
       <span class="rowend">${mv(-1, S.moveUp, '\uE70E', n === 1)}${mv(1, S.moveDown, '\uE70D', n === ready.length)}</span></div>`;
   }).join('');
   const hiddenBox = hidden.length
     ? `<label class="check" style="white-space:normal;color:var(--warn);margin-bottom:12px"><input type="checkbox" data-act="batch-hidden-ok" ${b.hiddenOk ? 'checked' : ''}> ${esc(S.batchHiddenConfirm(hidden.map((e) => e.app.displayName).join(', ')))}</label>` : '';
+  const mgrBox = mappedItems.length ? `<label class="check" style="white-space:normal;margin-bottom:12px"><input type="checkbox" data-act="batch-mgr" ${b.managers ? 'checked' : ''} ${state.busy ? 'disabled' : ''}> ${S.batchMgrBox}</label>` : '';
+  const mgrStrips = mgrItems.length ? strip('warn', S.mgrQuiet) + (mgrItems.some((e) => e.launch.manager.kind === 'chocolatey') ? strip('warn', S.quietMayRestart) : '') : '';
   const quietBox = quietItems.length ? `<label class="check" style="white-space:normal;margin-bottom:12px"><input type="checkbox" data-act="batch-quiet" ${qOn ? 'checked' : ''}> ${S.batchQuietBox}</label>` : '';
   const quietStrips = qOn ? [strip('warn', S.quietNote), quietItems.some((e) => mayRestart(e.launch)) ? strip('warn', S.quietMayRestart) : '',
     windowed.length ? strip('info', S.batchQuietWindows(windowed.length, windowed.map((e) => e.app.displayName).join(', '))) : '',
@@ -2039,7 +2136,7 @@ function batchConfirm(b) {
   const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
     <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
     ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${deps.length ? strip('warn', S.dependsWarn(deps.map((e) => e.app.displayName).join(', '))) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
-    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${quietBox}${quietStrips}${keepBox}${rpBoxHtml}${hiddenBox}</div>`;
+    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${mgrBox}${mgrStrips}${quietBox}${quietStrips}${keepBox}${rpBoxHtml}${hiddenBox}</div>`;
   return { html, bar };
 }
 
@@ -2055,7 +2152,7 @@ async function batchMove(id, dir) {
   [ids[from], ids[to]] = [ids[to], ids[from]];
   set({ busy: true });
   try {
-    const entries = await invoke('batch_prepare', { ids });
+    const entries = await invoke('batch_prepare', { ids, managers: !!b.managers });
     set({ batch: { ...b, entries }, busy: false });
     announce(S.batchMoved(entries.find((e) => e.appId === id)?.app?.displayName || '', entries.filter((e) => e.launch).findIndex((e) => e.appId === id) + 1));
     $(`[data-act="brow"][data-id="${CSS.escape(id)}"]`)?.focus();
@@ -2074,10 +2171,10 @@ async function batchRun(noPoint = false) {
     }
   }
   const quiet = !!b.quiet && ready.some((e) => e.launch.quiet);
-  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false, launchers: new Set(ready.filter((e) => e.launch?.launcher).map((e) => e.appId)), quietIds: new Set(quiet ? ready.filter((e) => e.launch.quiet).map((e) => e.appId) : []) }, busy: true, elapsed: 0, procs: [] });
+  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false, launchers: new Set(ready.filter((e) => e.launch?.launcher).map((e) => e.appId)), quietIds: new Set(quiet ? ready.filter((e) => e.launch.quiet && !e.viaManager).map((e) => e.appId) : []), mgrIds: new Set(ready.filter((e) => e.viaManager).map((e) => e.appId)) }, busy: true, elapsed: 0, procs: [] });
   timer = setInterval(tickElapsed, 1000);
   let record;
-  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk, keepData: b.keepData !== false, quiet }); }
+  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk, keepData: b.keepData !== false, quiet, managers: !!b.managers }); }
   catch (e) {
     clearInterval(timer);
     set({ view: 'list', tab: 'programs', batch: null, pick: null, busy: false, error: errText(e) });
@@ -2096,8 +2193,8 @@ function batchRunning(b) {
     const note = it.skipped ? S.batchSkipped(skipText(it.skipped)) : it.status ? '' : k === i ? S.batchNow : S.batchQueued;
     return `<div class="child"><span class="grow"><div class="t">${esc(it.name)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}</span>${it.status ? pill(S.opStatusPill[it.status] || ['muted', it.status]) : ''}</div>`;
   }).join('');
-  const steam = !!b.launchers?.has(items[i].appId), quiet = !!b.quietIds?.has(items[i].appId);
-  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), steam ? S.waitingSteamSub : quiet ? quietSub() : S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
+  const steam = !!b.launchers?.has(items[i].appId), quiet = !!b.quietIds?.has(items[i].appId), mgr = !!b.mgrIds?.has(items[i].appId);
+  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), steam ? S.waitingSteamSub : mgr ? S.mgrRunning(S.mgrName[items[i].launch?.manager?.kind] || '') : quiet ? quietSub() : S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
     `${stopAfter}<div class="card" style="min-width:420px;text-align:left">${rows}</div>`, steam);
 }
 
@@ -2114,7 +2211,7 @@ function batchSummary(b) {
     const status = it.status ? (op?.status || it.status) : null; // a run that was never recorded shows as interrupted, not as the live "running" status
     let note = '', pl = '';
     if (it.skipped) note = S.batchSkipped(skipText(it.skipped));
-    else if (status) pl = (r.quiet && it.launch?.quiet ? pill(['muted', S.quietPill]) : '') + pill(S.opStatusPill[status] || ['muted', status]);
+    else if (status) pl = (it.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[it.launch?.manager?.kind] || '')]) : r.quiet && it.launch?.quiet ? pill(['muted', S.quietPill]) : '') + pill(S.opStatusPill[status] || ['muted', status]);
     else if (it.opId) note = S.batchBroke;
     else note = S.batchNotStarted;
     const btn = it.opId ? `<button class="btn secondary" data-act="batch-open" data-id="${esc(it.opId)}" ${state.history && !state.busy ? '' : 'disabled'}>${op?.status === 'awaitingReview' ? S.batchReview : S.batchOpen}</button>` : '';
@@ -2227,6 +2324,48 @@ async function loadPkgCard(id) {
   } catch (e) { if (state.appId === id) set({ pkg: { id, running: [], data: null } }); }
 }
 
+// winget's data for the list (docs/package-managers.md): read on demand, or at start when the setting says so. A refusal or a failure is a code the
+// list shows beside a retry; the programs are listed either way.
+async function loadWinget() {
+  if (state.wingetBusy) return;
+  set({ wingetBusy: true, wingetErr: null });
+  try { set({ winget: await invoke('winget_info'), wingetBusy: false }); }
+  catch (e) { set({ winget: null, wingetBusy: false, wingetErr: String(e) }); }
+}
+
+// The upgrade dialog shows exactly what is bound: the program, the versions the user saw and the command. The core reads winget again and refuses a change.
+function upgradeOpen() {
+  const a = state.details?.app, w = a && wingetOf(a);
+  if (!w?.upgrade) return;
+  set({ modal: 'upgrade', upg: { appId: a.id, name: a.displayName, wingetId: w.id, from: w.installed || a.displayVersion || '', to: w.upgrade, cmd: upgradeCmd(w) } });
+}
+async function upgradeRun() {
+  const u = state.upg;
+  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: u.name, runLauncher: false, runPkg: null, runQuiet: true, runMgr: 'winget' });
+  timer = setInterval(tickElapsed, 1000);
+  let up;
+  try { up = await invoke('winget_upgrade', { appId: u.appId, wingetId: u.wingetId, from: u.from, to: u.to }); }
+  catch (e) {
+    clearInterval(timer);
+    set({ view: 'card', busy: false, runQuiet: false, runMgr: null, error: errText(e), upg: null });
+    loadWinget();
+    return;
+  }
+  clearInterval(timer);
+  set({ busy: false, runQuiet: false, runMgr: null, upg: null });
+  upgradeOutcome(up);
+  loadWinget(); loadApps(); loadHistory();
+}
+// The result of an upgrade (a fresh one or a History record): status, versions, exit code, the tool's output. Nothing here can be undone.
+function upgradeOutcome(up) {
+  const n = up.run || {}, t = n.tool;
+  set({ view: 'outcome', op: null, busy: false, outcome: {
+    name: up.name, title: S.upgradeStatus[up.status] || up.status, sub: [S.upgradeFromTo(up.fromVersion, up.toVersion), S.upgradeAfter(up.afterVersion)].filter(Boolean).join(' · '),
+    detail: [n.exitCode != null ? S.exitHex(n.exitCode) : '', detailText(n.launchError)].filter(Boolean).join('\n'),
+    output: t?.output || '', outputName: S.mgrOutput(S.mgrName.winget), dropped: t?.dropped || 0, next: ['home'],
+  } });
+}
+
 async function loadHistory() {
   set({ history: null, historyError: null });
   try { set({ history: await invoke('history') }); } catch (e) { set({ historyError: String(e) }); }
@@ -2281,12 +2420,16 @@ async function startUninstall(noPoint = false) {
     if (state.rpWant && !await ensurePoint([state.appId], state.details.app.displayName, 'card', () => startUninstall(true))) return;
   }
   // the exact quiet command the dialog showed; the core refuses unless the operation stored the same one
-  const quiet = !pkg && state.quietOn && state.details?.launch?.quiet ? state.details.launch.quiet.args : null;
-  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runLauncher: !!state.details?.launch?.launcher, runPkg: pkg ? { percent: null, local: !helperOn() } : null, runQuiet: quiet != null });
+  // the package manager's command the dialog showed, when it is the way (a manager's program, or the radio on "through Chocolatey")
+  const via = !pkg && mgrRoute() ? state.details.launch.manager.display : null;
+  const quiet = !pkg && via == null && state.quietOn && state.details?.launch?.quiet ? state.details.launch.quiet.args : null;
+  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runLauncher: !!state.details?.launch?.launcher, runPkg: pkg ? { percent: null, local: !helperOn() } : null, runQuiet: quiet != null || via != null, runMgr: via != null ? state.details.launch.manager.kind : null });
   timer = setInterval(tickElapsed, 1000);
   let op;
-  try { op = await invoke('uninstall', pkg ? { id: state.appId, hiddenOk: state.hiddenOk, keepData: keep } : { id: state.appId, hiddenOk: state.hiddenOk, quiet }); } catch (e) {
+  try { op = await invoke('uninstall', pkg ? { id: state.appId, hiddenOk: state.hiddenOk, keepData: keep } : { id: state.appId, hiddenOk: state.hiddenOk, quiet, via }); } catch (e) {
     clearInterval(timer);
+    // a program of the folder started meanwhile (a manager's command): back to the dialog with the list
+    if (via != null && quietNames(e) != null) { set({ view: 'card', busy: false, runQuiet: false, runMgr: null, modal: 'uninstall', quietRun: quietNames(e).split(', ').filter(Boolean) }); return; }
     // a program of the folder started meanwhile: back to the dialog, which names it and waits for a re-check
     if (quiet != null && quietNames(e) != null) { set({ view: 'card', busy: false, runQuiet: false, modal: 'uninstall', quietOn: true, quietRun: quietNames(e).split(', ').filter(Boolean) }); return; }
     const error = errText(e);
@@ -2299,6 +2442,7 @@ async function startUninstall(noPoint = false) {
   state.busy = false;
   state.runPkg = null;
   state.runQuiet = false;
+  state.runMgr = null;
   await afterNative(op);
 }
 
@@ -2311,6 +2455,7 @@ async function afterNative(op) {
   // an exit code of 0 is not news; the failure texts stay as they are
   const o = { next: ['home'], detail: [n.exitCode ? S.exitCode(n.exitCode) + (op.launch?.kind === 'msi' && S.msiCode[n.exitCode] ? ` — ${S.msiCode[n.exitCode]}` : '') : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n'),
     raw: [n.launchError, op.statusDetail].map((t) => rawOf(detailText(t))).filter(Boolean).join('\n') };
+  if (n.tool?.output) Object.assign(o, { output: n.tool.output, outputName: S.mgrOutput(S.mgrName[n.tool.kind] || ''), dropped: n.tool.dropped });
   const broken = !op.forced; // the program is still installed: a leftover preview and a removal by path are the ways on
   if (isPkgOp(op)) return set({ view: 'outcome', outcome: pkgOutcome(op), op, busy: false });
   if (n.launchError) { o.title = S.outNotStarted; o.sub = S.outNotStartedSub; if (broken) o.next = ['force', 'preview', 'home']; }
@@ -2617,6 +2762,13 @@ const actions = {
   'startup-undo': () => { const u = state.toast?.undo, e = u && sEntry(u.id); set({ toast: null }); if (e) startupApply(e, u.on); },
   'startup-retry': () => { const d = state.sdenied, e = d && sEntry(d.id); if (e) startupApply(e, d.on, true); },
   open: (el) => openCard(el.dataset.id),
+  'winget-load': () => loadWinget(),
+  'upgrade-open': () => upgradeOpen(),
+  'upgrade-go': () => upgradeRun(),
+  'via-set': (el) => { set({ viaMgr: el.dataset.via === 'mgr', quietOn: false, quietRun: null }); if (el.dataset.via === 'mgr') quietCheck(); },
+  'open-upgrade': async (el) => {
+    try { upgradeOutcome(await invoke('upgrade_record', { id: el.dataset.id })); } catch (e) { fail(e); }
+  },
   'open-op': async (el) => {
     const seq = ++openSeq;
     try {
@@ -2687,7 +2839,11 @@ const actions = {
     if (state.expanded.has(g)) state.expanded.delete(g); else state.expanded.add(g);
     render();
   },
-  toggle: (el) => { if (el.checked) state.selected.add(el.dataset.id); else state.selected.delete(el.dataset.id); render(); },
+  toggle: (el) => {
+    const c = (state.plan?.candidates || []).find((x) => x.id === el.dataset.id);
+    for (const x of c ? togetherOf(c) : [{ id: el.dataset.id }]) { if (el.checked) state.selected.add(x.id); else state.selected.delete(x.id); }
+    render();
+  },
   'toggle-group': (el) => toggleGroup(el.dataset.group),
   'export-json': () => exportJson(),
   'export-report': () => exportJson(),
@@ -2754,6 +2910,14 @@ const actions = {
   'batch-back': () => set({ view: 'list', tab: 'programs', batch: null }),
   'batch-hidden-ok': (el) => { state.batch.hiddenOk = el.checked; render(); },
   'batch-quiet': (el) => { state.batch.quiet = el.checked; render(); },
+  'batch-mgr': async (el) => {
+    const b = state.batch, want = el.checked;
+    set({ busy: true });
+    try {
+      const entries = await invoke('batch_prepare', { ids: b.entries.map((e) => e.appId), managers: want });
+      set({ batch: { ...b, entries, managers: want }, busy: false });
+    } catch (e) { fail(e); }
+  },
   'batch-keep-data': (el) => { state.batch.keepData = el.checked; render(); },
   'batch-run': () => batchRun(),
   'batch-stop-after': () => { invoke('batch_stop_after').catch(() => {}); state.batch.stopAfter = true; render(); },
@@ -2814,6 +2978,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.name === 'theme') setThemePref(e.target.value);
   if (e.target.id === 'menuon') menuSet(e.target.checked);
+  if (e.target.id === 'wingetauto') wingetAutoSet(e.target.checked);
   if (e.target.id === 'bkauto' || e.target.name === 'bkdays') {
     // the draft is only in the DOM and in `state.bkDraft`: no redraw, so focus and the arrow keys stay where they are
     const r = document.querySelector('#popover input[name=bkdays]:checked');
@@ -2912,7 +3077,7 @@ function escapeKey(e) {
 
 // Delete on a program of the list asks for the same confirmation as the card does.
 // The uninstall dialog starts with its choices at the safe defaults: the data of a package is kept, nothing is confirmed yet.
-const openUninstall = () => { set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored(), quietOn: false, quietRun: null }); loadRpStatus(); };
+const openUninstall = () => { set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored(), quietOn: false, quietRun: null, viaMgr: false }); loadRpStatus(); if (mgrRoute()) quietCheck(); };
 async function uninstallFromList(id) {
   await openCard(id);
   const d = state.details;
@@ -3057,8 +3222,10 @@ appWindow.onResized?.(async () => {
   applyBackdrop();
   state.helper = await invoke('helper_state').catch(() => state.helper);
   state.bk = await invoke('backup_settings').catch(() => null);
+  state.wingetAuto = await invoke('winget_auto').catch(() => false);
   render();
   loadApps();
+  if (state.wingetAuto) loadWinget();
   if (state.info.openPending) finderMap('finder_dropped', ''); // started by the Explorer menu: the path waits in the core
   checkUpdate(false);
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});

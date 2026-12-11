@@ -1,6 +1,7 @@
 # Host: builds everything the guest needs into target\lab\build. It never runs any of it. Keep this file ASCII-only.
+# -Managers also fetches the pinned Scoop release and Chocolatey nupkg of the package-manager scenarios (docs/package-managers.md): checked against a SHA-256, never executed here.
 # -OwnSetup also builds the product's own installer (the own-menu scenario, docs/explorer-menu.md): a release build, minutes long, without any signing key.
-param([switch]$OwnSetup)
+param([switch]$OwnSetup, [switch]$Managers)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $build = Join-Path $root 'target\lab\build'
@@ -128,6 +129,28 @@ if ($OwnSetup) {
     $setup = Get-ChildItem "$root\target\release\bundle\nsis\*-setup.exe" | Where-Object { $_.LastWriteTime -gt $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $setup) { throw 'the own installer was not built' }
     Copy-Item $setup.FullName "$build\own-setup.exe"
+}
+
+# Package-manager scenarios (docs/package-managers.md): Scoop's release zip and the Chocolatey nupkg, pinned by SHA-256 (taken from the downloads of 2026-12-12), downloaded
+# once into target\lab\cache\managers and copied into the build. The files are only copied to the guest; nothing is extracted or run on this machine.
+# shortcut: the pins are the releases of 2026-12-12; when a URL disappears or a scenario is moved to a newer release, update the pair of URL and hash together, and rerun managers-probe.
+if ($Managers) {
+    $cache = "$root\target\lab\cache\managers"
+    New-Item $cache -ItemType Directory -Force | Out-Null
+    New-Item "$build\managers" -ItemType Directory -Force | Out-Null
+    $pins = @(
+        @{ Name = 'scoop.zip'; Url = 'https://github.com/ScoopInstaller/Scoop/archive/refs/tags/v0.6.0.zip'; Sha256 = '77fa70f3133c70a7b17698235130767c3301d072c7ba2deaa2c939014e380875' },
+        @{ Name = 'chocolatey.nupkg'; Url = 'https://packages.chocolatey.org/chocolatey.2.8.0.nupkg'; Sha256 = 'ee434a25ee80583a667647f117bd9d18dfce4aefbb3b17bf05f5a54a63641a93' }
+    )
+    foreach ($pin in $pins) {
+        $file = "$cache\$($pin.Name)"
+        if (-not ((Test-Path $file) -and ((Get-FileHash $file -Algorithm SHA256).Hash -eq $pin.Sha256))) {
+            Remove-Item $file -ErrorAction SilentlyContinue
+            Invoke-WebRequest -Uri $pin.Url -OutFile $file -UseBasicParsing
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $pin.Sha256) { Remove-Item $file -ErrorAction SilentlyContinue; throw "$($pin.Name): the download does not match its pinned SHA-256; not used" }
+        }
+        Copy-Item $file "$build\managers\$($pin.Name)"
+    }
 }
 
 # Static CRT: a clean guest may lack vcruntime140.dll. --target keeps RUSTFLAGS away from build scripts and proc macros.

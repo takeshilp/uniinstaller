@@ -317,6 +317,8 @@ pub struct Env {
     pub browsers: crate::browser::BrowserPlaces,
     /// The Explorer menu's places (docs/explorer-menu.md).
     pub menu: MenuPlaces,
+    /// Where the package managers live (docs/package-managers.md): plain data; `manager::roots` reads the file system when asked.
+    pub managers: crate::manager::Inputs,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -332,7 +334,9 @@ impl Env {
         let both = |hives: &[(Hive, View)], p: &str| hives.iter().map(|(h, v)| RegPath::new(*h, *v, p)).collect::<Vec<_>>();
         use Hive::*;
         use View::*;
-        let folders = Folders::system(&data_dir)?;
+        let mut folders = Folders::system(&data_dir)?;
+        let managers = crate::manager::Inputs::real(&folders.named);
+        folders.protected_roots.extend(crate::manager::protected_paths(&managers));
         let startup = real_startup(&folders);
         let browsers = crate::browser::real_places(&folders);
         Ok(Env {
@@ -368,6 +372,7 @@ impl Env {
             packages: None,
             browsers,
             menu: MenuPlaces { classes: RegPath::new(Hkcu, V64, r"Software\Classes"), marker: RegPath::new(Hkcu, V64, r"Software\github\Uniinstaller") },
+            managers,
             data_dir,
             sandbox: false,
             protected: false,
@@ -422,6 +427,8 @@ impl Env {
         let mut folders = Folders::build(&named, &data_dir).expect("sandbox folders are always complete");
         // the stand-in for the protected store (`store::dir`)
         folders.protected_trees.push(r(crate::store::SANDBOX_DIR));
+        let managers = crate::manager::Inputs::sandbox(&root, &folders.named);
+        folders.protected_roots.extend(crate::manager::protected_paths(&managers));
         let base = format!(r"{TEST_KEY_PREFIX}\{tag}");
         let k = |name: &str, v: View| RegPath::new(Hive::Hkcu, v, format!(r"{base}\{name}"));
         let startup = sandbox_startup(&folders, &k);
@@ -456,6 +463,7 @@ impl Env {
             packages: Some(k("Packages", View::V64)),
             browsers,
             menu: MenuPlaces { classes: k("MenuClasses", View::V64), marker: k("MenuMarker", View::V64) },
+            managers,
             data_dir,
             sandbox: true,
             protected: false,

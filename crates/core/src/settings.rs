@@ -190,13 +190,47 @@ pub fn set(env: &Env, seen_ms: u64, auto_delete: bool, days: u32, confirmed: boo
         return Err(Error(SETTINGS_CONFIRM.into()));
     }
     doc.insert("backups".into(), serde_json::to_value(want)?);
+    write_doc(env, &doc)?;
+    Ok(want)
+}
+
+fn write_doc(env: &Env, doc: &Map<String, Value>) -> Result<()> {
     let (file, tmp) = (path(env), env.data_dir.join("settings.json.tmp"));
     let mut f = fs::File::create(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(&doc)?.as_bytes())?;
+    f.write_all(serde_json::to_string_pretty(doc)?.as_bytes())?;
     f.sync_all()?;
     drop(f);
     fs::rename(&tmp, file)?;
-    Ok(want)
+    Ok(())
+}
+
+/// Whether the program list reads winget's data at start (`winget.autoRead`, docs/package-managers.md): off unless the file of this store says true.
+/// A file that cannot be read, or a field of another type, means off. The user's own store holds it; it is never merged with the protected store's.
+pub fn winget_auto(env: &Env) -> bool {
+    let Ok(Some(text)) = fetch(env) else { return false };
+    serde_json::from_str::<Value>(&text).ok().and_then(|d| d.get("winget")?.get("autoRead")?.as_bool()).unwrap_or(false)
+}
+
+/// Writes `winget.autoRead` and keeps every other section (the backups' included, even when that one cannot be read). A file that is not a JSON object
+/// is replaced only when it cannot be read at all as one: then nothing of it is ours to keep.
+pub fn set_winget_auto(env: &Env, on: bool) -> Result<()> {
+    ops::guard(env)?;
+    let _lock = hold(env)?;
+    let mut doc = match fetch(env) {
+        Ok(None) => Map::new(),
+        Ok(Some(text)) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(m)) => m,
+            _ => return Err(Error("the settings file cannot be read; it was left as it is".into())),
+        },
+        Err(_) => return Err(Error("the settings file cannot be read; it was left as it is".into())),
+    };
+    let mut w = match doc.remove("winget") {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    w.insert("autoRead".into(), Value::Bool(on));
+    doc.insert("winget".into(), Value::Object(w));
+    write_doc(env, &doc)
 }
 
 #[cfg(test)]
@@ -218,6 +252,28 @@ mod tests {
     }
     fn put(e: &Env, text: &str) {
         std::fs::write(path(e), text).unwrap();
+    }
+
+    #[test]
+    fn winget_auto_keeps_the_other_sections() {
+        let t = tempfile::tempdir().unwrap();
+        let e = store(&t, "st_winget", "s");
+        assert!(!winget_auto(&e), "off by default");
+        put(&e, r#"{"backups": {"autoDelete": false, "days": 30, "changedMs": 5}, "future": [1]}"#);
+        set_winget_auto(&e, true).unwrap();
+        assert!(winget_auto(&e));
+        assert_eq!(read(&e), Read::Ok(Backups { auto_delete: false, days: 30, changed_ms: 5 }));
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path(&e)).unwrap()).unwrap();
+        assert_eq!(doc["future"], serde_json::json!([1]));
+        set_winget_auto(&e, false).unwrap();
+        assert!(!winget_auto(&e));
+        for bad in ["not json", "[1]", r#"{"winget": {"autoRead": "yes"}}"#] {
+            put(&e, bad);
+            assert!(!winget_auto(&e), "{bad}");
+        }
+        put(&e, "not json");
+        assert!(set_winget_auto(&e, true).is_err());
+        assert_eq!(std::fs::read_to_string(path(&e)).unwrap(), "not json", "an unreadable file is left alone");
     }
 
     #[test]

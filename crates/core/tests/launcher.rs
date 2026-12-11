@@ -429,9 +429,9 @@ fn a_queue_of_steam_games_waits_on_each_library() {
     steam_is_cmd(&f);
     // two Steam games and one normal program
     let list = [GAME_ID, CONTROL_ID, "HKCU64:SandboxOrphan"].map(String::from);
-    let entries = batch::prepare(&f.env, &list);
+    let entries = batch::prepare(&f.env, &list, false);
     assert!(entries.iter().all(|e| e.launch.is_some() && e.excluded.is_none()), "{entries:?}");
-    let mut b = batch::create(&f.env, &entries, false).unwrap();
+    let mut b = batch::create(&f.env, &entries, false, false).unwrap();
     let env = f.env.clone();
     let th = std::thread::spawn(move || {
         // Steam finishes each game only after the queue has begun it. Wait for the operation, not a fixed time: `ops::lock` is process-wide,
@@ -460,7 +460,7 @@ fn a_queue_of_steam_games_waits_on_each_library() {
         }
         Ok(op)
     };
-    batch::run(&f.env, &mut b, &stop, &after, begin, |op| ops::run_native(&f.env, &op.id, &o), |_, _| {}).unwrap();
+    batch::run(&f.env, &mut b, &stop, &after, begin, |_, op| ops::run_native(&f.env, &op.id, &o), |_, _| {}).unwrap();
     th.join().unwrap();
     assert!(b.stopped.is_none(), "{:?}", b.stopped);
     let statuses: Vec<_> = b.items.iter().map(|i| i.status).collect();
@@ -469,15 +469,15 @@ fn a_queue_of_steam_games_waits_on_each_library() {
     // a game that Steam never finishes stops the queue (the existing StillRunning rule)
     let f = steam();
     steam_is_cmd(&f);
-    let entries = batch::prepare(&f.env, &[GAME_ID.to_string(), "HKCU64:SandboxOrphan".to_string()]);
-    let mut b = batch::create(&f.env, &entries, false).unwrap();
+    let entries = batch::prepare(&f.env, &[GAME_ID.to_string(), "HKCU64:SandboxOrphan".to_string()], false);
+    let mut b = batch::create(&f.env, &entries, false, false).unwrap();
     let o = fast(1200);
     let begin = |it: &BatchItem| {
         let op = ops::begin(&f.env, &it.app_id, false)?;
         run_args(&f, &op, "/c exit 0");
         Ok(op)
     };
-    batch::run(&f.env, &mut b, &stop, &after, begin, |op| ops::run_native(&f.env, &op.id, &o), |_, _| {}).unwrap();
+    batch::run(&f.env, &mut b, &stop, &after, begin, |_, op| ops::run_native(&f.env, &op.id, &o), |_, _| {}).unwrap();
     assert!(matches!(b.stopped, Some(BatchStop::StillRunning {})), "{:?}", b.stopped);
     assert!(b.items[1].op_id.is_none(), "the queue did not go on");
 }

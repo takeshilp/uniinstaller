@@ -16,7 +16,7 @@ function Get-LabTokens {
         APPDATA = $env:APPDATA; LOCALAPPDATA = $env:LOCALAPPDATA
         DESKTOP = & $f 'Desktop'; PUBDESKTOP = & $f 'CommonDesktopDirectory'
         PROGRAMS = & $f 'Programs'; COMMONPROGRAMS = & $f 'CommonPrograms'; DOCS = & $f 'MyDocuments'
-        TASKS = "$env:SystemRoot\System32\Tasks"
+        TASKS = "$env:SystemRoot\System32\Tasks"; SCOOP = "$env:USERPROFILE\scoop"
     }
 }
 
@@ -145,6 +145,7 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     Add-Files 'C:\LabOutside' @() $L
     Add-Files 'C:\LabSteam' @() $L   # the fake Steam of the launcher scenarios (lab/apps/fakesteam.cs)
     Add-Files 'C:\LabLib2' @() $L
+    Add-Files $T.SCOOP @() $L   # Scoop's root of the package-manager scenarios (docs/package-managers.md); Chocolatey lives in ProgramData, read above
     Add-Tasks $L
     $cv = 'SOFTWARE\Microsoft\Windows\CurrentVersion'
     foreach ($hv in 'hklm64', 'hklm32', 'hkcu64') {

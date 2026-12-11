@@ -61,6 +61,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/restore-point.md`: the optional Windows restore point before an uninstall (roadmap 3h): the API and why, outcomes and the skip rule, the helper request and its COM security, the bounded wait, rate limit, pending record, sandbox fake, GUI, lab, shortcuts.
 - `docs/who-references.md`: "who references this file" (report only): input and path resolution, the places read, matching, file facts, threat model, GUI, measurements, shortcuts.
 - `docs/restore.md`: per-item restore: the bound request, needs and uses, the journal and interrupted restores, statuses, the GUI and its keyboard model, checks, measurements, shortcuts.
+- `docs/package-managers.md`: package managers (roadmap 3i): Scoop and Chocolatey rows and their own removal commands, winget source and the pinned upgrade, roots, places, the record as one choice, running tools, tests, measurements, lab.
 - `docs/quiet.md`: quiet uninstall (roadmap 3e): the model, detection rules, the run and its checks, the quiet batch, GUI, measurements, lab, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
 - `docs/store-apps.md`: Store and MSIX packages (row 3a): the package read, kinds hidden or blocked, the sandbox stand-in, keep data, restore and reinstall, facts and guesses, measurements.

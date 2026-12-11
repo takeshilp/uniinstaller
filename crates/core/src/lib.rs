@@ -13,6 +13,7 @@ pub mod icon;
 pub mod inventory;
 pub mod kv;
 pub mod launcher;
+pub mod manager;
 pub mod model;
 pub mod msi;
 pub mod msix;

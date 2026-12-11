@@ -872,6 +872,7 @@ mod tests {
             per_user: false,
             hidden: None,
             package: None,
+            manager: None,
         };
         let apps = vec![mk("a", None), mk("b", Some("{12345678-9ABC-DEF0-1234-56789ABCDEF0}")), mk("c", Some("{11111111-1111-1111-1111-111111111111}"))];
         assert_eq!(app_by_product(&apps, "{12345678-9abc-def0-1234-56789abcdef0}").map(|a| a.id.as_str()), Some("b"));

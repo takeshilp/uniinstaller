@@ -55,7 +55,7 @@ $Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | Where-Object { $_ }
 if (-not $Scenario) { $Scenario = $all }
 foreach ($name in $Scenario) { if ($all -notcontains $name) { throw "unknown scenario $name (known: $($all -join ', '))" } }
 Assert-NoSandbox
-& "$PSScriptRoot\build.ps1" -OwnSetup:($Scenario -contains 'own-menu')
+& "$PSScriptRoot\build.ps1" -OwnSetup:($Scenario -contains 'own-menu') -Managers:(@($Scenario | Where-Object { $_ -in 'managers-probe', 'scoop-app', 'choco-batch' }).Count -gt 0)
 $run = Join-Path $root "target\lab\out\$(Get-Date -Format yyyyMMdd-HHmmss)"
 $in = Join-Path $run '_in'   # the only folder the guest sees read-only; no host-executed script is ever in it
 New-Item "$in\build" -ItemType Directory -Force | Out-Null

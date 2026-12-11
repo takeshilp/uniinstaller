@@ -240,16 +240,16 @@ fn values_from_a_later_build_load_and_are_refused() {
 fn same_run_table() {
     let base = Launch { raw: "r".into(), exe: PathBuf::from(r"C:\a\u.exe"), args: "/x".into(), argv: vec!["/x".into()], ..Default::default() };
     let with_quiet = |args: &str| Launch { kind: Some(InstallerKind::Nsis), quiet: Some(QuietCmd { from: QuietFrom::Rule, args: args.into(), argv: vec![args.into()] }), ..base.clone() };
-    assert!(base.same_run(&base, false) && base.same_run(&base, true));
+    assert!(base.same_run(&base, false, false) && base.same_run(&base, true, false));
     // kind is never compared; quiet only in a quiet queue
-    assert!(base.same_run(&with_quiet("/S"), false), "a normal queue ignores a different detection");
-    assert!(!base.same_run(&with_quiet("/S"), true));
-    assert!(with_quiet("/S").same_run(&with_quiet("/S"), true));
-    assert!(!with_quiet("/S").same_run(&with_quiet("/S /x"), true));
-    assert!(with_quiet("/S").same_run(&with_quiet("/S /x"), false));
+    assert!(base.same_run(&with_quiet("/S"), false, false), "a normal queue ignores a different detection");
+    assert!(!base.same_run(&with_quiet("/S"), true, false));
+    assert!(with_quiet("/S").same_run(&with_quiet("/S"), true, false));
+    assert!(!with_quiet("/S").same_run(&with_quiet("/S /x"), true, false));
+    assert!(with_quiet("/S").same_run(&with_quiet("/S /x"), false, false));
     let mut other_kind = with_quiet("/S");
     other_kind.kind = Some(InstallerKind::Inno);
-    assert!(with_quiet("/S").same_run(&other_kind, true), "kind is ignored even in a quiet queue");
+    assert!(with_quiet("/S").same_run(&other_kind, true, false), "kind is ignored even in a quiet queue");
     // every other field is compared
     for edit in [
         (|l: &mut Launch| l.raw = "x".into()) as fn(&mut Launch),
@@ -262,7 +262,7 @@ fn same_run_table() {
     ] {
         let mut x = base.clone();
         edit(&mut x);
-        assert!(!base.same_run(&x, false) && !base.same_run(&x, true));
+        assert!(!base.same_run(&x, false, false) && !base.same_run(&x, true, false));
     }
 }
 

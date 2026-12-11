@@ -18,6 +18,7 @@ function Invoke-BatchScenario {
         $clicker = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$lab\guest\clicker.ps1", '-Log', "$out\clicks.log"
         $bargs = @('batch')
         if ($sc.batch.quiet) { $bargs += '--quiet' }
+        if ($sc.batch.managers) { $bargs += '--managers' }   # rows a package manager owns run through the manager (docs/package-managers.md)
         $bargs += @($sc.batch.programs)
         # Windows Installer logs every msiexec run to %TEMP%\MSI*.LOG while the policy value is set; copied out so a failed quiet MSI run can be read.
         $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'

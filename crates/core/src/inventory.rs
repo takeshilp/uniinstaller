@@ -61,6 +61,7 @@ fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<Installe
         product_code: is_guid(key_name).then(|| key_name.to_string()),
         hidden: (read_dword(k, "SystemComponent") == Some(1)).then_some(HiddenReason::SystemComponent),
         package: None,
+        manager: None,
     })
 }
 
@@ -117,25 +118,41 @@ pub fn list_programs(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp
     Ok(apps)
 }
 
-/// Registry programs plus the current user's Store and MSIX packages (`msix:<family>` ids), sorted by name. A package read that fails does not
+/// Registry programs plus the current user's Store and MSIX packages (`msix:<family>` ids), plus the Scoop and Chocolatey programs the managers know
+/// (`scoop:`, `scoop-global:`, `choco:` ids; a registry program Chocolatey installed gets its `manager`), sorted by name. A package read that fails does not
 /// fail the list: the programs are returned (`ops::others` and the GUI's `packages_status` ask the package read again to learn why).
 // shortcut: the package read runs after the registry read, one after the other (about 190 ms warm in a release build, docs/store-apps.md); upgrade: read them on two threads if the list gets slower.
 pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
     let mut apps = list_programs(env, include_hidden)?;
     if let Ok(read) = crate::msix::read(env) {
         apps.extend(read.apps.into_iter().filter(|a| include_hidden || a.hidden.is_none()));
-        apps.sort_by_key(|a| a.display_name.to_lowercase());
     }
+    // shortcut: the manager reads run after the registry and package reads, one after the other, and a Chocolatey read keeps a 60 s per-process cache; upgrade:
+    // read them on their own threads if the list gets slower.
+    apps.extend(crate::manager::scoop::read(env));
+    crate::manager::choco::attach(env, &mut apps, true);
+    apps.retain(|a| include_hidden || a.hidden.is_none());
+    apps.sort_by_key(|a| a.display_name.to_lowercase());
     Ok(apps)
 }
 
 /// One program by id. A package id reads only its family; a registry id never reads packages, so `describe` and `begin` of a Win32 program
 /// cost nothing new.
 pub fn find_app(env: &Env, id: &str) -> Result<InstalledApp> {
+    let missing = || Error(format!("program not found: {id}"));
     if let Some(family) = id.strip_prefix(crate::msix::ID_PREFIX) {
-        return crate::msix::family(env, family)?.ok_or_else(|| Error(format!("program not found: {id}")));
+        return crate::msix::family(env, family)?.ok_or_else(missing);
     }
-    list_programs(env, true)?.into_iter().find(|a| a.id == id).ok_or_else(|| Error(format!("program not found: {id}")))
+    if id.starts_with(crate::manager::SCOOP_PREFIX) || id.starts_with(crate::manager::SCOOP_GLOBAL_PREFIX) {
+        return crate::manager::scoop::find(env, id).ok_or_else(missing);
+    }
+    if id.starts_with(crate::manager::CHOCO_PREFIX) {
+        return crate::manager::choco::find(env, id).ok_or_else(missing);
+    }
+    let mut all = list_programs(env, true)?;
+    // a registry program Chocolatey installed carries its package (one read of the packages, cached; none at all without a Chocolatey folder)
+    crate::manager::choco::attach(env, &mut all, false);
+    all.into_iter().find(|a| a.id == id).ok_or_else(missing)
 }
 
 /// Whether the program's uninstall entry is gone, orphaned (entry kept, program gone) or still present.
@@ -186,7 +203,7 @@ mod tests {
         let mut a = InstalledApp {
             id: "x".into(), key_name: "x".into(), sources: vec![], display_name: "n".into(), display_version: None, publisher: None,
             install_location: None, display_icon: Some(r#""C:\A B\app.exe",0"#.into()), uninstall_string: None, quiet_uninstall_string: None,
-            modify_path: None, install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None,
+            modify_path: None, install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,
         };
         assert_eq!(icon_path(&a).unwrap(), PathBuf::from(r"C:\A B\app.exe"));
         a.display_icon = Some(r"C:\a\b.ico".into());

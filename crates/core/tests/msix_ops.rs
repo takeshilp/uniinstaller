@@ -574,7 +574,7 @@ fn batch_with_packages() {
     let f = with_packages();
     let runtime = msix::app_id("Sandbox.Runtime_sbxtest3d8bbw");
     let system = msix::app_id("Sandbox.SystemApp_sbxtest3d8bbw");
-    let entries = uni_core::batch::prepare(&f.env, &[runtime.clone(), id(), system.clone()]);
+    let entries = uni_core::batch::prepare(&f.env, &[runtime.clone(), id(), system.clone()], false);
     let excluded: Vec<(&str, Option<&str>)> = entries.iter().map(|e| (e.app_id.as_str(), e.excluded.as_deref())).collect();
     assert_eq!(excluded, [(runtime.as_str(), Some("PKG_FRAMEWORK")), (id().as_str(), None), (system.as_str(), Some("PKG_SYSTEM"))]);
     let entry = entries.iter().find(|e| e.app_id == id()).unwrap();
@@ -584,16 +584,16 @@ fn batch_with_packages() {
     // a running package is skipped with its code, the queue goes on and ends
     key(&f).set_value("Running", &vec!["notes.exe".to_string()]).unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut b = uni_core::batch::create(&f.env, &confirmed, false).unwrap();
+    let mut b = uni_core::batch::create(&f.env, &confirmed, false, false).unwrap();
     let run = |b: &mut Batch| {
-        uni_core::batch::run(&f.env, b, &stop, &stop, |it| ops::begin(&f.env, &it.app_id, false), |op| ops::run_native(&f.env, &op.id, &opts()), |_, _| {})
+        uni_core::batch::run(&f.env, b, &stop, &stop, |it| ops::begin(&f.env, &it.app_id, false), |_, op| ops::run_native(&f.env, &op.id, &opts()), |_, _| {})
     };
     run(&mut b).unwrap();
     assert!(b.items[0].skipped.as_deref().is_some_and(|s| s.starts_with(ops::PKG_RUNNING)), "{:?}", b.items[0]);
     assert!(registered(&f) && b.stopped.is_none() && b.ended_ms.is_some());
     // idle: removed through remove_package with its data kept, ready for the review
     key(&f).delete_value("Running").unwrap();
-    let mut b = uni_core::batch::create(&f.env, &confirmed, false).unwrap();
+    let mut b = uni_core::batch::create(&f.env, &confirmed, false, false).unwrap();
     run(&mut b).unwrap();
     assert_eq!(b.items[0].status, Some(OpStatus::AwaitingReview), "{:?}", b.items[0]);
     assert!(!registered(&f) && b.stopped.is_none());

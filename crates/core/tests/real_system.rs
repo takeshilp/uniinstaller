@@ -1043,3 +1043,38 @@ fn real_system_quiet_kinds() {
     println!("kinds (all, visible): {kinds:?}");
     println!("quiet commands (all, visible): {quiet:?}; hidden with a quiet command: {hidden_quiet}");
 }
+
+/// Read-only (docs/package-managers.md): where Scoop and Chocolatey live on this machine, how many rows each adds, how many registry programs a
+/// Chocolatey package maps onto (route and label only), the cost of the list with and without the manager reads, and one `winget list` read with the
+/// number of programs it maps. Never runs an uninstall or an upgrade; winget is skipped in an elevated process.
+#[test]
+#[ignore = "reads the real registry and file system, and runs one `winget list`"]
+fn real_system_managers() {
+    use uni_core::manager;
+    let env = Env::system().unwrap();
+    let r = manager::roots(&env);
+    println!("scoop {:?}\nscoop global {:?}\nscoop cache {:?}\nscoop ambiguous {}\nchoco {:?} (user override {})", r.scoop, r.scoop_global, r.scoop_cache, r.scoop_ambiguous, r.choco, r.choco_user_override);
+    let t = Instant::now();
+    let registry_only = uni_core::inventory::list_programs(&env, true).unwrap();
+    let base_ms = t.elapsed().as_millis();
+    let t = Instant::now();
+    let apps = list_apps(&env, true).unwrap();
+    let all_ms = t.elapsed().as_millis();
+    let by = |k: uni_core::model::ManagerKind| apps.iter().filter(|a| a.manager.as_ref().is_some_and(|m| m.kind == k)).collect::<Vec<_>>();
+    let scoop = by(uni_core::model::ManagerKind::Scoop);
+    let choco = by(uni_core::model::ManagerKind::Chocolatey);
+    let rows = |v: &[&uni_core::model::InstalledApp]| v.iter().filter(|a| a.sources.is_empty()).count();
+    println!("registry programs {} ({base_ms} ms), whole list {} ({all_ms} ms)", registry_only.len(), apps.len());
+    println!("scoop rows {} (route {}, no route {}), global {}", scoop.len(), scoop.iter().filter(|a| a.manager.as_ref().unwrap().route).count(), scoop.iter().filter(|a| !a.manager.as_ref().unwrap().route).count(), scoop.iter().filter(|a| a.manager.as_ref().unwrap().global).count());
+    println!("choco rows {} (hidden parts {}), registry programs labelled {} (route {})", rows(&choco), choco.iter().filter(|a| a.hidden.is_some()).count(), choco.len() - rows(&choco), choco.iter().filter(|a| !a.sources.is_empty() && a.manager.as_ref().unwrap().route).count());
+    assert!(apps.len() >= registry_only.len());
+    if uni_core::elevation::is_elevated() {
+        println!("elevated: winget is not read");
+        return;
+    }
+    let t = Instant::now();
+    match manager::winget::read(&env) {
+        Ok(info) => println!("winget: {} programs mapped, {} with an upgrade, {} ms (tool {} ms)", info.by_app.len(), info.by_app.values().filter(|e| e.upgrade.is_some()).count(), t.elapsed().as_millis(), info.read_ms),
+        Err(e) => println!("winget: {e:?} after {} ms", t.elapsed().as_millis()),
+    }
+}

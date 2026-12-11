@@ -1,0 +1,4 @@
+{ "about": "A Scoop program (docs/package-managers.md, rule 35): Scoop is laid out from its pinned release and installs labscoop (bin, shortcut, persist, a pre_uninstall that records the environment). uni-lab native --via-manager runs `scoop uninstall labscoop` from the row's stored command; the output is captured, apps\\labscoop is gone, the persist folder and the cache file are offered (not preselected, policy unblocked takes them), removed and restored. Scoop's other folders survive.",
+  "install": [], "after_install": [], "target": "labscoop", "select": "unblocked", "managers": { "setup": "scoop" }, "viaManager": true,
+  "owned": ["{SCOOP}\\persist\\labscoop", "{SCOOP}\\cache\\labscoop#1.0.0#ce1c454.zip"], "userdoc": [],
+  "control": ["{SCOOP}\\buckets", "{SCOOP}\\apps\\scoop"], "gap": [] }

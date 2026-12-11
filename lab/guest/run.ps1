@@ -130,6 +130,7 @@ try {
 
     # Explorer menu probe (docs/explorer-menu.md S0): no install, no snapshots, its own file; return runs the finally block below.
     if ($sc.menuProbe) { . "$lab\guest\menu-probe.ps1"; Invoke-MenuProbe; $done.ok = $true; return }
+    if ($sc.managersProbe) { . "$lab\guest\managers.ps1"; Invoke-ManagersProbe; $done.ok = $true; return }
     if ($sc.ownMenu) { . "$lab\guest\own-menu.ps1"; Invoke-OwnMenu; $done.ok = $true; return }
 
     # State that must exist before the baseline (a trace scenario overwrites it during the install).
@@ -212,6 +213,7 @@ try {
             Wait-Until { Test-Path 'C:\LabSteam\client.ready' } 30 'the fake Steam client'
         }
     }
+    if ($sc.managers) { . "$lab\guest\managers.ps1"; Invoke-ManagersSetup $sc.managers.setup }   # Scoop or Chocolatey and one test package (docs/package-managers.md)
     Save-Inventory $out 's1' $T; Step 's1'
     if ($sc.msix) { Save-Pkg 's1' }
     if ($sc.otherUsers) { Save-OtherUsers 's1' }
@@ -284,6 +286,7 @@ try {
         } elseif ((-not $sc.force) -or $sc.force.run) {
             $clicker = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$lab\guest\clicker.ps1", '-Log', "$out\clicks.log"
             $nargs = @('native', $op)
+            if ($sc.viaManager) { $nargs += '--via-manager' }   # the stored package-manager command, not the program's own uninstaller
             if ($sc.quiet) { $nargs += '--quiet' }   # the stored quiet command, no windows (docs/quiet.md)
             try { $code = Lab 'op-native.json' $nargs } finally { Stop-Process -Id $clicker.Id -Force -ErrorAction SilentlyContinue }
             if ($code -ne 0) { throw 'native failed' }

@@ -127,6 +127,27 @@ fn a_key_is_tied_by_the_id_a_host_manifest_named_before_the_uninstall() {
 }
 
 #[test]
+fn an_install_location_that_is_a_junction_yields_no_extension_ids() {
+    let f = fixture();
+    // a real folder holding a host manifest, and a program whose InstallLocation is a junction to it
+    let real = f.second_dir().join("real");
+    write(&real.join("host.json"), &manifest(&[A], "host.exe"));
+    let link = f.second_dir().join("link");
+    uni_core::paths::make_junction(&link, &real).unwrap();
+    put(&key(&f, CHROME_HOST, Slot::Hkcu, "com.sandbox.junction"), &[("", &real.join("host.json").to_string_lossy())]);
+    let k = registry::create(&f.env.uninstall_roots[0].child("JunctionApp"), KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "DisplayName", "Junction App", false).unwrap();
+    registry::set_string(&k, "UninstallString", "cmd.exe /c exit 0", false).unwrap();
+    registry::set_string(&k, "InstallLocation", &link.to_string_lossy(), false).unwrap();
+    let begun = ops::begin(&f.env, "HKCU64:JunctionApp", false).unwrap();
+    assert!(begun.ext_ids.is_empty(), "{:?}", begun.ext_ids);
+    // the same program with the real folder named directly does capture the id (the test would pass vacuously otherwise)
+    registry::set_string(&k, "InstallLocation", &real.to_string_lossy(), false).unwrap();
+    let begun = ops::begin(&f.env, "HKCU64:JunctionApp", false).unwrap();
+    assert_eq!(begun.ext_ids.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), [A], "{:?}", begun.ext_ids);
+}
+
+#[test]
 fn another_programs_manifest_outside_the_folder_blocks_the_key() {
     let f = fixture();
     let m = notes_dir(&f.env).join("host.json");

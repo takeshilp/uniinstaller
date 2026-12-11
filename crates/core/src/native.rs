@@ -39,13 +39,16 @@ pub struct RunOptions {
     pub after_keep: Option<Box<dyn Fn() + Send + Sync>>,
     /// Run the program's command without windows (`launch.quiet`, docs/quiet.md); `ops` resolves and checks it, this module only carries the flag.
     pub quiet: bool,
+    /// Run the package manager's command instead of the program's own uninstaller (`launch.manager`, docs/package-managers.md). A manager-only program
+    /// runs it whatever this says.
+    pub via_manager: bool,
 }
 
 pub type ProgressCallback = Box<dyn Fn(u32) + Send + Sync>;
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None, quiet: false }
+        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None, quiet: false, via_manager: false }
     }
 }
 
@@ -273,6 +276,189 @@ pub(crate) fn wait_tree(root: HANDLE, image: String, opts: &RunOptions, mut run:
     run
 }
 
+// ------------------------------------------------------------------------------------------------------------------------------------------
+// Package managers' tools (docs/package-managers.md): a hidden process with its output captured.
+// ------------------------------------------------------------------------------------------------------------------------------------------
+
+/// The most characters of a tool's output a record keeps when a client reports a run (two kept ends of 32 KB each, with room for the marker).
+pub const TOOL_OUTPUT_MAX: usize = 70_000;
+
+/// How much of a tool's output is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureMode {
+    /// The first and the last `each` bytes (a removal run).
+    HeadTail { each: usize },
+    /// The first `max` bytes (a read that is parsed); the rest is read and dropped.
+    Whole { max: usize },
+}
+
+/// The shared buffer a tool's reader thread fills. The reader never stops reading, so the child never blocks on a full pipe.
+#[derive(Debug)]
+pub(crate) struct Capture {
+    mode: CaptureMode,
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    pub(crate) dropped: u64,
+    pub(crate) done: bool,
+}
+
+impl Capture {
+    pub(crate) fn new(mode: CaptureMode) -> Capture {
+        Capture { mode, head: Vec::new(), tail: Vec::new(), dropped: 0, done: false }
+    }
+
+    pub(crate) fn push(&mut self, mut data: &[u8]) {
+        match self.mode {
+            CaptureMode::Whole { max } => {
+                let room = max.saturating_sub(self.head.len()).min(data.len());
+                self.head.extend_from_slice(data.get(..room).unwrap_or_default());
+                self.dropped += (data.len() - room) as u64;
+            }
+            CaptureMode::HeadTail { each } => {
+                let room = each.saturating_sub(self.head.len()).min(data.len());
+                self.head.extend_from_slice(data.get(..room).unwrap_or_default());
+                data = data.get(room..).unwrap_or_default();
+                self.tail.extend_from_slice(data);
+                if self.tail.len() > each {
+                    let cut = self.tail.len() - each;
+                    self.tail.drain(..cut);
+                    self.dropped += cut as u64;
+                }
+            }
+        }
+    }
+
+    /// The text so far: head, a line break, tail, decoded and cleaned. `truncated` is true when the whole-mode limit cut the output.
+    pub(crate) fn snapshot(&self) -> crate::model::ToolRun {
+        let mut text = clean_output(&decode_output(&self.head));
+        if !self.tail.is_empty() {
+            text.push('\n');
+            text.push_str(&clean_output(&decode_output(&self.tail)));
+        }
+        crate::model::ToolRun { kind: None, output: text, dropped: self.dropped, truncated: matches!(self.mode, CaptureMode::Whole { .. }) && self.dropped > 0 }
+    }
+}
+
+/// UTF-8 when the bytes are valid, else the OEM code page (what console tools print).
+pub(crate) fn decode_output(b: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(b) {
+        return s.to_string();
+    }
+    use windows::Win32::Globalization::{CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+    // SAFETY: the first call sizes the buffer, the second fills exactly that many UTF-16 units.
+    unsafe {
+        let n = MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, None);
+        if n <= 0 {
+            return String::from_utf8_lossy(b).into_owned();
+        }
+        let mut w = vec![0u16; n as usize];
+        let m = MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut w));
+        String::from_utf16_lossy(w.get(..m.max(0) as usize).unwrap_or_default())
+    }
+}
+
+/// Strips ANSI escape sequences and control characters (but `\n` and `\t`), `\r\n` becomes `\n`, a lone `\r` starts a line.
+pub(crate) fn clean_output(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\u{1b}' => {
+                if it.peek() == Some(&'[') {
+                    it.next();
+                    // CSI: parameter and intermediate bytes, then one final byte 0x40..=0x7E
+                    for x in it.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&x) {
+                            break;
+                        }
+                    }
+                }
+            }
+            '\r' => {
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                }
+                out.push('\n');
+            }
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Starts a manager's command hidden, with its output captured, and waits for its whole process tree like an uninstaller run (`wait_tree`): the child
+/// gets the command's environment, no window, no stdin; stdout and stderr share one pipe whose reader thread always reads to the end. When the tree has
+/// ended the reader gets 2 more seconds (a descendant may hold the pipe). A stop or a timeout stops waiting only: nothing is killed and the reader keeps
+/// draining. `NativeRun.quiet` is true and `tool` holds the output.
+// shortcut: the output is kept as the first and last 32 KB (the middle is counted, not kept); upgrade: spill the whole output to a file next to the manifest.
+pub fn run_tool(cmd: &crate::manager::ToolCmd, opts: &RunOptions, mode: CaptureMode) -> NativeRun {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::Mutex;
+    let mut run = NativeRun { started_ms: now_ms(), quiet: true, ..Default::default() };
+    let fail = |mut run: NativeRun, e: String| {
+        run.launch_error = Some(e);
+        run.ended_ms = now_ms();
+        run
+    };
+    let (mut reader, writer) = match std::io::pipe() {
+        Ok(p) => p,
+        Err(e) => return fail(run, e.to_string()),
+    };
+    let child = {
+        let mut c = Command::new(&cmd.exe);
+        c.args(&cmd.args).current_dir(&cmd.cwd).stdin(Stdio::null()).creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */);
+        match writer.try_clone() {
+            Ok(w2) => c.stdout(writer).stderr(w2),
+            Err(e) => return fail(run, e.to_string()),
+        };
+        for (k, v) in &cmd.env_set {
+            c.env(k, v);
+        }
+        for k in &cmd.env_remove {
+            c.env_remove(k);
+        }
+        // `c` (and the write ends it holds) drops at the end of this block: only the child keeps them, so the reader sees the end of the output
+        match c.spawn() {
+            Ok(ch) => ch,
+            Err(e) => return fail(run, e.to_string()),
+        }
+    };
+    let cap = Arc::new(Mutex::new(Capture::new(mode)));
+    let reader_cap = cap.clone();
+    let spawned = std::thread::Builder::new().spawn(move || {
+        use std::io::Read;
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => reader_cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(buf.get(..n).unwrap_or_default()),
+            }
+        }
+        reader_cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done = true;
+    });
+    if spawned.is_err() {
+        return fail(run, "cannot start the output reader".into());
+    }
+    // SAFETY: opens a second handle on the child for the wait; `wait_tree` owns and closes it.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, child.id()) };
+    let Ok(handle) = handle else { return fail(run, "cannot open the process".into()) };
+    let image = cmd.exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    run = wait_tree(handle, image, opts, run);
+    run.quiet = true;
+    if !run.stopped_by_user && !run.timed_out {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(2) && !cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    run.tool = Some(cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).snapshot());
+    drop(child);
+    run
+}
+
 /// The name Windows Installer holds while it runs a transaction.
 pub const MSI_MUTEX: &str = r"Global\_MSIExecute";
 /// Longest wait for another Windows Installer run (`wait_msi_idle`); after it the run starts anyway and msiexec answers 1618 itself.
@@ -395,6 +581,30 @@ mod tests {
         assert!(!reboot_required(Some(0)));
         assert!(!reboot_required(Some(1602)));
         assert!(!reboot_required(None));
+    }
+
+    #[test]
+    fn capture_keeps_head_and_tail() {
+        let mut c = Capture::new(CaptureMode::HeadTail { each: 4 });
+        c.push(b"ab");
+        c.push(b"cdefgh");
+        c.push(b"ijkl");
+        let t = c.snapshot();
+        assert_eq!((t.output.as_str(), t.dropped, t.truncated), ("abcd\nijkl", 4, false));
+        let mut w = Capture::new(CaptureMode::Whole { max: 5 });
+        w.push(b"abc");
+        w.push(b"defgh");
+        let t = w.snapshot();
+        assert_eq!((t.output.as_str(), t.dropped, t.truncated), ("abcde", 3, true));
+    }
+
+    #[test]
+    fn output_is_decoded_and_cleaned() {
+        assert_eq!(decode_output("caf\u{e9}".as_bytes()), "caf\u{e9}");
+        // not UTF-8: read with the OEM page, never panics or loses the rest
+        assert!(decode_output(&[b'a', 0xff, 0xfe, b'b']).starts_with('a'));
+        assert_eq!(clean_output("a\r\nb\rc\u{1b}[31mred\u{1b}[0m\u{7}\td\u{1b}"), "a\nb\ncred\td");
+        assert_eq!(clean_output("\u{1b}[31"), "", "an unfinished escape ends the text, nothing is read past it");
     }
 
     #[test]

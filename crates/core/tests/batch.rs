@@ -36,14 +36,14 @@ fn ids(v: &[&str]) -> Vec<String> {
 
 /// prepare + create, with the real begin and run_native.
 fn batch_of(f: &Fixture, list: &[&str]) -> Batch {
-    let entries = batch::prepare(&f.env, &ids(list));
-    batch::create(&f.env, &entries, false).unwrap()
+    let entries = batch::prepare(&f.env, &ids(list), false);
+    batch::create(&f.env, &entries, false, false).unwrap()
 }
 
 fn run_plain(f: &Fixture, b: &mut Batch, hidden_ok: bool, timeout_ms: u64) {
     let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
     let o = opts(timeout_ms);
-    batch::run(&f.env, b, &stop, &after, |it| ops::begin(&f.env, &it.app_id, hidden_ok), |op| ops::run_native(&f.env, &op.id, &o), |_, _| {}).unwrap();
+    batch::run(&f.env, b, &stop, &after, |it| ops::begin(&f.env, &it.app_id, hidden_ok), |_, op| ops::run_native(&f.env, &op.id, &o), |_, _| {}).unwrap();
 }
 
 fn notes_exe(f: &Fixture) -> std::path::PathBuf {
@@ -62,7 +62,7 @@ fn prepare_lists_commands_and_exclusions() {
     let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
     registry::set_string(&registry::create(&f.env.uninstall_roots[0].child("SandboxSelf"), KEY_ALL_ACCESS).unwrap(), "InstallLocation", &exe_dir.to_string_lossy(), false).unwrap();
     let list = ids(&[NOTES, "HKCU64:SandboxSystemComponent", &me, NOTES, "HKCU64:NoSuchProgram"]);
-    let e = batch::prepare(&f.env, &list);
+    let e = batch::prepare(&f.env, &list, false);
     assert_eq!(e.iter().map(|x| x.app_id.as_str()).collect::<Vec<_>>(), [NOTES, "HKCU64:SandboxSystemComponent", me.as_str(), "HKCU64:NoSuchProgram"], "order kept, duplicate dropped");
     assert_eq!(e[0].launch, ops::describe(&f.env, NOTES).unwrap().launch);
     assert!(e[0].launch.is_some() && e[0].excluded.is_none() && e[0].app.is_some());
@@ -75,7 +75,7 @@ fn prepare_lists_commands_and_exclusions() {
     // the refactored check in `begin` still refuses it
     assert_eq!(ops::begin(&f.env, &me, false).unwrap_err(), Error(ops::SELF.into()));
     // nothing runnable: no record is written
-    assert_eq!(batch::create(&f.env, &e[1..], false).unwrap_err(), Error(batch::NOTHING.into()));
+    assert_eq!(batch::create(&f.env, &e[1..], false, false).unwrap_err(), Error(batch::NOTHING.into()));
     assert!(batch::interrupted(&f.env).unwrap().is_empty());
     assert!(!f.env.data_dir.join("batches").exists());
 }
@@ -134,7 +134,7 @@ fn stop_after_and_restart() {
         &stop,
         &after,
         |it| ops::begin(&f.env, &it.app_id, false),
-        |op| {
+        |_, op| {
             let r = ops::run_native(&f.env, &op.id, &o);
             after.store(true, SeqCst);
             r
@@ -173,7 +173,7 @@ fn stop_after_and_restart() {
             stop.store(true, SeqCst);
             r
         },
-        |op| {
+        |_, op| {
             natives.fetch_add(1, SeqCst);
             ops::run_native(&f.env, &op.id, &opts(60_000))
         },
@@ -221,7 +221,7 @@ fn changed_or_gone_is_skipped() {
             op.launch.args.push_str(" /extra");
             Ok(op)
         },
-        |op| {
+        |_, op| {
             natives.fetch_add(1, SeqCst);
             Ok(op.clone())
         },
@@ -253,7 +253,7 @@ fn begin_and_native_errors() {
     let f = Fixture::new();
     let mut b = batch_of(&f, &[NOTES, SUITE]);
     let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
-    batch::run(&f.env, &mut b, &stop, &after, |it| ops::begin(&f.env, &it.app_id, false), |_| Err(Error("helper connection lost: test".into())), |_, _| {}).unwrap();
+    batch::run(&f.env, &mut b, &stop, &after, |it| ops::begin(&f.env, &it.app_id, false), |_, _| Err(Error("helper connection lost: test".into())), |_, _| {}).unwrap();
     assert_eq!(b.stopped, Some(BatchStop::Failed { error: "helper connection lost: test".into() }));
     assert!(b.items[0].op_id.is_some() && b.items[0].status.is_none());
     untouched(&b, 1);
@@ -274,7 +274,7 @@ fn crash_points_leave_an_interrupted_record() {
         &stop,
         &after,
         |it| ops::begin(&f.env, &it.app_id, false),
-        |op| ops::run_native(&f.env, &op.id, &o),
+        |_, op| ops::run_native(&f.env, &op.id, &o),
         |_, at| {
             let Some(i) = at else { return };
             // what a kill at this point would leave on disk
@@ -348,8 +348,8 @@ const QUIET_APP: &str = "HKCU64:SandboxQuiet";
 
 /// prepare + create for a quiet queue (the box ticked) on a fixture that also has Sandbox Quiet.
 fn quiet_batch(f: &Fixture, list: &[&str], quiet: bool) -> Batch {
-    let entries = batch::prepare(&f.env, &ids(list));
-    batch::create(&f.env, &entries, quiet).unwrap()
+    let entries = batch::prepare(&f.env, &ids(list), false);
+    batch::create(&f.env, &entries, quiet, false).unwrap()
 }
 
 /// The GUI's `native` step: the quiet command for the items that have one in a quiet queue.
@@ -363,7 +363,7 @@ fn run_queue(f: &Fixture, b: &mut Batch) {
         &stop,
         &after,
         |it| ops::begin(&f.env, &it.app_id, false),
-        |op| {
+        |_, op| {
             o.quiet = quiet && op.launch.quiet.is_some();
             ops::run_native(&f.env, &op.id, &o)
         },
@@ -479,7 +479,7 @@ fn quiet_running_from_the_native_step_is_a_skip_not_a_failure() {
         &stop,
         &after,
         |it| ops::begin(&f.env, &it.app_id, false),
-        |op| if first.swap(false, SeqCst) { Err(Error("QUIET_RUNNING:notes.exe".into())) } else { ops::run_native(&f.env, &op.id, &o) },
+        |_, op| if first.swap(false, SeqCst) { Err(Error("QUIET_RUNNING:notes.exe".into())) } else { ops::run_native(&f.env, &op.id, &o) },
         |_, _| {},
     )
     .unwrap();

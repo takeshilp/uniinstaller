@@ -1,0 +1,8 @@
+{ "about": "Chocolatey in a batch (docs/package-managers.md, rule 35): Chocolatey is laid out from its pinned nupkg; labchoco (a meta package) + labchoco.install wrap the per-machine NSIS test app Lab Machine, labchocoport is a portable package. uni-lab batch --managers removes both through choco uninstall, in order, one at a time, with --no-color accepted and the output captured; lib\\labchoco, lib\\labchoco.install, lib\\labchocoport and the Uninstall entry are gone at s2. The scan, apply and restore of the NSIS app are not part of this scenario.",
+  "install": [], "after_install": [], "managers": { "setup": "choco" },
+  "batch": { "managers": true, "quiet": false, "programs": ["Lab Machine", "labchocoport"],
+    "expect": [
+      { "name": "Lab Machine", "manager": "chocolatey", "gone": ["{PD}\\chocolatey\\lib\\labchoco", "{PD}\\chocolatey\\lib\\labchoco.install"], "key": "key:hklm64:software\\microsoft\\windows\\currentversion\\uninstall\\labmachine" },
+      { "name": "labchocoport", "manager": "chocolatey", "gone": ["{PD}\\chocolatey\\lib\\labchocoport"], "key": null }
+    ] },
+  "owned": [], "userdoc": [], "control": [], "gap": [] }

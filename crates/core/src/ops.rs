@@ -29,6 +29,8 @@ mod package;
 pub use package::*;
 mod quiet_run;
 pub use quiet_run::*;
+mod manager_run;
+pub use manager_run::*;
 
 // shortcut: `OP_LOCK` is per process and `lock_op`'s file lock is per operation: a window that holds an operation's lock longer than
 // `OP_BUSY_WAIT` (an uninstaller run, a Restart Manager shutdown) makes another window answer `OP_BUSY` instead of waiting; what stays
@@ -162,10 +164,16 @@ pub fn load(env: &Env, op_id: &str) -> Result<Operation> {
     if op.id != op_id {
         return Err(Error("manifest id does not match its folder".into()));
     }
-    if op.schema > SCHEMA {
+    if op.schema > MANAGER_SCHEMA {
         return Err(Error("written by a newer version of Uniinstaller".into()));
     }
     Ok(op)
+}
+
+/// The code why the launch's manager command may not run in this process, if it has one and it may not.
+fn refused(env: &Env, launch: Option<&Launch>) -> Option<String> {
+    let run = launch?.manager.as_ref()?;
+    crate::manager::can_run(env, run, crate::manager::RunCtx::of(env)).err().map(|e| e.0)
 }
 
 pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
@@ -183,7 +191,16 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
             package_full_name: Some(p.full_name.clone()),
             ..Default::default()
         });
-        return Ok(AppDetails { app, launch, launch_error: blocked, trace: None });
+        return Ok(AppDetails { app, launch, launch_error: blocked, trace: None, manager_refused: None });
+    }
+    // A Scoop or Chocolatey program without an Uninstall entry: the manager's command is its launch (docs/package-managers.md).
+    if crate::manager::is_manager_id(&app.id) {
+        let (launch, launch_error) = match crate::manager::launch_of(env, &app) {
+            Ok(l) => (Some(l), None),
+            Err(e) => (None, Some(e)),
+        };
+        let manager_refused = refused(env, launch.as_ref());
+        return Ok(AppDetails { app, launch, launch_error, trace: None, manager_refused });
     }
     let (launch, launch_error) = match app.uninstall_string.as_deref() {
         None => (None, Some("no uninstall command".to_string())),
@@ -194,15 +211,22 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
                     l.launcher = g;
                     // The installer type and the command without windows, by evidence (docs/quiet.md); a launcher game gets none.
                     (l.kind, l.quiet) = crate::quiet::detect(env, &app, &l);
+                    // the manager's own command as an alternative the user may choose (a Chocolatey program with a one-to-one mapping)
+                    l.manager = crate::manager::alt_run(env, &app);
                     (Some(l), None)
                 }
                 Err(code) => (None, Some(code)),
             },
-            Err(e) => (None, Some(e)),
+            // a winget portable package's entry names `winget` itself: the command is rebuilt from the key name (docs/package-managers.md, 2G)
+            Err(e) => match crate::manager::winget::portable_launch(env, &app) {
+                Some(l) => (Some(l), None),
+                None => (None, Some(e)),
+            },
         },
     };
     let trace = trace::find_for(env, &app, false).map(|x| x.1);
-    Ok(AppDetails { app, launch, launch_error, trace })
+    let manager_refused = refused(env, launch.as_ref());
+    Ok(AppDetails { app, launch, launch_error, trace, manager_refused })
 }
 
 /// Every other listed program, hidden ones included (an entry Apps & Features hides is still installed software that may own what we
@@ -212,7 +236,7 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
 /// package whose external folder is the target's own install or derived folder (a program's Windows 11 menu identity must not block that program's
 /// own settings). A package read that fails does not stop the scan: the registry list is returned with the error, which the plan records
 /// (`Plan.packages_unread`) and which preselects nothing.
-fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Option<String>)> {
+fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Unread)> {
     // shortcut: every scan reads the whole package list again (about 180 ms warm, release; 293 previews took 137 s instead of 85 s); nothing is cached
     // across scans; upgrade: cache the read for the length of a batch or an apply if scans get slow.
     let mut v: Vec<InstalledApp> = list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect();
@@ -229,15 +253,24 @@ fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Option<St
         }
         Err(e) => Some(e.0),
     };
-    Ok((v, unread))
+    // Scoop and Chocolatey programs own folders too (docs/package-managers.md): read in every process, whatever its rights (B4)
+    v.extend(crate::manager::scoop::read(env).into_iter().filter(|a| a.id != app.id));
+    let mut choco = Vec::new();
+    let managers_unread = crate::manager::choco::attach(env, &mut choco, true);
+    v.extend(choco.into_iter().filter(|a| a.id != app.id));
+    Ok((v, (unread, managers_unread)))
 }
 
-/// A plan made while the packages could not be read says so and preselects nothing (D4).
-fn note_unread(plan: &mut Plan, unread: Option<String>) {
-    if unread.is_some() {
+/// Why the Store and MSIX packages, and Chocolatey, could not be read: a plan made then says so.
+type Unread = (Option<String>, Option<String>);
+
+/// A plan made while the packages or Chocolatey could not be read says so and preselects nothing (D4).
+fn note_unread(plan: &mut Plan, unread: Unread) {
+    if unread.0.is_some() || unread.1.is_some() {
         plan.candidates.iter_mut().for_each(|c| c.selected = false);
     }
-    plan.packages_unread = unread;
+    plan.packages_unread = unread.0;
+    plan.managers_unread = unread.1;
 }
 
 /// Whether an operation (or app id) is a Store or MSIX package removal. Derived from the id alone, so an operation re-saved by an older build
@@ -415,7 +448,7 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     // The extension ids the program's own host manifests and extension keys name, read before the uninstaller removes them (docs/browser-extensions.md).
     // shortcut: only the folder `scan::own_folder` knows is read, and an elevated process or the protected store reads machine-wide keys only (HKCU keys
     // are user-writable and could tie a foreign extension); a failed read means no ids, exactly as before 3d.
-    let ext_ids = crate::scan::own_folder(env, &d.app).filter(|dir| crate::scan::dir_problem(env, dir, &Default::default()).is_none()).map(|dir| crate::browser::capture_ids(env, &dir, env.protected || crate::elevation::is_elevated()));
+    let ext_ids = crate::scan::own_folder_raw(env, &d.app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none()).map(|raw| crate::browser::capture_ids(env, &crate::paths::canonical(&raw).unwrap_or(raw), env.protected || crate::elevation::is_elevated()));
     let mut op = create(env, d.app, launch, None, msi)?;
     let ext_ids = ext_ids.unwrap_or_default();
     if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() {
@@ -424,6 +457,21 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
         save(env, &op)?;
     }
     Ok(op)
+}
+
+/// Where a program stands after its removal: a Scoop or Chocolatey program (no Uninstall entry) from the manager's own folders only, every other program
+/// by its registry entry (`inventory::entry_state`). A manager-only operation whose launch lost its manager run (never written by this build) counts as present.
+fn live_entry_of(env: &Env, app: &InstalledApp, launch: &Launch, exit_code: Option<u32>) -> EntryState {
+    if crate::manager::is_manager_id(&app.id) {
+        return launch.manager.as_ref().map_or(EntryState::Present, crate::manager::entry_state);
+    }
+    entry_state(app, launch, exit_code, &env.folders.windows_dir)
+}
+
+/// Whether an operation (or app id) is a Scoop or Chocolatey program without an Uninstall entry. Derived from the id alone, so an operation re-saved by an
+/// older build is still recognised (such a build refuses the schema-3 manifest in the first place).
+pub fn is_manager_op(op: &Operation) -> bool {
+    crate::manager::is_manager_id(&op.app.id)
 }
 
 pub const SELF: &str = "refusing to uninstall Uniinstaller itself";
@@ -439,7 +487,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         ms += 1;
     }
     let mut op = Operation {
-        schema: SCHEMA,
+        schema: if crate::manager::is_manager_id(&app.id) { MANAGER_SCHEMA } else { SCHEMA },
         id: format!("op-{ms}"),
         created_ms: ms,
         app,
@@ -546,14 +594,21 @@ pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation
         return package::remove_locked(env, op, opts.keep_data, opts);
     }
     native_runnable(&op)?;
-    // A quiet run is refused before anything starts (the operation then stays begun and never run), see `quiet_run`.
-    let run = if opts.quiet { quiet_run::run_quiet(env, &op.app, &op.launch, opts)? } else { run_uninstaller(&op.launch, opts) };
+    // A package manager's command, a quiet run and the program's own uninstaller are refused before anything starts (the operation then stays begun and
+    // never run), see `manager_run` and `quiet_run`; the manager's command wins over `quiet`.
+    let run = if is_manager_launch(&op.launch) || opts.via_manager {
+        manager_run::run_manager(env, Some(&op.app), &op.launch, opts)?
+    } else if opts.quiet {
+        quiet_run::run_quiet(env, &op.app, &op.launch, opts)?
+    } else {
+        run_uninstaller(&op.launch, opts)
+    };
     record_locked(env, op, run)
 }
 
 /// Stores the result of the uninstaller run: the live entry state, the run, the status and the restart marker. `OP_LOCK` is held.
 fn record_locked(env: &Env, mut op: Operation, run: NativeRun) -> Result<Operation> {
-    op.entry_after = Some(entry_state(&op.app, &op.launch, run.exit_code, &env.folders.windows_dir));
+    op.entry_after = Some(live_entry_of(env, &op.app, &op.launch, run.exit_code));
     op.native = Some(run);
     (op.status, op.status_detail) = overall_status(&op);
     mark_native_reboot(&mut op);
@@ -573,6 +628,11 @@ pub fn record_native(env: &Env, op_id: &str, run: NativeRun) -> Result<Operation
         return Err(Error("a package removal is recorded only by the process that runs it".into()));
     }
     native_runnable(&op)?;
+    // a tool's output is the client's word: kept within the size a run keeps itself
+    let mut run = run;
+    if let Some(t) = run.tool.as_mut() {
+        t.output = t.output.chars().take(crate::native::TOOL_OUTPUT_MAX).collect();
+    }
     record_locked(env, op, run)
 }
 
@@ -584,13 +644,16 @@ pub fn run_launch(env: &Env, launch: &Launch, opts: &RunOptions) -> Result<Nativ
         return Err(Error("no uninstaller was chosen for this operation".into()));
     }
     let _g = lock();
+    if is_manager_launch(launch) || opts.via_manager {
+        return manager_run::run_manager(env, None, launch, opts);
+    }
     Ok(run_uninstaller(launch, opts))
 }
 
 /// `run_launch` for the operation's own launch: with `opts.quiet` it runs the stored quiet command after the checks of `quiet_run` (the helper route: the
 /// GUI runs it unelevated and reports the result with `record_native`).
 pub fn run_launch_op(env: &Env, op: &Operation, opts: &RunOptions) -> Result<NativeRun> {
-    if !opts.quiet {
+    if !opts.quiet && !opts.via_manager && !is_manager_launch(&op.launch) {
         return run_launch(env, &op.launch, opts);
     }
     guard(env)?;
@@ -598,6 +661,9 @@ pub fn run_launch_op(env: &Env, op: &Operation, opts: &RunOptions) -> Result<Nat
         return Err(Error("no uninstaller was chosen for this operation".into()));
     }
     let _g = lock();
+    if is_manager_launch(&op.launch) || opts.via_manager {
+        return manager_run::run_manager(env, Some(&op.app), &op.launch, opts);
+    }
     quiet_run::run_quiet(env, &op.app, &op.launch, opts)
 }
 
@@ -695,7 +761,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
         None if skips_native(&op) => {}
         None => return Err(Error("the uninstaller has not run yet".into())),
     }
-    let live = if is_package_op(&op) { package::live_entry(env, &op)? } else { entry_state(&op.app, &op.launch, native.as_ref().and_then(|n| n.exit_code), &env.folders.windows_dir) };
+    let live = if is_package_op(&op) { package::live_entry(env, &op)? } else { live_entry_of(env, &op.app, &op.launch, native.as_ref().and_then(|n| n.exit_code)) };
     if live == EntryState::Present {
         return Err(Error("the program is still installed".into()));
     }
@@ -850,6 +916,10 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         }
     }
     chosen.sort_by_key(|c| target_rank(&c.target));
+    // The Chocolatey record of a package is one choice: a part of it is never applied alone.
+    if chosen.iter().filter_map(|c| c.together.as_deref()).any(|k| plan.candidates.iter().any(|m| m.together.as_deref() == Some(k) && !chosen.iter().any(|x| x.id == m.id))) {
+        return Err(Error(crate::manager::MANAGER_RECORD_SPLIT.into()));
+    }
 
     let qdir = op_dir(env, op_id).join("q");
     let mut moved: Vec<PathBuf> = Vec::new();
@@ -1018,7 +1088,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     let reappeared = op.items.iter().filter(|i| i.status == ItemStatus::Removed && target_exists(env, &i.target)).map(|i| i.candidate_id.clone()).collect();
     op.verify = Some(Verify { app_still_listed, reappeared });
     if let Some(n) = &op.native {
-        op.entry_after = Some(if is_package_op(&op) { package::live_entry(env, &op)? } else { entry_state(&op.app, &op.launch, n.exit_code, &env.folders.windows_dir) });
+        op.entry_after = Some(if is_package_op(&op) { package::live_entry(env, &op)? } else { live_entry_of(env, &op.app, &op.launch, n.exit_code) });
     }
     assoc_changed(env, &op);
     (op.status, op.status_detail) = overall_status(&op);
@@ -1174,7 +1244,7 @@ fn restore_block(env: &Env, path: &Path, group: Group, install_dir: Option<&Path
     use BlockCode::*;
     let blocks = path_blocks(env, path, group, install_dir, &Anchors::default());
     // A launcher game's place outside every zone (docs/launchers.md): what an apply took comes back, by the same exact-path exemption.
-    let place = op.is_some_and(|o| crate::launcher::is_place_shape(&o.launch, crate::inventory::icon_path(&o.app).as_deref(), path));
+    let place = op.is_some_and(|o| crate::launcher::is_place_shape(&o.launch, crate::inventory::icon_path(&o.app).as_deref(), path) || crate::manager::places::is_place_shape(&o.app, path));
     let hit: Vec<Block> = blocks.into_iter().filter(|b| matches!(b.code, ProtectedPath | OutsideAllowedZone | NonCanonicalPath | Unverifiable) && !(place && b.code == OutsideAllowedZone)).collect();
     (!hit.is_empty()).then(|| format!("blocked: {}", first_block(&hit)))
 }
@@ -1432,6 +1502,14 @@ pub fn restore_items(env: &Env, op_id: &str, items: &[SeenItem]) -> Result<Opera
             return Err(Error(RESTORE_CHANGED.into()));
         }
         sel.push(idx);
+    }
+    // the Chocolatey record comes back whole: the other items of a chosen item's group are taken too
+    let group_of = |idx: usize| op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == op.items[idx].candidate_id)).and_then(|c| c.together.clone());
+    let groups: Vec<String> = sel.iter().filter_map(|&i| group_of(i)).collect();
+    for (i, item) in op.items.iter().enumerate() {
+        if backed_up(item) && !sel.contains(&i) && group_of(i).is_some_and(|g| groups.contains(&g)) {
+            sel.push(i);
+        }
     }
     sel.retain(|&i| op.items[i].restore != Some(RestoreStatus::Restored));
     if sel.is_empty() {
@@ -1895,6 +1973,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         package: is_package_op(op),
         startup: is_startup_op(op),
         browser: is_browser_op(op),
+        manager: op.native.as_ref().and_then(|n| n.tool.as_ref()).and_then(|t| t.kind),
         retention_from_ms: None,
     }
 }
@@ -1903,8 +1982,8 @@ pub fn summary(op: &Operation) -> OpSummary {
 // unreadable one is listed as Broken; a light parse is 3x faster but would list some unreadable manifests as normal rows.
 pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
     let mut out: Vec<(u64, HistoryEntry)> = Vec::new();
-    let Ok(rd) = fs::read_dir(ops_dir(env)) else { return Ok(vec![]) };
-    for e in rd.flatten() {
+    // no `ops` folder yet: no operations, but upgrade records may exist
+    for e in fs::read_dir(ops_dir(env)).into_iter().flatten().flatten() {
         let id = e.file_name().to_string_lossy().to_string();
         if valid_op_id(&id).is_err() || !e.path().is_dir() {
             continue;
@@ -1920,6 +1999,10 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
             Err(err) => out.push((num, HistoryEntry::Broken { id, path: manifest_path(env, &e.file_name().to_string_lossy()), error: err.0 })),
         }
     }
+    // winget upgrade records (docs/package-managers.md) live in the user store only
+    if !env.protected {
+        out.extend(crate::manager::winget::upgrades(env).into_iter().map(|u| (u.started_ms, HistoryEntry::Upgrade { up: u })));
+    }
     out.sort_by_key(|x| std::cmp::Reverse(x.0));
     Ok(out.into_iter().map(|x| x.1).collect())
 }
@@ -1932,7 +2015,7 @@ mod tests {
         InstalledApp {
             id: "HKCU64:X".into(), key_name: "X".into(), sources: vec![], display_name: "X".into(), display_version: None, publisher: None,
             install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
-            install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None,
+            install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,
         }
     }
 

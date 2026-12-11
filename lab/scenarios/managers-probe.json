@@ -1,0 +1,3 @@
+{ "about": "Package-manager probe (docs/package-managers.md, slice 0). No product code and no uninstall flow: the guest lays out Scoop and Chocolatey from the pinned files, installs a test app and packages, and dumps versions, config, icacls, link kinds, manifests, nuspecs, .registry files, list output with exit codes and encodings, the uninstall of a running app and the two-id Chocolatey uninstall into C:\\out (mgr-*.json, mgr-*.txt, managers-probe.json). The analyzer prints the summary; only a manager that could not be laid out is a FAIL.",
+  "install": [], "after_install": [], "managersProbe": true,
+  "owned": [], "userdoc": [], "control": [], "gap": [] }

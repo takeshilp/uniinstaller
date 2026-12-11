@@ -86,6 +86,9 @@ broken-entry delete are Weak (`TargetMissing` +15) and never preselected. The re
 - Groups `Browser` and `Policies` are never preselected. Host keys are `Group::Registry` and follow the ordinary rule.
 - A reading rule for everything here: the registry is read, a browser profile is read only by the manager and only in a non-elevated process; no browser is started by the scan.
 
+## Package managers (`manager/`, docs/package-managers.md)
+Every Scoop and Chocolatey root found is a protected root in every process (Scoop: root, `apps`, `persist`, `shims`, `buckets`, `cache`, `modules`; Chocolatey: root, `lib`, `lib-bad`, `lib-bkp`, `.chocolatey`, `bin`, `tools`, `logs`, `extensions`, `helpers`, `config`, `redirects`, `cache`). Only exact places lose `OutsideAllowedZone`: Scoop `persist\<name>` and `cache\<name>#*` files (Data, never preselected), and after an own-uninstaller run of a Chocolatey row its `lib\<id>`, `.chocolatey\<id>.*` and the meta's two, as one choice (`Candidate.together`, a partial choice is refused with `MANAGER_RECORD_SPLIT`). The lift also needs `place_trusted` (unelevated and not protected, or the root inside the own profile, or admin-only). A manager row has no publisher, so a name alone never preselects another folder. No kill, no `--purge`, `--force` or `-x`.
+
 ## Microsoft products
 
 `Software\Microsoft` is reserved, so a removed Microsoft program leaves its key behind. A short allow list (`safety::MS_PRODUCTS`: key name, owner names,

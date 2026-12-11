@@ -30,6 +30,7 @@ fn app_for(ms: u64) -> InstalledApp {
         per_user: false,
         hidden: None,
         package: None,
+        manager: None,
     }
 }
 
@@ -56,7 +57,7 @@ fn build_plan(env: &Env, op: &Operation, items: &[Item], old: Option<&Plan>) -> 
         let evidence = vec![ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the program file of this startup entry no longer exists")];
         let score: i32 = evidence.iter().map(|x| x.points).sum();
         let tier = tier(score, !e.blocks.is_empty());
-        candidates.push(Candidate { id: target_key(&target), group, target, size: e.size, evidence, blocks: e.blocks, score, tier, selected: false, ident: e.ident });
+        candidates.push(Candidate { id: target_key(&target), group, target, size: e.size, evidence, blocks: e.blocks, score, tier, selected: false, ident: e.ident, together: None });
     }
     candidates.sort_by_key(|c| (c.group, c.id.clone()));
     let mut plan = Plan {
@@ -74,6 +75,7 @@ fn build_plan(env: &Env, op: &Operation, items: &[Item], old: Option<&Plan>) -> 
         references: None,
         packages_unread: None,
         saves: vec![],
+        managers_unread: None,
     };
     note_unread(&mut plan, unread);
     if let Some(o) = old {

@@ -55,6 +55,7 @@ pub fn app_for(f: &Forced, name: &str, publisher: Option<&str>, version: Option<
         per_user: false,
         hidden: None,
         package: None,
+        manager: None,
     }
 }
 
@@ -362,6 +363,15 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
             let apps: Vec<&InstalledApp> = many.iter().map(|(a, _)| *a).collect();
             return refuse_several(format!("several programs claim this folder: {}", list.join(", ")), &apps);
         }
+    }
+
+    // Rule 4b: inside a package manager's own folders (Chocolatey's `lib\<id>`, a Scoop persist folder, shims): the program goes through its manager, never
+    // through a path pick (a Scoop app's folder is the listed program, mapped just above).
+    if let Some((a, d)) = crate::manager::scoop::read(env).into_iter().find_map(|a| a.install_location.clone().filter(|d| same_or_inside(&anchor, d)).map(|d| (a, d))) {
+        return listed(&a, if norm(&d) == norm(&anchor) { ListedHow::Folder } else { ListedHow::Inside });
+    }
+    if crate::manager::protected_paths(&env.managers).iter().any(|p| same_or_inside(&anchor, p)) {
+        return refuse(NotAllowed, "inside a package manager's folder: remove the program from the list of programs");
     }
 
     // Rule 5: the gate of a registry InstallLocation.

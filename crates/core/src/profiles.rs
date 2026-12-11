@@ -293,6 +293,7 @@ mod tests {
             per_user: false,
             hidden: None,
             package: None,
+            manager: None,
         }
     }
 

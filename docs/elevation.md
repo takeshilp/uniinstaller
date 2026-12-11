@@ -133,6 +133,9 @@ Moved to `docs/elevation-checks.md`: "Measured on the owner's machine", "Lab (st
 20. **Uninstallers that need admin but do not ask** run unelevated unless the whole GUI runs as administrator ("Запуск от имени администратора"); the per-machine card strip names that fallback.
 21. **Restore point** (docs/restore-point.md, `restore_point.rs`): END right after BEGIN; the rate limit and the in-flight flag are per process; the wait is bounded at 10 minutes but creation cannot be cancelled; the elevated GUI sets no COM security (only the helper does). One `// shortcut:` each.
 
+## Package-manager tools (roadmap 3i)
+The helper never runs a tool and gains no request for it: the GUI runs Scoop, Chocolatey and winget itself and reports `Native` with `NativeRun.tool`. winget never runs in an elevated process (its alias folder is user-writable); machine Chocolatey runs only in a GUI started as administrator on a root that passes `admin_only`; global Scoop never runs (docs/package-managers.md).
+
 ## Not done
 No Program Files copy of the helper and no per-machine install (the trust root stays the per-user exe), no install traces in helper operations, no adoption of operations made without rights, no NSIS hook that removes
 the store, no RedirectionGuard (stage 2b in docs/research.md, not built: owner's decision), no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are

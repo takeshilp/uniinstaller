@@ -122,3 +122,11 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   9. The page keeps one finder state; a second pick replaces the first. Upgrade: none needed, the core runs one pick or mapping at a time.
   10. The picker has no automated test of the live overlay (it needs a running Tauri app and an unlocked desktop); the watchdog and the panic guard are checked by reading only. Upgrade: a mock-runtime test with an injected restore callback.
   11. The minimize after `Ready` and the restore are queued to the main thread separately; a pick ended within a few milliseconds of `Ready` could restore before the minimize is handled. Upgrade: send the minimize through the same `run_on_main_thread` queue as the restore.
+
+## Managers (docs/package-managers.md)
+- Scoop itself and the `chocolatey` package are not listed as programs.
+- `choco.rs`: a Chocolatey package maps to a registry program only through its `.registry` snapshot and one-to-one; several keys or several claimants make a label with no route. Meta folding only with exactly one mapped dependency. Dependencies are never removed with the package.
+- `places.rs`: only Scoop's own `<root>\cache` (a custom `SCOOP_CACHE` is not offered), at most 200 cache files, offered only for the app's own name; Chocolatey's record only for a program that has its own entry.
+- `scoop.rs`: a missing or foreign `current` (Scoop's `no_junction`) gives a row without a route; upgrade: read the newest version folder and run it through a path under the app folder after measuring.
+- `force.rs`: a pick inside a Scoop app maps to the listed program; a pick inside any other manager folder is refused. The window finder maps through the same check and has no mapping of its own.
+- Global Scoop (`scoop-global:`) is listed and never run; upgrade: a script under an admin-only root after measuring its ACL.
