@@ -67,6 +67,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/quiet.md`: quiet uninstall (roadmap 3e): the model, detection rules, the run and its checks, the quiet batch, GUI, measurements, lab, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
 - `docs/store-apps.md`: Store and MSIX packages (row 3a): the package read, kinds hidden or blocked, the sandbox stand-in, keep data, restore and reinstall, facts and guesses, measurements.
+- `docs/redesign.md`: the owner's redesign specification (roadmap row R): layout, navigation, detail panel, removal steps, window sizes, three themes, colours, type, checks.
 - `docs/roadmap.md`: the owner's goal (no compromises, 2026-12-04) and every planned item in order, rejected and deferred ones included.
 - `docs/next-plan.md`: the detailed plan after 0.4.1: housekeeping, then releases 0.5 to 1.0 item by item, budget notes, owner decisions.
 - `docs/competitors.md`: what Revo, BCU, Geek, IObit, HiBit and Wise do that we don't (roadmap rows 3a to 3r) and what was not taken, with reasons.

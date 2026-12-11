@@ -318,6 +318,15 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - The logged files, folders and registry entries become evidence (weight like MSI key paths).
   - The research said the gain was small; with the no-compromise rule it comes back, and its weight stays the measured one.
   - **Lab:** an Inno scenario.
+- **R Redesign (L; owner, 2026-12-12).** The owner's specification is docs/redesign.md. Done right after 6/5c and 7, before the rest of 0.8,
+  so every later item is built in the new interface.
+  - Layout: a 240 px sidebar (sections, "Инструменты", "Настройки"), the program list and the detail panel side by side at 1180x800;
+    a focused detail view with "Назад" at the 900x620 minimum.
+  - Three themes ("Светлая" default, "Тёмная", "Прозрачная" with a 10-65% background transparency) from a title-bar "Оформление" popover,
+    saved in the app's own preferences; the colour table, type scale and spacing grid of the spec.
+  - Behaviour does not change: uninstall, backup, access and recovery rules, evidence defaults and the confirmation flows stay as they are.
+  - Risks: the transparent theme needs a real Windows backdrop (Mica/acrylic) with a gradient fallback and measured contrast at both limits;
+    every screen and the UI harness are touched (largeChange). Its own plan, critic and harness shots at 100-200% scaling.
 - **8 Firewall rules removable (M).**
   - Rules into a removed program's folder (already reported) become removable through `INetFwPolicy2` in the helper.
   - The full rule is serialized for restore; rules from group policy are blocked.
@@ -408,7 +417,8 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
    - context menu;
    - quiet;
    - Scoop and Chocolatey.
-4. **0.8 and 0.9** deepen safety and evidence, then reach other users, which needs A2 first.
+4. **0.8 and 0.9** deepen safety and evidence, then reach other users, which needs A2 first. The redesign (row R) comes right after
+   6/5c and 7 (owner, 2026-12-12), so the later items are built in the new interface.
 5. **1.0** is speed, re-evaluations, the remaining gaps and the Windows 10 check.
 
 ## Owner decisions collected
