@@ -356,6 +356,22 @@
     });
   }
   // QUIET-HANDLERS-END
+  // IW-HANDLERS-BEGIN: installed together (3k, docs/installed-with.md). Blue Notes (b) was installed by a traced bundle with Audio Studio (a) and Cloud Sync Client (c);
+  // window.__iwCalls logs the two read commands, window.__iwNone makes them answer with no mates.
+  const isIw = shotName.startsWith('iw');
+  if (isIw) {
+    window.__iwCalls = [];
+    const mate = (id, name, pub, ver) => ({ appId: id, name, publisher: pub, version: ver, traceId: 'tr-1794000000000', createdMs: 1794000000000, installer: 'C:\\Users\\user\\Downloads\\BlueBundleSetup.exe' });
+    const data = () => (window.__iwNone ? { mates: [], excluded: { components: 0, microsoft: 0, samePublisher: 0, other: 0 } }
+      : { mates: [mate('HKCU64:a', 'Audio Studio', 'Northwind Audio', '4.2.1'), mate('HKCU64:c', 'Cloud Sync Client', 'Fabrikam Inc.', '23.4.0.12')], excluded: { components: 2, microsoft: 1, samePublisher: 1, other: 0 } });
+    const origPrep = handlers.batch_prepare;
+    Object.assign(handlers, {
+      batch_prepare: (a) => { window.__iwCalls.push({ name: 'batch_prepare', args: a }); return origPrep(a); },
+      installed_with: (a) => { window.__iwCalls.push({ name: 'installed_with', args: a }); return a.id === 'HKCU64:b' ? data() : { mates: [], excluded: { components: 0, microsoft: 0, samePublisher: 0, other: 0 } }; },
+      installed_with_after: (a) => { window.__iwCalls.push({ name: 'installed_with_after', args: a }); return a.opId === 'op-1' ? data() : { mates: [], excluded: { components: 0, microsoft: 0, samePublisher: 0, other: 0 } }; },
+    });
+  }
+  // IW-HANDLERS-END
   // PKG-HANDLERS-BEGIN
   if (isPkg) {
     const origList = handlers.list_apps, origDescribe = handlers.describe_app;
@@ -1331,6 +1347,56 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // QUIET-SHOTS-END
+    // IW-SHOTS-BEGIN: roadmap 3k. Screens: the dialog (unticked, one ticked, the details open), the batch confirmation reached from it, the result with the block; self-test iwsb.
+    if (isIw) {
+      const dlg = async () => { await openB(); await click('[data-act="confirm"]'); await wait(250); };
+      const tick1 = async () => { await click('input[data-act="iw-tick"][data-id="HKCU64:a"]'); await wait(200); };
+      const toResult = async () => { await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(300); };
+      if (['iwdlg', 'iwdlgon', 'iwwhy', 'iwbatch'].includes(s)) await dlg();
+      if (['iwdlgon', 'iwbatch'].includes(s)) await tick1();
+      if (s === 'iwwhy') { document.querySelector('.iwset details summary').click(); await wait(150); }
+      if (s === 'iwbatch') { await click('[data-act="iw-go"]'); await wait(300); }
+      if (['iwresult', 'iwresulton'].includes(s)) await toResult();
+      if (s === 'iwresulton') { await tick1(); }
+    }
+    if (s === 'iwsb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + (document.querySelector('.dialog, #main')?.textContent || '').replace(/\s+/g, ' ').slice(0, 500)));
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const calls = (n) => window.__iwCalls.filter((c) => c.name === n);
+      const rows = () => [...document.querySelectorAll('input[data-act="iw-tick"]')];
+      const tickAll = async () => { for (let i = 0; i < 2; i++) { rows()[i].click(); await wait(150); } };
+      await openB(); await click('[data-act="confirm"]'); await wait(300);
+      ok('dialog: the block with its two rows, unticked', /Установлено тем же установщиком/.test(txt('.dialog')) && rows().length === 2 && rows().every((r) => !r.checked));
+      ok('dialog: asked once for this program', calls('installed_with').length === 1 && calls('installed_with')[0].args.id === 'HKCU64:b');
+      ok('dialog: each row is described by the reason line', rows().every((r) => /Запись создана той же установкой/.test(document.getElementById(r.getAttribute('aria-describedby'))?.textContent || '')));
+      ok('dialog: the go button is the plain uninstall', /^Запустить$/.test(txt('#mrun').trim()) && document.querySelector('#mrun').dataset.act === 'modal-run' && !document.querySelector('.iwoff'));
+      ok('dialog: the details name the installer and the counted exclusions', /Установщик: C:\\Users\\user\\Downloads\\BlueBundleSetup\.exe/.test(txt('.iwset details')) && /драйверы и общие компоненты \(2\), компоненты Windows и Microsoft \(1\), программы того же издателя \(1\)/.test(txt('.iwset details')) && !/прочие/.test(txt('.iwset details')));
+      document.querySelector('input[data-act="iw-tick"][data-id="HKCU64:a"]').focus(); document.activeElement.click(); await wait(200);
+      ok('one ticked: the go button hands off with the count', /Дальше: удалить вместе \(2\)/.test(txt('#mrun')) && document.querySelector('#mrun').dataset.act === 'iw-go' && !document.querySelector('#mrun').disabled);
+      ok('one ticked: the note, and the options are greyed and disabled', /Дальше откроется подтверждение пакетного удаления/.test(txt('.iwset')) && document.querySelectorAll('fieldset.iwoff[disabled]').length === 2 && [...document.querySelectorAll('fieldset.iwoff input')].every((i) => i.matches(':disabled')));
+      ok('one ticked: the tick kept focus', document.activeElement && document.activeElement.matches('input[data-act="iw-tick"][data-id="HKCU64:a"]'));
+      await click('input[data-act="iw-tick"][data-id="HKCU64:a"]'); await wait(200);
+      ok('unticked again: the normal button and the enabled options', /^Запустить$/.test(txt('#mrun').trim()) && !document.querySelector('.iwoff') && !/Дальше откроется/.test(txt('.iwset')));
+      await tickAll();
+      await click('[data-act="iw-go"]'); await wait(400);
+      const prepared = () => ((calls('batch_prepare').slice(-1)[0] || {}).args || {}).ids;
+      ok('hand-off: the batch confirmation lists the target first, then the ticked rows', !document.querySelector('.dialog') && /Blue Notes/.test(txt('#main')) && txt('#main').indexOf('Blue Notes') < txt('#main').indexOf('Audio Studio') && txt('#main').indexOf('Audio Studio') < txt('#main').indexOf('Cloud Sync Client'));
+      ok('hand-off: batch_prepare got the target and the ticked ids in that order', JSON.stringify(prepared()) === JSON.stringify(['HKCU64:b', 'HKCU64:a', 'HKCU64:c']));
+      await click('[data-act="batch-back"]'); await wait(200);
+      await openB(); await click('[data-act="confirm"]'); await wait(300);
+      ok('reopened: every row is unticked again', rows().length === 2 && rows().every((r) => !r.checked) && calls('installed_with').length === 2);
+      await click('#mcancel'); await click('[data-act="home"]');
+      // the result of the operation (outside a batch)
+      await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(400);
+      ok('result: the block and the disabled button', /Установлено тем же установщиком/.test(txt('#main')) && rows().length === 2 && document.querySelector('[data-act="iw-after-go"]').disabled && /Удалить выбранные \(0\)/.test(txt('[data-act="iw-after-go"]')));
+      ok('result: asked once, by the operation', calls('installed_with_after').length === 1 && calls('installed_with_after')[0].args.opId === 'op-1');
+      await click('input[data-act="iw-tick"][data-id="HKCU64:c"]'); await wait(200);
+      ok('result: one ticked enables "Удалить выбранные (1)"', /Удалить выбранные \(1\)/.test(txt('[data-act="iw-after-go"]')) && !document.querySelector('[data-act="iw-after-go"]').disabled);
+      await click('[data-act="iw-after-go"]'); await wait(400);
+      ok('result: the hand-off runs the ticked program only', JSON.stringify(prepared()) === JSON.stringify(['HKCU64:c']) && /Cloud Sync Client/.test(txt('#main')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // IW-SHOTS-END
     if (['steamcardsb', 'steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) await openB();
     if (['steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) { await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); }
     if (s === 'steamreviewsb') { await wait(300); await expandAll(); }

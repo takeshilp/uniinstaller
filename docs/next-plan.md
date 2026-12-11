@@ -282,12 +282,13 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   (read-only part tested with fixtures).
 - **Owner decision:** winget upgrades yes or no.
 
-### 3k Installed together (M)
-- On the uninstall confirmation and on the result: "Установлено вместе" lists programs whose install date (and, when present, a trace
-  journal of the same session) falls within N minutes of this one's, the same publisher or a known bundler excluded. N defaults to 10.
-- Never pre-ticked; choosing them turns the uninstall into a batch (existing batch code).
-- **Risks:** a false grouping is only a suggestion. Quality is measured on the real machine (read only: how many groups, how many look
-  wrong), and the result is written in docs before shipping.
+### 3k Installed together (M) - built 2026-12-12, docs/installed-with.md
+- Built as: on the uninstall confirmation and on the result, "Установлено тем же установщиком" lists the programs whose Uninstall entry the same traced
+  installer run created (trace journals, exact); drivers, runtimes, Microsoft and the same publisher are counted, not suggested. Never pre-ticked; choosing
+  them goes through the existing batch confirmation.
+- The time rule of the first plan (install dates within N minutes) was measured on three machines and rejected: wrong groups were as common as right ones
+  (docs/installed-with.md, "Measured and rejected").
+- Scope limit: only installs traced through Uniinstaller give suggestions; the install monitor (3q) would extend it.
 
 ### 3j Leftovers with no program (L, report only first)
 - Folders in `Program Files`, `Program Files (x86)`, `ProgramData`, `%APPDATA%`, `%LOCALAPPDATA%` that no listed program anchors.

@@ -20,7 +20,7 @@ use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, browser, elevation, force, icon, inventory, now_ms, open, ops, paths, restore_point, settings, startup, store, trace};
+use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, restore_point, settings, startup, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -641,6 +641,20 @@ async fn package_data(env: State<'_, Env>, id: String) -> Res<Option<PackageData
 async fn describe_app(env: State<'_, Env>, id: String) -> Res<AppDetails> {
     let env = env.inner().clone();
     blocking(move || s(ops::describe(&env, &id))).await
+}
+
+/// Programs the same traced installer run created, for a program that is still installed (read-only, docs/installed-with.md).
+#[tauri::command]
+async fn installed_with(env: State<'_, Env>, id: String) -> Res<InstalledWith> {
+    let env = env.inner().clone();
+    blocking(move || s(installed_with::for_app(&env, &id))).await
+}
+
+/// The same after the program's uninstaller ran, by the sources its operation stored.
+#[tauri::command]
+async fn installed_with_after(env: State<'_, Env>, op_id: String) -> Res<InstalledWith> {
+    let env = env.inner().clone();
+    blocking(move || s(installed_with::for_op(&env, &op_id))).await
 }
 
 #[tauri::command]
@@ -1731,6 +1745,8 @@ fn main() {
             package_running,
             package_data,
             describe_app,
+            installed_with,
+            installed_with_after,
             preview_plan,
             export_plan,
             export_report,

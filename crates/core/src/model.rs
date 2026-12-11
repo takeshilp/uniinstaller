@@ -1518,6 +1518,41 @@ pub struct TraceUse {
     pub reported: usize,
 }
 
+/// One program the same traced installer run created an Uninstall entry for (`installed_with`, docs/installed-with.md). Transient, never stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mate {
+    pub app_id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    pub trace_id: String,
+    /// When the traced install started (ms).
+    pub created_ms: u64,
+    /// The installer as the journal recorded it (`Launch.raw`).
+    pub installer: String,
+}
+
+/// What the same installer run created and is not suggested, by reason (counted, never listed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Excluded {
+    /// Hidden entries, drivers and runtimes by name.
+    pub components: usize,
+    pub microsoft: usize,
+    pub same_publisher: usize,
+    /// Uniinstaller itself, launcher games, programs without a usable uninstall command, package-manager programs.
+    pub other: usize,
+}
+
+/// The programs a traced installer run installed together with a program: read-only suggestions, never pre-selected.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledWith {
+    pub mates: Vec<Mate>,
+    pub excluded: Excluded,
+}
+
 /// What a traced install did to one object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

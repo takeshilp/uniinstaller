@@ -63,3 +63,9 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - Cause: the `RP-MOCK` block of `mock.js` already wraps `uninstall` and `batch_run` and logs them, so a second mock that logged them again doubled the list; the Windows console code page is cp1251.
 - Fix: the QUIET-HANDLERS block does not log those two calls; run the harness with `PYTHONIOENCODING=utf-8`.
 - Verified: `selftest.py quietuac quietslowsb` and the 13 older sets (328 PASS, 0 FAIL).
+
+## A tick inside a dialog dropped the keyboard focus; a tall dialog ran off a short window (2026-12-12)
+- Symptom: ticking a checkbox in a confirmation dialog (found while building the "installed together" rows) moved the focus to the page, so the next Tab started from the top; with the new block the uninstall dialog at 900x620 was taller than the window and its buttons were out of reach.
+- Cause: `renderModal` rewrites the dialog markup and `render()` returns before `refocus` while a modal is open; `.dialog` had no `max-height`.
+- Fix: `renderModal` refocuses the control that had the focus after a rewrite (`focusKey`/`refocus`); `.dialog` has `max-height: calc(100vh - 32px)` and `overflow: auto`.
+- Verified: harness self-test `iwsb` ("the tick kept focus") and the shots `iwdlgon` at 900x620; the 15 older sets (393 PASS, 0 FAIL with `iwsb`).

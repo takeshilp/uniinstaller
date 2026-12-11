@@ -152,7 +152,7 @@ const state = {
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
   source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null,
-  force: null, who: null, finder: null, cardFinder: null, drop: false,
+  force: null, who: null, finder: null, cardFinder: null, drop: false, iw: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
@@ -1621,7 +1621,7 @@ views.result = () => {
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
+    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 
@@ -1825,6 +1825,37 @@ function renderPopover() {
   fillBkSlots();
 }
 
+// ---- installed together (3k, docs/installed-with.md): programs the same traced installer run created ----
+// `state.iw` is {key, seq, data, ticked}: `key` names the program or operation the answer is for, `seq` drops a stale answer, `ticked` starts empty on
+// every open and is never preselected. A failed read shows no block (it is a hint; the removal does not depend on it).
+let iwSeq = 0;
+function iwLoad(key, cmd, args) {
+  const seq = ++iwSeq;
+  state.iw = { key, seq, data: null, ticked: [] };
+  invoke(cmd, args).then((data) => { if (state.iw?.seq === seq) set({ iw: { ...state.iw, data } }); }).catch(() => {});
+}
+const iwKeyApp = () => `app:${state.appId}`;
+const iwN = () => (state.iw?.key === iwKeyApp() ? state.iw.ticked.length : 0);
+// The result block: only for an operation outside a batch whose restore is not interrupted, and not for a forced, package, startup or browser one.
+const iwAfterOk = (op) => !!op && !inBatch() && !interrupted(op).length && !op.forced && !op.startup && !op.browser && !isPkgOp(op);
+function iwAfterEnsure() {
+  const op = state.op;
+  if (iwAfterOk(op) && state.iw?.key !== `op:${op.id}`) iwLoad(`op:${op.id}`, 'installed_with_after', { opId: op.id });
+}
+// shortcut: the block is shown only in the single confirmation and on the result outside a batch (not on the outcome, the card, the batch confirmation or a
+// batch result), upgrade: a hand-off from a batch summary needs its own design (it would replace the summary).
+function iwBlock(key, after) {
+  const w = state.iw, mates = w?.key === key ? w.data?.mates : null;
+  if (!mates?.length) return '';
+  const on = new Set(w.ticked), n = on.size, ex = w.data.excluded || {};
+  const rows = mates.map((m, i) => `<label class="check sdelrow"><input type="checkbox" data-act="iw-tick" data-id="${esc(m.appId)}" aria-describedby="iwd${i}" ${on.has(m.appId) ? 'checked' : ''}> <span><span class="name">${esc(m.name)}</span> <span class="muted">${esc([m.publisher, m.version].filter(Boolean).join(' · '))}</span><div class="muted sline" id="iwd${i}">${esc(S.iwSame(fmtDate(m.createdMs)))}</div></span></label>`).join('');
+  const runs = [...new Map(mates.map((m) => [m.traceId, m])).values()].map((m) => `<div class="muted sline">${esc(S.iwWhyInstaller(m.installer, fmtDate(m.createdMs)))}</div>`).join('');
+  const left = ex.components + ex.microsoft + ex.samePublisher + ex.other;
+  return `<fieldset class="iwset"><legend>${S.iwTitle}</legend><div class="muted">${S.iwNote}</div><div class="sdellist">${rows}</div>
+    <details class="more"><summary>${S.iwWhy}</summary>${runs}${left ? `<div class="muted">${esc(S.iwExcluded(ex.components, ex.microsoft, ex.samePublisher, ex.other))}</div>` : ''}</details>
+    ${after ? `<div class="acts"><button class="btn primary" data-act="iw-after-go" ${n && !state.busy ? '' : 'disabled'}>${S.iwAfterGo(n)}</button></div>` : n ? `<div class="muted">${S.iwGoNote}</div>` : ''}</fieldset>`;
+}
+
 // One dialog shape for every confirmation. `go` is the confirming button; the cancel button gets the focus (nothing is done by Enter alone).
 const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '', danger = false, alt = '' }) => `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
   <h2 id="mt">${title}</h2>${body}
@@ -1908,15 +1939,17 @@ function modalHtml() {
   }
   const d = state.details;
   if (d.app.package) return pkgDialog(d);
-  const mgr = mgrRoute(d);
+  const mgr = mgrRoute(d), iwOn = iwN() > 0;
+  // while a program of the same installer is ticked, the next screen is the batch confirmation, which has these choices itself: they are greyed here
+  const frozen = (h) => (iwOn ? `<fieldset class="iwoff" disabled>${h}</fieldset>` : h);
   const cmd = d.launch ? (mgr ? d.launch.manager.display : d.launch.quiet && state.quietOn ? quietCmd(d.launch) : [d.launch.exe, d.launch.args].filter(Boolean).join(' ')) : '';
   return dialogHtml({
     title: esc(S.confirmTitle(d.app.displayName)),
     body: `<div class="muted">${mgr ? S.mgrWill : S.willRun}</div><div class="cmd">${esc(cmd)}</div>${mgr ? '' : `<div class="muted">${S.confirmNote}</div>`}
-    ${mgr ? mgrBlock(d) : `${mgrVia(d)}${quietBlock(d)}`}${dependsOn([d]).length ? strip('warn', S.dependsWarn(d.app.displayName)) : ''}
-    ${rpBox('rp-want', state.rpWant)}
-    ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
-    goAct: 'modal-run', goLabel: S.run, goId: 'mrun', goOff: runOff(d),
+    ${frozen(mgr ? mgrBlock(d) : `${mgrVia(d)}${quietBlock(d)}`)}${dependsOn([d]).length ? strip('warn', S.dependsWarn(d.app.displayName)) : ''}
+    ${frozen(`${rpBox('rp-want', state.rpWant)}
+    ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`)}${iwBlock(iwKeyApp(), false)}`,
+    goAct: iwOn ? 'iw-go' : 'modal-run', goLabel: iwOn ? S.iwGo(iwN() + 1) : S.run, goId: 'mrun', goOff: iwOn ? false : runOff(d),
   });
 }
 
@@ -1982,7 +2015,10 @@ function renderModal(fk) {
   const opened = state.modal && state.modal !== shownModal;
   const closed = !state.modal && shownModal;
   if (opened) modalReturn = fk;
-  setHtml(m, state.modal ? modalHtml() : '');
+  // a tick inside a dialog rewrites it: the control that had the focus gets it back (a keyboard user ticks the next row without starting over)
+  const inner = !opened && state.modal && m.contains(document.activeElement) ? focusKey(document.activeElement) : null;
+  const rewrote = setHtml(m, state.modal ? modalHtml() : '');
+  if (rewrote && inner) refocus(inner);
   for (const sel of ['#titlebar', '#banner', '#main', '#bar', '#popover']) $(sel).inert = !!state.modal;
   shownModal = state.modal;
   if (opened) $(['restore-links', 'reinstall'].includes(state.modal) ? '#mgo' : '#mcancel').focus();
@@ -2285,6 +2321,7 @@ function render() {
   if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); if (state.tab === 'browser') renderBrowserList(); }
   roveAll();
   renderPopover(); renderToast(); renderBanner(); renderDrop();
+  if (state.view === 'result') iwAfterEnsure();
   const back = renderModal(fk);
   loadIcons();
   if (state.modal) return;
@@ -2829,6 +2866,15 @@ const actions = {
   'modal-cancel': () => set({ modal: null }),
   'modal-cancel-overlay': (el, e) => { if (e.target === el) set({ modal: null }); },
   'modal-run': () => startUninstall(),
+  'iw-tick': (el) => {
+    const w = state.iw, t = new Set(w?.ticked);
+    if (!w) return;
+    if (el.checked) t.add(el.dataset.id); else t.delete(el.dataset.id);
+    set({ iw: { ...w, ticked: (w.data?.mates || []).map((m) => m.appId).filter((id) => t.has(id)) } });
+  },
+  // the target first, then the ticked programs: the batch confirmation shows every command, the order, the quiet and restore-point choices
+  'iw-go': () => { const ids = [state.appId, ...state.iw.ticked]; state.modal = null; batchPrepare(ids); },
+  'iw-after-go': () => { const ids = state.iw.ticked.slice(); if (ids.length) batchPrepare(ids); },
   'rp-want': (el) => { state.rpWant = el.checked; },
   'batch-rp-want': (el) => { state.batch.rpWant = el.checked; },
   'point-go': () => { const f = state.pointFail; set({ modal: null, pointFail: null }); f?.proceed(); },
@@ -3077,7 +3123,7 @@ function escapeKey(e) {
 
 // Delete on a program of the list asks for the same confirmation as the card does.
 // The uninstall dialog starts with its choices at the safe defaults: the data of a package is kept, nothing is confirmed yet.
-const openUninstall = () => { set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored(), quietOn: false, quietRun: null, viaMgr: false }); loadRpStatus(); if (mgrRoute()) quietCheck(); };
+const openUninstall = () => { set({ modal: 'uninstall', iw: null, hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored(), quietOn: false, quietRun: null, viaMgr: false }); loadRpStatus(); if (mgrRoute()) quietCheck(); if (!state.details?.app.package) iwLoad(iwKeyApp(), 'installed_with', { id: state.appId }); };
 async function uninstallFromList(id) {
   await openCard(id);
   const d = state.details;

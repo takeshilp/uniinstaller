@@ -1326,3 +1326,15 @@ Object.assign(S.errors, {
   WINGET_FAILED: 'winget не ответил.',
   'inside a package manager\'s folder: remove the program from the list of programs': 'Это папка Scoop или Chocolatey: удалите программу из списка программ.',
 });
+// 3k: installed together (docs/installed-with.md)
+Object.assign(S, {
+  iwTitle: 'Установлено тем же установщиком',
+  iwNote: 'Эти программы появились во время той же установки, которую Uniinstaller записал. Отметьте только те, что вам не нужны.',
+  iwSame: (date) => `Запись создана той же установкой (журнал от ${date})`,
+  iwWhy: 'Подробнее',
+  iwWhyInstaller: (path, date) => `Установщик: ${path}, ${date}`,
+  iwExcluded: (c, m, p, o) => 'Не предлагаются: ' + [c && `драйверы и общие компоненты (${N(c)})`, m && `компоненты Windows и Microsoft (${N(m)})`, p && `программы того же издателя (${N(p)})`, o && `прочие (${N(o)})`].filter(Boolean).join(', '),
+  iwGo: (n) => `Дальше: удалить вместе (${N(n)})`,
+  iwGoNote: 'Дальше откроется подтверждение пакетного удаления: там будут команды всех программ, порядок, удаление без окон и точка восстановления.',
+  iwAfterGo: (n) => `Удалить выбранные (${N(n)})`,
+});

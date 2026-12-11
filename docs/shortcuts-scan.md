@@ -40,6 +40,16 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   14. Lab coverage: one per-machine NSIS trace scenario; add traced MSI and per-user scenarios. Mark-of-the-Web is checked by hand only
       (`docs/development.md`).
   15. Downgrade: 0.1.x lists schema-2 manifests that use the new variants as Broken.
+- Installed together (`installed_with.rs`, `app.js`, one comment per item in the code, docs/installed-with.md):
+  1. `journal_mates` parses every journal on each call (as `find_for`); add an index if users keep hundreds.
+  2. Scope: only installs traced through Uniinstaller give mates, and only journals the process may read (`store_guard`); untraced bundles are not found
+     (the time rule was measured and rejected); a background install monitor (3q) would give the same evidence.
+  3. Exclusions by name words: a driver or runtime named without them ("Realtek USB Audio") is suggested (never pre-ticked); upgrade: driver-store links or
+     MSI UpgradeCode families.
+  4. Microsoft is never suggested, even when a traced installer created it (VS Code bundled by another installer).
+  5. `pub_key` has one suffix list; two spellings beyond it count as different publishers.
+  6. A mate's key that a later, different install re-created under the same name is not detected.
+  7. No block on the outcome, the card, the batch confirmation or a batch result.
 - Forced removal (`force.rs`, one comment per item in the code):
   1. No window picking ("Hunter mode"): a WebView cannot be a drag target over other windows; pick the exe instead, add a picker with a native overlay.
   2. Uninstallers are found only by `unins*` names directly in the folder; deeper folders and other names (`remove.exe`, `setup.exe /uninstall`) are missed, widen this if users report misses.

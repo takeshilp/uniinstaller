@@ -38,6 +38,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/shortcuts-scan.md`: the same list for the scan side: scan, safety, references, handlers, protocols, services, tracing, MSI, MSIX, forced removal, other users, who references.
 - `docs/safety.md`: hard blocks, shared-with-other-app rules, Microsoft products allow list, scoring weights, hidden programs.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
+- `docs/installed-with.md`: "installed together" (roadmap 3k): programs the same traced installer run installed, offered as a group; the journal rule, exclusions, GUI, and the time rule measured on three machines and rejected.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
 - `docs/msi.md`: Windows Installer manifest evidence: capture at begin, key path forms, candidates and weight, the shared-component and SharedDLLs rule, measurements, shortcuts.
 - `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, shortcuts.

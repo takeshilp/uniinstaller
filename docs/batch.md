@@ -117,6 +117,11 @@ elevation shortcut 15 class); the summary shows such an item as "прерван�
   operation show "К списку пакета" and return here. The summary uses the live operation status only for items whose run was recorded.
 - Banner on start for a record without `endedMs`: "Показать" opens the summary, "Закрыть" closes the record (`batch_close`).
 
+## Entry from "installed together" (roadmap 3k, docs/installed-with.md)
+Two GUI entry points call `batch_prepare` unchanged: the single confirmation, when a program the same traced installer run installed is ticked (ids: the target
+first, then the ticked rows, so D6 and D7 hold as for any queue), and the result of an operation outside a batch (the ticked rows only). `batch.rs`, the
+record and the queue rules did not change. The block never appears on a batch confirmation or a batch result.
+
 ## Tests and what each proves (`crates/core/tests/batch.rs`, plus unit tests in `batch.rs`)
 - `prepare_lists_commands_and_exclusions`: order kept, duplicate dropped, commands equal `describe`, the four exclusion reasons, `begin` on
   Uniinstaller's own folder still refuses (pins the `is_self` extraction), only excluded entries give `NOTHING` and write no record.

@@ -3,7 +3,7 @@
 Every known limit is a `// shortcut: <the limit>, <when to upgrade>` comment in the code (CLAUDE.md rule 4). This is the list, grouped by area.
 It was moved here unchanged from docs/architecture.md on 2026-11-27 (that file was at its size limit).
 
-Shortcuts of the scan side (scan, safety, references, handlers, services, tracing, MSI, MSIX, forced removal, other users, who references, the window finder) are in `docs/shortcuts-scan.md`; the rest are below.
+Shortcuts of the scan side (scan, safety, references, handlers, services, tracing, installed together, MSI, MSIX, forced removal, other users, who references, the window finder) are in `docs/shortcuts-scan.md`; the rest are below.
 
 - Elevation (`elevation.rs`, `helper.rs`, `main.rs`): an elevated process works only on the protected store and treats user-store operations as read-only; the GUI never elevates itself, "Выдать права администратора" starts one elevated helper (the same exe with `--helper`) that serves the GUI over a named pipe. The trust root is the per-user install folder (same-user malware can elevate itself), upgrade to a per-machine install with Authenticode.
 - Helper (docs/elevation.md shortcuts 13-20, one comment per item in the code): same account only, same-user code can drive a connected helper, a lost pending native result, the client-exe tree comes from the pipe client's image, one client per helper, no idle timeout, same exe instead of a separate crate, uninstallers that need admin but do not ask.

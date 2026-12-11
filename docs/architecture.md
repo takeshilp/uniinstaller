@@ -124,6 +124,9 @@ See docs/force.md.
 
 See docs/lab.md.
 
+## Installed together
+`installed_with.rs` reads the trace journals (`trace::journal_ids`, `load`, `consistent`, `trust`) and the program list and answers `InstalledWith` (transient types in `model.rs`, nothing stored): the programs whose Uninstall entry the same traced installer run created, minus drivers, runtimes, Microsoft, the same publisher and the like. Two read-only Tauri commands, `installed_with` and `installed_with_after`; choosing the suggestions goes through the existing batch confirmation. See docs/installed-with.md.
+
 ## Startup manager
 Read (`startup::list`) and switch (`startup::set`, journal `<store>\startup\sc-<ms>.json`) in `startup.rs`; deleting broken entries is an ordinary Operation with a synthetic app `startup:<ms>` and `op.startup`
 (`ops/broken.rs`, recognised by the id prefix). Machine entries go through three additive helper requests; Tauri routes with the pure `startup_route`. The tab is the second of three. See docs/startup.md.

@@ -278,7 +278,7 @@ input[type=checkbox]:disabled { opacity: .4; }
 
 /* modal, popover, toast: raised layers (--surface2), one soft shadow, a 83 ms fade */
 .overlay { position: fixed; inset: 0; background: var(--scrim); display: grid; place-items: center; z-index: 50; }
-.dialog { background: var(--surface2); border: 1px solid var(--stroke); border-radius: var(--r-md); box-shadow: var(--shadow); padding: 24px; max-width: 560px; width: calc(100% - 48px); animation: pop var(--t-fast) ease-out; }
+.dialog { background: var(--surface2); border: 1px solid var(--stroke); border-radius: var(--r-md); box-shadow: var(--shadow); padding: 24px; max-width: 560px; width: calc(100% - 48px); max-height: calc(100vh - 32px); overflow: auto; animation: pop var(--t-fast) ease-out; }
 .dialog h2 { font: 600 var(--fs-l) var(--font-display); margin: 0 0 12px; }
 .dialog .cmd { background: var(--surface); border: 1px solid var(--stroke); border-radius: var(--r-sm); padding: 12px; margin: 8px 0 12px; word-break: break-all; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--fs-s); }
 .dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
@@ -405,6 +405,12 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
 .sdellist { margin-top: 12px; max-height: 320px; overflow: auto; }
 .sdelrow { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; white-space: normal; }
 .sdelrow .sline { overflow-wrap: anywhere; font-size: var(--fs-s); }
+/* installed together (3k): the block of the programs one installer run created; the choices the batch confirmation repeats are greyed while a row is ticked */
+.iwset { border: 1px solid var(--stroke); border-radius: var(--r-md); margin: 12px 0 0; padding: 8px 12px 12px; min-width: 0; }
+.iwset legend { padding: 0 6px; }
+.iwset .check { color: var(--text); margin-top: 0; }
+.iwset .sdellist { max-height: 200px; }
+.iwoff { border: 0; margin: 0; padding: 0; min-width: 0; opacity: .5; }
 @media (forced-colors: active) {
   .sw { forced-color-adjust: none; border-color: ButtonText; background: Canvas; }
   .sw .knob { background: ButtonText; }

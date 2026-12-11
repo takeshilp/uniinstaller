@@ -588,7 +588,7 @@ pub fn load(env: &Env, id: &str) -> Result<TraceJournal> {
 // ---- use ----
 
 /// Why the journal `t` was recorded for a program that no longer looks the same, if it does not: version, folder, uninstall command.
-fn trust(t: &InstalledApp, app: &InstalledApp) -> Option<Distrust> {
+pub(crate) fn trust(t: &InstalledApp, app: &InstalledApp) -> Option<Distrust> {
     let folder = |a: &InstalledApp| a.install_location.as_deref().map(norm);
     let command = |a: &InstalledApp| a.uninstall_string.as_deref().map(|s| s.trim().to_lowercase());
     if t.display_version != app.display_version {
@@ -603,7 +603,7 @@ fn trust(t: &InstalledApp, app: &InstalledApp) -> Option<Distrust> {
 }
 
 /// Every kept previous value hashes to the fingerprint the journal recorded before the install (`Differ::visit` takes both from one capture).
-fn consistent(j: &TraceJournal) -> bool {
+pub(crate) fn consistent(j: &TraceJournal) -> bool {
     j.changes.iter().all(|c| c.previous.as_ref().is_none_or(|p| value_print(p).ok() == c.before))
 }
 
@@ -617,14 +617,10 @@ fn components_left(env: &Env, j: &TraceJournal, t: &InstalledApp) -> bool {
     })
 }
 
-// shortcut: `find_for` parses every journal, newest first; add an index if users keep hundreds.
-/// The newest loadable journal linked to `app` (same hive, view and key), whether it is still trusted and what it only reports.
-/// `uninstalled`: the program's own uninstaller has run, so a hidden component that is still installed makes the journal untrusted.
-pub fn find_for(env: &Env, app: &InstalledApp, uninstalled: bool) -> Option<(TraceJournal, TraceUse)> {
-    // An elevated process reads journals only from the protected store (docs/elevation.md): a user-writable journal never steers it.
-    ops::store_guard(env).ok()?;
-    let mut ids: Vec<(u64, String)> = fs::read_dir(traces_dir(env))
-        .ok()?
+/// The ids of the journal files in the store, newest first. Empty when the store is unreadable.
+pub(crate) fn journal_ids(env: &Env) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(traces_dir(env)) else { return vec![] };
+    let mut ids: Vec<(u64, String)> = rd
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
@@ -634,7 +630,16 @@ pub fn find_for(env: &Env, app: &InstalledApp, uninstalled: bool) -> Option<(Tra
         })
         .collect();
     ids.sort_by_key(|x| std::cmp::Reverse(x.0));
-    for (_, id) in ids {
+    ids.into_iter().map(|x| x.1).collect()
+}
+
+// shortcut: `find_for` parses every journal, newest first; add an index if users keep hundreds.
+/// The newest loadable journal linked to `app` (same hive, view and key), whether it is still trusted and what it only reports.
+/// `uninstalled`: the program's own uninstaller has run, so a hidden component that is still installed makes the journal untrusted.
+pub fn find_for(env: &Env, app: &InstalledApp, uninstalled: bool) -> Option<(TraceJournal, TraceUse)> {
+    // An elevated process reads journals only from the protected store (docs/elevation.md): a user-writable journal never steers it.
+    ops::store_guard(env).ok()?;
+    for id in journal_ids(env) {
         let Ok(j) = load(env, &id) else { continue };
         let distrust = {
             let TraceLink::Linked { app: t } = &j.link else { continue };

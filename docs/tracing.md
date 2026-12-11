@@ -23,7 +23,7 @@ wait and stop flag as an uninstall); `finish` streams the "after" capture throug
   profiles, `ConnectedDevicesPlatform`) is matched by folder name below the capture root, stays in the journal with `noise: true`, is counted on the result
   screen, never gives evidence, but still counts as "created" when a folder is checked for being unchanged.
 - Link and trust. A journal is linked when exactly one new visible Uninstall entry (one level below an `uninstall_roots` entry) appears and the visible list (`list_apps(env, false)`) shows
-  one program for it; none or several leave it unlinked and unused. `find_for` returns the newest loadable journal whose linked app shares a source key;
+  one program for it; none or several leave it unlinked. A `SeveralPrograms` journal (a bundle) is read by 3k, docs/installed-with.md: the other Uninstall keys the run created are "installed together" suggestions; `trace::journal_ids`, `consistent` and `trust` are shared with `find_for`. `find_for` returns the newest loadable journal whose linked app shares a source key;
   it is trusted only while display version, install folder (normalised) and uninstall command (trimmed, lowercase) match, and, after the program's own
   uninstaller ran (`scan_leftovers`, not `describe` or `preview`), while no other Uninstall key the install created still exists
   (`ComponentStillInstalled`). An untrusted journal gives no evidence and no reverts and the plan says why (`Plan.trace`).

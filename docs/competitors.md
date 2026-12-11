@@ -32,7 +32,7 @@ Each gap is a row 3a… in docs/roadmap.md. "Who" names the competitors that hav
 | 3h | **Restore point:** an optional system restore point before an uninstall, as a second safety net next to our own backup | Revo, IObit, HiBit (Restore manager) | `SRSetRestorePoint` from the elevated helper; respect the 24-hour creation limit and System Protection being off; never the only backup |
 | 3i | **Package managers:** Scoop and Chocolatey apps listed (Scoop apps have no uninstall entry at all) and removed through their own manager; winget source and id shown, upgrades offered | BCU (Scoop, Chocolatey), IObit (software updater) | `~\scoop\apps`, `%ChocolateyInstall%\lib`; run `scoop uninstall` / `choco uninstall` as the program's uninstaller. winget through its COM API, read only first |
 | 3j | **Leftovers with no program:** folders in Program Files, ProgramData and AppData that no listed program owns (programs removed long ago by other tools) | BCU ("Clean Program Files") | Report only, unchecked by default, every finding with its evidence. The false-positive risk is the whole design question: owner checks against the scoring rules in docs/safety.md |
-| 3k | **Installed together (bundleware):** programs installed in the same session as the one being removed, offered as a group | IObit | Install dates within minutes plus our trace journals when they exist; never pre-ticked |
+| 3k | **Installed together (bundleware):** programs installed in the same session as the one being removed, offered as a group | IObit | Done on our trace journals only: the Uninstall keys one traced installer run created, never pre-ticked (docs/installed-with.md). The time rule (install dates within minutes) was measured on three machines and not taken |
 | 3l | **Shared install logs:** export a traced install so a friend's Uniinstaller can use it as evidence for the same program | Revo (Logs database, on its servers) | A file, not a server. Imported logs are untrusted input: parsed defensively, matched to the program by name, publisher and version, and never stronger evidence than our own trace |
 | 3m | **Export the program list** (CSV, HTML) | Geek, BCU, Revo | Small; `uni list --json` already has the data |
 | 3n | **Windows updates:** list installed updates and uninstall the ones Windows allows (`wusa /uninstall`, DISM for packages that support it) | HiBit, BCU (reviews) | Many cumulative updates cannot be removed; show that honestly. Elevated; lab only |
@@ -42,6 +42,10 @@ Each gap is a row 3a… in docs/roadmap.md. "Who" names the competitors that hav
 | 3r | **Uninstall from the command line** | BCU (console), Revo | The CLI is read only by design (CLAUDE.md). A write CLI needs the same plan binding as the GUI; owner's decision first |
 
 ## Looked at and not taken (reason written, as the roadmap requires)
+- **Installed together by install time** (IObit, row 3k): measured on three machines, read only. At a 2-minute window the third machine gave 2 right and 4
+  wrong groups, and no gap separates them (wrong pairs at 15 s and 25 s, right ones at 4 s to 3 min): a user's own consecutive installs look like a bundle.
+  Only the trace journal's evidence shipped; the tables are in docs/installed-with.md. Re-open with a signal other than time (the installer's parent
+  process, from a trace or the install monitor, row 3q).
 - **Registry cleaner** (HiBit, others): broad pattern clean-up removes keys nothing proves are dead. It adds false positives by design and
   Microsoft does not support it. Leftover keys of a removed program are already ours, with evidence.
 - **Junk, browser-cache and Windows cleaners** (Revo, HiBit, IObit): not uninstalling. Usage traces of removed programs are already roadmap
