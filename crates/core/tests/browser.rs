@@ -140,9 +140,11 @@ fn a_key_is_tied_by_the_id_a_host_manifest_named_before_the_uninstall() {
 fn an_install_location_that_is_a_junction_yields_no_extension_ids() {
     let f = fixture();
     // a real folder holding a host manifest, and a program whose InstallLocation is a junction to it
-    let real = f.second_dir().join("real");
+    // the long form of the temp dir: a CI runner's %TEMP% is an 8.3 path (RUNNER~1), which `dir_problem` rejects on its own
+    let base = uni_core::paths::canonical(f.second_dir()).unwrap();
+    let real = base.join("real");
     write(&real.join("host.json"), &manifest(&[A], "host.exe"));
-    let link = f.second_dir().join("link");
+    let link = base.join("link");
     uni_core::paths::make_junction(&link, &real).unwrap();
     put(&key(&f, CHROME_HOST, host_slot(), "com.sandbox.junction"), &[("", &real.join("host.json").to_string_lossy())]);
     let k = registry::create(&f.env.uninstall_roots[0].child("JunctionApp"), KEY_ALL_ACCESS).unwrap();
