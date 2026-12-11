@@ -115,6 +115,27 @@ pub fn process_info(pid: u32) -> Result<(String, bool, PathBuf)> {
     }
 }
 
+/// Another process by id, for the Explorer menu's hand-off: its user SID, terminal session, integrity RID and image path. An unreadable token (a process of
+/// a higher integrity level, say) is an error, and the caller refuses.
+pub fn process_peer(pid: u32) -> Result<(String, u32, u32, PathBuf)> {
+    // SAFETY: the handles are opened, used and closed here; the path buffer is passed with its length.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let r = (|| {
+            let mut token = HANDLE::default();
+            OpenProcessToken(p, TOKEN_QUERY, &mut token)?;
+            let t = (token_sid(token), token_session(token), integrity_rid(token));
+            let _ = CloseHandle(token);
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)?;
+            Ok((t.0?, t.1?, t.2?, PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))))
+        })();
+        let _ = CloseHandle(p);
+        r
+    }
+}
+
 /// The mandatory integrity level (the last component of the label SID): 8192 medium, 12288 high.
 pub fn integrity_rid(token: HANDLE) -> Result<u32> {
     let buf = token_info(token, TokenIntegrityLevel)?;

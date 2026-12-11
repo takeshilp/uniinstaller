@@ -106,3 +106,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: `HKCU\Software` is one key in both views (the 32-bit view is a redirect only for `HKLM\Software` and a few classes keys); a second read returns the same key.
 - Fix: HKCU roots are read once, in the 64-bit view; HKLM roots are read in both. The lab analyzer rule 30 also fails when a candidate id appears twice (`Norm-Id` already folds `hkcu32` onto `hkcu64`).
 - Verified: `cargo test -p uni-core --test browser`; the lab scenario `browser-ext` is written, not run yet.
+
+## A path that is not valid Unicode crossed the finder (Explorer menu, 2026-12-11)
+- Symptom: found in the design of `--open-path`: `finder::from_path` accepted a path with an unpaired surrogate and its answer then failed to serialize for the GUI.
+- Cause: the mapping used `to_string_lossy` facts and never asked whether the path was valid Unicode.
+- Fix: `from_path` refuses it first: `Refused BadPath "not valid Unicode"`, facts without an exe.
+- Verified: `cargo test -p uni-core --test finder` (`a_path_that_is_not_unicode_is_refused_and_serializes`).

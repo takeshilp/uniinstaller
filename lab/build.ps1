@@ -1,4 +1,6 @@
 # Host: builds everything the guest needs into target\lab\build. It never runs any of it. Keep this file ASCII-only.
+# -OwnSetup also builds the product's own installer (the own-menu scenario, docs/explorer-menu.md): a release build, minutes long, without any signing key.
+param([switch]$OwnSetup)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $build = Join-Path $root 'target\lab\build'
@@ -101,6 +103,21 @@ foreach ($pkg in @(@{ Name = 'UniinstallerLab.StoreApp'; Display = 'Lab Store Ap
     [IO.File]::WriteAllText("$layout\AppxManifest.xml", $xml, (New-Object Text.UTF8Encoding($false)))
     Invoke-Native "$($sdk.FullName)\makeappx.exe" @('pack', '/o', '/d', $layout, '/p', "$build\$($pkg.Out)")
     Invoke-Native "$($sdk.FullName)\signtool.exe" @('sign', '/fd', 'SHA256', '/f', "$sign\labstore.pfx", '/p', $pfxPass, "$build\$($pkg.Out)")
+}
+
+# The product's own installer for the own-menu scenario (docs/explorer-menu.md). The updater artifacts are switched off for this build so that no signing key is
+# needed, and any signing key in this process's environment is removed first. This script never reads ~/.tauri and never runs the installer.
+if ($OwnSetup) {
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+    foreach ($v in 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'TAURI_SIGNING_PRIVATE_KEY_PATH') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+    $labConf = "$root\target\lab\tauri-lab.json"
+    Set-Content $labConf '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding ascii
+    $started = Get-Date
+    Push-Location $root
+    try { Invoke-Native 'npm.cmd' @('run', 'tauri', 'build', '--', '--bundles', 'nsis', '--config', $labConf) } finally { Pop-Location }
+    $setup = Get-ChildItem "$root\target\release\bundle\nsis\*-setup.exe" | Where-Object { $_.LastWriteTime -gt $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $setup) { throw 'the own installer was not built' }
+    Copy-Item $setup.FullName "$build\own-setup.exe"
 }
 
 # Static CRT: a clean guest may lack vcruntime140.dll. --target keeps RUSTFLAGS away from build scripts and proc macros.

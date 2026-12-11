@@ -310,8 +310,14 @@ pub fn resolve(env: &Env, own: (u32, &Path), src: Source) -> Result<FinderAnswer
 
 /// A dropped path: a program, a folder, a shortcut or a Steam `.url` file; anything else is `NotProgram`.
 pub fn from_path(env: &Env, own: (u32, &Path), path: &Path) -> Result<FinderAnswer> {
-    let facts = path_facts(path, FinderVia::Drop);
     let refused = |detail: &str, facts| Ok(FinderAnswer::Refused { code: ForceRefusal::BadPath, detail: detail.into(), facts });
+    // A path that is not valid Unicode (NTFS allows an unpaired surrogate in a name) cannot be serialized to the page: refused before anything is read,
+    // with facts that carry no path (the name is shown lossy).
+    if path.to_str().is_none() {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "?".into());
+        return refused("not valid Unicode", FinderFacts { via: FinderVia::Drop, pid: None, exe: None, host: None, name, title: None, no_handle: false, web_app: false });
+    }
+    let facts = path_facts(path, FinderVia::Drop);
     // Before anything is read: a local absolute path, not on a network drive.
     if !is_local_abs(path) || who::on_network_drive(path) {
         return refused("not a local absolute path", facts);

@@ -222,9 +222,13 @@
     { appId: 'HKCU64:a', name: 'Audio Studio', opId: 'op-2', status: 'awaitingReview' },
     { appId: 'HKCU64:e', name: 'Fast Zip', skipped: 'the program is no longer in the list' },
   ] };
+  const mn = window.__mn = { calls: [], fail: null, menu: { state: is('popmenuother') ? 'other' : 'on', can: !is('popmenuacct', 'popmenudebug'), why: is('popmenuacct') ? 'otherUser' : is('popmenudebug') ? 'debug' : null } };
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
-    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: is('mica', 'focussb') }),
+    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: is('mica', 'focussb'), openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)) }),
+    // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
+    explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
+    explorer_menu_set: (a) => { mn.calls.push({ name: 'explorer_menu_set', on: a.on }); if (mn.fail) return Promise.reject(mn.fail); mn.menu.state = a.on ? 'on' : 'off'; return JSON.parse(JSON.stringify(mn.menu)); },
     helper_state: () => (is('bkupsb', 'popbackupdiff', 'popbackupbad') || (shotName.startsWith('startup') && !is('startuprightssb', 'startupkeyssb')) ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
     backup_settings: () => bkview(),
     backup_settings_set: (a) => {
@@ -458,7 +462,7 @@
         if (is('findermapsb') || fx.mapHold) return new Promise((res) => { fx.releaseMap = () => res(r()); });
         return r();
       },
-      finder_dropped: () => { log('finder_dropped'); return { seq: ++fx.seq, answer: answers.finderdropsb }; },
+      finder_dropped: () => { log('finder_dropped'); return { seq: ++fx.seq, answer: is('finderopensb') ? answers.findercardsb : answers.finderdropsb }; },
       finder_forget: () => { log('finder_forget'); },
       finder_force: (a) => { log('finder_force', a); return fx.stale ? Promise.reject('FINDER_STALE') : forceCheck().found; },
     });
@@ -1186,6 +1190,7 @@
     if (s === 'popover0') await click('[data-act="settings"]');
     if (s === 'popoverkeys') { await click('[data-act="settings"]'); document.querySelector('#keysd summary').click(); await wait(100); }
     if (s === 'popover') { await click('[data-act="settings"]'); await click('#popover [data-act="grant"]'); }
+    if (['popmenu', 'popmenuother', 'popmenuacct', 'popmenudebug'].includes(s)) { await click('[data-act="settings"]'); await wait(500); }
     if (['popbackup', 'popbackupdiff', 'popbackupbad', 'modalshorten'].includes(s)) { await click('[data-act="settings"]'); await wait(500); }
     if (s === 'modalshorten') { await click('#bkd30'); await click('#bksave'); await wait(200); }
     if (s === 'histdue') { await click('[data-act="tab"][data-tab="history"]'); await wait(300); }
@@ -1492,9 +1497,58 @@
       fx.nextSeq = 15;
       emit('finder-drop'); await wait(400);
       ok('drop on the list: mapped', calls('finder_dropped').length === dropped + 1 && /Это не программа/.test(txt('#main .strip.info')));
+      // the Explorer menu (docs/explorer-menu.md): a path handed over by another process arrives as `finder-open`
+      const opened = calls('finder_dropped').length, forgot2 = calls('finder_forget').length;
+      fx.nextSeq = 16;
+      emit('finder-open'); await wait(400);
+      ok('open on the list: mapped like a drop', calls('finder_dropped').length === opened + 1 && /Это не программа/.test(txt('#main .strip.info')));
+      await click('[data-act="finder-cancel"]'); await wait(150);
+      await click('#list [data-act="open"]'); await wait(300);
+      const onCard = txt('#main h1');
+      emit('finder-open'); await wait(300);
+      ok('open on a card: the toast says to finish first, the path is forgotten, the card stays', /закончите текущее действие/.test(txt('#toast')) && calls('finder_forget').length === forgot2 + 1 && calls('finder_dropped').length === opened + 1 && txt('#main h1') === onCard && onCard !== 'Найти программу');
+      await click('[data-act="home"]'); await wait(150);
+      fx.pickHold = true;
+      document.querySelector('.toolbar [data-act="finder-pick"]').click(); await wait(200);
+      emit('finder-drop-busy'); await wait(150);
+      ok('open while the picker runs: the busy toast, the view unchanged', /Идёт поиск/.test(txt('#toast')) && /Укажите окно/.test(txt('#main h1')));
+      fx.releasePick({ type: 'cancelled' }); await wait(200);
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // FINDER-SHOTS-END
+    // MENU-SHOTS-BEGIN: the Explorer menu switch in the settings popover (docs/explorer-menu.md). Self-test `menusb`; the static shots are `popmenu`, `popmenuother`, `popmenuacct`, `popmenudebug`.
+    if (s === 'menusb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const mn = window.__mn;
+      const sets = () => mn.calls.filter((c) => c.name === 'explorer_menu_set');
+      const box = () => document.querySelector('#menuon');
+      await click('[data-act="settings"]'); await wait(300);
+      ok('popover: the group has its title, a box and the Windows 11 note', /Меню Проводника/.test(txt('#popover')) && !!box() && /Показать дополнительные параметры/.test(txt('#popover')));
+      ok('popover: the box shows "on" and nothing warns', box().checked && !box().disabled && !document.querySelector('#popover #menufix') && !/Недоступно|другой учётной/.test(txt('#popover')));
+      box().focus(); const html0 = document.querySelector('#popover')._html;
+      box().click(); await wait(300);
+      ok('off: the core was asked once with on=false and the box shows the answer', sets().length === 1 && sets()[0].on === false && !box().checked);
+      ok('off: focus stays on the box and the status is announced', document.activeElement === box() && /выключен/.test(txt('#live')));
+      box().click(); await wait(300);
+      ok('on again: asked with on=true, the box is ticked, the markup is as it was', sets().length === 2 && sets()[1].on === true && box().checked && document.querySelector('#popover')._html === html0);
+      // a refusal: the box never stays where the user put it, the error is in Russian
+      mn.fail = 'MENU_OTHER_USER'; mn.menu.state = 'off';
+      box().click(); await wait(300);
+      ok('refused: the box goes back to the answered state', !box().checked && sets().length === 3);
+      ok('refused: a danger strip with the Russian text, focus on the box', /Права администратора выданы другой учётной записью/.test(txt('#popover .strip.danger')) && document.activeElement === box() && /Права администратора/.test(txt('#alert')));
+      // the keys point at another program file: the warning and the fix button
+      mn.fail = null; mn.menu.state = 'other';
+      mn.fail = 'x'; box().click(); await wait(300); mn.fail = null;
+      ok('other: the strip says another copy, the box is unticked, the button is there', /открывает другую копию/.test(txt('#popover .strip.warn')) && !box().checked && !!document.querySelector('#menufix'));
+      document.querySelector('#menufix').click(); await wait(300);
+      ok('fix: asked with on=true, the strip is gone, the box is ticked', sets().at(-1).on === true && box().checked && !document.querySelector('#menufix') && !document.querySelector('#popover .strip.warn'));
+      // no right to change it
+      mn.menu = { state: 'off', can: false, why: 'otherUser' }; mn.fail = 'x'; box().click(); await wait(300); mn.fail = null;
+      ok('no rights: the box is disabled and the reason is written', box().disabled && /другой учётной записью: меню меняется в окне без этих прав/.test(txt('#popover')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // MENU-SHOTS-END
     if (s === 'rlinks') { await tick('1', '20'); await click('[data-act="restore-sel"]'); await wait(200); }
     if (s === 'rbusy') { await click('[data-act="restore-sel"]'); await wait(400); }
     if (s === 'rpurgeintr') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }

@@ -14,6 +14,7 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
   `msedgewebview2` of the app). The same command started through WMI rendered normally and answered UI Automation (the process is not a child of the agent shell):
   `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'cmd.exe /c "set UNIINSTALLER_SANDBOX=<dir>&& set PATH=<cargo>;<nodejs>;%PATH%&& cd /d <repo>&& npm run tauri dev > <log> 2>&1"' }`.
   Stop it with `taskkill /PID <cmd pid> /T /F`, then `sandbox-clean`.
+- Windows Sandbox guest (2026-12-11, lab `own-menu`): there `Start-Process` and WMI made no difference: the GUI hung without a window, no `msedgewebview2` and no `EBWebView` folder, with or without the virtual GPU (docs/bugs-lab.md). The trap is therefore not specific to `Start-Process`; WebView2 does not start in the guest at all. A hang with no window is now ended by the startup watchdog after 30 s with a message box (docs/explorer-menu.md, "The hang").
 
 ## Opening the traced program froze the GUI (install tracing screen)
 - Symptom: after "Журнал установки сохранён" the button "Открыть программу" did nothing and every later click was dead.
@@ -44,3 +45,15 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - Cause: a `disabled` button cannot keep focus; `loadStartup` reset `sdenied`, the state the strip is drawn from.
 - Fix: the busy switch gets `aria-busy` and is ignored while busy; `loadStartup` leaves `sdenied` alone (the retry or a success clears it).
 - Verified: `startupkeyssb` (focus stays on the switch, the strip survives the helper-state reload).
+
+## `std::env::args()` panics on a non-Unicode argument (Explorer menu, 2026-12-11)
+- Symptom: found in the design review of `--open-path`: a path with an unpaired surrogate, which NTFS allows, made the process panic at startup before any window.
+- Cause: `std::env::args()` panics on a non-Unicode argument; `%1` is the file's path verbatim.
+- Fix: `main()` uses `args_os()`; `--helper` arguments that are not Unicode exit `helper::exit::REFUSED`, `--open-path` values go through `open::open_values`, and `finder::from_path` refuses a path that is not valid Unicode (`BadPath`), since the reply must serialize.
+- Verified: `cargo test -p uni-core --test finder` (`a_path_that_is_not_unicode_is_refused_and_serializes`), `cargo test -p uni-core --test open`.
+
+## A shot named `popmenuuser` did not open the popover in the harness; `findersb` ran out of its budget (2026-12-11)
+- Symptom: the new shot `popmenuuser` printed the bare list; after the new checks `findersb` printed "NO SELFTEST OUTPUT".
+- Cause: unknown for the name (the `user` substring matched nothing we could find; renaming to `popmenuacct` fixed it); the finder self-test now plays more steps than its virtual-time budget.
+- Fix: the shot is `popmenuacct`; `BUDGET['findersb'] = 30000` in `tools/ui-harness/selftest.py`.
+- Verified: `selftest.py ... findersb menusb` all PASS.

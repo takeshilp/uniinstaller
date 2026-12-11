@@ -72,7 +72,10 @@ result with an independent inventory (recall, false deletions, restore, resume a
   `-TimeoutMin <n>` caps a scenario (default 20; a guest finishes in about 10 s, so only `-TimeoutMin 0` exercises the timeout path); `-StopStale` stops a Windows Sandbox that is already running (only Windows Sandbox
   processes and `wsb stop` are ever used).
 - Runtime: a build takes about 30 s, a sandbox boot plus scenario about 30 s; a full run is a few minutes. Each launch opens a sandbox
-  window on the desktop. Agents should run it in the background.
+  window on the desktop. Agents should run it in the background. `-VGpu` gives the guest the virtual GPU (`<vGPU>Enable</vGPU>` in the `.wsb`); it was added to diagnose WebView2, which does not start in the guest even with it (docs/bugs-lab.md), so leave it off.
+- The scenario `own-menu` also builds the product's own NSIS installer (`lab/build.ps1 -OwnSetup`, passed by `lab.ps1`): keyless (`target\lab\tauri-lab.json` sets
+  `createUpdaterArtifacts: false`, `TAURI_SIGNING_PRIVATE_KEY*` is removed from the process), a few extra minutes; other scenarios skip it. Outside the lab,
+  `npm run tauri build -- --bundles nsis --config target/lab/tauri-lab.json` only checks that `src-tauri/nsis/hooks.nsh` compiles (never run the installer on the host).
 - Never run `target/lab/build/*` or `lab/guest/*` on the host: they install, delete and shut down. The only host-side call allowed is
   `target\lab\build\uni-lab.exe check`, which must refuse (exit 2). Real installs, uninstalls, applies and restores happen in the guest only.
 - Outputs under `target\lab\out\<run>\`: `_in\` (staged guest input, mapped read-only as `C:\lab`), `<scenario>\` (raw guest output,

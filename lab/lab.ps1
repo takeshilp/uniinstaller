@@ -1,7 +1,7 @@
 # Host driver for the Windows Sandbox lab: builds, stages the guest input, launches one sandbox per scenario, waits, analyses.
 # It never runs an installer, a guest script or uni-lab on this machine, and never deletes anything under target\lab\out.
 # Keep this file ASCII-only.
-param([string[]]$Scenario, [int]$TimeoutMin = 20, [switch]$StopStale)
+param([string[]]$Scenario, [int]$TimeoutMin = 20, [switch]$StopStale, [switch]$VGpu)   # -VGpu: the guest gets the virtual GPU (WebView2 diagnosis only)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (-not (Get-Command wsb -ErrorAction SilentlyContinue)) { throw 'wsb.exe (Windows Sandbox CLI) not found: enable Windows Sandbox and update it' }
@@ -55,7 +55,7 @@ $Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | Where-Object { $_ }
 if (-not $Scenario) { $Scenario = $all }
 foreach ($name in $Scenario) { if ($all -notcontains $name) { throw "unknown scenario $name (known: $($all -join ', '))" } }
 Assert-NoSandbox
-& "$PSScriptRoot\build.ps1"
+& "$PSScriptRoot\build.ps1" -OwnSetup:($Scenario -contains 'own-menu')
 $run = Join-Path $root "target\lab\out\$(Get-Date -Format yyyyMMdd-HHmmss)"
 $in = Join-Path $run '_in'   # the only folder the guest sees read-only; no host-executed script is ever in it
 New-Item "$in\build" -ItemType Directory -Force | Out-Null
@@ -73,7 +73,7 @@ try {
         $wsb = Join-Path $run "$name.wsb"   # outside every mapped folder
         $xml = @"
 <Configuration>
-  <vGPU>Disable</vGPU>
+  <vGPU>$(if ($VGpu) { 'Enable' } else { 'Disable' })</vGPU>
   <Networking>Disable</Networking>
   <ClipboardRedirection>Disable</ClipboardRedirection>
   <AudioInput>Disable</AudioInput>

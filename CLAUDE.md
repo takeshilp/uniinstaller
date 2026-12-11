@@ -51,6 +51,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/references.md`: references into a program's folder from firewall rules, handlers, COM servers and event sources: report only, what is read, matching, measurements, shortcuts.
 - `docs/window-pick.md`: uninstall by window (roadmap 3b): the overlay picker, the window list, drops, the mapping to a card or a forced removal, the finder state and its binding, the focus protocol, tests, known gaps.
 - `docs/browser-extensions.md`: browser extensions (roadmap 3d): the registry places, ties and blocks, force-install policies, the manager tab, sandbox stand-ins, tests, lab rule 30.
+- `docs/explorer-menu.md`: the Explorer context menu "Удалить через Uniinstaller" (roadmap 3g stage 1): the S0 probe, the key set, the off marker, the `--open-path` hand-off pipe, the NSIS hooks, the switch, tests, lab, the owner's checks.
 - `docs/startup.md`: the startup manager (roadmap 3c): places, StartupApproved format, scopes and the helper, the change journal, broken-entry deletion, GUI, lab, gates, shortcuts.
 - `docs/launchers.md`: launcher games (Steam): detection, the launcher-aware wait, entry state, Steam's per-game places, the account rule, saves (report only), measurements, other launchers, shortcuts.
 - `docs/handlers.md`: removable file-type command shells (stage 6): value, unit, rules, apply, restore, rights, measurements, shortcuts.

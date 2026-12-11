@@ -113,6 +113,28 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     if ($chk -and (-not $chk.elevated)) { Add-Reason 'ERROR' 'the guest token is not elevated' }
     if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count -and (-not $dn -or -not $dn.ok)) { return (& $finish) }
 
+    # Rule 31 (menu probe, docs/explorer-menu.md S0): no uninstall flow; the table of what each key set showed and the choice. Judged alone.
+    if ($sc.menuProbe) {
+        if (-not (Test-Path (& $f 'menu-probe.json'))) { Add-Reason 'ERROR' 'menu-probe.json is missing'; return (& $finish) }
+        $mp = Read-Json (& $f 'menu-probe.json')
+        $lines = foreach ($v in @($mp.variants)) { "$($v.name): " + ((@($v.items.PSObject.Properties) | ForEach-Object { "$($_.Name)=$($_.Value.count)" }) -join ' ') }
+        $res['menuProbe'] = ($lines -join ' / ') + " / multi single=$($mp.multi.'single=True'.count) default=$($mp.multi.'single=False'.count) / chosen $($mp.chosen) ($($mp.why))"
+        if (-not $mp.chosen) { Add-Reason 'FAIL' 'no key set gives one item on .exe, .lnk and folder' }
+        return (& $finish)
+    }
+
+    # Rule 32 (own installer's Explorer menu, docs/explorer-menu.md): the guest's own rows, every one must hold. Judged alone: no uninstall flow of the product ran.
+    if ($sc.ownMenu) {
+        if (-not (Test-Path (& $f 'own-menu.json'))) { Add-Reason 'ERROR' 'own-menu.json is missing'; return (& $finish) }
+        $rows = @((Read-Json (& $f 'own-menu.json')).rows)
+        # A row the guest marked as a gap (the measured precondition failed: WebView2 never started there) is listed under Known gaps and never fails the verdict.
+        $gapRows = @($rows | Where-Object { -not $_.ok -and $_.gap })
+        foreach ($r in $rows) { if (-not $r.ok -and -not $r.gap) { Add-Reason 'FAIL' "step '$($r.name)': $($r.detail)" } }
+        $res.gaps = @($gapRows | ForEach-Object { "$($_.name): $($_.detail)" })
+        $res['ownMenu'] = "$($rows.Count) steps, $(@($rows | Where-Object { -not $_.ok -and -not $_.gap }).Count) failed, $($gapRows.Count) known gaps"
+        return (& $finish)
+    }
+
     # Rule 29 (startup scenarios, docs/startup.md): the lab program's startup entries were switched off and on and a broken one deleted and restored, by uni-lab
     # as the guest administrator. The bytes come from the guest's own reads (startup-<step>.json), the rest from the inventory. Judged alone: no uninstall ran.
     if ($sc.startup) {
@@ -811,7 +833,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'browser') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'browser', 'menuProbe', 'ownMenu') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

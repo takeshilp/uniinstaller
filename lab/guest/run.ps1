@@ -128,6 +128,10 @@ try {
     if (-not $check.release) { throw 'uni-lab is a debug build' }
     if (-not $check.elevated) { throw 'the guest token is not elevated: per-machine installers would wait on a UAC prompt' }
 
+    # Explorer menu probe (docs/explorer-menu.md S0): no install, no snapshots, its own file; return runs the finally block below.
+    if ($sc.menuProbe) { . "$lab\guest\menu-probe.ps1"; Invoke-MenuProbe; $done.ok = $true; return }
+    if ($sc.ownMenu) { . "$lab\guest\own-menu.ps1"; Invoke-OwnMenu; $done.ok = $true; return }
+
     # State that must exist before the baseline (a trace scenario overwrites it during the install).
     if ($sc.before_install) { foreach ($act in $sc.before_install) { Invoke-Action $act; Step "before_install $($act | ConvertTo-Json -Compress)" } }
     Save-Inventory $out 's0' $T; Step 's0'

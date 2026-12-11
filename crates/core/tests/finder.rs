@@ -247,3 +247,24 @@ fn places_that_are_never_a_program() {
     // our own exe
     assert!(matches!(path(&f, &o.1), FinderAnswer::Own { .. }));
 }
+
+/// A path from another process (the Explorer menu, roadmap 3g) may not be valid Unicode: NTFS allows an unpaired surrogate in a name. It is refused
+/// before anything is read, and the answer must serialize (the facts carry no path).
+#[test]
+fn a_path_that_is_not_unicode_is_refused_and_serializes() {
+    use std::os::windows::ffi::OsStringExt;
+    let f = Fixture::new();
+    let bad = PathBuf::from(std::ffi::OsString::from_wide(&[0x43, 0x3A, 0x5C, 0x61, 0xD800, 0x2E, 0x65, 0x78, 0x65]));
+    assert!(bad.to_str().is_none());
+    let a = path(&f, &bad);
+    let FinderAnswer::Refused { code: ForceRefusal::BadPath, detail, facts } = &a else { panic!("{a:?}") };
+    assert_eq!(detail, "not valid Unicode");
+    assert!(facts.exe.is_none());
+    serde_json::to_string(&a).expect("the refusal reaches the page");
+    // odd values the menu can deliver: an unexpanded %1, a stray quote, an empty string
+    for odd in ["%1", "C:\\\"", "", "C:\\x\\", "\\\\?\\C:\\none\\x.exe"] {
+        let a = path(&f, Path::new(odd));
+        assert!(matches!(a, FinderAnswer::Refused { .. } | FinderAnswer::Gone { .. }), "{odd}: {a:?}");
+        serde_json::to_string(&a).unwrap();
+    }
+}

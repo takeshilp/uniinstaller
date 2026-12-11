@@ -226,6 +226,7 @@ The owner reported "0 registry findings" after every real uninstall.
   profiles.
 
 ### 3g Explorer context menu (M)
+- **Done 2026-12-11, stage 1** (branch `claude/explorer-menu`, docs/explorer-menu.md): key set `exefile`, `lnkfile`, `Directory` (measured by the lab `menu-probe`), off marker `ExplorerMenu` in Tauri's product key, hand-off over a named pipe with peer checks, NSIS hooks, the switch in the settings popover. The lab `own-menu` is written, not run. Stage 2 below waits for signing.
 - "Удалить через Uniinstaller" on `.lnk`, `.exe` and folders.
 - **Stage 1.** `HKCU\Software\Classes\{lnkfile,exefile,Directory}\shell\Uniinstaller` with `command` → `uniinstaller.exe --open-path "%1"`.
   It shows under "Показать дополнительные параметры" on Windows 11.
@@ -233,7 +234,7 @@ The owner reported "0 registry findings" after every real uninstall.
   That is the same signing question as a per-machine install, so it waits for the owner.
 - **Behaviour.** The app opens (or the running instance gets the path over its single-instance channel) at the 3b mapping: card or forced
   removal.
-- **Settings.** An on/off switch; registered at install by NSIS, removed at uninstall; written only to HKCU.
+- **Settings.** An on/off switch; registered at install by NSIS, removed at uninstall; written only to HKCU. (Done in stage 1; see above.)
 - **Risks:** security (`--open-path` is untrusted input: it only opens a view, never acts).
 - **Tests:**
   - argument parsing;

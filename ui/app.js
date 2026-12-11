@@ -137,7 +137,7 @@ function loadSort() {
 }
 const state = {
   view: 'list', tab: 'programs',
-  info: null, apps: null, appsError: null, query: '',
+  info: null, apps: null, appsError: null, query: '', menuBusy: false, menuError: '',
   details: null, detailsError: null,
   history: null, historyError: null,
   browser: null, browserError: null, bquery: '', bclosed: new Set(), bdel: null, bbusy: false, busage: [],
@@ -998,8 +998,8 @@ views.force = () => {
     const row = (k, v, mono) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span></dd>`;
     const info = [fd.product, fd.publisher, fd.fileVersion].filter(Boolean).join(' · ');
     const where = fd.forced.folder
-      ? `<dt>${S.kFolder}</dt><dd><span class="mono">${esc(fd.forced.folder)}</span><button class="iconbtn" data-act="folder" data-path="${esc(fd.forced.folder)}" title="${S.showInFolder}">${ic('')}</button></dd>`
-      : row(S.kFileOnly, esc(fd.forced.picked), true);
+      ? `<dt>${S.kFolder}</dt><dd><span class="mono">${vis(fd.forced.folder)}</span><button class="iconbtn" data-act="folder" data-path="${esc(fd.forced.folder)}" title="${S.showInFolder}">${ic('')}</button></dd>`
+      : row(S.kFileOnly, vis(fd.forced.picked), true);
     const via = f.via ? strip('info', S.finderUnlisted) + (f.via.pid ? strip('warn', S.finderRunning) : '') : '';
     const strips = via + (fd.otherVolume ? strip('warn', S.forceOtherVolume) : '')
       + (fd.outsideZones ? strip('warn', S.forceOutsideZones) : '');
@@ -1264,7 +1264,8 @@ async function finderPick() {
 }
 
 // A drop: the zone shows while a drag is over the window on a screen that can take it; the paths stay in the core.
-const dropOk = () => !state.info?.elevated && !state.busy && !state.modal && ((state.view === 'list' && state.tab === 'programs') || (state.view === 'finder' && ['answer', 'list'].includes(state.finder?.phase)));
+const takesPath = () => !state.busy && !state.modal && ((state.view === 'list' && state.tab === 'programs') || (state.view === 'finder' && ['answer', 'list'].includes(state.finder?.phase)));
+const dropOk = () => !state.info?.elevated && takesPath(); // a drop does not reach an elevated window (UIPI); a path from the Explorer menu does
 function renderDrop() {
   setHtml($('#dropzone'), state.drop ? `<div class="drop"><div class="dropcard">${ic('\uE8E5')}<h2>${S.finderDropTitle}</h2><p>${S.finderDropSub}</p></div></div>` : '');
 }
@@ -1676,6 +1677,34 @@ async function bkRun(want, targets, confirmed) {
   announce(msg, bad);
 }
 
+// ---- the Explorer menu switch in the settings popover (docs/explorer-menu.md) ----
+// The markup is built only from `state.info.menu` (what the core answered last); the box is set from it again after every answer, so a refused change never leaves it ticked.
+function menuMarkup() {
+  const m = state.info.menu;
+  if (!m) return '';
+  const why = m.why === 'otherUser' ? S.menuOtherUser : m.why === 'debug' ? S.menuDebug : '';
+  const warn = m.state === 'other' ? strip('warn', S.menuOther, m.can ? `<button class="btn secondary" id="menufix" data-act="menu-fix">${S.menuFix}</button>` : '') : '';
+  return `<fieldset class="themeset bkset"><legend>${S.menuTitle}</legend>
+    <label class="check"><input type="checkbox" id="menuon" ${m.state === 'on' ? 'checked' : ''} ${m.can ? '' : 'disabled'}> ${S.menuOn}</label>
+    <p class="muted">${S.menuNote}</p>${why ? `<p class="muted">${why}</p>` : ''}${warn}${state.menuError ? strip('danger', state.menuError) : ''}</fieldset>`;
+}
+async function menuSet(on) {
+  if (state.menuBusy) return;
+  state.menuBusy = true;
+  let err = '';
+  try { state.info.menu = await invoke('explorer_menu_set', { on }); }
+  catch (e) {
+    err = errText(e);
+    try { state.info.menu = await invoke('explorer_menu'); } catch { /* the state shown stays */ }
+  }
+  state.menuBusy = false;
+  state.menuError = err;
+  render();
+  const box = $('#menuon');
+  if (box) box.checked = state.info.menu.state === 'on';
+  announce(err || (state.info.menu.state === 'on' ? S.menuIsOn : S.menuIsOff), !!err);
+}
+
 let popoverShown = false;
 function renderPopover() {
   const p = $('#popover');
@@ -1698,7 +1727,7 @@ function renderPopover() {
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span></dd>` : ''}
     ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${pathWbr(i.protectedDir)}</span></dd>` : ''}
     <dt>${S.dataFolder}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span><button class="btn secondary" data-act="folder" data-path="${esc(i.dataDir)}">${S.openFolder}</button></dd></dl>
-    ${bkMarkup()}${themeSet}${keys}
+    ${bkMarkup()}${menuMarkup()}${themeSet}${keys}
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
   const rewritten = setHtml(p, html);
@@ -2483,11 +2512,12 @@ const actions = {
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
   'win-close': () => appWindow.close(),
-  settings: () => { set({ popover: !state.popover }); if (state.popover) bkOpened(); },
+  settings: () => { state.menuError = ''; set({ popover: !state.popover }); if (state.popover) bkOpened(); },
   'bk-save': () => { if (state.bk) bkAskOrRun({ autoDelete: bkCurrent().autoDelete, days: bkCurrent().days }, bkTargets(state.bk)); },
   // the other store takes this window's own stored value (the protected file is the one that kept it longer)
   'bk-sync': () => { const v = bkValue(state.bk.own); bkAskOrRun({ autoDelete: v.autoDelete, days: v.days }, ['other']); },
   'bk-history': () => { set({ popover: false, tab: 'history', view: 'list' }); loadHistory(); },
+  'menu-fix': () => menuSet(true),
   'bk-confirm-go': () => { const a = state.bkAsk; set({ modal: null, bkAsk: null }); if (a) bkRun(a.want, a.targets, true); },
   reload: () => loadApps(),
   source: (el) => set({ source: el.dataset.source }),
@@ -2724,6 +2754,7 @@ document.addEventListener('click', (e) => {
 // the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
 document.addEventListener('change', (e) => {
   if (e.target.name === 'theme') setThemePref(e.target.value);
+  if (e.target.id === 'menuon') menuSet(e.target.checked);
   if (e.target.id === 'bkauto' || e.target.name === 'bkdays') {
     // the draft is only in the DOM and in `state.bkDraft`: no redraw, so focus and the arrow keys stay where they are
     const r = document.querySelector('#popover input[name=bkdays]:checked');
@@ -2940,6 +2971,11 @@ T.event.listen('finder-drop', () => {
   else { set({ toast: { text: S.finderDropElsewhere } }); invoke('finder_forget').catch(() => {}); }
 });
 T.event.listen('finder-drop-busy', () => set({ drop: false, toast: { text: S.finderBusy } }));
+// the Explorer menu handed a path to this window (or started it): it is mapped like a drop, but only on a screen that can take it and never over a confirmation
+T.event.listen('finder-open', () => {
+  if (takesPath()) finderMap('finder_dropped', '');
+  else { set({ toast: { text: S.menuOpenElsewhere } }); invoke('finder_forget').catch(() => {}); }
+});
 
 T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') { bkReload(); if (state.view === 'list' && state.tab === 'startup') loadStartup(); if (state.view === 'list' && state.tab === 'browser') loadBrowser(); } });
 
@@ -2964,6 +3000,7 @@ appWindow.onResized?.(async () => {
   state.bk = await invoke('backup_settings').catch(() => null);
   render();
   loadApps();
+  if (state.info.openPending) finderMap('finder_dropped', ''); // started by the Explorer menu: the path waits in the core
   checkUpdate(false);
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});
   invoke('batch_interrupted').then((b) => set({ batchInterrupted: b })).catch(() => {});

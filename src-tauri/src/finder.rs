@@ -206,17 +206,49 @@ pub(crate) async fn finder_force(env: State<'_, Env>, slot: State<'_, FinderSlot
     Ok(*found)
 }
 
-// shortcut: drag-and-drop does not reach a window started as administrator (UIPI blocks OLE drops from Explorer), upgrade: none, the hint is hidden there.
-/// A drop on the window: the paths wait in the slot (replacing older ones) and the page is told; while a mapping or the picker runs nothing is stored.
-pub(crate) fn on_drop(webview: &Webview, event: &WebviewEvent) {
-    let WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return };
-    let app: &AppHandle = webview.app_handle();
+/// The window was started by the Explorer menu (`--open-path`): the page maps `dropped` once at start (roadmap 3g, docs/explorer-menu.md).
+pub(crate) struct OpenPending(pub bool);
+
+/// Stores `paths` for the next mapping, replacing older ones, unless a mapping or the picker runs (then nothing is stored). `false` is the busy answer.
+pub(crate) fn store(slot: &FinderSlot, busy: &FinderBusy, paths: Vec<PathBuf>) -> bool {
+    if busy.0.load(Ordering::SeqCst) {
+        return false;
+    }
+    slot.get().dropped = paths;
+    true
+}
+
+/// Paths from outside (a drop, the Explorer menu): kept in the slot and the page is told by `event`; while a mapping or the picker runs only the busy
+/// event is sent and nothing is stored.
+pub(crate) fn accept(app: &AppHandle, paths: Vec<PathBuf>, event: &str) {
+    if store(&app.state::<FinderSlot>(), &app.state::<FinderBusy>(), paths) {
+        let _ = app.emit(event, ());
+    } else {
+        let _ = app.emit("finder-drop-busy", ());
+    }
+}
+
+/// A path handed over by a second process (`--open-path`, over the pipe of `uni_core::open`). While the picker or a mapping runs the window is not touched at
+/// all (the overlay's focus protocol owns it): only the busy toast. Otherwise the window comes to the front and the page decides, as for a drop, whether
+/// the screen can take it.
+pub(crate) fn on_open(app: &AppHandle, path: PathBuf) {
     if app.state::<FinderBusy>().0.load(Ordering::SeqCst) {
         let _ = app.emit("finder-drop-busy", ());
         return;
     }
-    app.state::<FinderSlot>().get().dropped = paths.clone();
-    let _ = app.emit("finder-drop", ());
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    accept(app, vec![path], "finder-open");
+}
+
+// shortcut: drag-and-drop does not reach a window started as administrator (UIPI blocks OLE drops from Explorer), upgrade: none, the hint is hidden there.
+/// A drop on the window: the paths wait in the slot (replacing older ones) and the page is told; while a mapping or the picker runs nothing is stored.
+pub(crate) fn on_drop(webview: &Webview, event: &WebviewEvent) {
+    let WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return };
+    accept(webview.app_handle(), paths.clone(), "finder-drop");
 }
 
 #[cfg(test)]
@@ -289,6 +321,20 @@ mod tests {
         assert_eq!(commit(&f, &mut force, seq, Path::new(r"C:\a\x.exe")), Err(STALE));
         assert_eq!(force, None);
         assert_eq!(commit(&f, &mut force, 0, Path::new(r"C:\a\x.exe")), Err(STALE), "seq 0 is not a request");
+    }
+
+    #[test]
+    fn paths_from_outside_are_stored_unless_busy_and_the_last_one_wins() {
+        let (slot, busy) = (FinderSlot(Mutex::new(Finder::default())), FinderBusy::default());
+        let (one, two, three) = (PathBuf::from(r"C:\a\one.exe"), PathBuf::from(r"C:\a\two.exe"), PathBuf::from(r"C:\a\three.exe"));
+        assert!(store(&slot, &busy, vec![one]));
+        assert!(store(&slot, &busy, vec![two.clone()]));
+        assert_eq!(slot.get().dropped, vec![two.clone()], "a second accept replaces the first");
+        let g = busy.take().unwrap();
+        assert!(!store(&slot, &busy, vec![three]), "busy stores nothing");
+        assert_eq!(slot.get().dropped, vec![two]);
+        drop(g);
+        assert!(store(&slot, &busy, vec![]));
     }
 
     #[test]

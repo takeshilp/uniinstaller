@@ -2,6 +2,7 @@
 //! Thin Tauri commands over `uni-core`. All logic lives in the core crate.
 mod finder;
 mod picker;
+mod watchdog;
 
 use serde::Serialize;
 use base64::Engine as _;
@@ -19,7 +20,7 @@ use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, browser, elevation, force, icon, inventory, now_ms, ops, paths, restore_point, settings, startup, store, trace};
+use uni_core::{batch, browser, elevation, force, icon, inventory, now_ms, open, ops, paths, restore_point, settings, startup, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -466,6 +467,67 @@ struct AppInfo {
     store_error: Option<String>,
     /// The window has a Mica backdrop; the UI then lets its window colour show through.
     backdrop: bool,
+    /// The window was started by the Explorer menu: the page maps the path that waits in the finder slot once, at start.
+    open_pending: bool,
+    /// The Explorer menu switch (docs/explorer-menu.md).
+    menu: MenuInfo,
+}
+
+/// The Explorer menu: whether the verb keys are on, whether this window may change them and, if not, why (`debug` or `otherUser`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MenuInfo {
+    state: open::MenuState,
+    can: bool,
+    why: Option<&'static str>,
+}
+
+const MENU_OTHER_USER: &str = "MENU_OTHER_USER";
+
+fn menu_exe() -> Res<PathBuf> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(paths::canonical(&exe).unwrap_or(exe))
+}
+
+/// Why this window may not change the menu: a debug build outside a sandbox never writes the real HKCU; a window with administrator rights from another
+/// account would write that account's HKCU, which is not the menu the user sees (decision 4: only when the shell's own account is ours).
+fn menu_why(env: &Env) -> Option<&'static str> {
+    if cfg!(debug_assertions) && !env.sandbox {
+        return Some("debug");
+    }
+    if !env.sandbox && elevation::is_elevated() {
+        let own = elevation::user_sid().ok();
+        if open::shell_user_sid().is_none() || open::shell_user_sid() != own {
+            return Some("otherUser");
+        }
+    }
+    None
+}
+
+fn menu_info(env: &Env) -> Res<MenuInfo> {
+    let why = menu_why(env);
+    Ok(MenuInfo { state: open::menu_state(env, &menu_exe()?), can: why.is_none(), why })
+}
+
+/// The switch as it is now (read only).
+#[tauri::command]
+async fn explorer_menu(env: State<'_, Env>) -> Res<MenuInfo> {
+    let env = env.inner().clone();
+    blocking(move || menu_info(&env)).await
+}
+
+/// Turns the menu on or off and answers the state read back. The page redraws only from the answer.
+#[tauri::command]
+async fn explorer_menu_set(env: State<'_, Env>, on: bool) -> Res<MenuInfo> {
+    let env = env.inner().clone();
+    blocking(move || {
+        if menu_why(&env) == Some("otherUser") {
+            return Err(MENU_OTHER_USER.into());
+        }
+        s(open::menu_set(&env, &menu_exe()?, on))?;
+        menu_info(&env)
+    })
+    .await
 }
 
 type Res<T> = Result<T, String>;
@@ -479,7 +541,7 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 }
 
 #[tauri::command]
-fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>) -> AppInfo {
+fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, pending: State<finder::OpenPending>) -> AppInfo {
     let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -491,6 +553,8 @@ fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdr
         protected_dir,
         store_error: err.0.clone(),
         backdrop: backdrop.0.load(Ordering::Relaxed),
+        open_pending: pending.0,
+        menu: menu_info(&env).unwrap_or(MenuInfo { state: open::MenuState::Other, can: false, why: None }),
     }
 }
 
@@ -1480,11 +1544,26 @@ async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: Stat
     Ok(())
 }
 
+/// Lab diagnostics only: with `UNIINSTALLER_LAB` set (the Windows Sandbox guest), a line goes to `%TEMP%\uniinstaller-lab.log` so the lab can see why the
+/// Explorer menu's pipe was not served. Normal runs never set the variable and write nothing.
+fn lab_log(line: &str) {
+    if std::env::var_os("UNIINSTALLER_LAB").is_none() {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("uniinstaller-lab.log")) {
+        let _ = writeln!(f, "pid {}: {line}", std::process::id());
+    }
+}
+
 fn main() {
     // The elevated helper is this same exe: it must not build a window, so it is dispatched before Tauri.
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--helper") {
-        std::process::exit(helper::run_main(&args[2..], env!("CARGO_PKG_VERSION")));
+    // `args_os`, not `args`: a path from the Explorer menu may not be valid Unicode and `args` would panic on it.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "--helper") {
+        // A non-Unicode helper argument fails closed, like any bad one.
+        let Some(rest) = args[2..].iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<String>>>() else { std::process::exit(helper::exit::REFUSED) };
+        std::process::exit(helper::run_main(&rest, env!("CARGO_PKG_VERSION")));
     }
     let base = match Env::from_process_env() {
         Ok(e) => e,
@@ -1494,8 +1573,30 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // The Explorer menu's `--open-path` (docs/explorer-menu.md): a window of the same user, session, level and program file that is already open takes
+    // the path; otherwise this process opens its own window and maps the path itself. Any failure here only means "no hand-off".
+    let values = open::open_values(&args);
+    let own = open::Peer::own();
+    lab_log(&format!("start args={} peer={:?}", args.len(), own));
+    let peer = own.ok();
+    let pipe = peer.as_ref().map(|p| open::pipe_name(&base, &p.sid, p.session, p.integrity, cfg!(debug_assertions)));
+    if let (Some([one]), Some(p), Some(name)) = (values.as_deref(), &peer, &pipe)
+        && open::hand_off(name, p, one.as_os_str(), open::HAND_OFF_BOUND)
+    {
+        lab_log("handed off, exiting");
+        std::process::exit(0);
+    }
+    lab_log(&format!("pipe={pipe:?} handed_off=false open_pending={}", values.is_some()));
+    if std::env::var_os("UNIINSTALLER_LAB").is_some() {
+        std::panic::set_hook(Box::new(|i| lab_log(&format!("panic: {i}"))));
+    }
+    let open_pending = values.is_some();
     let (env, other, store_error) = stores(base);
     let helper_slot = HelperSlot::new(initial_helper_state(&env));
+    lab_log(&format!("stores done elevated={} store_error={store_error:?}", elevation::is_elevated()));
+    // Only the GUI path gets here (the helper and the hand-off client left above). `setup` sets the flag; see `watchdog.rs`.
+    let setup_ran = Arc::new(AtomicBool::new(false));
+    watchdog::start(setup_ran.clone(), lab_log);
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -1511,7 +1612,8 @@ fn main() {
         .manage(PointSlot::default())
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(None)))
-        .manage(finder::FinderSlot(Mutex::new(finder::Finder::default())))
+        .manage(finder::FinderSlot(Mutex::new(finder::Finder { dropped: values.unwrap_or_default(), ..Default::default() })))
+        .manage(finder::OpenPending(open_pending))
         .manage(finder::FinderBusy::default())
         .manage(WhoSlot(Mutex::new(None)))
         .manage(HolderSlot(Mutex::new(None)))
@@ -1519,7 +1621,20 @@ fn main() {
         .manage(Backdrop(AtomicBool::new(false)))
         // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
         .on_webview_event(finder::on_drop)
-        .setup(|app| {
+        .setup(move |app| {
+            setup_ran.store(true, Ordering::SeqCst);
+            lab_log("setup entered");
+            // Serve the pipe of the Explorer menu for the life of the process: a path from a second process goes to `on_open`. A failure (another window
+            // owns the name) is ignored: this window then simply is not the one clicks are handed to.
+            // shortcut: a window opened while another serves never takes over the name when the first closes; two clicks with no window open start two windows, upgrade: a startup mutex and a takeover retry if the owner wants one window.
+            // shortcut: the relaunch after an update repeats the original command line (/ARGS), so a window started by the menu maps the same path again after updating, upgrade: a launcher process or an updater API that lets us set the relaunch arguments.
+            if let (Some(p), Some(name)) = (peer, pipe) {
+                let handle = app.handle().clone();
+                let r = open::start_server(&name, p, move |path| finder::on_open(&handle, path));
+                lab_log(&format!("start_server {name}: {r:?}"));
+            } else {
+                lab_log("setup: no peer, no server");
+            }
             // Mica needs Windows 11 (build 22621); anywhere else `set_effects` fails and the window stays solid. The page makes its own colour
             // transparent only after this succeeded (`appInfo.backdrop`), so a failure never leaves a see-through window.
             if let Some(w) = app.get_webview_window("main") {
@@ -1591,6 +1706,8 @@ fn main() {
             finder::finder_windows,
             finder::finder_window,
             finder::finder_force,
+            explorer_menu,
+            explorer_menu_set,
             picker::finder_pick,
             who_find,
             who_export,
@@ -1764,5 +1881,48 @@ mod tests {
     fn identifier_matches_core() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["identifier"], uni_core::env::APP_IDENTIFIER);
+    }
+
+    /// The NSIS hooks write the Explorer menu keys the core reads (docs/explorer-menu.md): the same text, key names, values, command and marker, and the
+    /// product key they read the marker from is the one the core writes it to (Tauri derives `MANUPRODUCTKEY` from the identifier and the product name).
+    #[test]
+    fn nsis_hooks_match_the_core() {
+        let bytes = include_bytes!("../nsis/hooks.nsh");
+        assert_eq!(&bytes[..3], b"\xEF\xBB\xBF", "UTF-8 with a BOM: NSIS reads Cyrillic only so");
+        let hooks = std::str::from_utf8(&bytes[3..]).unwrap();
+        for need in [
+            open::VERB_TEXT,
+            open::MARKER,
+            "MultiSelectModel\" \"Single\"",
+            "--open-path $\\\"%1$\\\"",
+            "${MANUPRODUCTKEY}",
+            "$UpdateMode <> 1",
+            "!if \"${INSTALLMODE}\" != \"currentUser\"",
+            "Software\\Classes\\${CLASS}\\shell\\Uniinstaller\\command",
+        ] {
+            assert!(hooks.contains(need), "hooks.nsh lacks {need}");
+        }
+        assert_eq!(open::VERB_KEY, "Uniinstaller");
+        assert!(hooks.contains(&format!("shell\\{}", open::VERB_KEY)));
+        for class in open::PROGIDS {
+            assert!(hooks.contains(&format!("UNIINSTALLER_MENU_WRITE \"{class}\"")), "{class} is written");
+            assert!(hooks.contains(&format!("UNIINSTALLER_MENU_DELETE \"{class}\"")), "{class} is deleted");
+        }
+        assert_eq!(hooks.matches("UNIINSTALLER_MENU_WRITE \"").count(), open::PROGIDS.len(), "no class beyond the core's set");
+        assert!(!hooks.contains("HKLM") && !hooks.contains("SHCTX"), "per user only");
+        assert!(!hooks.contains("DeleteRegValue") && !hooks.contains("WriteRegDWORD"), "the marker is never touched by the installer");
+
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let nsis = &conf["bundle"]["windows"]["nsis"];
+        assert_eq!(nsis["installerHooks"], "nsis/hooks.nsh");
+        assert_eq!(nsis["installMode"], "currentUser");
+        assert!(nsis.get("publisher").is_none() && conf["bundle"].get("publisher").is_none(), "a publisher would change MANUFACTURER and the marker's key");
+        let id = conf["identifier"].as_str().unwrap();
+        assert_eq!(id.split('.').nth(1), Some("github"), "MANUFACTURER is the second segment of the identifier");
+        assert_eq!(conf["productName"], "Uniinstaller");
+        // the real places of the core (building an Env only reads folders; nothing is written)
+        let real = Env::system().unwrap();
+        assert_eq!(real.menu.marker.path, format!(r"Software\{}\{}", id.split('.').nth(1).unwrap(), conf["productName"].as_str().unwrap()));
+        assert_eq!(real.menu.classes.path, r"Software\Classes");
     }
 }

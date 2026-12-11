@@ -1,0 +1,3 @@
+{ "about": "Explorer menu probe (docs/explorer-menu.md, S0). No install and no product code: the guest writes probe verbs under its own HKCU\\Software\\Classes for exefile, lnkfile and Directory in four key sets, reads the menu of .exe, .lnk, folders and odd paths with Shell.Application Verbs(), runs ours with DoIt and records the %1 each got (menu-probe.json). The analyzer prints the table and the chosen key set; nothing else is judged.",
+  "install": [], "after_install": [], "menuProbe": true,
+  "owned": [], "userdoc": [], "control": [], "gap": [] }

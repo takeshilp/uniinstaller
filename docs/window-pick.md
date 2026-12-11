@@ -8,6 +8,9 @@ confirmation, bound to the request that found it. Branch `claude/window-pick`, b
 - Toolbar icon button `data-act="finder-pick"` (name and title "Найти программу по окну"): the overlay picker.
 - "Ещё": "Найти по окну" (the same) and "Выбрать из открытых окон" (the window list, the keyboard path).
 - Drop a `.exe`, a folder, a `.lnk` or a Steam `.url` file on the window (the list or an answer screen). Several paths are one `NotProgram` answer.
+- Explorer menu (roadmap 3g, docs/explorer-menu.md): `uniinstaller.exe --open-path "<path>"` from the verb on a `.exe`, `.lnk` or folder. A running window gets the path over the
+  hand-off pipe (it comes to the front and maps it like a drop; a busy finder only shows the busy toast); a cold start maps it at startup (`openPending` in `app_info`).
+  Only the list view takes it: elsewhere a toast says so. Non-Unicode paths are refused (`BadPath`).
 - Tab inside the overlay opens the window list; F5 reloads it. If the overlay cannot take the foreground (`FINDER_NO_FOCUS`) the list opens with a strip.
 
 ## Mapping (`crates/core/src/finder.rs`, read only)

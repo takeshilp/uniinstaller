@@ -1,0 +1,3 @@
+{ "about": "Explorer menu, the product's own installer (docs/explorer-menu.md, roadmap 3g stage 1). The guest runs the release setup built without a signing key (build.ps1 -OwnSetup): a silent install writes the verb keys for exefile, lnkfile and Directory (shown once on .exe, .lnk and folders); off survives /UPDATE, a silent uninstall plus reinstall and keeps no keys; an update install rewrites a stale key; a second process hands its path to the first window (also with a Cyrillic name); an update uninstall keeps the keys and the final uninstall removes them. The analyzer reads the guest's own rows (own-menu.json).",
+  "install": [], "after_install": [], "ownMenu": true,
+  "owned": [], "userdoc": [], "control": [], "gap": [] }

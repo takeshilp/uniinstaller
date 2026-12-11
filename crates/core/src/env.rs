@@ -251,6 +251,13 @@ pub struct StartupPlaces {
     pub security: Option<RegPath>,
 }
 
+/// Where the Explorer menu verbs and the off marker live: the classes root (`HKCU\Software\Classes`) and Tauri's own product key (`HKCU\Software\github\Uniinstaller`).
+#[derive(Clone, Debug)]
+pub struct MenuPlaces {
+    pub classes: RegPath,
+    pub marker: RegPath,
+}
+
 #[derive(Clone, Debug)]
 pub struct Env {
     pub folders: Folders,
@@ -308,6 +315,8 @@ pub struct Env {
     pub steam: RegPath,
     /// Browser extension places (docs/browser-extensions.md): the registry roots browsers read, Group Policy files, management facts.
     pub browsers: crate::browser::BrowserPlaces,
+    /// The Explorer menu's places (docs/explorer-menu.md).
+    pub menu: MenuPlaces,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -358,6 +367,7 @@ impl Env {
             package_repo: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"),
             packages: None,
             browsers,
+            menu: MenuPlaces { classes: RegPath::new(Hkcu, V64, r"Software\Classes"), marker: RegPath::new(Hkcu, V64, r"Software\github\Uniinstaller") },
             data_dir,
             sandbox: false,
             protected: false,
@@ -445,6 +455,7 @@ impl Env {
             steam: k("SteamActive", View::V64),
             packages: Some(k("Packages", View::V64)),
             browsers,
+            menu: MenuPlaces { classes: k("MenuClasses", View::V64), marker: k("MenuMarker", View::V64) },
             data_dir,
             sandbox: true,
             protected: false,
