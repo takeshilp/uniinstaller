@@ -37,7 +37,7 @@ fn ids(v: &[&str]) -> Vec<String> {
 /// prepare + create, with the real begin and run_native.
 fn batch_of(f: &Fixture, list: &[&str]) -> Batch {
     let entries = batch::prepare(&f.env, &ids(list));
-    batch::create(&f.env, &entries).unwrap()
+    batch::create(&f.env, &entries, false).unwrap()
 }
 
 fn run_plain(f: &Fixture, b: &mut Batch, hidden_ok: bool, timeout_ms: u64) {
@@ -75,7 +75,7 @@ fn prepare_lists_commands_and_exclusions() {
     // the refactored check in `begin` still refuses it
     assert_eq!(ops::begin(&f.env, &me, false).unwrap_err(), Error(ops::SELF.into()));
     // nothing runnable: no record is written
-    assert_eq!(batch::create(&f.env, &e[1..]).unwrap_err(), Error(batch::NOTHING.into()));
+    assert_eq!(batch::create(&f.env, &e[1..], false).unwrap_err(), Error(batch::NOTHING.into()));
     assert!(batch::interrupted(&f.env).unwrap().is_empty());
     assert!(!f.env.data_dir.join("batches").exists());
 }
@@ -340,4 +340,149 @@ fn shared_files_follow_the_live_list() {
     let c = folder_candidate(&op, TOOL);
     assert!(c.blocks.iter().all(|x| x.code != BlockCode::SharedWithOtherApp), "{:?}", c.blocks);
     assert!(!c.selected, "{c:?}");
+}
+
+// ---- quiet queues (roadmap 3e, docs/quiet.md) ----
+
+const QUIET_APP: &str = "HKCU64:SandboxQuiet";
+
+/// prepare + create for a quiet queue (the box ticked) on a fixture that also has Sandbox Quiet.
+fn quiet_batch(f: &Fixture, list: &[&str], quiet: bool) -> Batch {
+    let entries = batch::prepare(&f.env, &ids(list));
+    batch::create(&f.env, &entries, quiet).unwrap()
+}
+
+/// The GUI's `native` step: the quiet command for the items that have one in a quiet queue.
+fn run_queue(f: &Fixture, b: &mut Batch) {
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let mut o = opts(60_000);
+    let quiet = b.quiet;
+    batch::run(
+        &f.env,
+        b,
+        &stop,
+        &after,
+        |it| ops::begin(&f.env, &it.app_id, false),
+        |op| {
+            o.quiet = quiet && op.launch.quiet.is_some();
+            ops::run_native(&f.env, &op.id, &o)
+        },
+        |_, _| {},
+    )
+    .unwrap();
+}
+
+fn native_of(f: &Fixture, b: &Batch, i: usize) -> NativeRun {
+    ops::load(&f.env, b.items[i].op_id.as_deref().unwrap()).unwrap().native.unwrap()
+}
+
+#[test]
+fn quiet_queue_mixes_quiet_and_window_items() {
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let plain = program(&f, "QPlain", "Q Plain", &format!("{} /c exit 0", cmd(&f)));
+    let mut b = quiet_batch(&f, &[&plain, QUIET_APP, NOTES], true);
+    assert!(b.quiet && b.items[1].launch.quiet.is_some() && b.items[0].launch.quiet.is_none());
+    run_queue(&f, &mut b);
+    assert!(b.stopped.is_none() && b.ended_ms.is_some() && b.items.iter().all(|i| i.skipped.is_none()), "{b:#?}");
+    assert_eq!(fs::read_to_string(quiet_dir(&f.env).join("ran.marker")).unwrap().trim(), "quiet");
+    let runs: Vec<NativeRun> = (0..3).map(|i| native_of(&f, &b, i)).collect();
+    assert_eq!(runs.iter().map(|r| r.quiet).collect::<Vec<_>>(), [false, true, false], "only the item with a quiet command runs quietly");
+    for w in runs.windows(2) {
+        assert!(w[1].started_ms >= w[0].ended_ms, "one at a time and in the user's order: {w:?}");
+    }
+    assert!(batch::load(&f.env, &b.id).unwrap().quiet, "the record keeps what the queue was confirmed with");
+    // a normal queue of the same program shows its own window command
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let mut b = quiet_batch(&f, &[QUIET_APP], false);
+    run_queue(&f, &mut b);
+    assert_eq!(fs::read_to_string(quiet_dir(&f.env).join("ran.marker")).unwrap().trim(), "window");
+    assert!(!native_of(&f, &b, 0).quiet && !b.quiet);
+}
+
+#[test]
+fn quiet_command_changed_is_skipped() {
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let mut b = quiet_batch(&f, &[QUIET_APP, NOTES], true);
+    // the confirmed quiet command no longer matches the live one
+    b.items[0].launch.quiet.as_mut().unwrap().args = "/something-else".into();
+    run_queue(&f, &mut b);
+    assert_eq!(b.items[0].skipped.as_deref(), Some(batch::CHANGED));
+    assert!(b.items[0].op_id.is_none() && !quiet_dir(&f.env).join("ran.marker").exists());
+    assert!(b.items[1].status.is_some(), "the queue goes on");
+    // a confirmed entry that had no quiet command while the live one has: also changed
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let mut b = quiet_batch(&f, &[QUIET_APP], true);
+    b.items[0].launch.quiet = None;
+    run_queue(&f, &mut b);
+    assert_eq!(b.items[0].skipped.as_deref(), Some(batch::CHANGED));
+}
+
+#[test]
+fn normal_queue_ignores_quiet_differences() {
+    // the elevated helper and the unelevated GUI may detect differently: a normal queue must not skip for it
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let mut b = quiet_batch(&f, &[QUIET_APP], false);
+    b.items[0].launch.quiet = None;
+    b.items[0].launch.kind = Some(InstallerKind::Nsis);
+    run_queue(&f, &mut b);
+    assert!(b.items[0].skipped.is_none() && b.items[0].status.is_some(), "{:?}", b.items[0]);
+    assert_eq!(fs::read_to_string(quiet_dir(&f.env).join("ran.marker")).unwrap().trim(), "window");
+}
+
+#[test]
+fn running_program_is_skipped_in_quiet_queue() {
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let runner = quiet_dir(&f.env).join("Runner.exe");
+    fs::copy(f.env.folders.system_dir.join("ping.exe"), &runner).unwrap();
+    let null = std::process::Stdio::null;
+    let mut child = std::process::Command::new(&runner).args(["-n", "30", "127.0.0.1"]).stdin(null()).stdout(null()).stderr(null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut b = quiet_batch(&f, &[QUIET_APP, NOTES], true);
+    run_queue(&f, &mut b);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(b.items[0].skipped.as_deref(), Some("QUIET_RUNNING:Runner.exe"), "{b:#?}");
+    assert!(b.items[0].op_id.is_none(), "skipped before begin: nothing is created");
+    assert!(!quiet_dir(&f.env).join("ran.marker").exists());
+    assert!(b.items[1].status.is_some() && b.stopped.is_none(), "the queue goes on");
+    // a normal queue does not look at running programs
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let runner = quiet_dir(&f.env).join("Runner.exe");
+    fs::copy(f.env.folders.system_dir.join("ping.exe"), &runner).unwrap();
+    let mut child = std::process::Command::new(&runner).args(["-n", "30", "127.0.0.1"]).stdin(null()).stdout(null()).stderr(null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut b = quiet_batch(&f, &[QUIET_APP], false);
+    run_queue(&f, &mut b);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(b.items[0].skipped.is_none() && b.items[0].status.is_some());
+}
+
+#[test]
+fn quiet_running_from_the_native_step_is_a_skip_not_a_failure() {
+    // the program started between the look and the run (or the helper route's own check answered)
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES, SUITE]);
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let first = AtomicBool::new(true);
+    let o = opts(60_000);
+    batch::run(
+        &f.env,
+        &mut b,
+        &stop,
+        &after,
+        |it| ops::begin(&f.env, &it.app_id, false),
+        |op| if first.swap(false, SeqCst) { Err(Error("QUIET_RUNNING:notes.exe".into())) } else { ops::run_native(&f.env, &op.id, &o) },
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(b.items[0].skipped.as_deref(), Some("QUIET_RUNNING:notes.exe"));
+    assert!(b.stopped.is_none() && b.items[1].status.is_some() && b.ended_ms.is_some());
 }

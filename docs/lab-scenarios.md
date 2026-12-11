@@ -88,3 +88,18 @@ What each Windows Sandbox lab scenario and analyzer rule proves, with the measur
   nothing; FAIL when the purge exits non-zero (its stderr is quoted), `q` is still there, `op-purge.json` has no `backupDeleted` or still lists a `quarantine` or `regBackup`, or `s6` and `s7` differ (the purge changed
   something outside the protected store). Metric `purge`. Run 2026-12-03: 20261203-215548 (`force-portable` only): PASS, 7 leftovers found, 0 false deletions, restore ok, purge: 4 payloads, q removed, outside unchanged.
 
+- Quiet uninstall (`quiet-nsis` and `batch-quiet`, roadmap 3e, docs/quiet.md; written 2026-12-11; both PASS 2026-12-11: `quiet-nsis` in run 20261211-224912 (5 of 5 found and removed, restore ok), `batch-quiet` in run 20261211-225632 (4 items, 3 quiet, 1 click, all exit 0, bystander alive)). Test programs: `labquiet.exe` ("Lab Quiet",
+  per-user NSIS, define `UIUNINST`: `SilentUnInstall normal`, an uninstall page and a `MessageBox` in `un.onInit` that `/S` answers by `/SD IDYES`, so a run that is not quiet hangs and
+  times out), `labinno.exe` ("Lab Inno", per-user Inno Setup built from `lab/apps/labinno.iss` by `ISCC.exe` found at `%LOCALAPPDATA%\Programs\Inno Setup 6`, then `Program Files (x86)` and
+  `Program Files`; without it `build.ps1` prints "Inno test app not built" and the scenario fails; installed with `/VERYSILENT` through the scenario key `installArgs`), `labask-setup.exe`
+  ("Lab Ask", NSIS define `ASKUNINST`: the Uninstall entry runs `labask.exe`, a C# program from `lab/apps/labask.cs` that shows a Yes/No box, of no known type, so it is never quiet) and the
+  existing `labmsi-x64.msi`. `clicker.ps1` also answers `#32770` boxes of `labask.exe` (IDYES).
+  - `quiet-nsis` (scenario key `quiet`): the usual pipeline (`nsis-user` shape, policy `unblocked`) with `uni-lab native <op> --quiet`. Rule 34: FAIL when the run is not recorded as quiet, the
+    operation has no stored quiet command, the kind is not `nsis` from `rule`, or the exit code is not 0. Metric `quiet`.
+  - `batch-quiet` (scenario key `batch`, `guest/batch.ps1`, `uni-lab batch --quiet "Lab Quiet" "Lab Inno" "Lab Ask" "Lab Msi"`): the queue of docs/batch.md as `batch::run` runs it, no scan and no
+    apply; the MSI is last because a restart request stops the queue. A bystander window program (`lockholder.exe ... share`, outside the MSI's folder) holds `readme.txt` inside it with read, write and delete sharing (an exclusive hold fails the quiet MSI run with 1603, docs/bugs-lab.md). Rule 33, judged alone:
+    ERROR when `op-batch.json`, `s1` or `s2` is missing or an Uninstall entry was not there at `s1`; FAIL when the record's `quiet` is wrong, an item is missing, out of order or skipped, a run
+    timed out or exited otherwise than 0 (3010 allowed for the MSI), `native.quiet` or the detected `kind` differ from the scenario's `expect`, a quiet command was made up for Lab Ask, two runs
+    overlap, the queue stopped (other than a restart after the last item), the clicker posted anything but exactly one answer to Lab Ask, the bystander was closed (the Restart Manager was used:
+    `MSIRESTARTMANAGERCONTROL=Disable` did not hold), or an Uninstall entry is still there at `s2`. Known gap in the report: the `/qb-!` UAC prompt is not provable (the guest token is elevated).
+  - The GUI cannot run in the guest (WebView2, docs/bugs-lab.md), so the confirmation dialog and its strips are covered by the UI harness (`quietuac`, `quietslowsb`).

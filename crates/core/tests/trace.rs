@@ -182,7 +182,7 @@ fn journal(id: &str, link: TraceLink, changes: Vec<TraceChange>) -> TraceJournal
         id: id.into(),
         created_ms: id[3..].parse().unwrap(),
         finished_ms: 0,
-        installer: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None },
+        installer: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() },
         native: None,
         link,
         objects: 0,
@@ -303,7 +303,7 @@ fn installer_launch_rules() {
 #[test]
 fn install_refuses_system_env_in_debug() {
     let real = uni_core::env::Env::system().unwrap();
-    let launch = Launch { raw: String::new(), exe: PathBuf::from(r"C:\nonexistent\setup.exe"), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None };
+    let launch = Launch { raw: String::new(), exe: PathBuf::from(r"C:\nonexistent\setup.exe"), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() };
     let mut s = trace::Session { launch, before: Snapshot::default(), started_ms: 0, native: None };
     let e = trace::install(&real, &mut s, &opts()).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");

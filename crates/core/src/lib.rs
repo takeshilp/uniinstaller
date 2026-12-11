@@ -21,6 +21,7 @@ pub mod ops;
 pub mod open;
 pub mod paths;
 pub mod profiles;
+pub mod quiet;
 pub mod references;
 pub mod scan;
 pub mod registry;

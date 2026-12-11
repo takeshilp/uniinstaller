@@ -57,3 +57,9 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - Cause: unknown for the name (the `user` substring matched nothing we could find; renaming to `popmenuacct` fixed it); the finder self-test now plays more steps than its virtual-time budget.
 - Fix: the shot is `popmenuacct`; `BUDGET['findersb'] = 30000` in `tools/ui-harness/selftest.py`.
 - Verified: `selftest.py ... findersb menusb` all PASS.
+
+## Quiet-uninstall mock calls logged twice; `selftest.py` crashed on output on a cp1251 console (2026-12-11)
+- Symptom: a self-test saw every `uninstall` and `batch_run` call twice in `window.__calls`; `selftest.py` died with a `UnicodeEncodeError` printing a Russian check name.
+- Cause: the `RP-MOCK` block of `mock.js` already wraps `uninstall` and `batch_run` and logs them, so a second mock that logged them again doubled the list; the Windows console code page is cp1251.
+- Fix: the QUIET-HANDLERS block does not log those two calls; run the harness with `PYTHONIOENCODING=utf-8`.
+- Verified: `selftest.py quietuac quietslowsb` and the 13 older sets (328 PASS, 0 FAIL).

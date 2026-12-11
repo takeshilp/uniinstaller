@@ -10,6 +10,7 @@ use crate::model::{Launch, NativeRun, ProcInfo};
 use crate::now_ms;
 use crate::shortcuts::ComGuard;
 use crate::wide;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
-use windows::core::{PCWSTR, w};
+use windows::core::{PCWSTR, PWSTR, w};
 
 pub type PollCallback = Box<dyn Fn(&[ProcInfo]) + Send + Sync>;
 
@@ -36,13 +37,15 @@ pub struct RunOptions {
     pub on_progress: Option<ProgressCallback>,
     /// Called once the kept data folder is in the backup, before anything else happens (lab and tests: a crash or a race at that exact point).
     pub after_keep: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Run the program's command without windows (`launch.quiet`, docs/quiet.md); `ops` resolves and checks it, this module only carries the flag.
+    pub quiet: bool,
 }
 
 pub type ProgressCallback = Box<dyn Fn(u32) + Send + Sync>;
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None }
+        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None, quiet: false }
     }
 }
 
@@ -167,6 +170,12 @@ fn info<'a>(t: impl Iterator<Item = &'a Tracked>) -> Vec<ProcInfo> {
 }
 
 pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {
+    run_command(launch, &launch.exe, &launch.args, opts)
+}
+
+/// `run_uninstaller` with the program and parameters to start (`ops` passes the resolved quiet command); `launch` stays the record (launcher game,
+/// image name of the root).
+pub fn run_command(launch: &Launch, exe: &Path, args: &str, opts: &RunOptions) -> NativeRun {
     let mut run = NativeRun { started_ms: now_ms(), ..Default::default() };
     // A launcher game: the launcher's own process asks the launcher to remove it and exits, or becomes the launcher and never exits; neither says
     // anything about the game, so the wait is on the launcher's files (docs/launchers.md, D3 and D4).
@@ -177,19 +186,21 @@ pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {
         return run;
     }
     let _com = ComGuard::new();
-    let file = wide(launch.exe.as_os_str());
-    let params = wide(std::ffi::OsStr::new(&launch.args));
-    let dir = launch.exe.parent().map(|p| wide(p.as_os_str()));
+    let file = wide(exe.as_os_str());
+    let params = wide(std::ffi::OsStr::new(args));
+    let dir = exe.parent().map(|p| wide(p.as_os_str()));
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: if launch.args.is_empty() { PCWSTR::null() } else { PCWSTR(params.as_ptr()) },
+        lpParameters: if args.is_empty() { PCWSTR::null() } else { PCWSTR(params.as_ptr()) },
         lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
         nShow: if opts.show_window { SW_SHOWNORMAL.0 } else { SW_HIDE.0 },
         ..Default::default()
     };
+    // shortcut: a UAC prompt blocks this call, so "stop waiting" and the timeout cannot end it, and a prompt answered with another account's credentials runs the
+    // uninstaller as that account (docs/quiet.md); upgrade: start it on a thread and let the wait end.
     // SAFETY: all string buffers outlive the call.
     if let Err(e) = unsafe { ShellExecuteExW(&mut sei) } {
         run.launch_error = Some(if (e.code().0 as u32 & 0xFFFF) == 1223 { "cancelled at UAC prompt".to_string() } else { e.message() });
@@ -211,10 +222,19 @@ pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {
         run.ended_ms = now_ms();
         return run;
     }
-    // SAFETY: a valid process handle returned by ShellExecuteExW.
-    let pid = unsafe { GetProcessId(sei.hProcess) };
-    let image = launch.exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let Some(root) = track(pid, sei.hProcess, image) else {
+    let image = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    wait_tree(sei.hProcess, image, opts, run)
+}
+
+/// Waits for a started process and everything it starts: the shared wait of the uninstaller run and of the commands of other kinds (3i's package
+/// managers). `root` is a process handle opened with `PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION` (or the one `ShellExecuteExW`
+/// returns); it is owned from here on and closed at the end. Polls every `opts.poll`, adopts descendants (also those of an exited parent), calls
+/// `opts.on_poll`, ends when every tracked process has exited, the user stopped waiting or `opts.timeout` passed; nothing is ever killed. Fills
+/// `exit_code` (the root's), `reboot_required`, `processes`, `stopped_by_user`, `timed_out` and `ended_ms` of `run`.
+pub(crate) fn wait_tree(root: HANDLE, image: String, opts: &RunOptions, mut run: NativeRun) -> NativeRun {
+    // SAFETY: a valid process handle owned by the caller.
+    let pid = unsafe { GetProcessId(root) };
+    let Some(root) = track(pid, root, image) else {
         run.launch_error = Some("cannot query the process".into());
         run.ended_ms = now_ms();
         return run;
@@ -251,6 +271,64 @@ pub fn run_uninstaller(launch: &Launch, opts: &RunOptions) -> NativeRun {
     run.processes = info(tracked.iter());
     run.ended_ms = now_ms();
     run
+}
+
+/// The name Windows Installer holds while it runs a transaction.
+pub const MSI_MUTEX: &str = r"Global\_MSIExecute";
+/// Longest wait for another Windows Installer run (`wait_msi_idle`); after it the run starts anyway and msiexec answers 1618 itself.
+pub const MSI_WAIT: Duration = Duration::from_secs(120);
+
+/// Waits while the named mutex exists, i.e. another owner holds it: opened with `SYNCHRONIZE` only, never created, so this process never takes the
+/// name. Polls every `poll`, at most `max`; the stop flag ends it. True when the name was free at the end, false after the maximum or a stop.
+pub fn wait_mutex_free(name: &str, max: Duration, poll: Duration, stop: &AtomicBool) -> bool {
+    let n = wide(name);
+    let start = Instant::now();
+    loop {
+        // SAFETY: a NUL-terminated name; a handle that is opened is closed at once.
+        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(n.as_ptr())) } {
+            Ok(h) => unsafe {
+                let _ = CloseHandle(h);
+            },
+            Err(_) => return true,
+        }
+        if stop.load(Ordering::Relaxed) || start.elapsed() >= max {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// The Windows Installer wait before a quiet MSI run (and, in 3i, before Chocolatey): one transaction at a time system-wide.
+// shortcut: after `MSI_WAIT` the run starts anyway (msiexec answers 1618, that item fails); upgrade: retry the item once if users hit it.
+pub fn wait_msi_idle(stop: &AtomicBool) -> bool {
+    wait_mutex_free(MSI_MUTEX, MSI_WAIT, Duration::from_millis(500), stop)
+}
+
+/// The image names of the running processes whose executable lies inside `dir` (`QueryFullProcessImageNameW` of every process of one Toolhelp
+/// snapshot that can be opened), sorted, without repeats, this process left out. Used by `ops::quiet_running`.
+// shortcut: a process this one cannot open (an elevated one, a protected one) is not seen, and a service host or a shell extension inside
+// explorer.exe is not inside the folder by image; upgrade: the Restart Manager registration (`locked.rs`) for the folder's files.
+pub fn images_inside(dir: &Path) -> Vec<String> {
+    let me = std::process::id();
+    let mut names: Vec<String> = processes()
+        .into_iter()
+        .filter(|p| p.0 != me && p.0 != 0)
+        .filter_map(|(pid, _, _)| {
+            // SAFETY: opens, queries and closes one process handle; the buffer is sized for the call.
+            unsafe {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+                let mut buf = [0u16; 1024];
+                let mut n = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+                let _ = CloseHandle(h);
+                let path = PathBuf::from(String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())]));
+                (ok && crate::paths::is_inside(&path, dir)).then(|| path.file_name().map(|f| f.to_string_lossy().to_string())).flatten()
+            }
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
 }
 
 /// The wait of a launcher game: poll the launcher's state until the game is gone and its folder has settled (`launcher::Settle`), the user stops

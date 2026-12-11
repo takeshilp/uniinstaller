@@ -168,7 +168,7 @@ pub struct PackageInfo {
     pub installer_uri: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Launch {
     pub raw: String,
@@ -184,6 +184,65 @@ pub struct Launch {
     /// copies it. Absent for every other program, so those manifests stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<LauncherGame>,
+    /// The installer type `quiet::detect` recognised (docs/quiet.md). `describe` fills it, `begin` copies it. Absent when nothing was recognised, so
+    /// those manifests stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<InstallerKind>,
+    /// The command that removes the program without windows (args only; the exe is `exe`, and an MSI run rebuilds its whole command). The user opts in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<QuietCmd>,
+}
+
+impl Launch {
+    /// Whether `other` is the same run to start: every field but `kind` (a detection that differs between the elevated helper and the unelevated GUI
+    /// must not stop a normal run); `quiet` is compared only when `quiet` is true (a quiet queue binds the quiet command). Destructured, so a new
+    /// field cannot be forgotten: 3i adds its `manager` here the same way as `quiet`.
+    pub fn same_run(&self, other: &Launch, quiet: bool) -> bool {
+        let Launch { raw, exe, args, argv, msi_product, package_full_name, launcher, kind: _, quiet: q } = self;
+        *raw == other.raw
+            && *exe == other.exe
+            && *args == other.args
+            && *argv == other.argv
+            && *msi_product == other.msi_product
+            && *package_full_name == other.package_full_name
+            && *launcher == other.launcher
+            && (!quiet || *q == other.quiet)
+    }
+}
+
+/// The installer a program's uninstaller was built with, by evidence (`quiet::detect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallerKind {
+    Msi,
+    Nsis,
+    Inno,
+    Burn,
+    InstallShield,
+    /// A kind written by a later build: a quiet run is refused (fail closed).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where a quiet command came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuietFrom {
+    /// Our rule for the detected kind.
+    Rule,
+    /// The program's own `QuietUninstallString` (same exe as `UninstallString`).
+    Registered,
+    /// A source written by a later build: a quiet run is refused.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuietCmd {
+    pub from: QuietFrom,
+    pub args: String,
+    pub argv: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +306,9 @@ pub struct NativeRun {
     /// records no processes, no exit code and no restart. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_gone_ms: Option<u64>,
+    /// The uninstaller was started with its command without windows (docs/quiet.md). Absent (false) otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quiet: bool,
 }
 
 /// What a package removal adds to its `NativeRun`.
@@ -1431,6 +1493,9 @@ pub struct Batch {
     /// None while the queue runs, after a crash or a closed window, and after an uninstaller started a restart: the next start offers the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
+    /// The queue was confirmed with "without windows" (summary text and pills); never used to pre-tick anything.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quiet: bool,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------

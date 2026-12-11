@@ -431,7 +431,7 @@ fn a_queue_of_steam_games_waits_on_each_library() {
     let list = [GAME_ID, CONTROL_ID, "HKCU64:SandboxOrphan"].map(String::from);
     let entries = batch::prepare(&f.env, &list);
     assert!(entries.iter().all(|e| e.launch.is_some() && e.excluded.is_none()), "{entries:?}");
-    let mut b = batch::create(&f.env, &entries).unwrap();
+    let mut b = batch::create(&f.env, &entries, false).unwrap();
     let env = f.env.clone();
     let th = std::thread::spawn(move || {
         // Steam finishes each game only after the queue has begun it. Wait for the operation, not a fixed time: `ops::lock` is process-wide,
@@ -470,7 +470,7 @@ fn a_queue_of_steam_games_waits_on_each_library() {
     let f = steam();
     steam_is_cmd(&f);
     let entries = batch::prepare(&f.env, &[GAME_ID.to_string(), "HKCU64:SandboxOrphan".to_string()]);
-    let mut b = batch::create(&f.env, &entries).unwrap();
+    let mut b = batch::create(&f.env, &entries, false).unwrap();
     let o = fast(1200);
     let begin = |it: &BatchItem| {
         let op = ops::begin(&f.env, &it.app_id, false)?;

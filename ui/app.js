@@ -149,7 +149,7 @@ const state = {
   outcome: null, modal: null, toast: null, popover: false, error: null,
   update: null, updating: false,
   trace: null,
-  showHidden: false, hiddenOk: false,
+  showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
   source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null,
   force: null, who: null, finder: null, cardFinder: null, drop: false,
@@ -179,7 +179,7 @@ function humanError(t) {
   return human || t;
 }
 const rawOf = (human) => rawByText.get(human) || '';
-const errText0 = (e) => { const s = String(e); return S.errors[s] || pkgText(s) || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('restore the folder or key that holds it too: ') ? S.restoreNeedsError : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
+const errText0 = (e) => { const s = String(e); return S.errors[s] || pkgText(s) || (quietNames(s) != null ? S.quietRunningApps(quietNames(s)) : '') || (s.startsWith('helper connection lost') ? S.helperLost : s.startsWith('restore the folder or key that holds it too: ') ? S.restoreNeedsError : s.startsWith('cannot delete the backup: ') ? S.purgeFailed(s.slice('cannot delete the backup: '.length)) : s); };
 const errText = (e) => { const t = errText0(e); return t === String(e) && !S.errors[t] ? humanError(t) : t; };
 const fail = (e) => set({ error: errText(e), busy: false, loading: null });
 
@@ -280,6 +280,17 @@ const pkgText = (r) => {
   const arg = ['PKG_KEEP_FAILED', 'PKG_ROLLBACK_CONFLICT'].includes(m?.[1]) ? detailText(m[2] || '') : m?.[2] || '';
   return t ? (typeof t === 'function' ? t(arg) : t) : '';
 };
+// Quiet uninstall (docs/quiet.md). `QUIET_RUNNING:a.exe, b.exe` is the core's refusal that names the programs of the folder that run.
+// shortcut: the 10-minute hint is UI only (a hang on an invisible prompt waits for the 60-minute timeout, nothing is killed) and the box is not remembered
+// between uninstalls; upgrade: a per-user setting, if users ask for it.
+const QUIET_SLOW_S = 600;
+const quietNames = (r) => { const m = /^QUIET_RUNNING:\s*([\s\S]*)$/.exec(String(r)); return m ? m[1] : null; };
+const quietCmd = (l) => [l.exe, l.quiet.args].filter(Boolean).join(' ');
+const kindLabel = (l) => (l?.kind && S.kindName[l.kind]) || '';
+const quietWhy = (l) => (l.launcher ? S.quietWhy.launcher : l.kind === 'installShield' ? S.quietWhy.installShield : S.quietWhy.unknown);
+const needsUac = (a) => !a.perUser && !state.info.elevated && !state.info.sandbox;
+const mayRestart = (l) => l.kind === 'nsis' || l.quiet?.from === 'registered';
+const dependsOn = (list) => list.filter((e) => e.launch?.kind === 'burn' || e.app.hidden);
 // Package operations (ops/package.rs). The id says it is one; the kept data folder is the path item named like the family; the helpers below
 // mirror ops::is_unsettled (purge refuses such an operation) and the wait of the data item until the family is registered again.
 const isPkgOp = (op) => !!op && op.app.id.startsWith('msix:');
@@ -823,6 +834,7 @@ views.card = () => {
       ${a.package ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
       ${row(S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown)}
+      ${!a.package && d.launch && !d.launch.launcher ? row(S.kInstaller, esc(d.launch.kind ? kindLabel(d.launch) : d.launch.quiet ? S.installerOwnQuiet : S.installerUnknown)) : ''}
       </dl>
       <details class="more"><summary>${S.techDetails}</summary><dl class="kv" style="margin-top:8px">
       ${row(S.kId, esc(a.id), true)}
@@ -831,7 +843,8 @@ views.card = () => {
       ${row(S.kIcon, a.displayIcon ? esc(a.displayIcon) : S.unknown, !!a.displayIcon)}
       ${row(S.kUninstall, a.uninstallString ? esc(a.uninstallString) : S.unknown, !!a.uninstallString)}
       ${d.launch ? row(S.kWillRun, esc([d.launch.exe, d.launch.args].filter(Boolean).join(' ')), true) : ''}
-      ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}`}
+      ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${d.launch?.quiet?.from === 'registered' ? S.kQuietUsed : S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}
+      ${d.launch?.quiet ? row(S.kQuietRun, esc(quietCmd(d.launch)), true) : ''}`}
       </dl></details></div></div>`;
   const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : '—'}</div></div>
     <div class="acts"><button class="btn secondary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
@@ -873,7 +886,8 @@ const pointRunningView = () => ({
 });
 views.running = () => (state.runPhase === 'point' ? pointRunningView() : state.runPkg ? pkgRunningView()
   : state.runLauncher ? runningView(esc(S.waitingSteamTitle(state.runName || '')), S.waitingSteamSub, S.stopWaiting, S.stopNote, '', true)
-  : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, S.waitingSub));
+  : runningView(state.runName ? esc(S.waitingTitleFor(state.runName)) : S.waitingTitle, state.runQuiet ? quietSub() : S.waitingSub));
+const quietSub = () => (state.elapsed >= QUIET_SLOW_S ? S.quietSlow : S.quietRunning);
 
 // A step the core does by itself (apply, restore, retry): what is happening and to which program. The core reports no progress, so the bar is indeterminate.
 views.working = () => {
@@ -1816,14 +1830,35 @@ function modalHtml() {
   }
   const d = state.details;
   if (d.app.package) return pkgDialog(d);
-  const cmd = d.launch ? [d.launch.exe, d.launch.args].filter(Boolean).join(' ') : '';
+  const cmd = d.launch ? (d.launch.quiet && state.quietOn ? quietCmd(d.launch) : [d.launch.exe, d.launch.args].filter(Boolean).join(' ')) : '';
   return dialogHtml({
     title: esc(S.confirmTitle(d.app.displayName)),
     body: `<div class="muted">${S.willRun}</div><div class="cmd">${esc(cmd)}</div><div class="muted">${S.confirmNote}</div>
+    ${quietBlock(d)}${dependsOn([d]).length ? strip('warn', S.dependsWarn(d.app.displayName)) : ''}
     ${rpBox('rp-want', state.rpWant)}
     ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
-    goAct: 'modal-run', goLabel: S.run, goId: 'mrun', goOff: !!d.app.hidden && !state.hiddenOk,
+    goAct: 'modal-run', goLabel: S.run, goId: 'mrun', goOff: runOff(d),
   });
+}
+
+// The opt-in "without the uninstaller's windows": the box when the program has a quiet command, else the reason it shows its own window. Ticking swaps the
+// shown command for the quiet one and looks at the programs running from the folder (`quiet_running`); the core checks again before it starts.
+function quietBlock(d) {
+  const l = d.launch;
+  if (!l) return '';
+  if (!l.quiet) return `<div class="muted" style="margin-top:8px">${esc(S.quietNo(quietWhy(l)))}</div>`;
+  const on = state.quietOn, run = state.quietRun || [];
+  return `<label class="check" style="margin-top:8px"><input type="checkbox" data-act="quiet-on" ${on ? 'checked' : ''}> ${S.quietBox}</label>
+    ${on ? strip('warn', S.quietNote) : ''}${on && mayRestart(l) ? strip('warn', S.quietMayRestart) : ''}${on && needsUac(d.app) ? strip('info', S.quietUac) : ''}
+    ${on && run.length ? strip('warn', S.quietRunningApps(run.join(', ')), `<button class="btn secondary" data-act="quiet-recheck" ${dis()}>${S.recheck}</button>`) : ''}`;
+}
+const runOff = (d) => (!!d.app.hidden && !state.hiddenOk) || (!!state.quietOn && !!d.launch?.quiet && !!state.quietRun?.length);
+async function quietCheck() {
+  const id = state.appId;
+  try {
+    const names = await invoke('quiet_running', { id });
+    if (state.modal === 'uninstall' && state.appId === id && state.quietOn) set({ quietRun: names });
+  } catch { /* the run asks again and refuses by itself */ }
 }
 
 // The removal of a package: Windows does it (no uninstaller runs), so the dialog names the package and asks about the data. The data folder is kept
@@ -1954,14 +1989,14 @@ const pickRow = (a) => `
 const reasonText = (r) => pkgText(r) || S.errors[r] || detailText(r);
 const cmdText = (l) => [l.exe, l.args].filter(Boolean).join(' ');
 // A queue item skipped because the app was running says so briefly (the card's text asks the user to close it).
-const skipText = (r) => (/^PKG_RUNNING/.test(String(r)) ? S.skipRunning : reasonText(r));
+const skipText = (r) => (/^PKG_RUNNING/.test(String(r)) ? S.skipRunning : quietNames(r) != null ? S.skipQuietRunning(quietNames(r)) : reasonText(r));
 const subLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
 async function batchPrepare(ids) {
   set({ view: 'loading', loading: S.batchPreparing, busy: true });
   try {
     const entries = await invoke('batch_prepare', { ids });
-    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true, rpWant: rpStored() }, busy: false, loading: null });
+    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true, quiet: false, rpWant: rpStored() }, busy: false, loading: null });
     loadRpStatus();
   } catch (e) { set({ view: 'list', tab: 'programs', batch: null, busy: false, loading: null, error: errText(e) }); }
 }
@@ -1971,6 +2006,9 @@ function batchConfirm(b) {
   const ready = b.entries.filter((e) => e.launch);
   const hidden = ready.filter((e) => e.app.hidden);
   const perMachine = ready.some((e) => !e.app.perUser) && !state.info.elevated && !state.info.sandbox && !helperOn();
+  // quiet queue (docs/quiet.md): only programs with a quiet command run without windows; the others show theirs, in the user's order
+  const quietItems = ready.filter((e) => e.launch.quiet), qOn = !!b.quiet && quietItems.length > 0;
+  const windowed = ready.filter((e) => !e.app.package && !e.launch.quiet), uacN = quietItems.filter((e) => !e.app.perUser).length, deps = dependsOn(ready);
   let n = 0;
   const cards = b.entries.map((e) => {
     if (!e.launch) {
@@ -1981,12 +2019,16 @@ function batchConfirm(b) {
     const mv = (dir, label, glyph, off) => `<button class="iconbtn" tabindex="-1" data-act="batch-move" data-dir="${dir}" data-id="${esc(e.appId)}" title="${label} (Alt+${dir < 0 ? '↑' : '↓'})" aria-label="${label}" ${off || state.busy ? 'disabled' : ''}>${ic(glyph)}</button>`;
     return `<div class="card row" tabindex="-1" data-act="brow" data-id="${esc(e.appId)}" aria-label="${esc(S.batchRowLabel(e.app.displayName, n, ready.length))}"><span class="sizeval muted" style="min-width:28px;text-align:center">${n}</span>${appTile(e.app, 'sm')}
       <span class="grow"><div class="name">${esc(e.app.displayName)}</div><div class="muted">${subLine(e.app)}</div>
-        <div class="mono muted" style="word-break:break-all">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : cmdText(e.launch))}</div></span>
+        <div class="mono muted" style="word-break:break-all">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : qOn && e.launch.quiet ? quietCmd(e.launch) : cmdText(e.launch))}</div></span>
       ${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}
       <span class="rowend">${mv(-1, S.moveUp, '\uE70E', n === 1)}${mv(1, S.moveDown, '\uE70D', n === ready.length)}</span></div>`;
   }).join('');
   const hiddenBox = hidden.length
     ? `<label class="check" style="white-space:normal;color:var(--warn);margin-bottom:12px"><input type="checkbox" data-act="batch-hidden-ok" ${b.hiddenOk ? 'checked' : ''}> ${esc(S.batchHiddenConfirm(hidden.map((e) => e.app.displayName).join(', ')))}</label>` : '';
+  const quietBox = quietItems.length ? `<label class="check" style="white-space:normal;margin-bottom:12px"><input type="checkbox" data-act="batch-quiet" ${qOn ? 'checked' : ''}> ${S.batchQuietBox}</label>` : '';
+  const quietStrips = qOn ? [strip('warn', S.quietNote), quietItems.some((e) => mayRestart(e.launch)) ? strip('warn', S.quietMayRestart) : '',
+    windowed.length ? strip('info', S.batchQuietWindows(windowed.length, windowed.map((e) => e.app.displayName).join(', '))) : '',
+    uacN && !state.info.elevated && !state.info.sandbox ? strip('warn', S.batchQuietUac(uacN)) : ''].join('') : '';
   const keepBox = ready.some((e) => e.app.package)
     ? `<label class="check" style="white-space:normal;margin-bottom:12px"><input type="checkbox" data-act="batch-keep-data" ${b.keepData ? 'checked' : ''}> ${S.batchKeepData}</label>${b.keepData ? '' : strip('warn', S.keepDataOff)}` : '';
   // packages are removed by Windows and a point does not bring them back: a queue of them only has no box, a mixed one says so
@@ -1996,8 +2038,8 @@ function batchConfirm(b) {
     <button class="btn primary" data-act="batch-run" ${ok ? '' : 'disabled'}>${S.batchRun(ready.length)}</button></div>`;
   const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
     <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
-    ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
-    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${keepBox}${rpBoxHtml}${hiddenBox}</div>`;
+    ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${deps.length ? strip('warn', S.dependsWarn(deps.map((e) => e.app.displayName).join(', '))) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
+    <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${quietBox}${quietStrips}${keepBox}${rpBoxHtml}${hiddenBox}</div>`;
   return { html, bar };
 }
 
@@ -2031,10 +2073,11 @@ async function batchRun(noPoint = false) {
       if (!await ensurePoint(ready.map((e) => e.appId), ready.length > 1 ? S.rpBatchName(first, ready.length - 1) : first, 'batch', () => batchRun(true), true)) return;
     }
   }
-  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false, launchers: new Set(ready.filter((e) => e.launch?.launcher).map((e) => e.appId)) }, busy: true, elapsed: 0, procs: [] });
-  timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
+  const quiet = !!b.quiet && ready.some((e) => e.launch.quiet);
+  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false, launchers: new Set(ready.filter((e) => e.launch?.launcher).map((e) => e.appId)), quietIds: new Set(quiet ? ready.filter((e) => e.launch.quiet).map((e) => e.appId) : []) }, busy: true, elapsed: 0, procs: [] });
+  timer = setInterval(tickElapsed, 1000);
   let record;
-  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk, keepData: b.keepData !== false }); }
+  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk, keepData: b.keepData !== false, quiet }); }
   catch (e) {
     clearInterval(timer);
     set({ view: 'list', tab: 'programs', batch: null, pick: null, busy: false, error: errText(e) });
@@ -2053,8 +2096,8 @@ function batchRunning(b) {
     const note = it.skipped ? S.batchSkipped(skipText(it.skipped)) : it.status ? '' : k === i ? S.batchNow : S.batchQueued;
     return `<div class="child"><span class="grow"><div class="t">${esc(it.name)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}</span>${it.status ? pill(S.opStatusPill[it.status] || ['muted', it.status]) : ''}</div>`;
   }).join('');
-  const steam = !!b.launchers?.has(items[i].appId);
-  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), steam ? S.waitingSteamSub : S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
+  const steam = !!b.launchers?.has(items[i].appId), quiet = !!b.quietIds?.has(items[i].appId);
+  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), steam ? S.waitingSteamSub : quiet ? quietSub() : S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
     `${stopAfter}<div class="card" style="min-width:420px;text-align:left">${rows}</div>`, steam);
 }
 
@@ -2071,17 +2114,18 @@ function batchSummary(b) {
     const status = it.status ? (op?.status || it.status) : null; // a run that was never recorded shows as interrupted, not as the live "running" status
     let note = '', pl = '';
     if (it.skipped) note = S.batchSkipped(skipText(it.skipped));
-    else if (status) pl = pill(S.opStatusPill[status] || ['muted', status]);
+    else if (status) pl = (r.quiet && it.launch?.quiet ? pill(['muted', S.quietPill]) : '') + pill(S.opStatusPill[status] || ['muted', status]);
     else if (it.opId) note = S.batchBroke;
     else note = S.batchNotStarted;
     const btn = it.opId ? `<button class="btn secondary" data-act="batch-open" data-id="${esc(it.opId)}" ${state.history && !state.busy ? '' : 'disabled'}>${op?.status === 'awaitingReview' ? S.batchReview : S.batchOpen}</button>` : '';
     return `<div class="card row"><span class="tile letter sm">${letter(it.name)}</span><span class="grow"><div class="name">${esc(it.name)}</div>${note ? `<div class="muted">${esc(note)}</div>` : ''}</span>${pl}${btn}</div>`;
   }).join('');
   const cont = r.items.some((i) => !i.opId && !i.skipped);
+  const reboot = r.items.filter((it) => it.status === 'pendingReboot' || live(it)?.status === 'pendingReboot').map((it) => it.name);
   const bar = `<div></div><div class="acts">${cont ? `<button class="btn secondary" data-act="batch-continue" ${dis()}>${S.batchContinue}</button>` : ''}
     <button class="btn primary" data-act="batch-home">${S.toPrograms}</button></div>`;
   const html = `<div class="col"><div class="head"><div><h1 class="display">${stopped ? S.batchStoppedTitle : S.batchDoneTitle}</h1><p class="subtitle">${S.batchDoneSub}</p></div></div>
-    ${reason ? strip('warn', reason) : ''}${rows}</div>`;
+    ${reason ? strip('warn', reason) : ''}${reboot.length ? strip('warn', S.batchReboot(reboot.join(', '))) : ''}${rows}</div>`;
   return { html, bar };
 }
 
@@ -2207,6 +2251,13 @@ async function doPreview() {
 }
 
 let timer;
+// One second of a wait; a quiet run that is still going after 10 minutes says so (UI only, nothing is stopped).
+function tickElapsed() {
+  state.elapsed++;
+  const el = $('#elapsed');
+  if (el) el.textContent = fmtElapsed(state.elapsed);
+  if (state.elapsed === QUIET_SLOW_S && (state.runQuiet || state.batch?.phase === 'running')) render();
+}
 // Asks Windows for the restore point before anything is begun. A point that was made, or that Windows answered with its earlier one, lets the flow go on; anything
 // else asks first (`pointfail`: "Удалить без точки" calls `proceed`, Cancel leaves everything as it was, nothing has begun).
 async function ensurePoint(ids, name, back, proceed, batch = false) {
@@ -2229,11 +2280,15 @@ async function startUninstall(noPoint = false) {
     rpSave(!!state.rpWant);
     if (state.rpWant && !await ensurePoint([state.appId], state.details.app.displayName, 'card', () => startUninstall(true))) return;
   }
-  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runLauncher: !!state.details?.launch?.launcher, runPkg: pkg ? { percent: null, local: !helperOn() } : null });
-  timer = setInterval(() => { state.elapsed++; const el = $('#elapsed'); if (el) el.textContent = fmtElapsed(state.elapsed); }, 1000);
+  // the exact quiet command the dialog showed; the core refuses unless the operation stored the same one
+  const quiet = !pkg && state.quietOn && state.details?.launch?.quiet ? state.details.launch.quiet.args : null;
+  set({ modal: null, view: 'running', busy: true, elapsed: 0, procs: [], runName: state.details?.app.displayName, runLauncher: !!state.details?.launch?.launcher, runPkg: pkg ? { percent: null, local: !helperOn() } : null, runQuiet: quiet != null });
+  timer = setInterval(tickElapsed, 1000);
   let op;
-  try { op = await invoke('uninstall', pkg ? { id: state.appId, hiddenOk: state.hiddenOk, keepData: keep } : { id: state.appId, hiddenOk: state.hiddenOk }); } catch (e) {
+  try { op = await invoke('uninstall', pkg ? { id: state.appId, hiddenOk: state.hiddenOk, keepData: keep } : { id: state.appId, hiddenOk: state.hiddenOk, quiet }); } catch (e) {
     clearInterval(timer);
+    // a program of the folder started meanwhile: back to the dialog, which names it and waits for a re-check
+    if (quiet != null && quietNames(e) != null) { set({ view: 'card', busy: false, runQuiet: false, modal: 'uninstall', quietOn: true, quietRun: quietNames(e).split(', ').filter(Boolean) }); return; }
     const error = errText(e);
     // a refused keep moved nothing: the next dialog says the data cannot be kept; a running app is looked at again on the card
     set({ view: 'card', busy: false, error, runPkg: null, keepFailed: pkg && /^PKG_KEEP_FAILED/.test(String(e)) ? detailText(String(e).replace(/^PKG_KEEP_FAILED:\s*/, '')) : null });
@@ -2243,6 +2298,7 @@ async function startUninstall(noPoint = false) {
   clearInterval(timer);
   state.busy = false;
   state.runPkg = null;
+  state.runQuiet = false;
   await afterNative(op);
 }
 
@@ -2253,7 +2309,7 @@ async function afterNative(op) {
   const forcedDoubt = !!op.forced && !!op.native && (n.exitCode !== 0 || n.timedOut || n.stoppedByUser);
   if (op.status === 'awaitingReview' && !forcedDoubt) return scanOp(op.id);
   // an exit code of 0 is not news; the failure texts stay as they are
-  const o = { next: ['home'], detail: [n.exitCode ? S.exitCode(n.exitCode) : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n'),
+  const o = { next: ['home'], detail: [n.exitCode ? S.exitCode(n.exitCode) + (op.launch?.kind === 'msi' && S.msiCode[n.exitCode] ? ` — ${S.msiCode[n.exitCode]}` : '') : '', detailText(n.launchError), detailText(op.statusDetail)].filter(Boolean).join('\n'),
     raw: [n.launchError, op.statusDetail].map((t) => rawOf(detailText(t))).filter(Boolean).join('\n') };
   const broken = !op.forced; // the program is still installed: a leftover preview and a removal by path are the ways on
   if (isPkgOp(op)) return set({ view: 'outcome', outcome: pkgOutcome(op), op, busy: false });
@@ -2613,7 +2669,9 @@ const actions = {
   'outcome-force': () => set({ view: 'force', force: { phase: 'pick', hint: state.op.app.installLocation || null }, popover: false }),
   confirm: () => openUninstall(),
   'show-hidden': (el) => { state.showHidden = el.checked; loadApps(); },
-  'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = state.details?.app.package ? pkgGoOff(state.details) : !el.checked; },
+  'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = state.details?.app.package ? pkgGoOff(state.details) : runOff(state.details); },
+  'quiet-on': (el) => { set({ quietOn: el.checked, quietRun: null }); if (el.checked) quietCheck(); },
+  'quiet-recheck': () => quietCheck(),
   'keep-data': (el) => { state.keepData = el.checked; const w = $('#keepoff'); if (w) w.hidden = el.checked; },
   'keep-ack': (el) => { state.keepAck = el.checked; $('#mrun').disabled = pkgGoOff(state.details); },
   'modal-cancel': () => set({ modal: null }),
@@ -2695,6 +2753,7 @@ const actions = {
   'batch-move': (el) => batchMove(el.dataset.id, +el.dataset.dir),
   'batch-back': () => set({ view: 'list', tab: 'programs', batch: null }),
   'batch-hidden-ok': (el) => { state.batch.hiddenOk = el.checked; render(); },
+  'batch-quiet': (el) => { state.batch.quiet = el.checked; render(); },
   'batch-keep-data': (el) => { state.batch.keepData = el.checked; render(); },
   'batch-run': () => batchRun(),
   'batch-stop-after': () => { invoke('batch_stop_after').catch(() => {}); state.batch.stopAfter = true; render(); },
@@ -2853,7 +2912,7 @@ function escapeKey(e) {
 
 // Delete on a program of the list asks for the same confirmation as the card does.
 // The uninstall dialog starts with its choices at the safe defaults: the data of a package is kept, nothing is confirmed yet.
-const openUninstall = () => { set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored() }); loadRpStatus(); };
+const openUninstall = () => { set({ modal: 'uninstall', hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored(), quietOn: false, quietRun: null }); loadRpStatus(); };
 async function uninstallFromList(id) {
   await openCard(id);
   const d = state.details;

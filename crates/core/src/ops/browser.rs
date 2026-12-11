@@ -37,7 +37,7 @@ pub(crate) fn app_for(ms: u64) -> InstalledApp {
 }
 
 fn empty_launch() -> Launch {
-    Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None }
+    Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() }
 }
 
 /// The blocks of each (group, target) as an apply would judge them now; the list shows them before anything is picked.

@@ -315,6 +315,47 @@
       batch_prepare: () => [{ appId: 'HKCU64:b', app: apps[1], launch: steamLaunch, excluded: null }],
     });
   }
+  // QUIET-HANDLERS-BEGIN: the quiet uninstall (docs/quiet.md). Programs of every kind; window.__quietNames is what the core says runs from the folder.
+  const isQuiet = shotName.startsWith('quiet');
+  const quietLaunches = {};
+  if (isQuiet) {
+    const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
+    window.__quietNames = is('quietapp') ? ['notes.exe'] : [];
+    const qc = (args, from) => ({ from: from || 'rule', args, argv: args.split(' ') });
+    const ql = (a, kind, quiet, extra) => ({ raw: '', exe: 'C:\\Program Files\\' + a.displayName + '\\unins000.exe', args: '', argv: [], msiProduct: null, packageFullName: null, kind, quiet, ...(extra || {}) });
+    Object.assign(quietLaunches, {
+      'HKCU64:b': ql(apps[1], 'nsis', qc('/S')),
+      'HKCU64:a': ql(apps[0], 'inno', qc('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART')),
+      'HKCU64:c': ql(apps[2], null, null),
+      'HKCU64:d': ql(apps[3], 'msi', qc('/X{00000000-1111-2222-3333-444444444444} /qb-! /norestart MSIRESTARTMANAGERCONTROL=Disable'), { exe: 'C:\\Windows\\System32\\msiexec.exe', args: '/X{00000000-1111-2222-3333-444444444444}', msiProduct: '{00000000-1111-2222-3333-444444444444}' }),
+      'HKCU64:g': ql(apps[6], 'installShield', null),
+      'HKCU64:i': ql(apps[8], 'burn', qc('/uninstall /quiet /norestart')),
+      'HKCU64:j': ql(apps[9], null, qc('--quiet', 'registered')),
+    });
+    const origDescribe = handlers.describe_app;
+    const entry = (id) => { const x = apps.find((q) => q.id === id); return { appId: id, app: x, launch: quietLaunches[id] || null, excluded: quietLaunches[id] ? null : 'no uninstall command' }; };
+    const record = (quiet) => ({ id: 'b-3', createdMs: 1795000000000, quiet, endedMs: 1795000200000, stopped: null, items: [
+      { appId: 'HKCU64:b', name: 'Blue Notes', launch: quietLaunches['HKCU64:b'], opId: 'op-1', status: 'completed' },
+      { appId: 'HKCU64:a', name: 'Audio Studio', launch: quietLaunches['HKCU64:a'], opId: 'op-2', status: 'pendingReboot' },
+      { appId: 'HKCU64:c', name: 'Cloud Sync Client', launch: quietLaunches['HKCU64:c'], opId: 'op-3', status: 'awaitingReview' },
+      { appId: 'HKCU64:j', name: 'Video Editor', launch: quietLaunches['HKCU64:j'], skipped: 'QUIET_RUNNING:editor.exe, helper.exe' },
+    ] });
+    Object.assign(handlers, {
+      describe_app: (a) => (quietLaunches[a && a.id] ? { app: apps.find((q) => q.id === a.id), launch: quietLaunches[a.id], launchError: null, trace: null } : origDescribe(a)),
+      quiet_running: (a) => { log('quiet_running', a); return window.__quietNames; },
+      uninstall: (a) => {
+        // the RP mock below logs `uninstall` and `batch_run` for every shot
+        if (is('quietrunning', 'quietslow', 'quietslowsb')) return never();
+        if (a.quiet != null && window.__quietRefuse) return Promise.reject('QUIET_RUNNING:notes.exe');
+        if (window.__out1603) return { ...op, launch: quietLaunches[a.id], status: 'failed', items: [], entryAfter: 'present', native: { exitCode: 1603, quiet: !!a.quiet, timedOut: false, stoppedByUser: false, launchError: null, rebootRequired: false, processes: [] } };
+        return { ...op, launch: quietLaunches[a.id], native: { exitCode: 0, quiet: a.quiet != null } };
+      },
+      batch_prepare: (a) => (a && a.ids && a.ids.length ? a.ids : ['HKCU64:b', 'HKCU64:a', 'HKCU64:c', 'HKCU64:i', 'HKCU64:f']).map((id) => (id === 'HKCU64:f' ? { appId: id, app: apps[5], launch: null, excluded: 'no uninstall command' } : entry(id))),
+      batch_run: (a) => (is('quietbatchrun') ? never() : record(!!a.quiet)),
+      list_apps: (a) => apps.filter((x) => a?.includeHidden || !x.hidden),
+    });
+  }
+  // QUIET-HANDLERS-END
   // PKG-HANDLERS-BEGIN
   if (isPkg) {
     const origList = handlers.list_apps, origDescribe = handlers.describe_app;
@@ -1122,6 +1163,129 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // PKG-KEYS-END
+    // QUIET-SHOTS-BEGIN: roadmap 3e. Screens: the dialog (unticked, ticked, per-machine, no quiet, hidden Burn, a running program), the batch confirmation, the waits, the outcome and the summary.
+    if (isQuiet) {
+      const openApp = (id) => click('[data-act="open"][data-id="HKCU64:' + id + '"]');
+      const dlg = async (id) => { await openApp(id); await click('[data-act="confirm"]'); await wait(200); };
+      const tickBox = async () => { await click('[data-act="quiet-on"]'); await wait(250); };
+      const pickBatch = async (ids, hidden) => { if (hidden) await click('input[data-act="show-hidden"]'); await click('[data-act="pick-start"]'); for (const id of ids) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(250); };
+      if (['quietdlg', 'quietdlgon'].includes(s)) await dlg('b');
+      if (s === 'quietdlgon') await tickBox();
+      if (s === 'quietdlguac') { await dlg('a'); await tickBox(); }
+      if (s === 'quietno') await dlg('c');
+      if (s === 'quietis') await dlg('g');
+      if (s === 'quietown') { await dlg('j'); await tickBox(); }
+      if (s === 'quietdep') { await click('input[data-act="show-hidden"]'); await dlg('i'); }
+      if (s === 'quietapp') { await dlg('b'); await tickBox(); }
+      if (s === 'quietcard') await openApp('a');
+      if (s === 'quietbatch') await pickBatch(['b', 'a', 'c', 'i'], true);
+      if (s === 'quietbatchon') { await pickBatch(['b', 'a', 'c', 'i'], true); await click('[data-act="batch-quiet"]'); await wait(200); }
+      if (['quietbatchrun', 'quietsum'].includes(s)) { await pickBatch(['b', 'a', 'c', 'j']); await click('[data-act="batch-quiet"]'); await click('[data-act="batch-run"]'); await wait(300); }
+      if (['quietrunning', 'quietslow'].includes(s)) { await dlg('b'); await tickBox(); await click('[data-act="modal-run"]'); await wait(300); }
+      if (s === 'quietout') { window.__out1603 = true; await dlg('d'); await click('[data-act="modal-run"]'); await wait(300); }
+    }
+    if (s === 'quietuac') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel) || {}).textContent || '';
+      const calls = (n) => (window.__calls || []).filter((c) => c.name === n);
+      const box = () => document.querySelector('[data-act="quiet-on"]');
+      const openApp = (id) => click('[data-act="open"][data-id="HKCU64:' + id + '"]');
+      const dlg = async (id) => { await openApp(id); await click('[data-act="confirm"]'); await wait(200); };
+      const closeDlg = async () => { await click('#mcancel'); await click('[data-act="home"]'); await wait(150); };
+      // the card names the installer type
+      await openApp('a');
+      ok('card: the installer type row', /Тип установщика/.test(txt('.kv')) && /Inno Setup/.test(txt('.kv')));
+      await click('[data-act="confirm"]'); await wait(200);
+      ok('dialog: the box is there, unticked, with the normal command shown', !!box() && !box().checked && /unins000\.exe/.test(txt('.dialog .cmd')) && !/VERYSILENT/.test(txt('.dialog .cmd')));
+      ok('dialog: no quiet warnings while unticked', !/не покажет окон/.test(txt('.dialog')) && !/Windows спросит/.test(txt('.dialog')));
+      ok('dialog: Run is enabled', !document.querySelector('#mrun').disabled);
+      await click('[data-act="quiet-on"]'); await wait(250);
+      ok('ticked: the command swaps to the exact quiet one', /unins000\.exe \/VERYSILENT \/SUPPRESSMSGBOXES \/NORESTART/.test(txt('.dialog .cmd')));
+      ok('ticked: the note and the Windows prompt line (per-machine, not elevated)', /не покажет окон/.test(txt('.dialog')) && /Windows спросит разрешение администратора/.test(txt('.dialog')));
+      ok('ticked: no restart warning for an Inno rule', !/может сам перезагрузить/.test(txt('.dialog')));
+      ok('ticked: the running programs were asked once', calls('quiet_running').length === 1 && calls('quiet_running')[0].args.id === 'HKCU64:a');
+      await click('[data-act="quiet-on"]'); await wait(200);
+      ok('unticked again: the normal command and no strips', !/VERYSILENT/.test(txt('.dialog .cmd')) && !/не покажет окон/.test(txt('.dialog')));
+      // a program of the folder runs: the box asks to close it, Run waits for a re-check
+      window.__quietNames = ['audio.exe'];
+      await click('[data-act="quiet-on"]'); await wait(250);
+      ok('running program: named, with a re-check button, Run disabled', /Программа запущена \(audio\.exe\)/.test(txt('.dialog')) && !!document.querySelector('[data-act="quiet-recheck"]') && document.querySelector('#mrun').disabled);
+      window.__quietNames = [];
+      await click('[data-act="quiet-recheck"]'); await wait(250);
+      ok('re-check after closing it: the strip is gone and Run is enabled', !/Программа запущена/.test(txt('.dialog')) && !document.querySelector('#mrun').disabled);
+      await click('[data-act="modal-run"]'); await wait(400);
+      ok('run: the exact quiet args went to the core', calls('uninstall').length === 1 && calls('uninstall')[0].args.quiet === '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' && calls('uninstall')[0].args.id === 'HKCU64:a');
+      // an unticked run sends no quiet command
+      window.__calls = [];
+      await click('[data-act="home"]'); await wait(150);
+      await dlg('b'); await click('[data-act="quiet-on"]'); await wait(250);
+      ok('NSIS: the restart warning shows when ticked', /может сам перезагрузить/.test(txt('.dialog')));
+      ok('per-user program: no Windows prompt line', !/Windows спросит/.test(txt('.dialog')));
+      await click('[data-act="quiet-on"]'); await wait(150); await click('[data-act="modal-run"]'); await wait(400);
+      ok('unticked run: quiet is null', calls('uninstall').length === 1 && calls('uninstall')[0].args.quiet === null);
+      // the program started between the look and the run
+      window.__calls = []; window.__quietRefuse = true;
+      await click('[data-act="home"]'); await wait(150);
+      await dlg('b'); await click('[data-act="quiet-on"]'); await wait(200); await click('[data-act="modal-run"]'); await wait(400);
+      ok('refused at run: back to the dialog, box ticked, the program named, no error banner', !!document.querySelector('.dialog') && !!box() && box().checked && /notes\.exe/.test(txt('.dialog')) && !document.querySelector('#alert .strip, .toast.danger'));
+      window.__quietRefuse = false; window.__quietNames = [];
+      await click('#mcancel'); await click('[data-act="home"]'); await wait(150);
+      // no quiet command, and InstallShield
+      await dlg('c');
+      ok('no quiet: no box, the reason in plain words', !box() && /Покажет своё окно: тип установщика не распознан/.test(txt('.dialog')));
+      await closeDlg();
+      await dlg('g');
+      ok('InstallShield: no box, its own reason', !box() && /InstallShield удаляется без окон только по записанным ответам/.test(txt('.dialog')));
+      await closeDlg();
+      await dlg('j'); await click('[data-act="quiet-on"]'); await wait(200);
+      ok("the program's own command: restart warning and the exact registered command", /может сам перезагрузить/.test(txt('.dialog')) && /--quiet/.test(txt('.dialog .cmd')));
+      await closeDlg();
+      // a hidden WiX Burn program: the dependency warning is there without the box
+      await click('input[data-act="show-hidden"]'); await wait(150);
+      await dlg('i');
+      ok('hidden Burn: the dependency strip and the hidden confirmation, Run disabled until confirmed', /От них могут зависеть другие программы/.test(txt('.dialog')) && !!document.querySelector('[data-act="hidden-ok"]') && document.querySelector('#mrun').disabled);
+      await click('[data-act="hidden-ok"]'); await wait(150);
+      ok('hidden Burn: confirmed, Run enabled', !document.querySelector('#mrun').disabled);
+      await closeDlg();
+      // the outcome of an MSI run that failed: the code and what it means
+      window.__out1603 = true;
+      await dlg('d'); await click('[data-act="modal-run"]'); await wait(400);
+      ok('outcome: code 1603 with its meaning', /Код выхода: 1603 — установщик Windows сообщил о сбое/.test(document.body.textContent));
+      window.__out1603 = false;
+      await click('[data-act="home"]'); await wait(150);
+      // the batch
+      await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'c', 'i']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(300);
+      const bq = () => document.querySelector('[data-act="batch-quiet"]');
+      ok('batch: the box is there and unticked; the rows show the normal commands', !!bq() && !bq().checked && !/VERYSILENT/.test(txt('#batchlist')));
+      ok('batch: the dependency strip names the Burn program even unticked', /От них могут зависеть другие программы: Runtime Component/.test(document.body.textContent));
+      ok('batch: no quiet strips while unticked', !/Покажут своё окно/.test(document.body.textContent) && !/не покажет окон/.test(document.body.textContent));
+      await click('[data-act="batch-quiet"]'); await wait(250);
+      ok('batch ticked: the rows show the quiet commands', /\/VERYSILENT/.test(txt('#batchlist')) && /unins000\.exe \/S\b/.test(txt('#batchlist')) && /\/uninstall \/quiet \/norestart/.test(txt('#batchlist')));
+      ok('batch ticked: the program without a quiet command is listed with its window', /Покажут своё окно \(1\): Cloud Sync Client/.test(document.body.textContent));
+      ok('batch ticked: the Windows prompt strip counts the per-machine quiet programs (Audio Studio, Runtime Component)', /2 программы для всех пользователей: Windows спросит разрешение для каждой/.test(document.body.textContent));
+      ok('batch ticked: the note and the restart warning (NSIS)', /не покажет окон/.test(document.body.textContent) && /может сам перезагрузить/.test(document.body.textContent));
+      ok('batch: a hidden program keeps its confirmation box; Run waits for it', !!document.querySelector('[data-act="batch-hidden-ok"]') && document.querySelector('[data-act="batch-run"]').disabled);
+      await click('[data-act="batch-hidden-ok"]'); await click('[data-act="batch-run"]'); await wait(400);
+      const br = calls('batch_run');
+      ok('batch run: quiet=true is sent with the ids in order', br.length === 1 && br[0].args.quiet === true && br[0].args.ids.join() === 'HKCU64:b,HKCU64:a,HKCU64:c,HKCU64:i');
+      ok('summary: the reboot strip names the program', /Чтобы закончить удаление, перезагрузите компьютер: Audio Studio/.test(document.body.textContent));
+      ok('summary: quiet pills on the quiet items only', (document.body.textContent.match(/без окон/gi) || []).length === 2);
+      ok('summary: the running program is a skip with its names', /Пропущена: программа была запущена \(editor\.exe, helper\.exe\)/.test(document.body.textContent));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // the 10-minute hint of a quiet run (virtual time) and the sandbox rule: no Windows prompt line in a sandbox
+    if (s === 'quietslowsb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => (document.querySelector(sel) || {}).textContent || '';
+      await click('[data-act="open"][data-id="HKCU64:a"]'); await click('[data-act="confirm"]'); await click('[data-act="quiet-on"]'); await wait(250);
+      ok('sandbox: no Windows prompt line even for a per-machine program', !/Windows спросит/.test(txt('.dialog')));
+      await click('[data-act="modal-run"]'); await wait(1500);
+      ok('running: the quiet sentence, not the generic wait', /Деинсталлятор работает без окон/.test(document.body.textContent) && !/Ещё работает/.test(document.body.textContent));
+      await wait(600000);
+      ok('after 10 minutes: the slow hint appears and nothing is offered to kill', /Ещё работает/.test(document.body.textContent) && /Ничего не будет закрыто/.test(document.body.textContent));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // QUIET-SHOTS-END
     if (['steamcardsb', 'steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) await openB();
     if (['steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) { await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); }
     if (s === 'steamreviewsb') { await wait(300); await expandAll(); }

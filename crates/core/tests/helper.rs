@@ -645,3 +645,23 @@ fn begin_browser_through_the_pipe_takes_machine_places_only() {
     drop(c);
     s.thread.join().unwrap().unwrap();
 }
+
+#[test]
+fn a_quiet_run_reported_through_the_pipe_is_recorded_as_quiet() {
+    // roadmap 3e: the helper begins (and detects), the unelevated side runs the stored quiet command, the helper records the run
+    let f = Fixture::new();
+    uni_core::sandbox::seed_quiet(&f.env).unwrap();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = op_of(call(&mut c, Request::Begin { app_id: "HKCU64:SandboxQuiet".into(), hidden_ok: false }));
+    assert_eq!(op.launch.quiet.as_ref().map(|q| q.args.as_str()), Some("/quiet"), "detected by the helper, stored in the protected manifest");
+    ops::quiet_shown(&op, "/quiet").unwrap();
+    let run = ops::run_launch_op(&f.env, &op, &RunOptions { quiet: true, ..opts() }).unwrap();
+    assert!(run.quiet && run.launch_error.is_none(), "{run:?}");
+    let op = op_of(call(&mut c, Request::Native { op_id: op.id.clone(), run }));
+    assert!(op.native.as_ref().unwrap().quiet);
+    assert_eq!(op.entry_after, Some(EntryState::Gone));
+    let json = serde_json::to_string(&Request::Native { op_id: "op-1".into(), run: NativeRun { quiet: true, ..Default::default() } }).unwrap();
+    assert!(json.contains("\"quiet\":true"), "{json}");
+    assert!(!serde_json::to_string(&NativeRun::default()).unwrap().contains("quiet"), "absent when false");
+}

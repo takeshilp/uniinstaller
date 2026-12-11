@@ -170,6 +170,7 @@ pub(super) fn remove_locked(env: &Env, mut op: Operation, keep_data: bool, opts:
         processes: vec![],
         package: Some(PackageRun { activity_id: outcome.activity_id.clone(), kept_data: kept, pending: outcome.pending, interrupted: false }),
         launcher_gone_ms: None,
+        quiet: false,
     });
     op.entry_after = Some(entry);
     // Still registered and Windows is done: the data goes back at once. Still running in Windows (we stopped waiting) or unknown: it stays in

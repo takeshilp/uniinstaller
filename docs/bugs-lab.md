@@ -114,3 +114,12 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Fix: the lab only. Step 5 and the Cyrillic step are reported as a known gap "not verifiable: WebView2 did not start in the guest" when no pipe appears and the measured precondition holds (no `EBWebView` folder and no `msedgewebview2` process); analyzer rule 32 lists such rows under Known gaps and does not fail the verdict. If WebView2 did start and there is still no pipe, the row stays a FAIL. The diagnostics stay. The hand-off is an owner's manual check (docs/manual-checks.md, Explorer menu), and the pipe and peer logic is covered by `cargo test -p uni-core --test open`.
 - Product side: the hang itself is a product weakness, so a startup watchdog now ends a process whose window did not open in 30 s after a message box (docs/explorer-menu.md, "The hang"). In the guest the box appears and is never clicked; step 5 lists the windows of the first process (class `#32770`) to prove it.
 - Verified: the analyzer on a copy of run 20261211-220345 with the step 5 rows marked as gaps gives PASS, "11 steps, 0 failed, 2 known gaps"; runs 20261211-220916 and 20261211-221344 in the guest PASS with 2 known gaps (the second with the startup watchdog: its "Uniinstaller" message box, class #32770, is visible on the stuck window).
+
+## A quiet MSI run failed with 1603 next to an exclusive lock (`batch-quiet`, 2026-12-11)
+- Symptom: runs 20261211-224912 and 20261211-225312 FAIL: `Lab Msi exit code 1603`, the Uninstall entry still there at `s2`; the bystander alive.
+- Cause: `lockholder.exe` held `readme.txt` with `FileShare.None`. The Windows Installer log (policy `Logging=voicewarmupx`, copied out by `lab/guest/batch.ps1`)
+  shows `Error 1306. Another application has exclusive access to the file`: the file cannot even be moved aside, and under `/qb-!` the Retry/Cancel box takes
+  Cancel, so the removal rolls back with 1603. Real behaviour, not a product bug: the run reports `failed`, "program still installed", and the 1603 text.
+- Fix: `lockholder.exe` takes an optional fourth argument `share` (read, write and delete sharing, the way an ordinary reader holds a file); `batch-quiet` uses it.
+  The `close` scenario keeps the exclusive hold. A quiet MSI removal next to an exclusively held file is a known outcome (docs/quiet.md).
+- Verified: run 20261211-225632 PASS (Lab Msi exit 0, the bystander alive).

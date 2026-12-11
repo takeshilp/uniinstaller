@@ -48,6 +48,10 @@ program afterwards, with the existing review and result screens. Core: `crates/c
   the uninstaller runs unelevated in the GUI (`ops::run_launch`), the result returns with `Request::Native`. A connection lost mid-queue never falls
   back to the user store: `begin` fails and the item is skipped with the helper text, or the native step fails and the queue stops `Failed`. The
   elevated-store rule is enforced by `ops::guard` / `store_guard` inside the existing calls and by `batch::create`.
+- **D10. Quiet queue (roadmap 3e, docs/quiet.md).** The confirmation has the box "Удалять без окон деинсталляторов, где это возможно" (off by default, not
+  remembered); `Batch.quiet` records it. A quiet item with a stored quiet command runs it (`opts.quiet`), the others show their window, in the user's order. `Launch::same_run`
+  binds the quiet command too for a quiet queue (a normal queue ignores `kind` and `quiet`: the elevated helper and the unelevated GUI may detect differently). The helper route
+  runs `ops::run_launch_op`, which handles `opts.quiet`.
 
 ## Queue rules (`batch::run`, per item, in order)
 | Situation | Item in the record | Queue |
@@ -58,6 +62,8 @@ program afterwards, with the existing review and result screens. Core: `crates/c
 | `begin` errors (hidden without confirmation, Uniinstaller itself, helper missing) | `skipped = <error text>` | continue |
 | `op.launch` differs from the confirmed one after `begin` | `opId` set, `skipped = CHANGED`, nothing run | continue |
 | "do not wait" pressed while this item was being prepared | `opId` set, no status, nothing run | stop, `User` |
+| quiet item whose program runs (image inside its folder) | `skipped = QUIET_RUNNING:<names>`, checked before `begin`: no operation is created | continue |
+| native step returns `QUIET_RUNNING:<names>` (it started in between) | `opId`, `skipped` set | continue |
 | native step returns `Err` (helper lost, save failed) | `opId`, no status | stop, `Failed{error}` |
 | launch error (missing exe, UAC declined) | `status` Failed | continue |
 | finished, program still installed (cancelled in its own UI, 1602, any failure) | `status` Failed | continue |
@@ -123,7 +129,10 @@ elevation shortcut 15 class); the summary shows such an item as "прерван�
   invalid id.
 - `shared_files_follow_the_live_list`: D2.
 - `confirmed_table`, `stop_after_run_table`, `batch_id_validation` (unit); `debug_guard_refuses_system_env` also covers `batch::create`.
-- Not covered: the lab has no batch scenario (shortcut 3). The per-operation flow is lab-proven; the queue logic is proven with real processes.
+- Quiet (docs/quiet.md): `quiet_queue_mixes_quiet_and_window_items` (the quiet and the window item of one queue, `native.quiet` per item, the record's `quiet`),
+  `quiet_command_changed_is_skipped`, `normal_queue_ignores_quiet_differences`, `running_program_is_skipped_in_quiet_queue` (no operation created),
+  `quiet_running_from_the_native_step_is_a_skip_not_a_failure`.
+- The lab scenario `batch-quiet` runs the queue with real installers (written 2026-12-11; see docs/lab-scenarios.md for its run). The per-operation flow is lab-proven; the queue logic is proven with real processes.
 
 ## Manual walk (sandbox only, ПЕСОЧНИЦА pill; drive with UI Automation, PrintWindow screenshots)
 `sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set, plus a slow stand-in for the stop walks:
@@ -152,13 +161,13 @@ Verified on 2026-11-25:
 `real_system_preview_dump` (100 programs, 2315 lines) before and after the core change: byte-identical (`cmp`). The scan code is untouched.
 
 ## Shortcuts (each is a `// shortcut:` comment at the named place)
-1. `batch.rs` header: uninstallers run with their own UI (`UninstallString`, never `QuietUninstallString`), so a queue of wizard uninstallers is not
-   unattended. Upgrade: an opt-in silent mode with per-vendor switches.
+1. `batch.rs` header: a quiet queue (docs/quiet.md) runs only the programs that have a command without windows; the others show their window, in the user's
+   order. Upgrade: a per-vendor table of more silent switches. (Upgraded from "uninstallers always run with their own UI".)
 2. `stop_after_run`: the queue continues after a failure, a cancel, a launch error (including a declined UAC prompt) and exit 3010; an uninstaller
    that refuses to run while a restart is pending fails its own item. Upgrade: stop on 3010 if users report that.
 3. `run`, before the native step: hand-offs outside the process tree (a service, a task, an orphan the 150 ms polling missed) are not waited for,
-   so the next uninstaller may overlap them; a Windows Installer 1618 is that item's failure, not retried; no lab batch scenario. Upgrade: a settle
-   wait or a retry, plus a lab scenario with two MSI products back to back.
+   so the next uninstaller may overlap them; a Windows Installer 1618 is that item's failure, not retried (a quiet MSI first waits for the installer mutex,
+   docs/quiet.md); the lab scenario `batch-quiet` has one MSI. Upgrade: a settle wait or a retry, plus a lab scenario with two MSI products back to back.
 4. `run`, the pre-native stop check: "do not wait" pressed while the next program is being prepared leaves its operation begun but never run
    (Running, no native run) in History. Upgrade: a discard for never-run operations.
 5. `path()`: records live in the store of the GUI process that ran the batch and are never purged; an elevated GUI and a GUI without rights do not
@@ -171,7 +180,7 @@ Verified on 2026-11-25:
 
 ## Not done
 A combined review screen; an automatic "next program" after each review; a batch pill or grouping in History (needs `Operation.batch` and a helper
-`Begin` field); silent uninstallers; a lab batch scenario; a maximum batch size.
+`Begin` field); a maximum batch size. (Silent uninstallers: done in 3e, docs/quiet.md; the lab batch scenario `batch-quiet` is written.)
 
 Launcher games (docs/launchers.md): a Steam game in the queue waits on its library, not on processes; a cancel in Steam's dialog is not seen (the wait ends on
 "Не ждать дальше" or the timeout, and then the batch stops `StillRunning` as usual); a launcher run records no exit code, so it never stops the queue with `Restart`.

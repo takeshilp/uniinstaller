@@ -1,6 +1,6 @@
-# Lab helper: answers Yes in msiexec dialog boxes while uni-lab runs the native uninstaller. Keep this file ASCII-only.
+# Lab helper: answers Yes in msiexec dialog boxes (and in labask.exe's, the quiet-uninstall batch scenario) while uni-lab runs the native uninstaller. Keep this file ASCII-only.
 # Posts WM_COMMAND(IDYES) to the dialog itself: works whether or not the dialog is active, never depends on button text.
-# shortcut: only IDYES (6) and the MSI confirmation Yes (3001) in #32770 dialogs of msiexec, add other ids when a scenario needs them.
+# shortcut: only IDYES (6) and the MSI confirmation Yes (3001) in #32770 dialogs of msiexec and labask, add other ids when a scenario needs them.
 param([Parameter(Mandatory)][string]$Log)
 Add-Type -TypeDefinition @'
 using System;
@@ -52,7 +52,7 @@ public static class LabClicker {
 '@
 $logged = @{}
 while ($true) {
-    $pids = [uint32[]]@(Get-Process msiexec -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $pids = [uint32[]]@(Get-Process msiexec, labask -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     if ($pids.Count -gt 0) {
         foreach ($line in [LabClicker]::AnswerYes($pids)) {
             if (-not $logged.ContainsKey($line)) { $logged[$line] = 1; Add-Content $Log "$(Get-Date -Format o) $line" -Encoding UTF8 }

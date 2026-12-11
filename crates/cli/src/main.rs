@@ -24,6 +24,7 @@ fn run() -> Result<(), String> {
             sandbox::seed_steam(&env).map_err(|e| e.0)?;
             sandbox::seed_startup(&env).map_err(|e| e.0)?;
             sandbox::seed_browser(&env).map_err(|e| e.0)?;
+            sandbox::seed_quiet(&env).map_err(|e| e.0)?;
             println!("sandbox seeded at {}", dir.display());
         }
         "sandbox-clean" => {

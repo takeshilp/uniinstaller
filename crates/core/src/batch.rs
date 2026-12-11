@@ -2,8 +2,8 @@
 //! Each program stays its own `Operation` (journal, history, restore, review); the batch only runs the queue and keeps a small record
 //! (`batches\b-<ms>.json`) to show and continue an interrupted queue. Nothing here scans or applies: the user reviews every program's
 //! leftovers afterwards, one program at a time.
-// shortcut: uninstallers run with their own UI (`UninstallString`, never `QuietUninstallString`), so a queue of wizard uninstallers is not
-// unattended; upgrade: an opt-in silent mode with per-vendor switches.
+// shortcut: a quiet queue (docs/quiet.md) runs only the programs that have a command without windows; the others show their own window, in the user's
+// order. Upgrade: a per-vendor table of more silent switches (docs/shortcuts.md).
 use crate::env::Env;
 use crate::model::*;
 use crate::ops;
@@ -69,7 +69,7 @@ pub fn confirmed(shown: Option<Vec<BatchEntry>>, ids: &[String]) -> Result<Vec<B
 
 /// Starts the record for the confirmed entries. The guard comes first: debug builds refuse outside the sandbox, an elevated process
 /// refuses the user store.
-pub fn create(env: &Env, entries: &[BatchEntry]) -> Result<Batch> {
+pub fn create(env: &Env, entries: &[BatchEntry], quiet: bool) -> Result<Batch> {
     ops::guard(env)?;
     let items: Vec<BatchItem> = entries
         .iter()
@@ -85,7 +85,7 @@ pub fn create(env: &Env, entries: &[BatchEntry]) -> Result<Batch> {
     while path(env, &format!("b-{ms}")).exists() {
         ms += 1;
     }
-    let b = Batch { id: format!("b-{ms}"), created_ms: ms, items, stopped: None, ended_ms: None };
+    let b = Batch { id: format!("b-{ms}"), created_ms: ms, items, stopped: None, ended_ms: None, quiet };
     save(env, &b)?;
     Ok(b)
 }
@@ -159,7 +159,7 @@ pub fn stop_after_run(op: &Operation) -> Option<BatchStop> {
 }
 
 /// Runs the queue, strictly one uninstaller at a time. `begin` and `native` are the operation's two steps (the GUI routes them locally or
-/// through the helper); `progress` is called before each item and once at the end. `stop` (the "do not wait" button, shared with the wait)
+/// through the helper; with `b.quiet`, `native` runs the quiet command of the items that have one); `progress` is called before each item and once at the end. `stop` (the "do not wait" button, shared with the wait)
 /// and `stop_after` ("stop after this program") end the queue early. A save error returns at once: the record on disk then has no `endedMs`
 /// and the next start shows it as interrupted. `run` takes no lock itself; every `ops` call does.
 pub fn run(
@@ -177,15 +177,27 @@ pub fn run(
             break;
         }
         progress(b, Some(i));
-        let why = match ops::describe(env, &b.items[i].app_id).map(|d| d.launch) {
+        // `same_run`: a normal queue ignores the detected kind and quiet command (the elevated helper and the unelevated GUI may detect differently);
+        // a quiet queue binds the quiet command too.
+        let live = ops::describe(env, &b.items[i].app_id);
+        let why = match &live {
             Err(_) => Some(GONE),
-            Ok(l) if l.as_ref() != Some(&b.items[i].launch) => Some(CHANGED),
+            Ok(d) if !d.launch.as_ref().is_some_and(|l| l.same_run(&b.items[i].launch, b.quiet)) => Some(CHANGED),
             Ok(_) => None,
         };
         if let Some(w) = why {
             b.items[i].skipped = Some(w.into());
             save(env, b)?;
             continue;
+        }
+        // A quiet item whose program runs is skipped before `begin` (nothing is created); the queue goes on.
+        if let (true, Ok(d), Some(_)) = (b.quiet, &live, &b.items[i].launch.quiet) {
+            let names = ops::quiet_running(env, &d.app, &b.items[i].launch);
+            if !names.is_empty() {
+                b.items[i].skipped = Some(ops::running_error(&names).0);
+                save(env, b)?;
+                continue;
+            }
         }
         let op = match begin(&b.items[i]) {
             Ok(op) => op,
@@ -196,7 +208,7 @@ pub fn run(
             }
         };
         b.items[i].op_id = Some(op.id.clone());
-        if op.launch != b.items[i].launch {
+        if !op.launch.same_run(&b.items[i].launch, b.quiet) {
             b.items[i].skipped = Some(CHANGED.into());
             save(env, b)?;
             continue;
@@ -209,10 +221,17 @@ pub fn run(
             break;
         }
         // shortcut: hand-offs outside the process tree (a service, a task, an orphan the 150 ms polling missed) are not waited for, so the next
-        // uninstaller may overlap them; a Windows Installer 1618 is that item's failure, not retried; there is no lab batch scenario. Upgrade: a
-        // settle wait or a retry, plus a lab scenario with two MSI products back to back, if it shows up.
+        // uninstaller may overlap them; a Windows Installer 1618 is that item's failure, not retried (a quiet MSI waits for the installer mutex first, docs/quiet.md);
+        // the lab scenario batch-quiet runs four programs, one of them an MSI. Upgrade: a settle wait or a retry, plus a lab scenario with two MSI products back to
+        // back, if it shows up.
         let op = match native(&op) {
             Ok(op) => op,
+            // the program started between the look above and the run: this item is skipped, not a failure of the queue
+            Err(e) if e.0.starts_with(ops::QUIET_RUNNING) => {
+                b.items[i].skipped = Some(e.0);
+                save(env, b)?;
+                continue;
+            }
             Err(e) => {
                 b.stopped = Some(BatchStop::Failed { error: e.0 });
                 break;
@@ -247,7 +266,7 @@ mod tests {
                 install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
                 install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None,
             },
-            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None },
+            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() },
             native: run,
             entry_after: None,
             plan: None,
@@ -302,7 +321,7 @@ mod tests {
         let entry = |id: &str, runnable: bool| BatchEntry {
             app_id: id.into(),
             app: None,
-            launch: runnable.then(|| Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None }),
+            launch: runnable.then(|| Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() }),
             excluded: (!runnable).then(|| "no uninstall command".to_string()),
         };
         let shown = || Some(vec![entry("a", true), entry("x", false), entry("b", true)]);

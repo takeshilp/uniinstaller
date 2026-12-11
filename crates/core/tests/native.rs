@@ -14,7 +14,7 @@ fn cmd() -> PathBuf {
 }
 
 fn launch(args: &str) -> Launch {
-    Launch { raw: format!("cmd {args}"), exe: cmd(), args: args.to_string(), argv: vec![], msi_product: None, package_full_name: None, launcher: None }
+    Launch { raw: format!("cmd {args}"), exe: cmd(), args: args.to_string(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() }
 }
 
 fn opts() -> RunOptions {
@@ -81,9 +81,83 @@ fn stop_flag_returns_without_killing() {
 
 #[test]
 fn missing_exe_is_launch_error() {
-    let l = Launch { raw: "x".into(), exe: PathBuf::from(r"C:\nonexistent dir\un.exe"), args: "/S".into(), argv: vec![], msi_product: None, package_full_name: None, launcher: None };
+    let l = Launch { raw: "x".into(), exe: PathBuf::from(r"C:\nonexistent dir\un.exe"), args: "/S".into(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() };
     let run = run_uninstaller(&l, &opts());
     assert!(run.launch_error.is_some());
     assert!(run.processes.is_empty());
     let _ = Mutex::new(());
+}
+
+#[test]
+fn run_command_uses_the_given_parameters() {
+    // the record (`launch`) says one thing, the resolved command another: the started program gets the resolved parameters
+    let l = launch("/c exit 5");
+    let run = run_command(&l, &l.exe, "/c exit 7", &opts());
+    assert_eq!(run.exit_code, Some(7));
+    assert!(!run.quiet, "the flag is set by `ops`, not here");
+    assert_eq!(run_uninstaller(&l, &opts()).exit_code, Some(5));
+}
+
+fn own_mutex(name: &str) -> windows::Win32::Foundation::HANDLE {
+    use windows::Win32::System::Threading::CreateMutexW;
+    let n: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated name; the handle is closed by `drop_mutex`.
+    unsafe { CreateMutexW(None, false, windows::core::PCWSTR(n.as_ptr())).unwrap() }
+}
+
+fn drop_mutex(h: windows::Win32::Foundation::HANDLE) {
+    // SAFETY: the handle came from `own_mutex`.
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+    }
+}
+
+#[test]
+fn the_installer_mutex_wait() {
+    let name = format!("Local\\uni-test-msi-{}", std::process::id());
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (max, poll) = (Duration::from_secs(5), Duration::from_millis(20));
+    // absent: no delay
+    let t = Instant::now();
+    assert!(wait_mutex_free(&name, max, poll, &stop));
+    assert!(t.elapsed() < Duration::from_millis(500));
+    // held, then released after 400 ms: the wait ends when it is free
+    let h = own_mutex(&name);
+    let h2 = h.0 as usize;
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop_mutex(windows::Win32::Foundation::HANDLE(h2 as *mut _));
+    });
+    let t = Instant::now();
+    assert!(wait_mutex_free(&name, max, poll, &stop));
+    assert!(t.elapsed() >= Duration::from_millis(350) && t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    releaser.join().unwrap();
+    // held for good: the maximum ends the wait (false), and the stop flag ends it early (false)
+    let h = own_mutex(&name);
+    let t = Instant::now();
+    assert!(!wait_mutex_free(&name, Duration::from_millis(300), poll, &stop));
+    assert!(t.elapsed() >= Duration::from_millis(250));
+    stop.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    assert!(!wait_mutex_free(&name, max, poll, &stop));
+    assert!(t.elapsed() < Duration::from_secs(1));
+    // the wait never creates the name: once the owner is gone it is free again
+    drop_mutex(h);
+    stop.store(false, Ordering::SeqCst);
+    assert!(wait_mutex_free(&name, max, poll, &stop));
+}
+
+#[test]
+fn images_inside_a_folder() {
+    let f = Fixture::new();
+    let exe = f.second_dir().join("Probe.exe");
+    std::fs::copy(cmd().with_file_name("ping.exe"), &exe).unwrap();
+    assert!(images_inside(f.second_dir()).is_empty());
+    let null = std::process::Stdio::null;
+    let mut c = std::process::Command::new(&exe).args(["-n", "20", "127.0.0.1"]).stdin(null()).stdout(null()).stderr(null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(images_inside(f.second_dir()), ["Probe.exe"]);
+    assert!(images_inside(&f.second_dir().join("sub")).is_empty(), "a folder beside it");
+    let _ = c.kill();
+    let _ = c.wait();
 }

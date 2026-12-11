@@ -84,3 +84,11 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   7. Start an update from a window the menu opened: after the relaunch the same path maps again (known shortcut 5).
   8. The startup watchdog's message box (docs/explorer-menu.md, "The hang") is not an owner check: its text and timing are covered by a unit test and the lab run.
   9. Icon quoting: the item shows the icon when the install path has spaces (the S0 probe could not observe it).
+- Quiet uninstall (owner, docs/quiet.md; the owner's machine or a disposable VM, never an agent, always with a program you are happy to lose):
+  1. A per-machine MSI program in an unelevated GUI, box "Без окон деинсталлятора" ticked: msiexec's own UAC prompt appears (`/qb-!`), a small progress window without buttons shows, and the run
+     ends with "Ждёт проверки". The lab cannot show this: the guest token is already elevated.
+  2. The same, but decline the prompt: the item ends with a launch error or exit 1602/1625 (not measured), nothing is removed, the queue goes on; "Не ждать" cannot end a pending prompt (shortcut 11).
+  3. A standard user who answers the prompt with administrator credentials: the uninstaller runs as the administrator account; the per-user parts of the program stay as leftovers (shortcut 11).
+  4. A quiet batch with two per-machine MSI programs in an unelevated GUI: a prompt per program, in the queue's order; the summary shows "Без окон" per item and the restart line when one returns 3010.
+  5. A program that runs (its tray icon): the box is disabled with the names; close it and press "проверить ещё раз": the box works. In a batch the item is skipped with "программа была запущена".
+  6. Real NSIS, Inno and Burn programs of your own (a small tool, not a runtime): the removal shows no window; a vendor that asks about user data in its silent mode decides by itself (the dialog says so).

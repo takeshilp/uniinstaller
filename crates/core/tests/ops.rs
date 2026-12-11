@@ -540,7 +540,7 @@ fn record_native_matches_run_native() {
     let again = ops::record_native(&b.env, &op.id, NativeRun::default()).unwrap_err();
     assert!(again.0.contains("already run"), "{again}");
     // no uninstaller chosen: nothing to run, nothing to record
-    let empty = Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None };
+    let empty = Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() };
     assert!(ops::run_launch(&b.env, &empty, &opts()).unwrap_err().0.contains("no uninstaller"));
     let mut blank = ops::begin(&b.env, "HKCU64:SandboxSuite", false).unwrap();
     blank.launch = empty;
@@ -638,7 +638,7 @@ fn debug_guard_refuses_system_env() {
     assert!(e.0.contains("sandbox"), "{e}");
     let e = ops::begin_forced(&env, std::path::Path::new(r"C:\x"), "X", None, None).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
-    let e = uni_core::batch::create(&env, &[]).unwrap_err();
+    let e = uni_core::batch::create(&env, &[], false).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
 }
 

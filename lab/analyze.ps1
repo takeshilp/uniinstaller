@@ -194,6 +194,61 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     }
 
     $codes = $dn.exitCodes
+    # Rule 33 (quiet batch, docs/quiet.md): a queue of four programs run by uni-lab's batch with the box ticked. Judged alone: no scan and no apply ran.
+    # Every item ran in order and none overlapped the next, the quiet ones recorded their kind and `native.quiet`, the one without a known uninstaller ran
+    # with its window (exactly one click of the guest clicker), the bystander survived the Windows Installer, and every Uninstall entry is gone at s2.
+    if ($sc.batch) {
+        $e33 = New-Object System.Collections.Generic.List[string]
+        $b1 = Load-Tsv (& $f 's1.tsv') $e33; $b2 = Load-Tsv (& $f 's2.tsv') $e33
+        if ($null -eq $b1 -or $null -eq $b2 -or -not (Test-Path (& $f 'op-batch.json'))) { Add-Reason 'ERROR' 'the batch snapshots or op-batch.json are missing'; return (& $finish) }
+        $bj = Read-Json (& $f 'op-batch.json')
+        $want = @($sc.batch.expect)
+        $items = @($bj.items)
+        if ($codes -and $codes.'op-batch.json' -ne 0) { Add-Reason 'ERROR' "op-batch exited $($codes.'op-batch.json')" }
+        if ($bj.quiet -ne [bool]$sc.batch.quiet) { Add-Reason 'FAIL' "the batch record has quiet=$($bj.quiet), expected $([bool]$sc.batch.quiet)" }
+        if ($items.Count -ne $want.Count) { Add-Reason 'FAIL' "the batch has $($items.Count) items, expected $($want.Count)" ; return (& $finish) }
+        $ops33 = @()
+        for ($i = 0; $i -lt $want.Count; $i++) {
+            $w = $want[$i]; $it = $items[$i]
+            if ($it.name -ne $w.name) { Add-Reason 'FAIL' "item $($i + 1) is '$($it.name)', expected '$($w.name)' (the order is the queue's)"; continue }
+            if ($it.skipped) { Add-Reason 'FAIL' "$($w.name) was skipped: $($it.skipped)"; continue }
+            if (-not $it.opId -or -not (Test-Path (& $f "op-batch-$($i + 1).json"))) { Add-Reason 'FAIL' "$($w.name) has no operation"; continue }
+            $o = Read-Json (& $f "op-batch-$($i + 1).json")
+            $ops33 += $o
+            $nr = $o.native
+            if (-not $nr) { Add-Reason 'FAIL' "$($w.name) has no native run"; continue }
+            if ($nr.timedOut) { Add-Reason 'FAIL' "$($w.name) timed out (a window that nobody answered?)" }
+            $okExit = if ($w.kind -eq 'msi') { @(0, 3010) -contains $nr.exitCode } else { $nr.exitCode -eq 0 }
+            if (-not $okExit) { Add-Reason 'FAIL' "$($w.name) exit code $($nr.exitCode)" }
+            if ([bool]$nr.quiet -ne [bool]$w.quiet) { Add-Reason 'FAIL' "$($w.name): native.quiet is $([bool]$nr.quiet), expected $([bool]$w.quiet)" }
+            $kind = if ($o.launch.kind) { [string]$o.launch.kind } else { '' }
+            $wantKind = if ($w.kind) { [string]$w.kind } else { '' }
+            if ($kind -ne $wantKind) { Add-Reason 'FAIL' "$($w.name): detected kind '$kind', expected '$wantKind'" }
+            if ($w.quiet -and -not $o.launch.quiet) { Add-Reason 'FAIL' "$($w.name): no quiet command stored" }
+            if (-not $w.quiet -and $o.launch.quiet) { Add-Reason 'FAIL' "$($w.name): a quiet command was made up for a program of no known kind" }
+            $k = Norm-Id $w.key
+            if (-not $b1.ContainsKey($k)) { Add-Reason 'ERROR' "$($w.name): the Uninstall entry was not there at s1 ($k)" }
+            elseif ($b2.ContainsKey($k)) { Add-Reason 'FAIL' "$($w.name): the Uninstall entry is still there at s2" }
+        }
+        for ($i = 1; $i -lt $ops33.Count; $i++) {
+            if ($ops33[$i].native.startedMs -lt $ops33[$i - 1].native.endedMs) { Add-Reason 'FAIL' "item $($i + 1) started before item $i ended (the queue is strictly one at a time)" }
+        }
+        # the queue ended on its own: a restart request is allowed only from the last item (the Windows Installer, 3010)
+        if ($bj.stopped -and -not ($bj.stopped.type -eq 'restart' -and $items[-1].status -eq 'pendingReboot')) { Add-Reason 'FAIL' "the queue stopped: $($bj.stopped | ConvertTo-Json -Compress)" }
+        if (-not $bj.endedMs -and -not ($bj.stopped.type -eq 'restart')) { Add-Reason 'FAIL' 'the batch record has no endedMs' }
+        $clicks = if (Test-Path (& $f 'clicks.log')) { @(Get-Content -LiteralPath (& $f 'clicks.log') | Where-Object { $_ -match ' posted Yes ' }) } else { @() }
+        $wantClicks = @($want | Where-Object { -not $_.quiet }).Count
+        if ($clicks.Count -ne $wantClicks) { Add-Reason 'FAIL' "the guest clicker posted $($clicks.Count) answers, expected $wantClicks (only the program with a window): $($clicks -join ' | ')" }
+        if (@($clicks | Where-Object { $_ -notmatch 'Lab Ask' }).Count) { Add-Reason 'FAIL' "the clicker answered a dialog of another program: $($clicks -join ' | ')" }
+        if ($sc.batch.holdFile) {
+            $hd = if (Test-Path (& $f 'holder.json')) { Read-Json (& $f 'holder.json') } else { $null }
+            if (-not $hd) { Add-Reason 'ERROR' 'holder.json is missing' } elseif (-not $hd.alive) { Add-Reason 'FAIL' 'the bystander window program was closed: the Windows Installer used the Restart Manager (MSIRESTARTMANAGERCONTROL=Disable did not hold)' }
+        }
+        $res['quiet'] = "items $($items.Count), quiet runs $(@($ops33 | Where-Object { $_.native.quiet }).Count), clicks $($clicks.Count), stopped $(if ($bj.stopped) { $bj.stopped.type } else { 'no' })"
+        $res.gaps = @('the UAC prompt of /qb-! for a per-machine program is not provable here: the guest token is elevated (docs/manual-checks.md); the GUI dialog is covered by the UI harness')
+        return (& $finish)
+    }
+
     # A forced scenario with expect_force only checks what the force check says (uni-lab exits 3 and prints the check result).
     $expectForce = [string]$sc.expect_force
     $broken = ([bool]$sc.expect_begin_error) -or ($expectForce -ne '') -or ([bool]$sc.expectLaunchRefusal)
@@ -313,6 +368,16 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $res.native = [ordered]@{ exitCode = $natRun.exitCode; entryAfter = $nat.entryAfter; timedOut = $natRun.timedOut; processes = @($natRun.processes | ForEach-Object { $_.image }) }
     if ($natRun.timedOut) { Add-Reason 'ERROR' 'native uninstaller timed out (msiexec dialog not answered? see clicks.log)' }
     $res.installDirStatus = $plan.installDirStatus.type
+    # Rule 34 (quiet single flow, docs/quiet.md): the run used the stored quiet command of the detected kind and finished without a window being answered.
+    if ($sc.quiet) {
+        $qo = if ($sc.force) { $nat } else { Read-Json (& $f 'op-native.json') }
+        if (-not $qo.native.quiet) { Add-Reason 'FAIL' 'the native run is not recorded as quiet' }
+        if (-not $qo.launch.quiet) { Add-Reason 'FAIL' 'the operation has no stored quiet command' }
+        elseif ($qo.launch.kind -ne 'nsis' -or $qo.launch.quiet.from -ne 'rule') { Add-Reason 'FAIL' "the quiet command is kind '$($qo.launch.kind)' from '$($qo.launch.quiet.from)', expected nsis from rule" }
+        if ($qo.native.exitCode -ne 0) { Add-Reason 'FAIL' "the quiet run exited $($qo.native.exitCode)" }
+        $res['quiet'] = "kind $($qo.launch.kind), from $($qo.launch.quiet.from), args $($qo.launch.quiet.args)"
+    }
+
 
     $cands = @($plan.candidates | ForEach-Object { $_ | Add-Member -NotePropertyName nid -NotePropertyValue (Norm-Id $_.id) -PassThru -Force })
     $items = @($app.items | ForEach-Object { $_ | Add-Member -NotePropertyName nid -NotePropertyValue (Norm-Id $_.candidateId) -PassThru -Force })
@@ -833,7 +898,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'browser', 'menuProbe', 'ownMenu') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

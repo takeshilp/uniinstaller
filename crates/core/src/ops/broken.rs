@@ -96,7 +96,7 @@ pub fn begin_startup(env: &Env, entries: &[SeenEntry]) -> Result<Operation> {
         return Err(Error("the same startup entry twice".into()));
     }
     let items = startup::deletable_items(env, entries)?;
-    let mut op = create(env, app_for(now_ms()), Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None }, None, None)?;
+    let mut op = create(env, app_for(now_ms()), Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() }, None, None)?;
     op.startup = Some(StartupDelete { entries: items.iter().map(|i| i.e.id.clone()).collect() });
     // a synthetic run that "finished" at once: nothing offers to start an uninstaller, and the plan is the next step
     op.native = Some(NativeRun { started_ms: op.created_ms, ended_ms: op.created_ms, exit_code: Some(0), ..Default::default() });

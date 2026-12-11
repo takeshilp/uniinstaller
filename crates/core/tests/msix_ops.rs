@@ -584,7 +584,7 @@ fn batch_with_packages() {
     // a running package is skipped with its code, the queue goes on and ends
     key(&f).set_value("Running", &vec!["notes.exe".to_string()]).unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut b = uni_core::batch::create(&f.env, &confirmed).unwrap();
+    let mut b = uni_core::batch::create(&f.env, &confirmed, false).unwrap();
     let run = |b: &mut Batch| {
         uni_core::batch::run(&f.env, b, &stop, &stop, |it| ops::begin(&f.env, &it.app_id, false), |op| ops::run_native(&f.env, &op.id, &opts()), |_, _| {})
     };
@@ -593,7 +593,7 @@ fn batch_with_packages() {
     assert!(registered(&f) && b.stopped.is_none() && b.ended_ms.is_some());
     // idle: removed through remove_package with its data kept, ready for the review
     key(&f).delete_value("Running").unwrap();
-    let mut b = uni_core::batch::create(&f.env, &confirmed).unwrap();
+    let mut b = uni_core::batch::create(&f.env, &confirmed, false).unwrap();
     run(&mut b).unwrap();
     assert_eq!(b.items[0].status, Some(OpStatus::AwaitingReview), "{:?}", b.items[0]);
     assert!(!registered(&f) && b.stopped.is_none());

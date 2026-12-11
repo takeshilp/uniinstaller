@@ -307,6 +307,32 @@ pub fn seed_steam(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// "Sandbox Quiet" (`seed_quiet`): a program with a `QuietUninstallString` of its own; its uninstaller is a script that records which of the two
+/// commands ran.
+pub fn quiet_dir(env: &Env) -> PathBuf {
+    pf(env).join("Sandbox Quiet")
+}
+
+/// "Sandbox Quiet": `UninstallString` is `"<dir>\uninst.cmd"` and `QuietUninstallString` the same script with `/quiet`, so no installer type is
+/// detected and the program's own quiet command is offered (docs/quiet.md, rule 6). The script writes `ran.marker` (`window` or `quiet`) and removes
+/// its own entry. Not in `seed`, so the counts of what `seed` made do not move. Refuses a real environment.
+pub fn seed_quiet(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("the quiet stand-in exists only in a sandbox".into()));
+    }
+    let qd = quiet_dir(env);
+    write(&qd.join("quiet.exe"), b"MZ fake")?;
+    let script = format!(
+        "@echo off\r\nif /i \"%~1\"==\"/quiet\" (echo quiet> \"%~dp0ran.marker\") else (echo window> \"%~dp0ran.marker\")\r\nreg delete \"{}\" /f >nul\r\n",
+        hkcu(env, "Uninstall\\SandboxQuiet")
+    );
+    let cmd = qd.join("uninst.cmd");
+    write(&cmd, script.as_bytes())?;
+    register(env, &Entry { key: "SandboxQuiet", name: Some("Sandbox Quiet"), version: "1.0", publisher: "Sandbox Soft", location: Some(&qd), icon: Some(&qd.join("quiet.exe")), uninstall: Some(format!("\"{}\"", cmd.display())) }, false)?;
+    set_string(&registry::create(&env.uninstall_roots[0].child("SandboxQuiet"), KEY_ALL_ACCESS)?, "QuietUninstallString", &format!("\"{}\" /quiet", cmd.display()), false)?;
+    Ok(())
+}
+
 /// The folder of the "who references this file" stand-ins (`seed_who`).
 pub fn suspect_dir(env: &Env) -> PathBuf {
     env.data_dir.parent().expect("sandbox root").join("suspect")

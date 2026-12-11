@@ -146,6 +146,7 @@ try {
         }
         $log = "$bin\install-$n.log"   # the Windows Installer service writes it; keep it off the mapped folder
         if ($inst -like '*.msi') { $proc = Start-Process msiexec.exe -ArgumentList '/i', "$bin\$inst", '/qn', '/l*v', $log -PassThru }
+        elseif ($sc.installArgs -and $sc.installArgs.$inst) { $proc = Start-Process "$bin\$inst" -ArgumentList $sc.installArgs.$inst -PassThru }   # an Inno installer needs /VERYSILENT
         else { $proc = Start-Process "$bin\$inst" -PassThru }
         $code = Wait-Exit $proc 10 "install $inst"
         if (Test-Path $log) { Copy-Item $log $out }
@@ -216,8 +217,10 @@ try {
     if ($sc.otherUsers) { Save-OtherUsers 's1' }
 
     # Startup manager scenario (docs/startup.md): its own steps and snapshots, no uninstall of the program.
-    $startupOnly = [bool]$sc.startup
-    if ($startupOnly) { . "$lab\guest\startup.ps1"; Invoke-StartupScenario }
+    # Quiet batch scenario (docs/quiet.md): the same, its own steps in guest\batch.ps1.
+    $startupOnly = [bool]$sc.startup -or [bool]$sc.batch
+    if ($sc.startup) { . "$lab\guest\startup.ps1"; Invoke-StartupScenario }
+    if ($sc.batch) { . "$lab\guest\batch.ps1"; Invoke-BatchScenario }
 
     if ($startupOnly) {
     } elseif ($sc.force) {
@@ -280,7 +283,9 @@ try {
             Save-Pkg 's2'
         } elseif ((-not $sc.force) -or $sc.force.run) {
             $clicker = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$lab\guest\clicker.ps1", '-Log', "$out\clicks.log"
-            try { $code = Lab 'op-native.json' @('native', $op) } finally { Stop-Process -Id $clicker.Id -Force -ErrorAction SilentlyContinue }
+            $nargs = @('native', $op)
+            if ($sc.quiet) { $nargs += '--quiet' }   # the stored quiet command, no windows (docs/quiet.md)
+            try { $code = Lab 'op-native.json' $nargs } finally { Stop-Process -Id $clicker.Id -Force -ErrorAction SilentlyContinue }
             if ($code -ne 0) { throw 'native failed' }
         }
         Save-Inventory $out 's2' $T; Step 's2'

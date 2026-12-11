@@ -243,6 +243,7 @@ The owner reported "0 registry findings" after every real uninstall.
 
 ## Release 0.7: unattended and more sources
 ### 3e Quiet uninstall (L)
+Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shortcuts; the text below is the original plan).
 - **Opt-in "Без окон деинсталлятора"** per uninstall and for a batch.
 - **Order of trust:**
   - `QuietUninstallString`;

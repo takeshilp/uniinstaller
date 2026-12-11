@@ -27,6 +27,8 @@ pub use browser::begin_browser;
 pub(crate) use browser::judge;
 mod package;
 pub use package::*;
+mod quiet_run;
+pub use quiet_run::*;
 
 // shortcut: `OP_LOCK` is per process and `lock_op`'s file lock is per operation: a window that holds an operation's lock longer than
 // `OP_BUSY_WAIT` (an uninstaller run, a Restart Manager shutdown) makes another window answer `OP_BUSY` instead of waiting; what stays
@@ -179,7 +181,7 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
             argv: vec![],
             msi_product: None,
             package_full_name: Some(p.full_name.clone()),
-            launcher: None,
+            ..Default::default()
         });
         return Ok(AppDetails { app, launch, launch_error: blocked, trace: None });
     }
@@ -190,6 +192,8 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
             Ok(mut l) => match crate::launcher::detect(&l, app.install_location.as_deref()) {
                 Ok(g) => {
                     l.launcher = g;
+                    // The installer type and the command without windows, by evidence (docs/quiet.md); a launcher game gets none.
+                    (l.kind, l.quiet) = crate::quiet::detect(env, &app, &l);
                     (Some(l), None)
                 }
                 Err(code) => (None, Some(code)),
@@ -492,9 +496,9 @@ pub fn begin_forced(env: &Env, picked: &Path, name: &str, publisher: Option<&str
     let launch = match uninstaller {
         Some(u) => {
             let exe = found.uninstallers.iter().find(|x| norm(x) == norm(u)).ok_or_else(|| Error("not an uninstaller found in this folder".into()))?;
-            Launch { raw: format!("\"{}\"", exe.display()), exe: exe.clone(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None }
+            Launch { raw: format!("\"{}\"", exe.display()), exe: exe.clone(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() }
         }
-        None => Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None },
+        None => Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() },
     };
     let mut forced = found.forced;
     forced.search_names = crate::force::search_names(&name, &forced.picked, forced.folder.as_deref(), found.product.as_deref());
@@ -542,7 +546,8 @@ pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation
         return package::remove_locked(env, op, opts.keep_data, opts);
     }
     native_runnable(&op)?;
-    let run = run_uninstaller(&op.launch, opts);
+    // A quiet run is refused before anything starts (the operation then stays begun and never run), see `quiet_run`.
+    let run = if opts.quiet { quiet_run::run_quiet(env, &op.app, &op.launch, opts)? } else { run_uninstaller(&op.launch, opts) };
     record_locked(env, op, run)
 }
 
@@ -580,6 +585,20 @@ pub fn run_launch(env: &Env, launch: &Launch, opts: &RunOptions) -> Result<Nativ
     }
     let _g = lock();
     Ok(run_uninstaller(launch, opts))
+}
+
+/// `run_launch` for the operation's own launch: with `opts.quiet` it runs the stored quiet command after the checks of `quiet_run` (the helper route: the
+/// GUI runs it unelevated and reports the result with `record_native`).
+pub fn run_launch_op(env: &Env, op: &Operation, opts: &RunOptions) -> Result<NativeRun> {
+    if !opts.quiet {
+        return run_launch(env, &op.launch, opts);
+    }
+    guard(env)?;
+    if op.launch.exe.as_os_str().is_empty() {
+        return Err(Error("no uninstaller was chosen for this operation".into()));
+    }
+    let _g = lock();
+    quiet_run::run_quiet(env, &op.app, &op.launch, opts)
 }
 
 /// The holders a close may act on: the stored list for `op_id`, and only if the PIDs the UI confirmed (the modal's) are exactly its PIDs.
@@ -1937,7 +1956,7 @@ mod tests {
     fn op(native: Option<NativeRun>, entry: Option<EntryState>, items: Vec<ItemRecord>) -> Operation {
         Operation {
             schema: 1, id: "op-1".into(), created_ms: 1, app: app(),
-            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None },
+            launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() },
             native, entry_after: entry, plan: None, items, empty_dirs_removed: vec![], verify: None, status: OpStatus::Running, status_detail: None, forced: None,
             continue_after_reboot: None,
             msi: None,

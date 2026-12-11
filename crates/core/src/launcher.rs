@@ -409,7 +409,7 @@ mod tests {
     use super::*;
 
     fn launch(exe: &str, argv: &[&str]) -> Launch {
-        Launch { raw: String::new(), exe: PathBuf::from(exe), args: String::new(), argv: argv.iter().map(|s| s.to_string()).collect(), msi_product: None, package_full_name: None, launcher: None }
+        Launch { raw: String::new(), exe: PathBuf::from(exe), args: String::new(), argv: argv.iter().map(|s| s.to_string()).collect(), msi_product: None, package_full_name: None, launcher: None, ..Default::default() }
     }
 
     #[test]

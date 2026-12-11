@@ -31,7 +31,14 @@ Name "${NAME}"
 OutFile "${OUT}"
 SilentInstall silent
 ; shortcut: uninstallers are silent by design (no wizard to click), add a UI scenario if wizard uninstallers misbehave.
-SilentUnInstall silent
+!ifdef UIUNINST
+  ; The quiet-uninstall scenarios (docs/quiet.md): this uninstaller asks a question and shows a window unless it is started with /S.
+  SilentUnInstall normal
+  UninstPage instfiles
+  AutoCloseWindow true
+!else
+  SilentUnInstall silent
+!endif
 !ifdef USER
   RequestExecutionLevel user
   InstallDir "$LOCALAPPDATA\Programs\${NAME}"
@@ -71,7 +78,14 @@ Section
   WriteRegStr ${HIVE} "${ARP}" "Publisher" "Lab Vendor"
   WriteRegStr ${HIVE} "${ARP}" "InstallLocation" "$INSTDIR"
   WriteRegStr ${HIVE} "${ARP}" "DisplayIcon" "$INSTDIR\${EXE}"
+!ifdef ASKUNINST
+  ; An uninstaller of no known kind (lab/apps/labask.cs): the product must run it with its own window and never quietly.
+  SetOutPath "$INSTDIR"
+  File "/oname=labask.exe" "${ASKEXE}"
+  WriteRegStr ${HIVE} "${ARP}" "UninstallString" '"$INSTDIR\labask.exe"'
+!else
   WriteRegStr ${HIVE} "${ARP}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+!endif
   WriteRegDWORD ${HIVE} "${ARP}" "NoModify" 1
   WriteRegDWORD ${HIVE} "${ARP}" "NoRepair" 1
 !ifdef HIDDEN
@@ -230,6 +244,14 @@ Section
   SetRegView 64
 !endif
 SectionEnd
+
+!ifdef UIUNINST
+Function un.onInit
+  MessageBox MB_YESNO "Remove ${NAME}?" /SD IDYES IDYES lab_go
+  Abort
+  lab_go:
+FunctionEnd
+!endif
 
 !ifndef NOARP
 Section "Uninstall"

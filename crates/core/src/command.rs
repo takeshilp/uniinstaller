@@ -63,7 +63,7 @@ pub fn split_command(s: &str, system_dir: &Path, exists: &dyn Fn(&Path) -> bool)
 }
 
 /// First `{8-4-4-4-12}` GUID in `s`.
-fn find_guid(s: &str) -> Option<String> {
+pub(crate) fn find_guid(s: &str) -> Option<String> {
     (0..s.len().saturating_sub(37)).find_map(|i| {
         let w = s.get(i..i + 38)?;
         let wb = w.as_bytes();
@@ -75,7 +75,7 @@ fn find_guid(s: &str) -> Option<String> {
     })
 }
 
-fn argv_of(tail: &str) -> Vec<String> {
+pub(crate) fn argv_of(tail: &str) -> Vec<String> {
     if tail.trim().is_empty() {
         return vec![];
     }
@@ -111,10 +111,10 @@ pub fn parse_with(raw: &str, system_dir: &Path, product_code: Option<&str>, exis
         return Err("executable not found".into());
     }
     let argv = argv_of(&tail);
-    Ok(Launch { raw: raw.to_string(), exe, args: tail, argv, msi_product, package_full_name: None, launcher: None })
+    Ok(Launch { raw: raw.to_string(), exe, args: tail, argv, msi_product, package_full_name: None, launcher: None, ..Default::default() })
 }
 
-/// Real filesystem and environment expansion. `QuietUninstallString` is never used.
+/// Real filesystem and environment expansion. `QuietUninstallString` is not read here: `quiet::detect` judges it separately (docs/quiet.md).
 pub fn parse_uninstall(raw: &str, system_dir: &Path, product_code: Option<&str>) -> Result<Launch, String> {
     let mut l = parse_with(&expand_env(raw), system_dir, product_code, &|p| p.is_file())?;
     l.raw = raw.to_string();

@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>...";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] | batch [--quiet] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>...";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -477,9 +477,31 @@ fn run(args: &[String]) -> Result<i32, String> {
                 }
             }
         }
+        // `--quiet` runs the stored quiet command (docs/quiet.md); the core refuses it when the program has none.
         "native" => {
-            let opts = RunOptions { timeout: Duration::from_secs(300), ..Default::default() };
+            let opts = RunOptions { timeout: Duration::from_secs(300), quiet: args.iter().any(|a| a == "--quiet"), ..Default::default() };
             pretty(&ops::run_native(&env, arg(1)?, &opts).map_err(core)?)
+        }
+        // The queue of docs/batch.md as the GUI runs it, locally: the programs are named by display name (the lab acts as a user who confirmed the
+        // list `prepare` returned), a quiet queue runs the quiet command of the items that have one. Prints the batch record.
+        "batch" => {
+            let quiet = args.iter().any(|a| a == "--quiet");
+            let apps = inventory::list_apps(&env, true).map_err(core)?;
+            let ids = args[1..]
+                .iter()
+                .filter(|a| *a != "--quiet")
+                .map(|n| apps.iter().find(|a| &a.display_name == n).map(|a| a.id.clone()).ok_or_else(|| format!("no program named {n}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let entries = uni_core::batch::prepare(&env, &ids);
+            let mut b = uni_core::batch::create(&env, &entries, quiet).map_err(core)?;
+            let mut opts = RunOptions { timeout: Duration::from_secs(300), ..Default::default() };
+            let (stop, stop_after) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false));
+            let native = |op: &uni_core::model::Operation| {
+                opts.quiet = quiet && op.launch.quiet.is_some();
+                ops::run_native(&env, &op.id, &opts)
+            };
+            uni_core::batch::run(&env, &mut b, &stop, &stop_after, |it| ops::begin(&env, &it.app_id, true), native, |_, _| {}).map_err(core)?;
+            pretty(&b)
         }
         // Packages (docs/store-apps.md): the removal for the current user, with `--crash-after-keep` the process is killed (exit 99) as soon as the
         // data folder is in the backup, like a crash in the middle of a removal; `reconcile` and `reinstall` as the GUI's buttons do.

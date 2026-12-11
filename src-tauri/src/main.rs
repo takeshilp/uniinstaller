@@ -888,10 +888,11 @@ async fn restore_point_create(app: AppHandle, env: State<'_, Env>, helper: State
     .await
 }
 
-/// begin + run_native in one blocking call; progress goes out as `native-progress` events.
+/// begin + run_native in one blocking call; progress goes out as `native-progress` events. `quiet` is the command without windows the dialog showed
+/// (None: the program's own windows); after `begin` it must be exactly the one the operation stored, else nothing runs (docs/quiet.md).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>) -> Res<Operation> {
+async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, id: String, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<String>) -> Res<Operation> {
     let env = env.inner().clone();
     let protected = env.protected;
     let helper = helper.inner().clone();
@@ -905,6 +906,7 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             on_poll: Some(Box::new(move |p| {
                 let _ = progress.emit("native-progress", p.to_vec());
             })),
+            quiet: quiet.is_some(),
             keep_data: keep_data.unwrap_or(true),
             // the percent Windows reports while it removes a package (local route only; the helper's answer comes at the end)
             on_progress: Some(Box::new({
@@ -922,13 +924,26 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             if uni_core::ops::is_package_op(&op) {
                 return helper.op(&app, &Request::RemovePackage { op_id: op.id, keep_data: opts.keep_data });
             }
-            let run = s(ops::run_launch(&env, &op.launch, &opts))?;
+            if let Some(shown) = &quiet {
+                s(ops::quiet_shown(&op, shown))?;
+            }
+            let run = s(ops::run_launch_op(&env, &op, &opts))?;
             return helper.report_native(&app, op.id, run);
         }
         let op = attach_point(&env, &pending, &id, s(ops::begin(&env, &id, hidden_ok))?);
+        if let Some(shown) = &quiet {
+            s(ops::quiet_shown(&op, shown))?;
+        }
         s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
     })
     .await
+}
+
+/// The image names of the programs running from a program's folder, for the dialog's "close it first" line and its re-check (read-only; docs/quiet.md).
+#[tauri::command]
+async fn quiet_running(env: State<'_, Env>, id: String) -> Res<Vec<String>> {
+    let env = env.inner().clone();
+    blocking(move || s(ops::quiet_running_for(&env, &id))).await
 }
 
 #[tauri::command]
@@ -949,7 +964,7 @@ async fn batch_prepare(env: State<'_, Env>, slot: State<'_, BatchSlot>, ids: Vec
 /// the uninstaller's processes as `native-progress`. Only ids come back from the UI; they must be exactly the runnable ids that were shown.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>) -> Res<Batch> {
+async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<bool>) -> Res<Batch> {
     let entries = s(batch::confirmed(lock(&slot.shown).take(), &ids))?;
     if slot.running.swap(true, Ordering::SeqCst) {
         return Err(batch::RUNNING.into());
@@ -967,7 +982,7 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
         let _running = running;
         let via_helper = helper.connected();
         let poll = app.clone();
-        let opts = RunOptions {
+        let mut opts = RunOptions {
             stop: flag.clone(),
             on_poll: Some(Box::new(move |p| {
                 let _ = poll.emit("native-progress", p.to_vec());
@@ -976,7 +991,8 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             keep_data: keep_data.unwrap_or(true),
             ..Default::default()
         };
-        let mut b = s(batch::create(&env, &entries))?;
+        let quiet = quiet.unwrap_or(false);
+        let mut b = s(batch::create(&env, &entries, quiet))?;
         let begin = |it: &BatchItem| {
             if via_helper {
                 helper.op(&app, &Request::Begin { app_id: it.app_id.clone(), hidden_ok }).map_err(uni_core::Error)
@@ -985,11 +1001,13 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             }
         };
         let native = |op: &Operation| {
+            // a quiet queue runs the quiet command of the items that have one; the others show their own window
+            opts.quiet = quiet && op.launch.quiet.is_some();
             if via_helper && ops::is_package_op(op) {
                 // a package is removed by the helper itself, in one request (docs/store-apps.md, D11)
                 helper.op(&app, &Request::RemovePackage { op_id: op.id.clone(), keep_data: opts.keep_data }).map_err(uni_core::Error)
             } else if via_helper {
-                let run = ops::run_launch(&env, &op.launch, &opts)?;
+                let run = ops::run_launch_op(&env, op, &opts)?;
                 helper.report_native(&app, op.id.clone(), run).map_err(uni_core::Error)
             } else {
                 ops::run_native(&env, &op.id, &opts).map(|o| mark(o, protected))
@@ -1671,6 +1689,7 @@ fn main() {
             restore_point_create,
             uninstall,
             stop_waiting,
+            quiet_running,
             batch_prepare,
             batch_run,
             batch_stop_after,

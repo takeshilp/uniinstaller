@@ -1007,3 +1007,39 @@ fn real_system_browser() {
     assert!(l.entries.iter().all(|e| e.seen.len() == 64 && !e.id.is_empty()));
     assert!(l.entries.iter().all(|e| e.deletable == e.blocks.is_empty()));
 }
+
+/// Read-only (docs/quiet.md): which installer type `describe` finds for every listed program (hidden included) and how many get a quiet command.
+/// Counts only. Starts nothing.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_quiet_kinds() {
+    use std::collections::BTreeMap;
+    use uni_core::model::{InstallerKind, QuietFrom};
+    let env = Env::system().unwrap();
+    let t = Instant::now();
+    let apps = list_apps(&env, true).unwrap();
+    let (mut with_command, mut visible_with_command, mut hidden_quiet, mut slowest) = (0, 0, 0, 0u128);
+    let mut kinds: BTreeMap<String, (usize, usize)> = BTreeMap::new(); // kind -> (all, visible)
+    let mut quiet: BTreeMap<String, (usize, usize)> = BTreeMap::new(); // "kind/from" -> (all, visible)
+    for a in apps.iter().filter(|a| a.package.is_none()) {
+        let t0 = Instant::now();
+        let Ok(d) = ops::describe(&env, &a.id) else { continue };
+        slowest = slowest.max(t0.elapsed().as_millis());
+        let Some(l) = d.launch else { continue };
+        let vis = usize::from(a.hidden.is_none());
+        with_command += 1;
+        visible_with_command += vis;
+        let k = l.kind.map_or("none".to_string(), |k| format!("{k:?}"));
+        let e = kinds.entry(k.clone()).or_default();
+        (e.0, e.1) = (e.0 + 1, e.1 + vis);
+        if let Some(q) = &l.quiet {
+            let e = quiet.entry(format!("{k}/{}", if q.from == QuietFrom::Rule { "rule" } else { "registered" })).or_default();
+            (e.0, e.1) = (e.0 + 1, e.1 + vis);
+            hidden_quiet += 1 - vis;
+        }
+        assert!(l.kind != Some(InstallerKind::Unknown));
+    }
+    println!("{} programs with a command ({} visible), describe of all: {} ms, slowest {slowest} ms", with_command, visible_with_command, t.elapsed().as_millis());
+    println!("kinds (all, visible): {kinds:?}");
+    println!("quiet commands (all, visible): {quiet:?}; hidden with a quiet command: {hidden_quiet}");
+}

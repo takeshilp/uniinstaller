@@ -20,6 +20,8 @@ Set-Content "$build\payload\readme.txt" 'Uniinstaller lab test program. Inert.' 
 Add-Type -Path "$PSScriptRoot\apps\lockholder.cs" -OutputAssembly "$build\lockholder.exe" -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms
 # The fake Steam of the launcher scenarios (lab/apps/fakesteam.cs): a window program too. The guest copies it to C:\LabSteam\steam.exe.
 Add-Type -Path "$PSScriptRoot\apps\fakesteam.cs" -OutputAssembly "$build\fakesteam.exe" -OutputType WindowsApplication
+# The uninstaller of no known kind of the quiet-uninstall batch scenario (lab/apps/labask.cs); the NSIS app "Lab Ask" below embeds it.
+Add-Type -Path "$PSScriptRoot\apps\labask.cs" -OutputAssembly "$build\labask.exe" -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms
 
 $makensis = @("$env:LOCALAPPDATA\tauri\NSIS\makensis.exe", (Get-Command makensis -ErrorAction SilentlyContinue).Source) |
     Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
@@ -40,6 +42,8 @@ $nsis = @(
     @{ Out = 'labeditor2.exe'; D = @('NAME=Lab Editor 2', 'KEY=LabEditor2', 'EXE=labeditor2.exe', 'EDITOR', 'VERSION=2.0') },
     @{ Out = 'labtrace.exe';   D = @('NAME=Lab Trace', 'KEY=LabTrace', 'EXE=labtrace.exe', 'MODIFY', 'BACKGROUND') },
     @{ Out = 'labtrail.exe';   D = @('NAME=Lab Trail', 'KEY=LabTrail', 'EXE=labtrail.exe', 'USER', 'TRAIL') },
+    @{ Out = 'labquiet.exe';   D = @('NAME=Lab Quiet', 'KEY=LabQuiet', 'EXE=labquiet.exe', 'USER', 'UIUNINST') },
+    @{ Out = 'labask-setup.exe'; D = @('NAME=Lab Ask', 'KEY=LabAsk', 'EXE=labaskapp.exe', 'USER', 'ASKUNINST', "ASKEXE=$build\labask.exe") },
     @{ Out = 'labhidden.exe';  D = @('NAME=Lab Hidden', 'KEY=LabHidden', 'EXE=labhidden.exe', 'USER', 'HIDDEN') },
     @{ Out = 'labpluginhidden.exe'; D = @('NAME=Lab Suite Plugin', 'KEY=LabSuitePlugin', 'EXE=labplugin.exe', 'SHARED_DLL', 'HIDDEN',
                                      'DIR=$PROGRAMFILES64\Lab Vendor\Lab Suite\Plugin', 'REGKEY=SOFTWARE\Lab Vendor\Lab Suite\Plugin') }
@@ -48,6 +52,12 @@ foreach ($app in $nsis) {
     $defs = @($app.D | ForEach-Object { "/D$_" }) + @("/DOUT=$build\$($app.Out)", "/DPAYLOAD=$payload", '/V2', "$PSScriptRoot\apps\app.nsi")
     Invoke-Native $makensis $defs
 }
+
+# Inno Setup test app (docs/quiet.md): the compiler is a developer tool the lab needs only for the quiet scenarios; without it they cannot run, nothing else changes.
+$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+    Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if ($iscc) { Invoke-Native $iscc @("/DPayload=$payload", "/O$build", '/Q', "$PSScriptRoot\apps\labinno.iss") }
+else { Write-Host 'Inno test app not built: ISCC not found (the batch-quiet scenario will fail without labinno.exe)' }
 
 $wix = "$tools\wix\wix.exe"
 if (-not (Test-Path $wix)) { Invoke-Native 'dotnet' @('tool', 'install', 'wix', '--version', '5.0.2', '--tool-path', "$tools\wix") }
