@@ -674,6 +674,40 @@
     handlers.history = () => [{ type: 'upgrade', up: { id: up.id, startedMs: up.startedMs, name: up.name, fromVersion: up.fromVersion, toVersion: up.toVersion, status: up.status } }, ...origHistoryM()];
   }
   // MGR-MOCK-END
+  // ORPH-MOCK-BEGIN: "Leftovers with no program" (docs/orphans.md). Shots: orphans, orphansbusy, orphansnone, orphansinc, orphansun, orphansbidi; self-test `orphanssb`.
+  if (shotName.startsWith('orphans')) {
+    const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
+    const o = (path, root, group, size, extra) => ({ path, root, group, size, files: 12, exes: 0, newestMs: 1780000000000, uninstallers: [], saves: false, shared: false, ranGone: [], ranNote: null, hint: null, weakHint: false, ...(extra || {}) });
+    const R = 'C:' + BSL + 'Users' + BSL + 'user' + BSL + 'AppData' + BSL;
+    const found = [
+      o(R + 'Local' + BSL + 'Old Editor', 'local', 'gone', 482000000, { ranGone: ['C:' + BSL + 'Users' + BSL + 'user' + BSL + 'AppData' + BSL + 'Local' + BSL + 'Old Editor' + BSL + 'editor.exe'] }),
+      o(R + 'Roaming' + BSL + 'Old Editor', 'roaming', 'gone', 3200000, { ranGone: [R + 'Local' + BSL + 'Old Editor' + BSL + 'editor.exe'], ranNote: 'C:' + BSL + 'Program Files' + BSL + 'Elsewhere' + BSL + 'editor.exe' }),
+      o(R + 'LocalLow' + BSL + 'Game Studio', 'localLow', 'gone', 91000000, { saves: true, ranGone: ['D:' + BSL + 'Games' + BSL + 'Game Studio' + BSL + 'game.exe'] }),
+      o(R + 'Local' + BSL + 'Audio Studi', 'local', 'hint', 5100000, { hint: 'Audio Studio' }),
+      o(R + 'Roaming' + BSL + 'Blue', 'roaming', 'hint', 21000, { hint: 'Blue Notes', weakHint: true }),
+      o('C:' + BSL + 'ProgramData' + BSL + 'Leftover Vendor', 'programData', 'empty', 0, { files: 0, shared: true }),
+      o('C:' + BSL + 'Program Files' + BSL + 'Stray Tool', 'programFiles', 'none', 7100000, { exes: 3, shared: true, uninstallers: ['unins000.exe'] }),
+      o(R + 'Local' + BSL + 'Plain Folder', 'local', 'none', 120000),
+    ];
+    if (is('orphansbidi')) found.splice(0, 2, o(R + 'Local' + BSL + 'Evil\u202Etxt.exe', 'local', 'gone', 5000, { ranGone: ['C:' + BSL + 'Tmp' + BSL + 'a\u202Eb.exe'], hint: 'x\u2066y' }), o(R + 'Roaming' + BSL + '=HYPERLINK("http://e")', 'roaming', 'gone', 7000));
+    const exc = (reason, n) => Array.from({ length: n }, (_, i) => ({ path: R + 'Local' + BSL + reason + ' ' + (i + 1), root: 'local', reason, detail: '' }));
+    const excluded = [].concat(exc('known', 5), exc('owned', 3), exc('installed', 2), exc('recent', 2));
+    const counts = [['known', 61], ['owned', 46], ['installed', 18], ['recent', 83], ['protected', 14]].map(([reason, count]) => ({ reason, count }));
+    const report = (x) => ({ createdMs: 1795000000000, elapsedMs: 1450, days: 30, elevated: false, complete: true, incomplete: [], roots: [], found, withheld: [], excluded, excludedCounts: counts, excludedMore: 130, unchecked: [], whoUnchecked: [], otherProfiles: 0, phases: [], facts: [], error: null, ...(x || {}) });
+    const orph = window.__orph = { finds: 0, hold: false, mode: 'full', rep: null, cancels: 0, exports: 0, fail: null };
+    const make = () => {
+      if (is('orphansnone')) return report({ found: [], excluded: [], excludedCounts: [], excludedMore: 0 });
+      if (is('orphansinc')) return report({ complete: false, incomplete: ['uninstall', 'msi'], withheld: [{ group: 'gone', count: 3 }, { group: 'none', count: 2 }] });
+      if (is('orphansun')) return report({ unchecked: [{ kind: 'badName', count: 2 }, { kind: 'cut', count: 1 }, { kind: 'processes', count: 164 }, { kind: 'keys', count: 1 }], whoUnchecked: [{ source: 'task', why: 'rights', count: 3, place: '', detail: '' }], otherProfiles: 2 });
+      return orph.rep || report();
+    };
+    Object.assign(handlers, {
+      orphans_find: () => { orph.finds++; log('orphans_find'); if (is('orphansbusy') || orph.hold) return never(); return orph.fail ? Promise.reject(orph.fail) : make(); },
+      orphans_cancel: () => { orph.cancels++; log('orphans_cancel'); return null; },
+      orphans_export: () => { orph.exports++; log('orphans_export'); return 'C:\\Users\\user\\AppData\\Roaming\\Uniinstaller\\reports\\orphans-1795000000000.json'; },
+    });
+  }
+  // ORPH-MOCK-END
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -681,7 +715,7 @@
     event: { listen: async (name, cb) => { listeners[name] = cb; return () => {}; } },
   };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const inMenu = (sel) => /data-act="(who-open|force-open|trace-open|finder-pick|finder-list)"/.test(sel);
+  const inMenu = (sel) => /data-act="(who-open|orph-open|force-open|trace-open|finder-pick|finder-list)"/.test(sel);
   const click = async (sel) => { if (inMenu(sel) && !document.querySelector(sel)) { const mm = document.querySelector('#moremenu'); if (mm) { mm.click(); await wait(100); } } for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el && !el.disabled) { el.click(); await wait(120); return; } await wait(50); } };
   const type = async (sel, text) => { for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el) { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(120); return; } await wait(50); } };
   const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
@@ -1824,6 +1858,58 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // MENU-SHOTS-END
+    // ORPH-SHOTS-BEGIN: "Leftovers with no program". Shots: orphans, orphansbusy, orphansnone, orphansinc, orphansun, orphansbidi, orphansopen (groups and reasons open); self-test `orphanssb`.
+    if (s.startsWith('orphans') && s !== 'orphanssb') {
+      await click('[data-act="orph-open"]'); await wait(400);
+      if (s === 'orphansopen') { for (const g of ['hint', 'empty']) await click('[data-act="orph-group"][data-group="' + g + '"]'); await click('[data-act="orph-reason"][data-reason="known"]'); await wait(200); }
+    }
+    if (s === 'orphanssb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 500)));
+      const calls = (n) => (window.__calls || []).filter((c) => c.name === n).length;
+      const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+      const orph = window.__orph;
+      // the menu item opens the view and starts one search
+      await click('[data-act="more-menu"]'); await wait(100);
+      ok('menu: the item is there with a name', !!document.querySelector('.menu [data-act="orph-open"]') && /Остатки без программы/.test(txt('.menu')));
+      orph.hold = true;
+      await click('[data-act="orph-open"]'); await wait(300);
+      ok('open: one search started, the busy card and Cancel are shown', calls('orphans_find') === 1 && !!document.querySelector('[data-act="orph-cancel"]') && /Ищем/.test(txt('#main')));
+      ok('open: the report-only warning is shown', /только отчёт/.test(txt('#main')));
+      // cancel: nothing is shown, the core is told
+      document.querySelector('[data-act="orph-cancel"]').click(); await wait(200);
+      ok('cancel: the core is told, the card says cancelled, no rows', calls('orphans_cancel') === 1 && /остановлена/.test(txt('#main')) && !document.querySelector('[data-act="orph-who"]'));
+      // again
+      orph.hold = false;
+      document.querySelector('[data-act="orph-again"]').click(); await wait(400);
+      ok('again: a second search ran and the rows are there', calls('orphans_find') === 2 && document.querySelectorAll('[data-act="orph-who"]').length >= 3);
+      ok('no checkbox, no remove button anywhere', !document.querySelector('#main input[type=checkbox]') && !/Удалить|Убрать в карантин/.test(txt('#main .child, #main .group-head')));
+      ok('rows: size, path, the pills and the hint lines', /СОХРАНЕНИЯ\?/.test(txt('#main')) && /Old Editor/.test(txt('#main')) && /Похоже/.test(txt('#main')));
+      // leave and come back: no new search
+      document.querySelector('[data-act="home"]')?.click(); await wait(200);
+      await click('[data-act="more-menu"]'); await click('[data-act="orph-open"]'); await wait(300);
+      ok('leave and return: the report is kept, no new search', calls('orphans_find') === 2 && !!document.querySelector('[data-act="orph-who"]'));
+      // groups and reasons toggle
+      const hintOpen = () => document.querySelector('[data-act="orph-group"][data-group="hint"]')?.getAttribute('aria-expanded');
+      ok('groups: hint and empty start closed', hintOpen() === 'false');
+      document.querySelector('[data-act="orph-group"][data-group="hint"]').click(); await wait(150);
+      ok('groups: a click opens it (aria-expanded true) and the weak hint is worded as weak', hintOpen() === 'true' && /Audio Studio/.test(txt('#orph-hint')) && /Blue Notes/.test(txt('#orph-hint')));
+      document.querySelector('[data-act="orph-reason"][data-reason="known"]').click(); await wait(150);
+      ok('hidden: a reason lists its folders and says how many more', document.querySelectorAll('.children .child .mono').length > 5 && /ещё|Ещё/.test(txt('#main')));
+      // who and folder
+      document.querySelector('[data-act="orph-who"]').click(); await wait(250);
+      ok('who: the Who view opens with the path in the field', !!document.querySelector('#whopath') && document.querySelector('#whopath').value.length > 3);
+      // export
+      document.querySelector('[data-act="home"]')?.click(); await wait(150);
+      await click('[data-act="more-menu"]'); await click('[data-act="orph-open"]'); await wait(300);
+      document.querySelector('[data-act="orph-export"]').click(); await wait(300);
+      ok('export: asked once and the toast shows the path', orph.exports === 1 && /orphans-1795000000000\.json/.test(txt('#toast')));
+      // Tab order: the first stop is a control, Escape leaves
+      key('Escape'); await wait(200);
+      ok('Escape leaves the view without a new search', !document.querySelector('[data-act="orph-again"]') && calls('orphans_find') === 2);
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // ORPH-SHOTS-END
     // MGR-SHOTS-BEGIN: package managers. Shots: mgrlist, mgrlistfilter, mgrcard, mgrcardglobal, mgrcardchoco, mgrcardwinget, mgrconfirm, mgrconfirmchoco, mgrconfirmchocoadmin, mgrupgrade,
     // mgrupgradedone, mgrout, mgrbatch, mgrhistory, mgrpop; self-test `mgrsb`.
     if (['mgrcard', 'mgrcardglobal', 'mgrcardchoco', 'mgrcardwinget', 'mgrconfirm', 'mgrconfirmchoco', 'mgrconfirmchocoadmin', 'mgrupgrade', 'mgrupgradedone', 'mgrout'].includes(s)) {

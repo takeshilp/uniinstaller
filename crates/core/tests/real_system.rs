@@ -1078,3 +1078,28 @@ fn real_system_managers() {
         Err(e) => println!("winget: {e:?} after {} ms", t.elapsed().as_millis()),
     }
 }
+
+/// Read-only (docs/orphans.md): one search of the real machine. Prints counts per root, reason and group and the milliseconds per phase, never a name.
+#[test]
+#[ignore = "reads the real registry, file system, processes, tasks and packages"]
+fn real_system_orphans() {
+    use uni_core::orphans::{self, OrphanGroup};
+    let env = Env::system().unwrap();
+    let t = Instant::now();
+    let r = orphans::find(&env, orphans::DEFAULT_DAYS, &std::sync::atomic::AtomicBool::new(false));
+    println!("{} ms, complete {}, incomplete {:?}, error {:?}", t.elapsed().as_millis(), r.complete, r.incomplete, r.error);
+    for root in &r.roots {
+        let n = r.found.iter().filter(|o| o.root == root.kind).count();
+        let x = r.excluded.iter().filter(|x| x.root == root.kind).count();
+        println!("{:?}: {} children, {n} listed, {x} excluded", root.kind, root.children);
+    }
+    println!("excluded by reason: {:?} (+{} not kept)", r.excluded_counts.iter().map(|c| (c.reason, c.count)).collect::<Vec<_>>(), r.excluded_more);
+    for g in [OrphanGroup::Gone, OrphanGroup::Hint, OrphanGroup::Empty, OrphanGroup::Binaries, OrphanGroup::None] {
+        println!("{g:?}: {}", r.found.iter().filter(|o| o.group == g).count());
+    }
+    println!("phases: {:?}", r.phases.iter().map(|p| (p.name.as_str(), p.ms)).collect::<Vec<_>>());
+    println!("facts: {:?}", r.facts.iter().map(|f| (f.name.as_str(), f.value)).collect::<Vec<_>>());
+    println!("unchecked: {:?}; who unchecked {}; other profiles {}", r.unchecked.iter().map(|u| (u.kind.as_str(), u.count)).collect::<Vec<_>>(), r.who_unchecked.len(), r.other_profiles);
+    assert!(r.roots.len() >= 5, "the real roots exist");
+    assert!(r.elapsed_ms < 60_000, "the deadline is 60 s");
+}

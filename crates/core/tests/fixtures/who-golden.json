@@ -1,0 +1,463 @@
+[
+  {
+    "createdMs": 0,
+    "dropped": 0,
+    "droppedUnchecked": 0,
+    "elevated": false,
+    "facts": {
+      "createdMs": 0,
+      "exists": true,
+      "hidden": false,
+      "modifiedMs": 0,
+      "sha256": "057bd61b4b37e9ae8edbe95898d6941e03091bbdfb966d56fc0d79f9d873b893",
+      "size": 13,
+      "system": false
+    },
+    "folder": false,
+    "found": [
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "SandboxAgent",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Run (64)",
+        "source": "run",
+        "text": "\"<SBX>\\suspect\\agent.exe\" /min"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "SandboxAgentOnce",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\RunOnce (64)",
+        "source": "run",
+        "text": "cmd /c start \"\" <SBX>\\suspect\\agent.exe"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "Agent.lnk",
+        "place": "<SBX>\\users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Agent.lnk",
+        "source": "startup",
+        "text": "\"C:\\Windows\\System32\\cmd.exe\" /c \"<SBX>\\suspect\\agent.exe\""
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "agent.vbs",
+        "place": "<SBX>\\users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\agent.vbs",
+        "source": "startup",
+        "text": "CreateObject(\"WScript.Shell\").Run \"\"\"<SBX>\\suspect\\agent.exe\"\"\", 0"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": true,
+        "inside": false,
+        "name": "SandboxAgentSvc",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Services\\SandboxAgentSvc (64) → FailureCommand",
+        "source": "service",
+        "text": "\"<SBX>\\suspect\\agent.exe\" --recover"
+      },
+      {
+        "byName": false,
+        "decoded": true,
+        "disabled": false,
+        "inside": false,
+        "name": "",
+        "place": "\\Agent\\Updater",
+        "source": "task",
+        "text": "& '<SBX>\\suspect\\agent.exe' -quiet"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "CommandLineEventConsumer.Name=\"SandboxAgentConsumer\"",
+        "place": "ROOT\\subscription",
+        "source": "wmi",
+        "text": "\"<SBX>\\suspect\\agent.exe\" /wmi"
+      },
+      {
+        "byName": true,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "agent.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Ifeo\\agent.exe (64) → Debugger",
+        "source": "ifeo",
+        "text": "C:\\Windows\\System32\\systray.exe"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "notepad.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Ifeo\\notepad.exe (64) → Debugger",
+        "source": "ifeo",
+        "text": "\"<SBX>\\suspect\\agent.exe\""
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "calc.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\SilentProcessExit\\calc.exe (64) → MonitorProcess",
+        "source": "ifeo",
+        "text": "\"<SBX>\\suspect\\agent.exe\" -m"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "Userinit",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Winlogon (64) → Userinit",
+        "source": "winlogon",
+        "text": "C:\\Windows\\system32\\userinit.exe,<SBX>\\suspect\\agent.exe,"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "agentx.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\AppPaths\\agentx.exe (64) → (default)",
+        "source": "appPaths",
+        "text": "<SBX>\\suspect\\agent.exe"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "Sandbox Agent",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\FirewallRules (64) → {SANDBOX-AGENT}",
+        "source": "firewall",
+        "text": "<SBX>\\suspect\\agent.exe"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "<SBX>\\suspect\\agent.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\CompatStore (64)",
+        "source": "appCompat",
+        "text": ""
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "<SBX>\\suspect\\agent.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Layers (64)",
+        "source": "appCompat",
+        "text": "~ RUNASADMIN"
+      }
+    ],
+    "input": "<SBX>\\suspect\\agent.exe",
+    "notes": [],
+    "spellings": [
+      "<8.3>\\suspect\\agent.exe"
+    ],
+    "target": "<SBX>\\suspect\\agent.exe",
+    "unchecked": [
+      {
+        "count": 0,
+        "detail": "",
+        "place": "",
+        "source": "task",
+        "why": "rights"
+      }
+    ]
+  },
+  {
+    "createdMs": 0,
+    "dropped": 0,
+    "droppedUnchecked": 0,
+    "elevated": false,
+    "facts": {
+      "exists": false,
+      "hashSkipped": "missing",
+      "hidden": false,
+      "system": false
+    },
+    "folder": false,
+    "found": [
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "1",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\PolicyRun (64)",
+        "source": "run",
+        "text": "rundll32.exe \"<SBX>\\suspect\\gone.dll\",Start"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": true,
+        "inside": false,
+        "name": "SandboxAgentSvc",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Services\\SandboxAgentSvc\\Parameters (64) → ServiceDll",
+        "source": "service",
+        "text": "<SBX>\\suspect\\gone.dll"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": true,
+        "inside": false,
+        "name": "AppInit_DLLs",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\AppInit (64) → AppInit_DLLs",
+        "source": "appInit",
+        "text": "<SBX>\\suspect\\gone.dll"
+      }
+    ],
+    "input": "<SBX>\\suspect\\gone.dll",
+    "notes": [
+      "notOnDisk"
+    ],
+    "spellings": [
+      "<8.3>\\suspect\\gone.dll"
+    ],
+    "target": "<SBX>\\suspect\\gone.dll",
+    "unchecked": [
+      {
+        "count": 0,
+        "detail": "",
+        "place": "",
+        "source": "process",
+        "why": "denied"
+      },
+      {
+        "count": 0,
+        "detail": "",
+        "place": "",
+        "source": "task",
+        "why": "rights"
+      }
+    ]
+  },
+  {
+    "createdMs": 0,
+    "dropped": 0,
+    "droppedUnchecked": 0,
+    "elevated": false,
+    "facts": {
+      "createdMs": 0,
+      "exists": true,
+      "hashSkipped": "folder",
+      "hidden": false,
+      "modifiedMs": 0,
+      "system": false
+    },
+    "folder": true,
+    "found": [
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "1",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\PolicyRun (64)",
+        "source": "run",
+        "text": "rundll32.exe \"<SBX>\\suspect\\gone.dll\",Start"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "SandboxAgent",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Run (64)",
+        "source": "run",
+        "text": "\"<SBX>\\suspect\\agent.exe\" /min"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "SandboxAgentOnce",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\RunOnce (64)",
+        "source": "run",
+        "text": "cmd /c start \"\" <SBX>\\suspect\\agent.exe"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "Agent.lnk",
+        "place": "<SBX>\\users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Agent.lnk",
+        "source": "startup",
+        "text": "\"C:\\Windows\\System32\\cmd.exe\" /c \"<SBX>\\suspect\\agent.exe\""
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "agent.vbs",
+        "place": "<SBX>\\users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\agent.vbs",
+        "source": "startup",
+        "text": "CreateObject(\"WScript.Shell\").Run \"\"\"<SBX>\\suspect\\agent.exe\"\"\", 0"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": true,
+        "inside": false,
+        "name": "SandboxAgentSvc",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Services\\SandboxAgentSvc (64) → FailureCommand",
+        "source": "service",
+        "text": "\"<SBX>\\suspect\\agent.exe\" --recover"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": true,
+        "inside": false,
+        "name": "SandboxAgentSvc",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Services\\SandboxAgentSvc\\Parameters (64) → ServiceDll",
+        "source": "service",
+        "text": "<SBX>\\suspect\\gone.dll"
+      },
+      {
+        "byName": false,
+        "decoded": true,
+        "disabled": false,
+        "inside": false,
+        "name": "",
+        "place": "\\Agent\\Updater",
+        "source": "task",
+        "text": "& '<SBX>\\suspect\\agent.exe' -quiet"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "CommandLineEventConsumer.Name=\"SandboxAgentConsumer\"",
+        "place": "ROOT\\subscription",
+        "source": "wmi",
+        "text": "\"<SBX>\\suspect\\agent.exe\" /wmi"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "notepad.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Ifeo\\notepad.exe (64) → Debugger",
+        "source": "ifeo",
+        "text": "\"<SBX>\\suspect\\agent.exe\""
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "calc.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\SilentProcessExit\\calc.exe (64) → MonitorProcess",
+        "source": "ifeo",
+        "text": "\"<SBX>\\suspect\\agent.exe\" -m"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "Userinit",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Winlogon (64) → Userinit",
+        "source": "winlogon",
+        "text": "C:\\Windows\\system32\\userinit.exe,<SBX>\\suspect\\agent.exe,"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": true,
+        "inside": false,
+        "name": "AppInit_DLLs",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\AppInit (64) → AppInit_DLLs",
+        "source": "appInit",
+        "text": "<SBX>\\suspect\\gone.dll"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "agentx.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\AppPaths\\agentx.exe (64) → (default)",
+        "source": "appPaths",
+        "text": "<SBX>\\suspect\\agent.exe"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "Sandbox Agent",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\FirewallRules (64) → {SANDBOX-AGENT}",
+        "source": "firewall",
+        "text": "<SBX>\\suspect\\agent.exe"
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "<SBX>\\suspect\\agent.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\CompatStore (64)",
+        "source": "appCompat",
+        "text": ""
+      },
+      {
+        "byName": false,
+        "decoded": false,
+        "disabled": false,
+        "inside": false,
+        "name": "<SBX>\\suspect\\agent.exe",
+        "place": "HKCU\\Software\\uniinstaller-tests\\<TAG>\\Layers (64)",
+        "source": "appCompat",
+        "text": "~ RUNASADMIN"
+      }
+    ],
+    "input": "<SBX>\\suspect",
+    "notes": [],
+    "spellings": [
+      "<8.3>\\suspect"
+    ],
+    "target": "<SBX>\\suspect",
+    "unchecked": [
+      {
+        "count": 0,
+        "detail": "",
+        "place": "",
+        "source": "process",
+        "why": "denied"
+      },
+      {
+        "count": 0,
+        "detail": "",
+        "place": "",
+        "source": "task",
+        "why": "rights"
+      }
+    ]
+  }
+]

@@ -140,3 +140,21 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `scoop.rs`: a missing or foreign `current` (Scoop's `no_junction`) gives a row without a route; upgrade: read the newest version folder and run it through a path under the app folder after measuring.
 - `force.rs`: a pick inside a Scoop app maps to the listed program; a pick inside any other manager folder is refused. The window finder maps through the same check and has no mapping of its own.
 - Global Scoop (`scoop-global:`) is listed and never run; upgrade: a script under an admin-only root after measuring its ACL.
+
+## Orphans (docs/orphans.md)
+- `orphans.rs`: depth 1 only; a container folder is owned whole (18 depth-2 rows on the owner's machine, no orphan among them); upgrade when the owner's machines show orphans one level down.
+- `orphans.rs`: only the seven known folders of the current user are scanned; other drives, drive tops, Documents and other users' profiles are not; upgrade on the owner's word.
+- `index.rs`: matching is lexical and permissive (prefixes cut at spaces, at most 16 per component and 32 occurrences per text, counted in the facts); it can only remove rows, never add; upgrade when the counts show cuts.
+- `disk.rs` (`walk_light`): recency is max(mtime, ctime) of the folder and its entries; a walk cut by the cap, the deadline, an error or a cloud placeholder counts as recent.
+- `rules.rs` (`KNOWN_*`): the allow list is by name per root, from three machines; upgrade as the owner's labelled machines add entries.
+- `orphans.rs`: run records are MuiCache, Compatibility Assistant, Layers and UserAssist only (BAM needs rights), matched by path-component names; a portable program never run here looks orphaned and B and B2 say so.
+- `orphans.rs`: tasks hidden from a standard user are not seen; the `rights` line is shown; upgrade: a second run as administrator by the owner.
+- `orphans.rs`: signed-out users' per-user programs are not seen (only loaded HKU hives are read); machine-wide rows get the shared pill when other profiles exist.
+- `orphans.rs`: the vendor-key walk is depth 6, 300,000 keys, string values only; a cut makes the report incomplete; roadmap 13b's whole-registry walk replaces it.
+- `orphans.rs`: GUID folders are matched to Uninstall key names, MSI product codes and dependency providers only.
+- `orphans.rs`: process images of elevated processes are unreadable without rights (counted, not incomplete).
+- `orphans.rs`: no cache between passes: each search reads everything again (2 to 6 s), one pass at a time (`OrphanSlot`); upgrade when it is slow on an owner machine.
+- `app.js` and `orphans.rs`: report only, no checkbox and no removal; groups B and B2 are a count until the ship condition passes (`SHOW_NONE_GROUP`); removal is a later hand-off to the forced removal.
+- `orphans.rs`: excluded rows are kept up to 2,000 and the rest counted per reason.
+- `rules.rs`: the group A demotion knows moves by exe basename and renames by listed names only; a program moved and renamed at once and never run again stays A ("Похоже").
+- `orphans.rs`: the deadline is 60 s per pass, fixed (Q10); upgrade when a measured machine nears it.

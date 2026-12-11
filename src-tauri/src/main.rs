@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -409,6 +409,24 @@ impl WhoSlot {
     fn get(&self) -> MutexGuard<'_, Option<WhoReport>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The "leftovers with no program" search (docs/orphans.md): one pass at a time, a second caller waits for the running pass and gets its result; the
+/// cancel flag is the batch `StopFlag` pattern. The last full report is kept for the export only.
+#[derive(Clone, Default)]
+struct OrphanSlot(Arc<OrphanInner>);
+
+#[derive(Default)]
+struct OrphanInner {
+    state: Mutex<OrphanState>,
+    done: Condvar,
+    cancel: AtomicBool,
+}
+
+#[derive(Default)]
+struct OrphanState {
+    running: bool,
+    last: Option<uni_core::orphans::OrphanReport>,
 }
 
 /// The last answer of `lock_holders`: the operation id and the holders shown for it. A close needs the PIDs the modal showed to equal it.
@@ -1346,6 +1364,47 @@ async fn who_export(env: State<'_, Env>, slot: State<'_, WhoSlot>) -> Res<PathBu
     blocking(move || s(ops::export_who(&env, &report))).await
 }
 
+/// Searches for folders no program refers to (`orphans::find`, read only). In this process, never through the helper. Returns what the view shows
+/// (`OrphanReport::shown`); a cancelled search is an error the view ignores.
+#[tauri::command]
+async fn orphans_find(env: State<'_, Env>, slot: State<'_, OrphanSlot>) -> Res<uni_core::orphans::OrphanReport> {
+    let env = env.inner().clone();
+    let inner = slot.0.clone();
+    blocking(move || {
+        let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.running {
+            while st.running {
+                st = inner.done.wait(st).unwrap_or_else(PoisonError::into_inner);
+            }
+            return st.last.as_ref().map(|r| r.shown(uni_core::orphans::SHOW_NONE_GROUP)).ok_or_else(|| "cancelled".to_string());
+        }
+        st.running = true;
+        inner.cancel.store(false, Ordering::SeqCst);
+        drop(st);
+        let report = uni_core::orphans::find(&env, uni_core::orphans::DEFAULT_DAYS, &inner.cancel);
+        let cancelled = report.incomplete.iter().any(|p| p == "cancel");
+        let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.running = false;
+        st.last = (!cancelled).then(|| report.clone());
+        inner.done.notify_all();
+        if cancelled { Err("cancelled".to_string()) } else { Ok(report.shown(uni_core::orphans::SHOW_NONE_GROUP)) }
+    })
+    .await
+}
+
+#[tauri::command]
+fn orphans_cancel(slot: State<OrphanSlot>) {
+    slot.0.cancel.store(true, Ordering::SeqCst);
+}
+
+/// Writes the last report as the view shows it (`ops::export_orphans`).
+#[tauri::command]
+async fn orphans_export(env: State<'_, Env>, slot: State<'_, OrphanSlot>) -> Res<PathBuf> {
+    let env = env.inner().clone();
+    let report = slot.0.state.lock().unwrap_or_else(PoisonError::into_inner).last.as_ref().map(|r| r.shown(uni_core::orphans::SHOW_NONE_GROUP)).ok_or("search first")?;
+    blocking(move || s(ops::export_orphans(&env, &report))).await
+}
+
 /// begin_forced, then the uninstaller the user chose (if any); progress goes out as `native-progress` events.
 // Tauri injects each piece of state as its own argument.
 #[allow(clippy::too_many_arguments)]
@@ -1709,6 +1768,7 @@ fn main() {
         .manage(finder::OpenPending(open_pending))
         .manage(finder::FinderBusy::default())
         .manage(WhoSlot(Mutex::new(None)))
+        .manage(OrphanSlot::default())
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
         .manage(Backdrop(AtomicBool::new(false)))
@@ -1812,6 +1872,9 @@ fn main() {
             picker::finder_pick,
             who_find,
             who_export,
+            orphans_find,
+            orphans_cancel,
+            orphans_export,
             trace_begin,
             trace_install,
             trace_finish,

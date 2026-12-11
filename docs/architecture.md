@@ -131,5 +131,8 @@ See docs/lab.md.
 Read (`startup::list`) and switch (`startup::set`, journal `<store>\startup\sc-<ms>.json`) in `startup.rs`; deleting broken entries is an ordinary Operation with a synthetic app `startup:<ms>` and `op.startup`
 (`ops/broken.rs`, recognised by the id prefix). Machine entries go through three additive helper requests; Tauri routes with the pure `startup_route`. The tab is the second of three. See docs/startup.md.
 
+## Leftovers with no program
+`orphans.rs` with `orphans/index.rs`, `disk.rs` and `rules.rs` (read only, transient types, nothing stored; the JSON export is the only write, on the user's click). One pass reads every place once (`who::feed`, `references::collect_all`, `msi`, the vendor keys, the Uninstall keys, other profiles' loaded hives), indexes the texts that name a root by the first component after it, then judges each depth-1 folder with ordered exclusions and sorts what is left into groups. The GUI keeps one report, a cancel flag and a single-flight slot (`OrphanSlot` in `src-tauri`). See docs/orphans.md.
+
 ## Known shortcuts
 The list is in docs/shortcuts.md.

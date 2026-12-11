@@ -31,6 +31,9 @@ const APP_COMPAT_STORE: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Ap
 const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
 const INSTALLER_DATA: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+const INSTALLER_FOLDERS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Folders";
+const INSTALLER_DEPS: &str = r"SOFTWARE\Classes\Installer\Dependencies";
+const SYSTEM_ENV: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 const SHARED_DLLS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs";
 pub(crate) const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
 pub(crate) const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
@@ -62,6 +65,9 @@ pub struct Folders {
     /// The known folders by name as `Folders::system` read them (`ProgramFilesX86`, `Programs`, `Desktop`, ...); the sandbox's stand-ins in a sandbox.
     /// Read by `usage` to resolve Windows' known-folder prefixes in UserAssist names.
     pub named: HashMap<&'static str, PathBuf>,
+    /// The same folders as `SHGetKnownFolderPath` returned them, before canonicalization (a moved ProgramData or a junctioned profile keeps its
+    /// own spelling here). Read by the orphans report to know every spelling of a root (docs/orphans.md).
+    pub raw: HashMap<&'static str, PathBuf>,
 }
 
 impl Folders {
@@ -158,6 +164,7 @@ impl Folders {
             packages_data,
             mutable_apps,
             named: n,
+            raw: named.clone(),
         })
     }
 
@@ -258,6 +265,19 @@ pub struct MenuPlaces {
     pub marker: RegPath,
 }
 
+/// Places only the orphans report reads (docs/orphans.md): the scan and `who` never do.
+#[derive(Clone, Debug)]
+pub struct OrphanPlaces {
+    /// The user's and the machine's environment variables: one value per variable.
+    pub env_vars: Vec<RegPath>,
+    /// `...\Installer\Folders`: the value names are folders installers registered.
+    pub installer_folders: RegPath,
+    /// Burn dependency providers (`...\Classes\Installer\Dependencies`): a key per provider, with a `Dependents` key below it.
+    pub installer_deps: Vec<RegPath>,
+    /// `...\Windows\CurrentVersion`: `ProgramFilesDir`, `ProgramW6432Dir` and `ProgramFilesDir (x86)` are other spellings of the Program Files roots.
+    pub current_version: RegPath,
+}
+
 #[derive(Clone, Debug)]
 pub struct Env {
     pub folders: Folders,
@@ -319,6 +339,8 @@ pub struct Env {
     pub menu: MenuPlaces,
     /// Where the package managers live (docs/package-managers.md): plain data; `manager::roots` reads the file system when asked.
     pub managers: crate::manager::Inputs,
+    /// The orphans report's own places.
+    pub orphans: OrphanPlaces,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -373,6 +395,12 @@ impl Env {
             browsers,
             menu: MenuPlaces { classes: RegPath::new(Hkcu, V64, r"Software\Classes"), marker: RegPath::new(Hkcu, V64, r"Software\github\Uniinstaller") },
             managers,
+            orphans: OrphanPlaces {
+                env_vars: vec![RegPath::new(Hkcu, V64, "Environment"), RegPath::new(Hklm, V64, SYSTEM_ENV)],
+                installer_folders: RegPath::new(Hklm, V64, INSTALLER_FOLDERS),
+                installer_deps: vec![RegPath::new(Hklm, V64, INSTALLER_DEPS), RegPath::new(Hkcu, V64, r"Software\Classes\Installer\Dependencies")],
+                current_version: RegPath::new(Hklm, V64, CURRENT_VERSION),
+            },
             data_dir,
             sandbox: false,
             protected: false,
@@ -464,6 +492,12 @@ impl Env {
             browsers,
             menu: MenuPlaces { classes: k("MenuClasses", View::V64), marker: k("MenuMarker", View::V64) },
             managers,
+            orphans: OrphanPlaces {
+                env_vars: vec![k("EnvUser", View::V64), k("EnvMachine", View::V64)],
+                installer_folders: k("InstallerFolders", View::V64),
+                installer_deps: vec![k("InstallerDeps", View::V64)],
+                current_version: k("CurrentVersion", View::V64),
+            },
             data_dir,
             sandbox: true,
             protected: false,

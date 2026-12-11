@@ -21,6 +21,7 @@ pub mod msix;
 pub mod native;
 pub mod ops;
 pub mod open;
+pub mod orphans;
 pub mod paths;
 pub mod profiles;
 pub mod quiet;

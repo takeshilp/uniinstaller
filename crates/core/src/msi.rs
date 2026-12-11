@@ -51,6 +51,26 @@ pub(crate) fn registrations(env: &Env) -> Result<Vec<Reg>> {
     Ok(out)
 }
 
+/// Every product code Windows Installer knows (`UserData\<sid>\Products` key names, unsquished, upper case). A missing key is empty, any other read
+/// error fails. The orphans report (docs/orphans.md) uses it to tell a known GUID folder from an unknown one.
+pub(crate) fn product_codes(env: &Env) -> Result<Vec<String>> {
+    let fail = |e: std::io::Error| Error(format!("cannot read the Windows Installer products: {e}"));
+    let root = match registry::open(&env.installer_data, KEY_READ) {
+        Ok(k) => k,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(fail(e)),
+    };
+    let mut out = Vec::new();
+    for sid in root.enum_keys() {
+        match root.open_subkey_with_flags(format!(r"{}\Products", sid.map_err(fail)?), KEY_READ) {
+            Ok(p) => out.extend(p.enum_keys().flatten().filter_map(|n| unsquish(&n))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(fail(e)),
+        }
+    }
+    Ok(out)
+}
+
 /// `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` from the squished form Windows Installer uses as a registry key name (the digits of the
 /// first three groups reversed, the last eight pairs swapped), or None.
 pub(crate) fn unsquish(s: &str) -> Option<String> {
@@ -231,7 +251,7 @@ impl Live {
 /// The value names of both SharedDLLs views that are local paths, normalised (8.3 spellings also canonical).
 // shortcut: SharedDLLs is writable by any signed-in user and unbounded: a huge list only slows an elevated scan (it can only add blocks);
 // cap it if it shows up.
-fn shared_dlls(env: &Env) -> Result<Vec<String>> {
+pub(crate) fn shared_dlls(env: &Env) -> Result<Vec<String>> {
     let fail = |e: std::io::Error| Error(format!("cannot read SharedDLLs: {e}"));
     let mut out = Vec::new();
     for key in &env.shared_dlls {

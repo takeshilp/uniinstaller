@@ -413,6 +413,13 @@ pub fn export_who(env: &Env, r: &WhoReport) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// `data_dir\reports\orphans-<createdMs>.json`: the "leftovers with no program" report as the view shows it (docs/orphans.md), written on the user's request only.
+pub fn export_orphans(env: &Env, r: &crate::orphans::OrphanReport) -> Result<PathBuf> {
+    let path = env.data_dir.join("reports").join(format!("orphans-{}.json", r.created_ms));
+    write_json(&path, r).map_err(|e| Error(format!("cannot write the report: {e}")))?;
+    Ok(path)
+}
+
 /// Creates the operation record. The captured `app` is the pre-uninstall anchor snapshot. A hidden entry needs `hidden_ok`, the caller's
 /// proof that the user confirmed it.
 pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {

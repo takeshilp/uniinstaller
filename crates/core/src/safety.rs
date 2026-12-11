@@ -549,6 +549,7 @@ mod tests {
             packages_data: None,
             mutable_apps: None,
             named: Default::default(),
+            raw: Default::default(),
         }
     }
 

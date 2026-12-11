@@ -485,6 +485,136 @@ pub fn seed_who(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// Sets the creation and write time of `p` and everything inside it (links are not followed) to `days` days ago: the orphans report (docs/orphans.md)
+/// leaves out folders changed within the last N days. Sandbox helper.
+pub fn age_tree(p: &Path, days: u64) -> Result<()> {
+    use std::fs::FileTimes;
+    use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+    if fs::symlink_metadata(p)?.is_dir() {
+        for e in fs::read_dir(p)?.flatten() {
+            if !crate::paths::is_reparse(&e.path()).unwrap_or(true) {
+                age_tree(&e.path(), days)?;
+            }
+        }
+    }
+    // FILE_FLAG_BACKUP_SEMANTICS (a directory can be opened) | FILE_FLAG_OPEN_REPARSE_POINT
+    let f = fs::OpenOptions::new().write(true).custom_flags(0x0200_0000 | 0x0020_0000).open(p)?;
+    f.set_times(FileTimes::new().set_modified(then).set_accessed(then).set_created(then))?;
+    Ok(())
+}
+
+/// The sandbox's `Local\Programs`, Roaming, Local, LocalLow, ProgramData and Program Files (x86): the roots of the orphans report.
+pub fn orphan_root(env: &Env, name: &str) -> PathBuf {
+    env.folders.named[name].clone()
+}
+
+/// Stand-ins for the orphans report (docs/orphans.md): one folder per rule, aged 200 days unless it says otherwise. See `crates/core/tests/orphans.rs` for
+/// what each must come out as. Separate from `seed`: tests that count what `seed` made must not see these. Refuses a real environment.
+pub fn seed_orphans(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("orphan stand-ins exist only in a sandbox".into()));
+    }
+    let (pfd, x86, pd) = (pf(env), orphan_root(env, "ProgramFilesX86"), orphan_root(env, "ProgramData"));
+    let (ro, lo, ll) = (roaming(env), orphan_root(env, "LocalAppData"), orphan_root(env, "LocalAppDataLow"));
+    let lp = user_programs(env);
+    let put = |key: &RegPath, name: &str, value: &str| -> Result<()> {
+        set_string(&registry::create(key, KEY_ALL_ACCESS)?, name, value, false)?;
+        Ok(())
+    };
+    let file = |dir: &Path, name: &str, body: &[u8]| write(&dir.join(name), body);
+    // plain orphans of every shape
+    file(&pfd.join("Plain Orphan"), "data.bin", b"data")?;
+    file(&pfd.join("Portable Thing"), "thing.exe", b"MZ")?;
+    file(&pfd.join("Portable Thing"), "readme.txt", b"hi")?;
+    fs::create_dir_all(pfd.join("Empty Folder"))?;
+    file(&x86.join("Old Tool"), "tool.bin", b"x")?;
+    file(&pd.join("Shared Data"), "cache.bin", b"x")?;
+    file(&ro.join("Stray Cache Folder"), "c.bin", b"x")?;
+    file(&ro.join("=Formula"), "c.bin", b"x")?;
+    file(&lo.join("Game Saves").join("Saved"), "slot1.sav", b"save")?;
+    file(&ll.join("Game Studio"), "data.bin", b"x")?;
+    file(&lp.join("Portable Local"), "x.dll", b"MZ")?;
+    // referenced by a live place: every folder holds the exe its place names
+    let names = ["Live Ref Run", "Service Ref", "Task Ref", "Link Ref", "Handler Ref", "Icon Ref", "Vendor Ref", "Env Ref", "Alias Ref"];
+    for n in names {
+        file(&pfd.join(n), "app.exe", b"MZ")?;
+    }
+    let exe = |n: &str| pfd.join(n).join("app.exe").to_string_lossy().into_owned();
+    put(&env.autoruns[0], "Orph1", &format!("\"{}\" /x", exe("Live Ref Run")))?;
+    let svc = registry::create(&env.services.child("OrphSvc"), KEY_ALL_ACCESS)?;
+    set_dword(&svc, "Type", 0x10)?;
+    set_dword(&svc, "Start", 3)?;
+    set_string(&svc, "ImagePath", &format!("\"{}\" -svc", exe("Service Ref")), false)?;
+    sysobj::sandbox_task(env, r"\Orph\T", &[format!("\"{}\"", exe("Task Ref"))], 0)?;
+    let menu = env.folders.start_menu[0].join("Orph");
+    fs::create_dir_all(&menu)?;
+    shortcuts::create(&menu.join("Link Ref.lnk"), &pfd.join("Link Ref").join("app.exe"))?;
+    let classes = &env.classes[0];
+    put(&classes.child(r".orphx\shell\open\command"), "", &format!("\"{}\" \"%1\"", exe("Handler Ref")))?;
+    put(&classes.child(r".orphy\DefaultIcon"), "", &format!("{},0", exe("Icon Ref")))?;
+    put(&env.software_roots[0].child(r"OrphVendor\Thing"), "InstallDir", &pfd.join("Vendor Ref").to_string_lossy())?;
+    put(&env.orphans.env_vars[0], "ORPH_HOME", &pfd.join("Env Ref").to_string_lossy())?;
+    // a junction that is an alias of Roaming (`<profile>\Application Data`), used by one reference
+    let alias = env.folders.profile.clone().expect("sandbox profile").join("Application Data");
+    make_junction(&alias, &ro)?;
+    file(&ro.join("Alias Ref"), "a.exe", b"MZ")?;
+    put(&env.autoruns[0], "OrphAlias", &format!("\"{}\"", alias.join(r"Alias Ref\a.exe").display()))?;
+    // a dead reference hides nothing
+    file(&pfd.join("Dead Ref Run"), "x.bin", b"x")?;
+    put(&env.autoruns[0], "Orph2", &format!("\"{}\"", pfd.join(r"Dead Ref Run\gone.exe").display()))?;
+    // registered by an installer
+    file(&pfd.join("Owned App"), "o.exe", b"MZ")?;
+    register(env, &Entry { key: "OrphOwned", name: Some("Orphan Owned App"), version: "1.0", publisher: "Orph Soft", location: Some(&pfd.join("Owned App")), icon: None, uninstall: None }, false)?;
+    file(&pfd.join("Suite").join("Inner"), "i.exe", b"MZ")?;
+    file(&pfd.join("Suite"), "readme.txt", b"x")?;
+    register(env, &Entry { key: "OrphInner", name: Some("Orphan Inner App"), version: "1.0", publisher: "Orph Soft", location: Some(&pfd.join("Suite").join("Inner")), icon: None, uninstall: None }, false)?;
+    file(&pfd.join("Installed Only"), "u.bin", b"x")?;
+    register(env, &Entry { key: "OrphNameless", name: None, version: "1", publisher: "", location: None, icon: None, uninstall: Some(format!("\"{}\"", pfd.join(r"Installed Only\unins000.exe").display())) }, false)?;
+    let guid = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+    file(&pfd.join(guid), "g.bin", b"x")?;
+    file(&pfd.join("{3F2504E0-4F89-41D3-9A0C-0305E82C3302}"), "g.bin", b"x")?;
+    registry::create(&env.uninstall_roots[0].child(guid), KEY_ALL_ACCESS)?;
+    // run records: an exe that still exists, a gone program (group A) and one that moved (group C with a note)
+    let mui = |p: &Path| put(&env.mui_cache, &format!("{}.FriendlyAppName", p.display()), "x");
+    file(&pfd.join("Ran Exists"), "prog.exe", b"MZ")?;
+    file(&pfd.join("Ran Exists"), "other.bin", b"x")?;
+    mui(&pfd.join(r"Ran Exists\prog.exe"))?;
+    file(&ro.join("Gone App"), "settings.json", b"{}")?;
+    mui(&lp.join(r"Gone App\gone.exe"))?;
+    file(&ro.join("Moved App"), "settings.json", b"{}")?;
+    mui(&lp.join(r"Moved App\zork.exe"))?;
+    file(&pfd.join("Elsewhere"), "zork.exe", b"MZ")?;
+    mui(&pfd.join(r"Elsewhere\zork.exe"))?;
+    // a name that looks like an installed program
+    file(&ro.join("Orphan Owned App Cache"), "c.bin", b"x")?;
+    // known, protected, a link, a name that is not Unicode
+    file(&pfd.join("Windows NT"), "x.bin", b"x")?;
+    file(&pfd.join("Common Files"), "x.bin", b"x")?;
+    let target = outside_dir(env).join("junction-target");
+    fs::create_dir_all(&target)?;
+    make_junction(&pfd.join("Junction Folder"), &target)?;
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let bad = std::ffi::OsString::from_wide(&[0x42, 0x61, 0x64, 0xD800]);
+        fs::create_dir_all(lo.join(&bad))?;
+        fs::write(lo.join(&bad).join("x.bin"), b"x")?;
+    }
+    // everything above is old; one folder is fresh
+    for root in [&pfd, &x86, &pd, &ro, &lo, &ll, &lp] {
+        for e in fs::read_dir(root)?.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let p = e.path();
+            let seeded_here = !crate::paths::is_reparse(&p).unwrap_or(true) && p.is_dir() && !n.starts_with("Sandbox") && n != "Microsoft" && n != "Programs";
+            if seeded_here {
+                age_tree(&p, 200)?;
+            }
+        }
+    }
+    file(&pfd.join("Fresh Folder"), "f.bin", b"x")?;
+    Ok(())
+}
+
 /// The publisher id of the stand-in packages (13 characters of the real alphabet).
 pub const PKG_PUB: &str = "sbxtest3d8bbw";
 /// "Sandbox Store Notes": a Store-signed package with data, settings and a Software key (`seed_packages`).

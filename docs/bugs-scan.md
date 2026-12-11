@@ -118,3 +118,15 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: `ops::begin` judged `scan::own_folder(..)` with `dir_problem`, but `own_folder` already returns `canon_if_exists(..)`, so the gate saw the resolved target and the alias in the raw path was invisible. (`links` right above it judged the raw InstallLocation and was fine.)
 - Fix: `scan::own_folder_raw` returns the path as the program wrote it (`own_folder` is now `own_folder_raw` plus the canonical form); `begin` runs `dir_problem` on the raw path and reads the canonical folder only when it passes. The other callers (`ops::others`, `quiet_run::quiet_folder`, `startup`) keep the canonical form: they want containment, not a gate.
 - Verified: `cargo test -p uni-core --test browser` (`an_install_location_that_is_a_junction_yields_no_extension_ids`: fails without the fix, passes with it, and the same program with the real folder does capture the id).
+
+## 3j: a live uninstaller of another program demoted a gone program (found 2026-12-12 on the owner's machine)
+- Symptom: `Zed` in Local and Roaming (group A in the owner's script) landed in group C ("moved") in the product.
+- Cause: the demotion "a run record's exe basename equals an existing record's basename" matched `unins000.exe`, which every Inno Setup program has.
+- Fix: `rules::generic_exe` skips installer, updater, helper and launcher names (`unins*`, `setup`, `update`, `helper`, `launcher`...) for this test only.
+- Verified: real-machine run, group A 11 of 11 like the script; unit test in `rules.rs`.
+
+## 3j: `.claude` squashed to `claude` made a gone program look moved (2026-12-12)
+- Symptom: `music-transfer` was demoted to C because a record under `.claude` seemed to equal a listed program's name.
+- Cause: the stem of a name starting with a dot was squashed to the part after the dot; .NET's `Path.GetFileNameWithoutExtension` returns an empty stem there, which the script uses.
+- Fix: `rules::run_parts` mirrors .NET (a leading-dot name has an empty stem).
+- Verified: the real-machine run matches the script's A set; unit test in `rules.rs`.

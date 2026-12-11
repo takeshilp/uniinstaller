@@ -210,3 +210,6 @@ Each is a `// shortcut:` comment in the code.
 12. Every scan reads every place again on a second thread; no cache (`scan.rs`).
 13. References into a nested program's folder are dropped after the caps are applied (`scan.rs`).
 14. Not shown in the result and history views; rows are grouped per kind and file in the GUI only (`app.js`).
+
+## Collect-all (3j, docs/orphans.md)
+`references::collect_all(env)` runs the same readers as `find_no_disk` (firewall, handlers with `DefaultIcon`, COM servers, event sources) with no per-program caps and returns every text with its place as `Collected`, the number of roots that failed to read, and the `References` it would have built. The finder's own behaviour is unchanged. Test: `collect_all_has_no_caps`.

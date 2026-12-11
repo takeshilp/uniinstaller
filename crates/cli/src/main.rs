@@ -1,4 +1,4 @@
-//! Read-only CLI: list, show, plan, startup, browser, history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
+//! Read-only CLI: list, show, plan, startup, browser, orphans (folders no program refers to), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -26,6 +26,7 @@ fn run() -> Result<(), String> {
             sandbox::seed_browser(&env).map_err(|e| e.0)?;
             sandbox::seed_quiet(&env).map_err(|e| e.0)?;
             sandbox::seed_managers(&env).map_err(|e| e.0)?;
+            sandbox::seed_orphans(&env).map_err(|e| e.0)?;
             println!("sandbox seeded at {}", dir.display());
         }
         "sandbox-clean" => {
@@ -90,6 +91,39 @@ fn run() -> Result<(), String> {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             println!("{}", serde_json::to_string_pretty(&uni_core::browser::list(&env)).map_err(|e| e.to_string())?);
         }
+        "orphans" => {
+            // read only: folders in Program Files, ProgramData and AppData that no program refers to (docs/orphans.md); --csv is the measuring protocol's format
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            let days = match args.iter().position(|a| a == "--days") {
+                Some(i) => args.get(i + 1).and_then(|d| d.parse::<u32>().ok()).ok_or("usage: uni orphans [--json|--csv] [--days N]")?,
+                None => uni_core::orphans::DEFAULT_DAYS,
+            };
+            let report = uni_core::orphans::find(&env, days, &std::sync::atomic::AtomicBool::new(false));
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+            } else if args.iter().any(|a| a == "--csv") {
+                print!("{}", uni_core::orphans::csv(&report));
+            } else {
+                for o in &report.found {
+                    println!("{:?}\t{:.1} MB\t{}", o.group, o.size as f64 / 1_048_576.0, o.path.display());
+                }
+            }
+            let n = |g| report.found.iter().filter(|o| o.group == g).count();
+            use uni_core::orphans::OrphanGroup as G;
+            eprintln!(
+                "{} folders: gone {}, hint {}, empty {}, binaries {}, none {}; {} excluded; {} ms; {}{}",
+                report.found.len(),
+                n(G::Gone),
+                n(G::Hint),
+                n(G::Empty),
+                n(G::Binaries),
+                n(G::None),
+                report.excluded_counts.iter().map(|c| c.count).sum::<u32>(),
+                report.elapsed_ms,
+                if report.complete { "complete".to_string() } else { format!("INCOMPLETE ({})", report.incomplete.join(", ")) },
+                if env.sandbox { " (sandbox)" } else { "" }
+            );
+        }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             let json = match args.get(1) {
@@ -98,7 +132,7 @@ fn run() -> Result<(), String> {
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | startup [--journal] | browser | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | startup [--journal] | browser | orphans [--json|--csv] [--days N] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }

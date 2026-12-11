@@ -290,7 +290,12 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   (docs/installed-with.md, "Measured and rejected").
 - Scope limit: only installs traced through Uniinstaller give suggestions; the install monitor (3q) would extend it.
 
-### 3j Leftovers with no program (L, report only first)
+### 3j Leftovers with no program (L, report only first) - built 2026-12-12, docs/orphans.md
+- Built as: tools menu "Остатки без программы" and `uni orphans [--json|--csv] [--days N]`; one reverse index over every text that names a root, ordered
+  exclusions (link, protected, allow list, Windows, owned, installed, referenced, running, run records, recent), groups A (run record whose program is gone),
+  C (name looks like a listed program), D (empty), B2 and B (no reference). Report only, no removal button. B and B2 are a count until the owner's held-out
+  machine passes the ship condition (docs/orphans.md); the removal stage stays a later decision.
+- Original plan, kept for the record:
 - Folders in `Program Files`, `Program Files (x86)`, `ProgramData`, `%APPDATA%`, `%LOCALAPPDATA%` that no listed program anchors.
 - **Excluded:**
   - Windows, driver and runtime folders (an allow list from real machines);

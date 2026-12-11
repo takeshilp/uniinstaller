@@ -152,7 +152,7 @@ const state = {
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
   source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null,
-  force: null, who: null, finder: null, cardFinder: null, drop: false, iw: null,
+  force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
@@ -439,7 +439,7 @@ function viewPrograms() {
   const tabs = tabsHtml();
   const item = (act, glyph, label) => `<button role="menuitem" class="menuitem" data-act="${act}">${ic(glyph)} ${label}</button>`;
   const moreBtn = `<div class="menuwrap"><button class="btn secondary" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
-    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('finder-pick', '\uE81D', S.finderMenuPick)}${item('finder-list', '\uE8A1', S.finderMenuList)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE8E5', S.traceStart)}${item('export-csv', '\uE74E', S.exportCsv)}${item('export-html', '\uE74E', S.exportHtml)}</div>` : ''}</div>`;
+    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('orph-open', '\uE74C', S.orphStart)}${item('finder-pick', '\uE81D', S.finderMenuPick)}${item('finder-list', '\uE8A1', S.finderMenuList)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE8E5', S.traceStart)}${item('export-csv', '\uE74E', S.exportCsv)}${item('export-html', '\uE74E', S.exportHtml)}</div>` : ''}</div>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
   const searchHtml = state.apps && !state.appsError ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>` : '';
   const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${sourceFilter()}${hiddenToggle}${pickBtn()}<button class="iconbtn" data-act="finder-pick" aria-label="${S.finderPick}" title="${S.finderPick}" ${dis()}>${ic('')}</button>${moreBtn}</div>${packagesErrorLine()}`;
@@ -1170,6 +1170,114 @@ views.who = () => {
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.whoTitle}</h1><p class="subtitle">${S.whoSub}</p></div><span class="badge call">${S.refsBadge}</span></div>
     ${strip('warn', S.whoNote)}${form}${body}</div>`, bar };
 };
+
+
+// "Leftovers with no program" (docs/orphans.md): a report only. No checkbox, no selection, no remove button: per folder only "Открыть папку" and
+// "Кто ссылается". Every name and path goes through vis(). The first open of a session starts the search; the result is kept when the view is left.
+// shortcut: B and B2 are a count until the ship condition passes (the core withholds them); the window keeps one report.
+const ORPH_GROUPS = ['gone', 'none', 'binaries', 'hint', 'empty'];
+const ORPH_OPEN = ['gone', 'none', 'binaries'];
+const ORPH_REASONS = ['link', 'protected', 'known', 'windows', 'owned', 'installed', 'referenced', 'running', 'ranExists', 'recent'];
+const ORPH_LIST = 200;
+const visWbr = (p) => vis(p).replace(/\\/g, '\\<wbr>');
+const orphIdle = () => ({ report: null, error: null, busy: false, cancelled: false, gen: 0, closed: new Set(['hint', 'empty']), reasons: new Set() });
+
+function orphRow(o) {
+  const name = o.path.slice(o.path.lastIndexOf('\\') + 1); // a name may hold '/', which lastPart would cut at
+  const pills = [o.saves && ['warn', S.orphPill.saves], o.exes > 0 && o.group === 'binaries' && ['warn', S.orphPill.programs], o.shared && ['muted', S.orphPill.shared]].filter(Boolean).map(pill).join(' ');
+  const lines = [];
+  for (const p of o.ranGone || []) lines.push(S.orphRanGone(p));
+  if (o.ranNote) lines.push(S.orphMoved(o.ranNote));
+  if (o.hint) lines.push(o.weakHint ? S.orphHintWeak(o.hint) : S.orphHint(o.hint));
+  for (const f of o.uninstallers || []) lines.push(S.orphUninstaller(f));
+  if (o.group === 'none' || o.group === 'binaries') lines.push(S.orphNoRefs);
+  if (o.saves) lines.push(S.orphSavesNote);
+  if (o.shared) lines.push(S.orphSharedNote);
+  const when = o.newestMs ? ` · ${esc(S.orphChanged(fmtDate(o.newestMs)))}` : '';
+  return `<div class="child"><span class="grow"><div class="t">${vis(name)} ${pills}</div><div class="s mono">${visWbr(o.path)}</div>`
+    + `<div class="s">${esc(fmtSize(o.size))}${when}</div>${lines.map((t) => `<div class="s">${vis(t)}</div>`).join('')}</span>`
+    + `<button class="iconbtn" data-act="folder" data-path="${esc(o.path)}" title="${S.openFolder}" aria-label="${S.openFolder}">${ic('\uE8B7')}</button>`
+    + `<button class="btn secondary" data-act="orph-who" data-path="${esc(o.path)}">${S.orphWho}</button></div>`;
+}
+
+function orphGroup(g, rows, o) {
+  const open = !o.closed.has(g);
+  const total = rows.reduce((a, r) => a + (r.size || 0), 0);
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="orph-group" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="orph-${g}"` : ''} aria-labelledby="gt-orph-${g}">
+    <span class="grow"><span class="gname" id="gt-orph-${g}">${esc(S.orphGroup[g])}</span><span class="desc">${esc(S.orphGroupDesc[g])}</span></span>
+    <span class="sizeval">${N(rows.length)} · ${esc(fmtSize(total))}</span>
+    <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
+  return `<div class="card">${head}${open ? `<div class="children" id="orph-${g}">${rows.map(orphRow).join('')}</div>` : ''}</div>`;
+}
+
+function orphHidden(r, o) {
+  const by = (reason) => r.excluded.filter((x) => x.reason === reason);
+  const rows = ORPH_REASONS.map((reason) => {
+    const n = (r.excludedCounts.find((c) => c.reason === reason) || { count: 0 }).count;
+    if (!n) return '';
+    const open = o.reasons.has(reason);
+    const list = open ? by(reason).slice(0, ORPH_LIST) : [];
+    const more = open ? Math.max(0, n - list.length) : 0;
+    return `<div class="child"><span class="grow"><button class="link" data-act="orph-reason" data-reason="${reason}" aria-expanded="${open}">${esc(S.orphHiddenCount(S.orphHidden[reason], n))} ${ic(open ? '' : '')}</button>`
+      + `${open ? `<div class="children">${list.map((x) => `<div class="child"><span class="grow"><div class="s mono">${visWbr(x.path)}</div></span></div>`).join('')}</div>${more ? `<div class="fine">${esc(S.orphHiddenMore(more))}</div>` : ''}` : ''}</span></div>`;
+  }).join('');
+  const extra = r.excludedMore ? `<div class="fine" style="margin-top:8px">${esc(S.orphHiddenMore(r.excludedMore))}</div>` : '';
+  return rows ? `<div class="card"><h3>${S.orphHiddenTitle}</h3><div class="children">${rows}</div>${extra}</div>` : '';
+}
+
+function orphResult(r, o) {
+  const shown = r.found.filter((x) => ORPH_GROUPS.includes(x.group));
+  const total = shown.reduce((a, x) => a + (x.size || 0), 0);
+  const places = r.incomplete.map((p) => S.orphIncompletePlace[p] || p).join(', ');
+  const inc = r.complete ? '' : `<div class="strip warn" role="status"><span><b>${S.orphIncompleteTitle}.</b> ${vis(S.orphIncomplete(places))}</span></div>`;
+  const withheldNone = r.complete ? r.withheld.filter((c) => c.group === 'none' || c.group === 'binaries').reduce((a, c) => a + c.count, 0) : 0;
+  const cards = ORPH_GROUPS.map((g) => { const rows = shown.filter((x) => x.group === g).sort((a, b) => b.size - a.size); return rows.length ? orphGroup(g, rows, o) : ''; }).join('');
+  const summary = shown.length ? S.orphSummary(shown.length, fmtSize(total)) : S.orphNothing;
+  const why = (u) => (u.why === 'error' ? `${S.whoError}${u.detail ? ` (${u.detail})` : ''}` : S.whoWhy[u.why] || u.detail);
+  const lines = r.unchecked.map((u) => (S.orphUnchecked[u.kind] || (() => u.kind))(u.count))
+    .concat(r.whoUnchecked.map((u) => S.whoUnchecked(S.whoSource[u.source], u.place || (u.count ? S.whoItems(u.source, u.count) : S.whoWhole), why(u))));
+  if (r.otherProfiles) lines.push(S.orphOtherUsers(r.otherProfiles));
+  const unchecked = lines.length ? `<div class="card"><h3>${S.orphUncheckedTitle}</h3><div class="children">${lines.map((t) => `<div class="child"><span class="grow"><div class="s">${vis(t)}</div></span></div>`).join('')}</div></div>` : '';
+  const covered = `<div class="card"><h3>${S.orphNotCoveredTitle}</h3><div class="children">${S.orphNotCovered.map((t) => `<div class="child"><span class="grow"><div class="s">${esc(t)}</div></span></div>`).join('')}</div></div>`;
+  return `${inc}<p class="count" style="margin-top:16px">${esc(summary)}</p>${withheldNone ? `<div class="strip info"><span>${esc(S.orphWithheld(withheldNone))}</span></div>` : ''}${cards}${orphHidden(r, o)}${unchecked}${covered}`;
+}
+
+views.orphans = () => {
+  const o = state.orph;
+  const back = `<button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>`;
+  const body = o.busy ? `<div class="card"><div class="center" style="min-height:0;padding:32px 0"><div class="spinner"></div><h3>${S.orphSearching}</h3><div class="muted">${S.orphSearchingSub}</div>
+      <div style="margin-top:16px"><button class="btn secondary" data-act="orph-cancel">${S.orphCancel}</button></div></div></div>`
+    : o.error ? `<div class="strip danger" id="orpherr" role="alert"><span>${esc(errText(o.error))}${moreBlock(rawOf(errText(o.error)))}</span></div>`
+    : o.report ? orphResult(o.report, o)
+    : o.cancelled ? `<div class="strip info" role="status"><span>${esc(S.orphCancelled)}</span><button class="btn secondary" data-act="orph-again">${S.orphAgain}</button></div>` : '';
+  const bar = o.report && !o.busy ? `<div></div><div class="acts"><button class="btn secondary" data-act="orph-again">${S.orphAgain}</button><button class="btn primary" data-act="orph-export">${S.orphExport}</button></div>` : '';
+  return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.orphTitle}</h1><p class="subtitle">${S.orphSub}</p></div><span class="badge call">${S.refsBadge}</span></div>
+    ${strip('warn', S.orphNote)}${body}</div>`, bar };
+};
+
+// A pass that was cancelled or replaced by a newer one (`gen`) is ignored when it answers.
+async function orphFind() {
+  const old = state.orph || orphIdle();
+  const gen = old.gen + 1;
+  set({ orph: { ...old, report: null, error: null, busy: true, cancelled: false, gen } });
+  try {
+    const report = await invoke('orphans_find');
+    if (state.orph?.gen === gen) set({ orph: { ...state.orph, report, error: null, busy: false } });
+  } catch (e) {
+    if (state.orph?.gen !== gen) return;
+    if (String(e) === 'cancelled') set({ orph: { ...state.orph, report: null, error: null, busy: false, cancelled: true } });
+    else set({ orph: { ...state.orph, report: null, error: e, busy: false } });
+  }
+}
+
+function orphCancel() {
+  invoke('orphans_cancel').catch(() => {});
+  set({ orph: { ...state.orph, report: null, error: null, busy: false, cancelled: true, gen: state.orph.gen + 1 } });
+}
+
+async function orphExport() {
+  try { const path = await invoke('orphans_export'); set({ toast: { text: path, path } }); } catch (e) { fail(e); }
+}
 
 // The run button needs a name and, when uninstallers were found, an explicit choice (none is preselected).
 const forceReady = () => {
@@ -2848,6 +2956,13 @@ const actions = {
   'force-open-app': (el) => openCard(el.dataset.id),
   'force-cancel': () => set({ view: 'list', tab: 'programs', force: null }),
   'who-open': () => set({ view: 'who', who: state.who || { path: '', report: null, error: null, busy: false }, popover: false }),
+  'orph-open': () => { const fresh = !state.orph; set({ view: 'orphans', orph: state.orph || orphIdle(), popover: false }); if (fresh) orphFind(); },
+  'orph-again': () => { if (!state.orph?.busy) orphFind(); },
+  'orph-cancel': () => orphCancel(),
+  'orph-export': () => orphExport(),
+  'orph-group': (el) => { const c = new Set(state.orph.closed); if (c.has(el.dataset.group)) c.delete(el.dataset.group); else c.add(el.dataset.group); set({ orph: { ...state.orph, closed: c } }); },
+  'orph-reason': (el) => { const c = new Set(state.orph.reasons); if (c.has(el.dataset.reason)) c.delete(el.dataset.reason); else c.add(el.dataset.reason); set({ orph: { ...state.orph, reasons: c } }); },
+  'orph-who': (el) => set({ view: 'who', who: { path: el.dataset.path || '', report: null, error: null, busy: false } }),
   'who-find': () => whoFind(),
   'who-copy': () => whoCopy(),
   'who-export': () => whoExport(),

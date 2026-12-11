@@ -21,7 +21,7 @@ use winreg::enums::*;
 // shortcut: install dirs given as 8.3, trailing-dot, junction or SUBST paths are rejected, so those apps get no
 // file leftovers; accept the alias when its canonical form is fully verified, if users hit it.
 
-const STOP_NAMES: &[&str] = &[
+pub(crate) const STOP_NAMES: &[&str] = &[
     "app", "application", "program", "programs", "setup", "tools", "update", "updater", "common", "shared", "runtime", "driver", "drivers",
     "microsoft", "windows", "data", "temp", "cache", "user", "users", "documents", "desktop", "system",
 ];

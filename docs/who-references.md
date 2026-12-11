@@ -248,3 +248,6 @@ with stolen certificates that were later revoked. If the owner wants it, the saf
 Stage 5c (signature, if the owner wants it); following a local junction by reading its substitute name; catalog signatures; the places in
 shortcut 7 (Active Setup, AutoRun and BootExecute are about 3 lines each); other users' autoruns (read-only HKU of signed-in users, as
 docs/profiles.md does); reading more through the helper (protocol change, needs a critic); an automatic before/after diff.
+
+## The collect sink (3j, docs/orphans.md)
+`Who` has an optional `collect` sink: when set, `who::feed(env)` runs every place reader (services, tasks, Run keys, Startup, WMI, IFEO, Winlogon, AppInit, App Paths and the handlers read through `references`) and hands each text it would have matched to the sink instead of matching a target; it returns `Fed {texts, unchecked, failed}`. `failed` counts places that could not be read whole, which makes the 3j report incomplete. `who::find` is unchanged: a golden test (`who_find_unchanged_on_seed_who`, `tests/fixtures/who-golden.json`) guards it (the count of unreadable processes, which varies with the host, is zeroed in the comparison), and `feed_touches_no_disk_and_sees_every_place` checks the feed.

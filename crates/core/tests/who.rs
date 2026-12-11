@@ -180,3 +180,57 @@ fn stage5_never_looks_at_the_disk() {
     assert_eq!(with.found.len(), without.found.len());
     assert!(!without.found.is_empty() && norm(&without.found[0].path).len() > 3 && same_or_inside(&without.found[0].path, &notes));
 }
+
+/// The report as JSON with what varies per run replaced: the sandbox root, the clock and the file times.
+fn golden(f: &Fixture, p: &Path) -> serde_json::Value {
+    fn walk(v: &mut serde_json::Value, subs: &[(&str, &str)]) {
+        match v {
+            serde_json::Value::String(s) => {
+                for (from, to) in subs {
+                    while let Some(i) = s.to_lowercase().find(&from.to_lowercase()) {
+                        *s = format!("{}{to}{}", &s[..i], &s[i + from.len()..]);
+                    }
+                }
+                // the 8.3 spelling of the sandbox folder (`<temp>\TMPBSS~1`): the temp folder is the machine's
+                if let Some(i) = s.find("\\TMP").filter(|&i| s.get(i + 7..i + 9) == Some("~1")) {
+                    *s = format!("<8.3>{}", &s[i + 9..]);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, subs)),
+            serde_json::Value::Object(o) => o.values_mut().for_each(|x| walk(x, subs)),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(find(f, p)).unwrap();
+    v["createdMs"] = 0.into();
+    v["elevated"] = false.into();
+    for k in ["createdMs", "modifiedMs"] {
+        if v["facts"].get(k).is_some_and(|x| !x.is_null()) {
+            v["facts"][k] = 0.into();
+        }
+    }
+    // how many processes of this machine cannot be read changes from run to run; the entry itself stays in the comparison
+    if let Some(u) = v["unchecked"].as_array_mut() {
+        for e in u.iter_mut().filter(|e| e["source"] == "process") {
+            e["count"] = 0.into();
+        }
+    }
+    walk(&mut v, &[(&f.root.to_string_lossy(), "<SBX>"), (&f.tag, "<TAG>")]);
+    v
+}
+
+/// The shared readers gained a sink for the orphans report (docs/orphans.md); `who::find` must stay exactly what it was. The golden file was taken
+/// before that refactor.
+#[test]
+fn who_find_unchanged_on_seed_who() {
+    let f = seeded();
+    let dir = suspect_dir(&f.env);
+    let all: Vec<_> = [dir.join("agent.exe"), dir.join("gone.dll"), dir.clone()].iter().map(|p| golden(&f, p)).collect();
+    let got = serde_json::to_string_pretty(&all).unwrap().replace("\r\n", "\n");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/who-golden.json");
+    if std::env::var_os("UNI_WRITE_GOLDEN").is_some() {
+        std::fs::write(&path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    assert_eq!(got.trim(), want.trim(), "who::find changed");
+}

@@ -106,30 +106,71 @@ pub fn path_of(env: &Env, place: Place, name: &str) -> Option<PathBuf> {
     }
 }
 
-/// Every trace of a gone file of the program: each place, each value (at most MAX_READ per place), kept when its path is inside `dir` (not `dir`
-/// itself) and nothing is there any more.
-pub fn find(env: &Env, dir: &Path, links: &[String]) -> Vec<Trace> {
+/// One value of a place that decodes to a path.
+pub(crate) struct Rec {
+    pub key: RegPath,
+    pub name: String,
+    pub path: PathBuf,
+    pub place: Place,
+}
+
+/// What `ran` read: every value that decodes to an absolute path, in read order, without any filter and without touching the disk.
+pub(crate) struct Ran {
+    pub records: Vec<Rec>,
+    /// A place that exists but could not be opened (other than missing): the list may be incomplete.
+    pub failed: bool,
+    /// A place held more than the cap: the rest was not read.
+    pub cut: bool,
+}
+
+/// The places of usage traces and the values they hold (the read loop of `find` without its filter); at most `cap` values are read per place.
+/// The orphans report (docs/orphans.md) reads every program that ran from here.
+pub(crate) fn ran(env: &Env, cap: usize) -> Ran {
     let mut places: Vec<(RegPath, Place)> = env.app_compat.iter().filter_map(|r| place_of(env, r).map(|p| (r.clone(), p))).collect();
     places.push((env.mui_cache.clone(), Place::MuiCache));
-    if let Ok(ua) = registry::open(&env.user_assist, KEY_READ) {
-        for g in ua.enum_keys().flatten().filter(|g| guid_shape(g)) {
-            places.push((env.user_assist.child(&g).child("Count"), Place::UserAssist));
+    let mut out = Ran { records: Vec::new(), failed: false, cut: false };
+    match registry::open(&env.user_assist, KEY_READ) {
+        Ok(ua) => {
+            for g in ua.enum_keys().flatten().filter(|g| guid_shape(g)) {
+                places.push((env.user_assist.child(&g).child("Count"), Place::UserAssist));
+            }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => out.failed = true,
     }
-    let mut out = Vec::new();
     for (key, place) in places {
-        let Ok(k) = registry::open(&key, KEY_READ) else { continue };
-        for (name, _) in k.enum_values().flatten().take(MAX_READ) {
-            let Some(path) = path_of(env, place, &name) else { continue };
-            if (inside(&path, dir) || is_link(place, &path, links)) && gone(&path) {
-                out.push(Trace { key: key.clone(), name, path, place });
-                if out.len() >= MAX_KEPT {
-                    return out;
-                }
+        let k = match registry::open(&key, KEY_READ) {
+            Ok(k) => k,
+            Err(e) => {
+                out.failed |= e.kind() != std::io::ErrorKind::NotFound;
+                continue;
+            }
+        };
+        let mut seen = 0usize;
+        for (name, _) in k.enum_values().flatten() {
+            seen += 1;
+            if seen > cap {
+                out.cut = true;
+                break;
+            }
+            if let Some(path) = path_of(env, place, &name) {
+                out.records.push(Rec { key: key.clone(), name, path, place });
             }
         }
     }
     out
+}
+
+/// Every trace of a gone file of the program: each place, each value (at most MAX_READ per place), kept when its path is inside `dir` (not `dir`
+/// itself) and nothing is there any more.
+pub fn find(env: &Env, dir: &Path, links: &[String]) -> Vec<Trace> {
+    ran(env, MAX_READ)
+        .records
+        .into_iter()
+        .filter(|r| (inside(&r.path, dir) || is_link(r.place, &r.path, links)) && gone(&r.path))
+        .take(MAX_KEPT)
+        .map(|r| Trace { key: r.key, name: r.name, path: r.path, place: r.place })
+        .collect()
 }
 
 fn inside(path: &Path, dir: &Path) -> bool {
@@ -231,5 +272,44 @@ mod tests {
         assert_eq!(place_of(&env, &env.user_assist.child("{nope}").child("Count")), None);
         assert_eq!(place_of(&env, &env.user_assist), None);
         assert_eq!(place_of(&env, &env.software_roots[0]), None);
+    }
+
+    struct Seeded {
+        root: PathBuf,
+        tag: String,
+        env: Env,
+        _dir: tempfile::TempDir,
+    }
+    impl Drop for Seeded {
+        fn drop(&mut self) {
+            let _ = crate::sandbox::clean(&self.root, &self.tag);
+        }
+    }
+
+    #[test]
+    fn ran_decodes_every_place_and_reports_failure() {
+        use crate::registry::{create, set_string};
+        use winreg::enums::KEY_ALL_ACCESS;
+        let dir = tempfile::tempdir().unwrap();
+        let tag = format!("usage_ran_{}", std::process::id());
+        let env = crate::sandbox::seed(dir.path(), &tag).unwrap();
+        let s = Seeded { root: env.data_dir.parent().unwrap().to_path_buf(), tag, env, _dir: dir };
+        let env = &s.env;
+        let put = |k: &RegPath, n: &str| set_string(&create(k, KEY_ALL_ACCESS).unwrap(), n, "x", false).unwrap();
+        put(&env.app_compat[0], r"C:\a\layers.exe");
+        put(&env.app_compat[1], r"C:\a\store.exe");
+        put(&env.mui_cache, r"C:\a\mui.exe.FriendlyAppName");
+        put(&env.mui_cache, "@shell32.dll,-1.FriendlyAppName");
+        let g = "{a77f5d77-2e2b-44c3-a6a2-aba601054a51}";
+        put(&env.user_assist.child(g).child("Count"), &rot13(r"C:\a\ua.exe"));
+        put(&env.user_assist.child(g).child("Count"), "UEME_CTLSESSION");
+        let r = ran(env, 100);
+        let mut got: Vec<(String, Place)> = r.records.iter().map(|x| (x.path.to_string_lossy().to_lowercase(), x.place)).collect();
+        got.sort_by_key(|x| x.0.clone());
+        let want = [(r"c:\a\layers.exe", Place::Layers), (r"c:\a\mui.exe", Place::MuiCache), (r"c:\a\store.exe", Place::CompatStore), (r"c:\a\ua.exe", Place::UserAssist)];
+        assert_eq!(got, want.iter().map(|(p, pl)| (p.to_string(), *pl)).collect::<Vec<_>>());
+        assert!(!r.failed && !r.cut);
+        assert!(ran(env, 1).cut, "a cap is reported");
+        assert_eq!(find(env, Path::new(r"C:\a"), &[]).len(), 4, "every one of them is a gone file inside C:\\a");
     }
 }

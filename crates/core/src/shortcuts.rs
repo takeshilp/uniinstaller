@@ -103,6 +103,26 @@ pub fn link_command(lnk: &Path) -> Option<String> {
     }
 }
 
+/// What a link names, read only (never `Resolve()`): its command line as `link_command` gives it, its working folder and its icon file (the index
+/// after the comma is dropped). Any of the three may be empty. None when the link cannot be loaded. The orphans report indexes all three.
+pub fn link_texts(lnk: &Path) -> Option<[String; 3]> {
+    let command = link_command(lnk)?;
+    let _com = ComGuard::new();
+    let w = wide(lnk);
+    // SAFETY: as in `resolve`; the buffers outlive the calls.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf = link.cast::<IPersistFile>().ok()?;
+        pf.Load(PCWSTR(w.as_ptr()), STGM(0)).ok()?; // STGM_READ
+        let cut = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+        let mut dir = vec![0u16; 32768];
+        let dir = if link.GetWorkingDirectory(&mut dir).is_ok() { cut(&dir) } else { String::new() };
+        let (mut icon, mut index) = (vec![0u16; 32768], 0i32);
+        let icon = if link.GetIconLocation(&mut icon, &mut index).is_ok() { cut(&icon) } else { String::new() };
+        Some([command, dir, icon])
+    }
+}
+
 /// The `shell:AppsFolder\<family>!<app id>` name a link opens, read only (never `Resolve()`): the parsing name of the link's ID list (what Windows
 /// writes for a link made from the Start menu or "Create shortcut"), else the argument of a link that runs `explorer.exe shell:AppsFolder\...` (the
 /// hand-made form, also what the sandbox stand-in creates). None for every other link. The text is untrusted: only matched, never opened.

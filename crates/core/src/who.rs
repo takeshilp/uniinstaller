@@ -289,7 +289,7 @@ fn task_texts(action: &str, dir: &str) -> Vec<String> {
     v
 }
 
-fn device_like(p: &Path) -> bool {
+pub(crate) fn device_like(p: &Path) -> bool {
     p.components().any(|c| {
         let n = c.as_os_str().to_string_lossy();
         let stem = n.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -311,15 +311,15 @@ struct Info {
     modified: u64,
 }
 
-struct Walked {
-    long: PathBuf,
+pub(crate) struct Walked {
+    pub(crate) long: PathBuf,
     short: PathBuf,
-    exists: bool,
+    pub(crate) exists: bool,
     folder: bool,
     /// No reparse point, recall attribute or error on the way.
-    clean: bool,
+    pub(crate) clean: bool,
     last: Option<Info>,
-    notes: Vec<WhoNote>,
+    pub(crate) notes: Vec<WhoNote>,
 }
 
 fn name_of(chars: &[u16]) -> String {
@@ -356,7 +356,7 @@ fn open_itself(p: &Path) -> Option<Info> {
 // shortcut: the walk stops at every junction, mount point and symbolic link and searches the rest as typed; reading the link's target (a `\??\X:\`
 // substitute name on a local drive) would let it go on. Non-surrogate reparse folders without a recall attribute (a populated OneDrive folder) are walked
 // through: the recall attributes are what signals a fetch (from the documentation, not verified on a real OneDrive).
-fn walk(p: &Path) -> Walked {
+pub(crate) fn walk(p: &Path) -> Walked {
     let s = p.to_string_lossy().into_owned();
     let (root, rest) = s.split_at(3.min(s.len()));
     let comps: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).collect();
@@ -575,6 +575,11 @@ struct Who {
     dropped_unchecked: usize,
     /// Stage 5 records over its caps.
     dropped_stage5: usize,
+    /// `feed` (the orphans report, docs/orphans.md): every text a place holds is collected as (source, place, text) instead of matched against the
+    /// needles. `None` for `find`, which is unchanged.
+    collect: Option<Vec<(WhoSource, String, String)>>,
+    /// Places that failed whole while collecting (the orphans report is then incomplete): `tasks`, `wmi`.
+    failed: Vec<&'static str>,
 }
 
 impl Who {
@@ -587,6 +592,10 @@ impl Who {
     /// `[A-Za-z0-9+/=]`, at least 12 chars) decoded, tried as UTF-16LE (even length) and as UTF-8 (lossy), one level. Text over `MAX_TEXT` bytes is not
     /// searched: one `TooLong` entry. Returns the pushed hit so the caller can set its flags.
     fn check(&mut self, source: WhoSource, place: &str, name: &str, text: &str) -> Option<&mut WhoHit> {
+        if let Some(c) = &mut self.collect {
+            c.push((source, place.to_string(), text.to_string()));
+            return None;
+        }
         if text.len() > MAX_TEXT {
             self.note(source, place, WhyUnchecked::TooLong, 0);
             return None;
@@ -667,7 +676,7 @@ fn subkeys(k: &RegKey) -> Vec<String> {
 
 // ---------- the places ----------
 
-fn image_of(pid: u32, buf: &mut Vec<u16>) -> Option<String> {
+pub(crate) fn image_of(pid: u32, buf: &mut Vec<u16>) -> Option<String> {
     // SAFETY: the handle is opened with query rights only and closed here; the buffer is passed with its length.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -817,7 +826,10 @@ impl Who {
                     self.note(WhoSource::Task, "", WhyUnchecked::Error, skipped);
                 }
             }
-            Err(e) => self.unread(WhoSource::Task, "Task Scheduler", &e),
+            Err(e) => {
+                self.failed.push("tasks");
+                self.unread(WhoSource::Task, "Task Scheduler", &e);
+            }
         }
         // shortcut: tasks: only those the user may read; how many are hidden from a standard user cannot be counted without rights.
         if !elevation::is_elevated() {
@@ -828,7 +840,10 @@ impl Who {
     fn wmi(&mut self, env: &Env) {
         for (ns, r) in consumers(env) {
             match r {
-                Err(e) => self.unread(WhoSource::Wmi, &ns, &e),
+                Err(e) => {
+                    self.failed.push("wmi");
+                    self.unread(WhoSource::Wmi, &ns, &e);
+                }
                 Ok(list) => {
                     for c in list {
                         let name = format!("{}.Name=\"{}\"", c.class, c.name);
@@ -1100,7 +1115,7 @@ pub fn find(env: &Env, input: &str) -> Result<WhoReport> {
         needles.push(Needle { text: n.to_lowercase(), bare: true });
         spellings.push(n.clone());
     }
-    let mut who = Who { needles, folder: s.folder, found: vec![], unchecked: vec![], dropped_unchecked: 0, dropped_stage5: 0 };
+    let mut who = Who { needles, folder: s.folder, found: vec![], unchecked: vec![], dropped_unchecked: 0, dropped_stage5: 0, collect: None, failed: vec![] };
     who.processes(&s, &images);
     who.run(env);
     who.startup(env, &s);
@@ -1165,6 +1180,28 @@ pub fn find(env: &Env, input: &str) -> Result<WhoReport> {
     })
 }
 
+/// What the places `who` reads hold, for the orphans report (docs/orphans.md): every text of Run, services, tasks, WMI, IFEO, Winlogon, AppInit and App
+/// Paths as (source, place, text), unmatched. Never touches the disk: no processes, no Startup folders (`orphans::links` lists those), no packages, no
+/// stage 5 places (`references::collect_all`), no hash. `unchecked` are the places that could not be read, `failed` those that failed whole.
+pub(crate) struct Fed {
+    pub texts: Vec<(WhoSource, String, String)>,
+    pub unchecked: Vec<WhoUnchecked>,
+    pub failed: Vec<&'static str>,
+}
+
+pub(crate) fn feed(env: &Env) -> Fed {
+    let mut w = Who { needles: vec![], folder: true, found: vec![], unchecked: vec![], dropped_unchecked: 0, dropped_stage5: 0, collect: Some(vec![]), failed: vec![] };
+    w.run(env);
+    w.services(env);
+    w.tasks(env);
+    w.wmi(env);
+    w.ifeo(env, None);
+    w.winlogon(env);
+    w.appinit(env);
+    w.app_paths(env);
+    Fed { texts: w.collect.take().unwrap_or_default(), unchecked: w.unchecked, failed: w.failed }
+}
+
 fn needles_has(needles: &[Needle], p: &Path) -> bool {
     let t = squash(&p.to_string_lossy());
     needles.iter().any(|n| n.text == t)
@@ -1204,7 +1241,7 @@ mod tests {
     }
 
     fn who(target: &str) -> Who {
-        Who { needles: needles(&[target]), folder: false, found: vec![], unchecked: vec![], dropped_unchecked: 0, dropped_stage5: 0 }
+        Who { needles: needles(&[target]), folder: false, found: vec![], unchecked: vec![], dropped_unchecked: 0, dropped_stage5: 0, collect: None, failed: vec![] }
     }
 
     #[test]
@@ -1507,6 +1544,19 @@ mod tests {
         assert_eq!(task_texts(r"\\srv\s\a.exe", r"C:\x").len(), 1);
         assert_eq!(task_texts(r"agent.exe", "").len(), 1);
         assert_eq!(task_texts(r"agent.exe", r#""C:\x""#)[1], r"C:\x\agent.exe");
+    }
+
+    #[test]
+    fn feed_touches_no_disk_and_sees_every_place() {
+        let s = seeded("feed");
+        LOOKS.with(|l| l.borrow_mut().clear());
+        let fed = feed(&s.env);
+        assert!(looks().is_empty(), "feed looked at the disk: {:?}", looks());
+        for src in [WhoSource::Run, WhoSource::Service, WhoSource::Task, WhoSource::Wmi, WhoSource::Ifeo, WhoSource::Winlogon, WhoSource::AppInit, WhoSource::AppPaths] {
+            assert!(fed.texts.iter().any(|(s, _, t)| *s == src && ["agent.exe", "gone.dll", "-enc"].iter().any(|n| t.contains(n))), "{src:?}");
+        }
+        assert!(fed.texts.iter().all(|(s, _, _)| !matches!(s, WhoSource::Startup | WhoSource::Process | WhoSource::Package)), "no disk places");
+        assert!(fed.failed.is_empty(), "{:?}", fed.failed);
     }
 
     #[test]

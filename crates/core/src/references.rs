@@ -548,6 +548,33 @@ fn verbs_check(env: &Env, key: &RegPath, dir: &Path, absent_ok: bool) -> io::Res
     Ok(None)
 }
 
+/// A path text a place holds, as `collect_all` hands it over.
+pub(crate) struct Collected {
+    pub kind: RefKind,
+    /// The key or rule it came from, for the report's own use only.
+    pub place: String,
+    pub text: String,
+}
+
+/// Every path text of the firewall, handler (command and `DefaultIcon`), COM and event-source places, unmatched and uncapped, for the orphans report
+/// (docs/orphans.md): no target, no probe, no disk access at all. The second value counts the places (root keys) that could not be read whole.
+/// `find` and `find_no_disk` are unchanged.
+pub(crate) fn collect_all(env: &Env) -> (Vec<Collected>, usize, References) {
+    let probe = |_: &Path| -> io::Result<bool> { Err(io::Error::other("not looked at")) };
+    let mut f = Finder::new(Path::new(""), true, &env.folders.windows_dir, &probe);
+    f.collect = Some(vec![]);
+    f.firewall(&env.firewall_rules);
+    for r in &env.classes {
+        f.handlers(r);
+    }
+    for r in &env.clsid {
+        f.com(r);
+    }
+    f.events(&env.event_log);
+    let (got, failed) = (f.collect.take().unwrap_or_default(), f.failed_roots);
+    (got, failed, f.finish())
+}
+
 fn find_with(env: &Env, target: &Path, folder: bool, probe: Probe) -> References {
     if !is_local_abs(target) || is_drive_root(target) {
         return References::default();
@@ -576,11 +603,15 @@ struct Finder<'a> {
     matched: BTreeMap<RefKind, usize>,
     dropped: usize,
     dropped_keys: usize,
+    /// Collect-all mode (`collect_all`): every path text is kept instead of matched against the target.
+    collect: Option<Vec<Collected>>,
+    /// Root keys that could not be opened (not "missing"): the collect-all result is then incomplete.
+    failed_roots: usize,
 }
 
 impl<'a> Finder<'a> {
     fn new(target: &'a Path, folder: bool, windows_dir: &'a Path, probe: Probe<'a>) -> Self {
-        Finder { target, folder, needle: norm(target), windows_dir, probe, found: vec![], unchecked: vec![], matched: BTreeMap::new(), dropped: 0, dropped_keys: 0 }
+        Finder { target, folder, needle: norm(target), windows_dir, probe, found: vec![], unchecked: vec![], matched: BTreeMap::new(), dropped: 0, dropped_keys: 0, collect: None, failed_roots: 0 }
     }
 
     /// A missing key is empty; any other error lists the key as not checked (at most MAX_UNCHECKED, the rest counted).
@@ -600,7 +631,9 @@ impl<'a> Finder<'a> {
     }
 
     fn open(&mut self, kind: RefKind, key: &RegPath) -> Option<RegKey> {
-        self.opened(kind, || key.clone(), registry::open(key, KEY_READ))
+        let r = registry::open(key, KEY_READ);
+        self.failed_roots += usize::from(matches!(&r, Err(e) if e.kind() != io::ErrorKind::NotFound));
+        self.opened(kind, || key.clone(), r)
     }
 
     /// `rel` below an open key; the WOW64 view is the parent's.
@@ -611,6 +644,17 @@ impl<'a> Finder<'a> {
     /// The cheap filter before any parsing or disk call: the text names the target and is not over the cap.
     fn wanted(&self, text: &str) -> bool {
         text.len() <= MAX_TEXT && squash(text).contains(&self.needle)
+    }
+
+    /// `wanted`, or in collect-all mode: keep the text (with where it came from) and say no, so the caller goes on to the next record.
+    fn see(&mut self, kind: RefKind, place: impl FnOnce() -> String, text: &str) -> bool {
+        match &mut self.collect {
+            Some(c) => {
+                c.push(Collected { kind, place: place(), text: text.to_string() });
+                false
+            }
+            None => self.wanted(text),
+        }
     }
 
     fn add(&mut self, kind: RefKind, key: RegPath, value: &str, label: &str, path: PathBuf) {
@@ -644,7 +688,7 @@ impl<'a> Finder<'a> {
             let Some(rule) = registry::raw_text(&v) else { continue };
             let Some(app) = rule_field(&rule, "App") else { continue };
             let app = if app.contains('%') { expand_env(app) } else { app.to_string() };
-            if self.wanted(&app) {
+            if self.see(RefKind::Firewall, || id.clone(), &app) {
                 let label = rule_field(&rule, "Name").unwrap_or(&id).to_string();
                 self.add(RefKind::Firewall, root.clone(), &id, &label, PathBuf::from(app.trim().trim_matches('"').trim()));
             }
@@ -670,13 +714,22 @@ impl<'a> Finder<'a> {
         // The menu of a folder's empty space sits one level deeper than the other verbs.
         bases.push(r"Directory\Background".to_string());
         for b in bases {
+            if self.collect.is_some() {
+                // collect-all also reads the file type's icon: a handler's `DefaultIcon` names a file of the program
+                let rel = format!(r"{b}\DefaultIcon");
+                if let Some(ik) = self.sub(RefKind::Handler, &k, root, &rel)
+                    && let Some(t) = read_string(&ik, "", true)
+                {
+                    self.see(RefKind::Handler, || rel.clone(), &t);
+                }
+            }
             let shell = format!(r"{b}\shell");
             let Some(sk) = self.sub(RefKind::Handler, &k, root, &shell) else { continue };
             for verb in sk.enum_keys().flatten().collect::<Vec<_>>() {
                 let rel = format!(r"{shell}\{verb}\command");
                 let Some(ck) = self.sub(RefKind::Handler, &k, root, &rel) else { continue };
                 let Some(cmd) = read_string(&ck, "", true) else { continue };
-                if self.wanted(&cmd) {
+                if self.see(RefKind::Handler, || format!("{b} ({verb})"), &cmd) {
                     self.command(RefKind::Handler, root.child(&rel), "", &format!("{b} ({verb})"), &cmd);
                 }
             }
@@ -693,7 +746,7 @@ impl<'a> Finder<'a> {
                 let Some(sk) = self.sub(RefKind::Com, &k, root, &rel) else { continue };
                 let Some(raw) = read_string(&sk, "", false) else { continue };
                 let text = if root.view == View::V32 { wow32(&raw, self.windows_dir) } else { expand_env(&raw) };
-                if !self.wanted(&text) {
+                if !self.see(RefKind::Com, || format!("{n}\\{server}"), &text) {
                     continue;
                 }
                 let class = k.open_subkey_with_flags(&n, KEY_READ).ok().and_then(|c| read_string(&c, "", false)).unwrap_or_default();
@@ -719,7 +772,7 @@ impl<'a> Finder<'a> {
                 let Some(sk) = self.sub(RefKind::EventSource, &lk, &at, &src) else { continue };
                 for value in EVENT_VALUES {
                     let Some(text) = read_string(&sk, value, true) else { continue };
-                    if !self.wanted(&text) {
+                    if !self.see(RefKind::EventSource, || format!("{log}\\{src}"), &text) {
                         continue;
                     }
                     let mut seen: Vec<String> = vec![];
@@ -863,6 +916,30 @@ mod tests {
         }
         let got: Vec<(String, bool)> = f.finish().found.iter().map(|x| (x.path.to_string_lossy().to_string(), x.missing)).collect();
         assert_eq!(got, vec![(r"C:\Program Files\App\a.exe".to_string(), false), (r"C:\Program Files\App\gone.exe".to_string(), true), (r"C:\Program Files\App\x.dll".to_string(), true)]);
+    }
+
+    /// The orphans report reads every path text of the places: no cap on rows, no disk (docs/orphans.md).
+    #[test]
+    fn collect_all_has_no_caps() {
+        use crate::registry::{create, set_string};
+        use winreg::enums::KEY_ALL_ACCESS;
+        let dir = tempfile::tempdir().unwrap();
+        let tag = format!("refs_all_{}", std::process::id());
+        let env = crate::sandbox::seed(dir.path(), &tag).unwrap();
+        let root = env.data_dir.parent().unwrap().to_path_buf();
+        let n = HARD_CAP + 50;
+        let k = create(&env.firewall_rules, KEY_ALL_ACCESS).unwrap();
+        for i in 0..n {
+            set_string(&k, &format!("{{R{i}}}"), &format!(r"v2.31|Action=Allow|App=C:\Orph\Many\a{i}.exe|Name=r{i}|"), false).unwrap();
+        }
+        let ico = create(&env.classes[0].child(r".orphz\DefaultIcon"), KEY_ALL_ACCESS).unwrap();
+        set_string(&ico, "", r"C:\Orph\Icon\i.ico,0", false).unwrap();
+        let (texts, failed, _) = collect_all(&env);
+        let _ = crate::sandbox::clean(&root, &tag);
+        assert_eq!(failed, 0);
+        let fw = texts.iter().filter(|t| t.kind == RefKind::Firewall && t.text.contains(r"C:\Orph\Many")).count();
+        assert_eq!(fw, n, "every rule is collected, past the caps of `find`");
+        assert!(texts.iter().any(|t| t.kind == RefKind::Handler && t.text.contains(r"C:\Orph\Icon")), "DefaultIcon is read in collect-all");
     }
 
     #[test]

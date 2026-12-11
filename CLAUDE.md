@@ -5,7 +5,7 @@ Windows uninstaller in Rust: runs a program's own uninstaller, waits for its pro
 Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core crate (`uni-core`), read-only CLI (`uni`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
 
 ## Layout
-- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|startup [--journal]|browser|sandbox-seed|sandbox-clean`.
+- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|startup [--journal]|browser|orphans [--json|--csv] [--days N]|sandbox-seed|sandbox-clean`.
 - `src-tauri`: thin Tauri commands plus updater. `ui/`: `index.html`, `styles.css`, `app.js`, `strings.js`.
 - `crates/lab`: `uni-lab`, lab-only driver, never shipped. `lab/`: Windows Sandbox lab (test installers, guest runner, scenarios, host driver).
 
@@ -35,7 +35,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/manual-checks.md`: the manual checks that are not automated.
 - `docs/architecture.md`: crates, pipeline, data model, storage, statuses.
 - `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment), grouped by area: elevation, helper, store, ops, native, batch, GUI, lab.
-- `docs/shortcuts-scan.md`: the same list for the scan side: scan, safety, references, handlers, protocols, services, tracing, MSI, MSIX, forced removal, other users, who references.
+- `docs/shortcuts-scan.md`: the same list for the scan side: scan, safety, references, handlers, protocols, services, tracing, MSI, MSIX, forced removal, other users, who references, orphans.
 - `docs/safety.md`: hard blocks, shared-with-other-app rules, Microsoft products allow list, scoring weights, hidden programs.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/installed-with.md`: "installed together" (roadmap 3k): programs the same traced installer run installed, offered as a group; the journal rule, exclusions, GUI, and the time rule measured on three machines and rejected.
@@ -61,6 +61,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/backups.md`: deleting an operation's backup, by hand and automatically after 90 days: what goes, the checks, the order and states, the helper request, retention, GUI, lab, shortcuts.
 - `docs/restore-point.md`: the optional Windows restore point before an uninstall (roadmap 3h): the API and why, outcomes and the skip rule, the helper request and its COM security, the bounded wait, rate limit, pending record, sandbox fake, GUI, lab, shortcuts.
 - `docs/who-references.md`: "who references this file" (report only): input and path resolution, the places read, matching, file facts, threat model, GUI, measurements, shortcuts.
+- `docs/orphans.md`: leftovers with no program (roadmap 3j, report only): the pass, the exclusions in order, the groups, complete or not, the GUI and `uni orphans`, the measurements, the ship condition and the owner's measuring protocol (`docs/measure/orphans.ps1`), tests, shortcuts.
 - `docs/restore.md`: per-item restore: the bound request, needs and uses, the journal and interrupted restores, statuses, the GUI and its keyboard model, checks, measurements, shortcuts.
 - `docs/package-managers.md`: package managers (roadmap 3i): Scoop and Chocolatey rows and their own removal commands, winget source and the pinned upgrade, roots, places, the record as one choice, running tools, tests, measurements, lab.
 - `docs/quiet.md`: quiet uninstall (roadmap 3e): the model, detection rules, the run and its checks, the quiet batch, GUI, measurements, lab, shortcuts.
