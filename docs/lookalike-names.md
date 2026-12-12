@@ -89,6 +89,13 @@ Pooled with the owner's machine (M1, 13/13), per rule: `otherVendor` 61 rows, 60
 two entries, one folder) must block its folder as shared; `ProgramData\Epic\EpicGamesLauncher` holds the manifests of installed Epic games; many rows hold user data
 (browser profiles, saves). Every row belongs to an installed program: precision on the leftovers of removed programs is not measured.
 
+**Re-measurement with the offer columns (0.9.1, 2026-12-13).** M3 again: 27 rows, all true (the localized Microsoft row is gone); `offer` weak 19 (4 with
+`UserDataLikely`), report 5, blocked 3 (an unreadable ProgramData folder `Unverifiable`, a Steam folder `SharedWithOtherApp`, a 10,000-entry browser folder `TooLarge`). M2 again:
+10 rows, all true; weak 7 (4 warned), report 2, blocked 1 (`TooLarge`). M1: weak 5, report 5, blocked 2. **No offered row belongs to another program.** The data condition is still
+not proven: the CSV cannot show what an offered folder holds, and some unwarned offered rows are of a kind that often holds user data: Unity `LocalLow\<vendor>\<game>` folders
+(2, 3 and 20 entries; Unity saves there under any file name, which `data_marks` does not see), a VPN client's server configurations (81 entries) and a game's `Roaming` folder.
+`OFFER` stays `false` until the owner decides (docs/next-plan.md).
+
 ## Removal (S2b, built, switched off)
 **The switch.** `lookalike::OFFER` is `false`. `offering(env)` is `OFFER || env.sandbox || ON`; `ON` is set only by `lookalike::allow_in_guest()` (`uni-lab`, after its guest check, like the
 firewall switch) and `lookalike::measure_only()` (read-only callers: `uni lookalikes`, the second pass of the real dump). A test greps `src-tauri/src/*.rs` and `crates/cli/src/flow.rs`
