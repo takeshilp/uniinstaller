@@ -9,6 +9,11 @@ pub fn is_system(t: &Target) -> bool {
     matches!(t, Target::Service { .. } | Target::Task { .. })
 }
 
+/// A folder named like the program (docs/lookalike-names.md): the name is evidence, not proof, so an explicit choice needs `--confirm-lookalike`.
+pub fn is_lookalike(c: &Candidate) -> bool {
+    c.group == Group::Lookalike
+}
+
 pub fn is_revert(t: &Target) -> bool {
     matches!(t, Target::RegRevert { .. })
 }
@@ -65,10 +70,12 @@ pub fn default_rows(plan: &Plan, rights_missing: bool) -> Vec<usize> {
 pub struct Confirms {
     pub system: bool,
     pub reverts: bool,
+    pub lookalike: bool,
 }
 
 /// The candidate ids `apply` acts on. The Chocolatey record of a package is one choice: a chosen part brings the others. Refused whole, nothing applied, when
-/// a chosen row has a block, is a rights row this process cannot change, is a service or task without `--confirm-system`, or a revert without `--confirm-reverts`.
+/// a chosen row has a block, is a rights row this process cannot change, is a service or task without `--confirm-system`, a revert without `--confirm-reverts`, or a
+/// look-alike folder without `--confirm-lookalike` (such a row is never in the default).
 pub fn apply_ids(plan: &Plan, select: Option<&str>, rights_missing: bool, ok: &Confirms) -> R<Vec<String>> {
     let rows = match select {
         None | Some(DEFAULT) => default_rows(plan, rights_missing),
@@ -99,6 +106,9 @@ pub fn apply_ids(plan: &Plan, select: Option<&str>, rights_missing: bool, ok: &C
         }
         if is_revert(&c.target) && !ok.reverts {
             return Err(refused(format!("row {row} puts back an old registry value: add --confirm-reverts to do it")));
+        }
+        if is_lookalike(c) && !ok.lookalike {
+            return Err(refused(format!("row {row} is a folder only named like the program, not proven to be its own: look at it, then add --confirm-lookalike to remove it")));
         }
     }
     if chosen.is_empty() {
@@ -162,8 +172,8 @@ mod tests {
         let svc = Target::Service { name: "svc".into() };
         let rev = Target::RegRevert { key: RegPath::new(Hive::Hkcu, View::V64, "Software\\Y"), name: "v".into(), previous: RegVal { name: "v".into(), kind: 1, data: vec![] } };
         let p = plan(vec![cand("a", path(r"C:\a"), true, false), cand("b", path(r"C:\b"), true, true), cand("c", hklm.clone(), true, false), cand("d", svc, false, false), cand("e", rev, false, false), cand("f", path(r"C:\f"), false, false)]);
-        let none = Confirms { system: false, reverts: false };
-        let all = Confirms { system: true, reverts: true };
+        let none = Confirms { system: false, reverts: false, lookalike: false };
+        let all = Confirms { system: true, reverts: true, lookalike: true };
         assert_eq!(apply_ids(&p, None, false, &none).unwrap(), ["a", "c"], "the default: preselected, no block");
         assert_eq!(apply_ids(&p, Some("default"), true, &none).unwrap(), ["a"], "a rights row is not in the default without rights");
         assert_eq!(apply_ids(&p, Some("6,1"), true, &none).unwrap(), ["a", "f"], "rows sorted, 1-based");
@@ -171,7 +181,7 @@ mod tests {
         assert!(apply_ids(&p, Some("3"), true, &all).unwrap_err().msg.contains("--elevate"), "a rights row without rights");
         assert!(apply_ids(&p, Some("4"), false, &none).unwrap_err().msg.contains("--confirm-system"));
         assert_eq!(apply_ids(&p, Some("4"), false, &all).unwrap(), ["d"]);
-        assert!(apply_ids(&p, Some("5"), false, &Confirms { system: true, reverts: false }).unwrap_err().msg.contains("--confirm-reverts"));
+        assert!(apply_ids(&p, Some("5"), false, &Confirms { system: true, reverts: false, lookalike: false }).unwrap_err().msg.contains("--confirm-reverts"));
         assert_eq!(apply_ids(&p, Some("7"), false, &all).unwrap_err().code, 2, "a row that does not exist");
         assert_eq!(apply_ids(&p, Some("x"), false, &all).unwrap_err().code, 64, "a bad list");
         assert_eq!(apply_ids(&p, Some("0"), false, &all).unwrap_err().code, 2);
@@ -187,7 +197,21 @@ mod tests {
         a.together = Some("choco:x".into());
         b.together = Some("choco:x".into());
         let p = plan(vec![a, cand("c", path(r"C:\c"), false, false), b]);
-        let none = Confirms { system: false, reverts: false };
+        let none = Confirms { system: false, reverts: false, lookalike: false };
         assert_eq!(apply_ids(&p, Some("1"), false, &none).unwrap(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_lookalike_folder_needs_its_own_confirmation_and_is_never_default() {
+        let mut l = cand("l", path(r"C:\l"), true, false);
+        l.group = Group::Lookalike;
+        // even a forged "selected" look-alike row is not the default's business here: the core never sets it, and an explicit choice is confirmed
+        let p = plan(vec![cand("a", path(r"C:"), true, false), l, cand("z", path(r"C:\z"), false, false)]);
+        let none = Confirms { system: true, reverts: true, lookalike: false };
+        let yes = Confirms { lookalike: true, ..none };
+        assert!(apply_ids(&p, Some("2"), false, &none).unwrap_err().msg.contains("--confirm-lookalike"));
+        assert_eq!(apply_ids(&p, Some("2"), false, &yes).unwrap(), ["l"]);
+        assert!(apply_ids(&p, Some("1,2"), false, &none).is_err(), "refused whole");
+        assert!(is_lookalike(&p.candidates[1]) && !is_lookalike(&p.candidates[0]));
     }
 }

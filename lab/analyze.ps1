@@ -80,6 +80,7 @@ function Get-Sel($Plan, [string]$Policy) {
         $free = (@($_.blocks).Count -eq 0)
         if ($Policy -eq 'default') { $_.selected }
         elseif ($Policy -eq 'default+reverts') { $_.selected -or ($_.group -eq 'revert' -and $free) }
+        elseif ($Policy -eq 'default+lookalike') { $_.selected -or ($_.group -eq 'lookalike' -and $free) }
         elseif ($Policy -eq 'default+system') { $_.selected -or (($_.group -eq 'services' -or $_.group -eq 'handlers' -or $_.group -eq 'browser' -or $_.group -eq 'policies') -and $free) }
         else { $free -and -not (@($_.evidence | Where-Object { $_.code -eq 'userDataLikely' }).Count) }
     } | ForEach-Object { Norm-Id $_.id })
@@ -1162,6 +1163,42 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $res['inno'] = "manifest $($imp.Count) paths, innoLog on $(@($cands | Where-Object { @($_.evidence | Where-Object { $_.code -eq 'innoLog' }).Count }).Count) candidates"
     }
 
+    # Rule 46 (lookalike, docs/lookalike-names.md "Removal"): look-alike folders as removable rows, in the guest where the offer is on (`lookalike::allow_in_guest`). The expected Weak rows are
+    # candidates of the group `lookalike`, tier weak, never selected, with the `lookalike` evidence naming the rule (and `userDataLikely` exactly where the scenario says); the report-only rule is in
+    # `plan.lookalikes` and not a candidate; the blocked rows are candidates with `sharedWithOtherApp`; no look-alike row is in the default selection. Apply and restore are judged by the generic rules.
+    if ($sc.lookalike) {
+        $expand46 = { param($t) foreach ($k in $tok.Keys) { $t = $t.Replace("{$k}", $tok[$k]) }; $t.ToLower().TrimEnd('\') }
+        $byPath46 = { param($t) @($cands | Where-Object { $_.nid -ceq ('path:' + (& $expand46 $t)) } | Select-Object -First 1) }
+        $n46 = 0
+        foreach ($w in @($sc.lookalike.weak)) {
+            $c46 = @(& $byPath46 $w.path)
+            if (-not $c46.Count) { Add-Reason 'FAIL' "the look-alike row $($w.path) is not a candidate"; continue }
+            $c = $c46[0]; $n46++
+            if ($c.group -ne 'lookalike') { Add-Reason 'FAIL' "$($w.path) is in the group $($c.group)" }
+            if ($c.tier -ne 'weak') { Add-Reason 'FAIL' "$($w.path): tier $($c.tier) (blocks: $(@($c.blocks | ForEach-Object { "$($_.code): $($_.detail)" }) -join '; '))" }
+            if ($c.selected) { Add-Reason 'FAIL' "$($w.path) is preselected" }
+            $e46 = @($c.evidence | Where-Object { $_.code -eq 'lookalike' })
+            if (-not $e46.Count -or $e46[0].detail -ne $w.rule) { Add-Reason 'FAIL' "$($w.path): evidence rule '$(@($e46 | ForEach-Object { $_.detail }) -join ',')' expected $($w.rule)" }
+            $d46 = [bool]@($c.evidence | Where-Object { $_.code -eq 'userDataLikely' }).Count
+            if ($d46 -ne [bool]$w.data) { Add-Reason 'FAIL' "$($w.path): userDataLikely is $d46, expected $($w.data)" }
+        }
+        foreach ($t in @($sc.lookalike.reported)) {
+            $w = & $expand46 $t.path
+            $r46 = @($plan.lookalikes | Where-Object { ([string]$_.path).ToLower().TrimEnd('\') -ceq $w })
+            if (-not $r46.Count -or $r46[0].rule -ne $t.rule) { Add-Reason 'FAIL' "$($t.path) is not reported with the rule $($t.rule)" }
+            if (@(& $byPath46 $t.path).Count) { Add-Reason 'FAIL' "$($t.path) (rule $($t.rule)) is a candidate: only otherVendor and squashed may be offered" }
+        }
+        foreach ($t in @($sc.lookalike.blocked)) {
+            $c46 = @(& $byPath46 $t)
+            if (-not $c46.Count) { Add-Reason 'FAIL' "the blocked look-alike row $t is not a candidate"; continue }
+            if (-not @($c46[0].blocks | Where-Object { $_.code -eq 'sharedWithOtherApp' }).Count) { Add-Reason 'FAIL' "$t is not blocked as shared: $(@($c46[0].blocks | ForEach-Object { "$($_.code): $($_.detail)" }) -join '; ')" }
+            if ($c46[0].selected) { Add-Reason 'FAIL' "$t is preselected" }
+        }
+        if (@($cands | Where-Object { $_.group -eq 'lookalike' -and $_.selected }).Count) { Add-Reason 'FAIL' 'a look-alike row is in the default selection' }
+        if (@($plan.lookalikes | Where-Object { $_.rule -eq 'otherVendor' -or $_.rule -eq 'squashed' }).Count -and $n46 -eq 0) { Add-Reason 'FAIL' 'removable rules stayed in the report: the offer is off in the guest' }
+        $res['lookalike'] = "$n46 Weak rows, $(@($cands | Where-Object { $_.group -eq 'lookalike' }).Count) look-alike candidates, $(@($plan.lookalikes).Count) reported"
+    }
+
     # Rule 40 (aumid scenarios, docs/usage-traces.md "By AUMID", roadmap 13a): the begin step recorded the application IDs of the program's links, the folder came from the uninstaller and
     # the icon (the operation has no InstallLocation yet has links), every trace in those places is a Traces candidate and never preselected, the ID another program's link also carries is
     # sharedWithOtherApp, the Microsoft-looking one is protectedRegistry, an ID nobody recorded is not offered, and a path tree whose folder is still there is appStillInstalled.
@@ -1517,7 +1554,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

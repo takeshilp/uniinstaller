@@ -55,45 +55,57 @@ fn real_system_preview_dump() {
     // `UNI_PREVIEW_REVIEW=1` adds, for every program with a launch, the plan of a review (`ops::review_probe`) as lines prefixed `R\t`; without it the output is
     // exactly what it was before the review dump existed (the prefix keeps the two apart in one file).
     let review = std::env::var_os("UNI_PREVIEW_REVIEW").is_some();
-    let mut lines = Vec::new();
-    for a in &apps {
-        let mut runs = vec![("", ops::preview(&env, &a.id))];
-        if review && ops::describe(&env, &a.id).is_ok_and(|d| d.launch.is_some()) {
-            runs.push(("R\t", ops::review_probe(&env, &a.id)));
-        }
-        for (prefix, plan) in runs {
-            let id = format!("{prefix}{}", a.id);
-            match plan {
-                Err(e) => lines.push(format!("{id}\tERROR\t{e}")),
-                Ok(p) => {
-                    lines.push(format!("{id}\tDIR\t{:?}", p.install_dir_status));
-                    for c in &p.candidates {
-                        let mut b: Vec<String> = c.blocks.iter().map(|b| format!("{:?}: {}", b.code, b.detail)).collect();
-                        b.sort();
-                        lines.push(format!("{id}\t{}\t{:?}\t{}\t{}\t{}", c.id, c.tier, c.score, c.selected, b.join(" | ")));
-                    }
-                    // counts only, and only when other users' profiles were reported (docs/profiles.md): a single-user machine adds no line
-                    if !p.other_users.is_empty() {
-                        lines.push(format!("{id}\tOTHER\t{}\t{}", p.other_users.len(), p.other_users.iter().map(|u| u.found.len()).sum::<usize>()));
-                    }
-                    // counts only (docs/references.md): records, files not on disk, keys not checked, records and keys over the caps, a failed read
-                    if let Some(r) = &p.references {
-                        let missing = r.found.iter().filter(|x| x.missing).count();
-                        lines.push(format!("{id}\tREFS\t{}\t{missing}\t{}\t{}\t{}\t{}", r.found.len(), r.unchecked.len(), r.dropped, r.dropped_keys, u8::from(r.error.is_some())));
-                    }
-                    // counts only, and only when non-empty: the report-only places (docs/launchers.md Saves, docs/lookalike-names.md); no candidate line changes
-                    if !p.saves.is_empty() {
-                        lines.push(format!("{id}\tSAVES\t{}", p.saves.len()));
-                    }
-                    if !p.lookalikes.is_empty() {
-                        lines.push(format!("{id}\tLOOKALIKE\t{}", p.lookalikes.len()));
+    let dump = || -> Vec<String> {
+        let mut lines = Vec::new();
+        for a in &apps {
+            let mut runs = vec![("", ops::preview(&env, &a.id))];
+            if review && ops::describe(&env, &a.id).is_ok_and(|d| d.launch.is_some()) {
+                runs.push(("R\t", ops::review_probe(&env, &a.id)));
+            }
+            for (prefix, plan) in runs {
+                let id = format!("{prefix}{}", a.id);
+                match plan {
+                    Err(e) => lines.push(format!("{id}\tERROR\t{e}")),
+                    Ok(p) => {
+                        lines.push(format!("{id}\tDIR\t{:?}", p.install_dir_status));
+                        for c in &p.candidates {
+                            let mut b: Vec<String> = c.blocks.iter().map(|b| format!("{:?}: {}", b.code, b.detail)).collect();
+                            b.sort();
+                            lines.push(format!("{id}\t{}\t{:?}\t{}\t{}\t{}", c.id, c.tier, c.score, c.selected, b.join(" | ")));
+                        }
+                        // counts only, and only when other users' profiles were reported (docs/profiles.md): a single-user machine adds no line
+                        if !p.other_users.is_empty() {
+                            lines.push(format!("{id}\tOTHER\t{}\t{}", p.other_users.len(), p.other_users.iter().map(|u| u.found.len()).sum::<usize>()));
+                        }
+                        // counts only (docs/references.md): records, files not on disk, keys not checked, records and keys over the caps, a failed read
+                        if let Some(r) = &p.references {
+                            let missing = r.found.iter().filter(|x| x.missing).count();
+                            lines.push(format!("{id}\tREFS\t{}\t{missing}\t{}\t{}\t{}\t{}", r.found.len(), r.unchecked.len(), r.dropped, r.dropped_keys, u8::from(r.error.is_some())));
+                        }
+                        // counts only, and only when non-empty: the report-only places (docs/launchers.md Saves, docs/lookalike-names.md); no candidate line changes
+                        if !p.saves.is_empty() {
+                            lines.push(format!("{id}\tSAVES\t{}", p.saves.len()));
+                        }
+                        if !p.lookalikes.is_empty() {
+                            lines.push(format!("{id}\tLOOKALIKE\t{}", p.lookalikes.len()));
+                        }
                     }
                 }
             }
         }
-    }
+        lines
+    };
+    let lines = dump();
     std::fs::write(&out, lines.join("\n") + "\n").unwrap();
     println!("{} programs, {} lines, {} ms", apps.len(), lines.len(), t.elapsed().as_millis());
+    // `UNI_PREVIEW_OFFER=1`: a second pass with the look-alike offer on (`lookalike::measure_only`, read only), written beside the dump as `<file>.offer`
+    // (docs/lookalike-names.md "Removal"). The first pass above is what the dump always was: with the switch off it is byte-identical to the build before.
+    if std::env::var_os("UNI_PREVIEW_OFFER").is_some() {
+        uni_core::lookalike::measure_only();
+        let lines = dump();
+        std::fs::write(std::path::PathBuf::from(&out).with_extension("offer"), lines.join("\n") + "\n").unwrap();
+        println!("offer pass: {} lines", lines.len());
+    }
 }
 
 /// Read-only: times the dry run of every listed program (`UNI_PREVIEW_HIDDEN=1` adds the hidden entries) and the folder walk of every direct

@@ -532,8 +532,15 @@ fn your_files_are_reported_for_every_program_and_never_offered() {
     assert_eq!(plan.saves, want);
 }
 
+/// The candidates that are not an offered look-alike folder (docs/lookalike-names.md "Removal"): what the report never changes.
+fn without_lookalikes(plan: &Plan) -> Vec<&Candidate> {
+    plan.candidates.iter().filter(|c| c.group != Group::Lookalike).collect()
+}
+
+// A deliberate change of the specification (roadmap 13 S2b): in the sandbox the `squashed` and `otherVendor` rows are also offered as Weak candidates
+// (`Group::Lookalike`), so the report and the offer are read together (`lookalike::rows`) and "change no candidate" narrows to every other candidate.
 #[test]
-fn lookalike_folders_are_reported_per_rule_and_change_no_candidate() {
+fn lookalike_folders_are_reported_per_rule_and_change_no_other_candidate() {
     let f = Fixture::new();
     let (ro, lo, pd) = (roaming(&f.env), orphan_root(&f.env, "LocalAppData"), orphan_root(&f.env, "ProgramData"));
     let tool = pf(&f.env).join("Acme Ledger Pad");
@@ -557,24 +564,31 @@ fn lookalike_folders_are_reported_per_rule_and_change_no_candidate() {
     fs::create_dir_all(lo.join("AcmeLedgerPad").join("Profiles")).unwrap();
     let other = named_app("Another Vendor", None, None);
     let before = scan::scan(&f.env, &app, None, std::slice::from_ref(&other), true, None, None, None).unwrap();
-    let mut got: Vec<(PathBuf, LookalikeRule, bool)> = before.lookalikes.iter().map(|r| (r.path.clone(), r.rule, r.user_data)).collect();
+    let mut got: Vec<(PathBuf, LookalikeRule, bool)> = uni_core::lookalike::rows(&app, &before).iter().map(|r| (r.lookalike.path.clone(), r.lookalike.rule, r.lookalike.user_data)).collect();
     got.sort_by_key(|r| paths::norm(&r.0));
     let mut want: Vec<(PathBuf, LookalikeRule, bool)> = rows_dirs.iter().map(|(p, r)| (p.clone(), *r, p.ends_with("AcmeLedgerPad"))).collect();
     want.sort_by_key(|r| paths::norm(&r.0));
     assert_eq!(got, want);
-    assert!(before.lookalikes.iter().all(|r| before.candidates.iter().all(|c| !path_of(c).is_some_and(|p| paths::norm(p) == paths::norm(&r.path)))), "a row is never a candidate");
+    assert!(before.lookalikes.iter().all(|r| before.candidates.iter().all(|c| !path_of(c).is_some_and(|p| paths::norm(p) == paths::norm(&r.path)))), "a report row is never a candidate");
+    assert_eq!(before.lookalikes.iter().map(|r| r.rule).collect::<Vec<_>>().len(), 2, "only the two report-only rules stay in the report: {:?}", before.lookalikes);
+    let offered: Vec<&Candidate> = before.candidates.iter().filter(|c| c.group == Group::Lookalike).collect();
+    assert_eq!(offered.len(), 2, "the two removable rules are candidates");
+    assert!(offered.iter().all(|c| c.tier != Tier::Review && c.tier != Tier::Safe && !c.selected && c.score <= 15), "Weak or blocked, never selected: {offered:?}");
+    assert!(offered.iter().any(|c| c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely)), "the folder with `Profiles` carries the data warning");
+    let in_pd = find_path(&before, &pd.join("Other Vendor").join("Acme Ledger Pad"));
+    assert!(in_pd.blocks.iter().any(|b| b.code == BlockCode::OutsideAllowedZone && b.detail.contains("shared by every user")), "ProgramData needs an HKLM source: {:?}", in_pd.blocks);
     // another program's settings folder holds `Other Vendor`: its row goes, nothing else changes
     let owner = named_app("Other Vendor", None, None);
     let with_owner = scan::scan(&f.env, &app, None, &[owner], true, None, None, None).unwrap();
-    assert_eq!(with_owner.lookalikes.len(), 3, "{:?}", with_owner.lookalikes);
-    assert_eq!(with_owner.candidates, before.candidates);
+    assert_eq!(uni_core::lookalike::rows(&app, &with_owner).len(), 3, "{:?}", with_owner.lookalikes);
+    assert_eq!(without_lookalikes(&with_owner), without_lookalikes(&before));
     // with every look-alike gone the candidates are the same and the plan has no rows (and no `lookalikes` in its JSON)
     for (p, _) in &rows_dirs {
         fs::remove_dir_all(p).unwrap();
     }
     let after = scan::scan(&f.env, &app, None, &[other], true, None, None, None).unwrap();
     assert!(after.lookalikes.is_empty(), "{:?}", after.lookalikes);
-    assert_eq!(after.candidates, before.candidates, "the report changes no candidate");
+    assert_eq!(without_lookalikes(&after), without_lookalikes(&before), "the report changes no other candidate");
     assert!(!serde_json::to_string(&after).unwrap().contains("lookalikes"));
     // a junction at a rule's place gives no row; a forced removal, a Microsoft program and a package get none
     let outside = f.second_dir().join("elsewhere");

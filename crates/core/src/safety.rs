@@ -86,8 +86,11 @@ pub const W_TRACE_MODIFIED: i32 = 50;
 pub const W_MSI: i32 = 50;
 /// The same for any other component folder: Weak, so only an individual tick takes it (a vendor or shared folder must not go with the group).
 pub const W_MSI_FOLDER: i32 = 35;
+/// A folder named like the program (docs/lookalike-names.md): always Weak, with or without `UserDataLikely`.
+pub const W_LOOKALIKE: i32 = 15;
 pub const SAFE_AT: i32 = 80;
 pub const REVIEW_AT: i32 = 40;
+const _: () = assert!(W_LOOKALIKE < REVIEW_AT);
 
 pub fn tier(score: i32, has_blocks: bool) -> Tier {
     if has_blocks {
@@ -108,7 +111,7 @@ pub fn tier(score: i32, has_blocks: bool) -> Tier {
 // shortcut: install-dir leftovers are never preselected unless a trace journal confirms them (they score at most Review otherwise),
 // the user ticks them.
 pub fn default_selected(tier: Tier, group: Group, user_data: bool) -> bool {
-    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package | Group::Traces | Group::Firewall | Group::Browser | Group::Policies) && !user_data
+    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package | Group::Traces | Group::Firewall | Group::Browser | Group::Policies | Group::Lookalike) && !user_data
 }
 
 /// Top-level Classes keys that are no file type: never the base of a handler shell.
@@ -253,6 +256,8 @@ pub struct Anchors {
     /// Every shortcut and taskbar pin on this machine with its target and ID, read on first use only (`usage::live_links`): the shared-ID rule needs it
     /// only when a recorded ID matched a value.
     pub live_links: std::cell::OnceCell<Vec<crate::usage::LiveLink>>,
+    /// Every other program's names as a look-alike folder is judged against them (`lookalike::claimed_by`); read by nothing else, so no other rule changes.
+    pub names: Vec<crate::lookalike::Other>,
 }
 
 impl Anchors {

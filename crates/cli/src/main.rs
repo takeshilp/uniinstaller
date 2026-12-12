@@ -21,7 +21,7 @@ fn write_command(cmd: &str, rest: &[String]) -> i32 {
             "prepare" => &["--managers", "--out", "--json"],
             "uninstall" => &["--seen", "--quiet", "--managers", "--hidden-ok", "--no-keep-data", "--elevate", "--json", "--restore-point"],
             "review" => &["--out", "--json", "--elevate"],
-            "apply" => &["--seen", "--select", "--retry", "--confirm-system", "--confirm-reverts", "--elevate", "--json"],
+            "apply" => &["--seen", "--select", "--retry", "--confirm-system", "--confirm-reverts", "--confirm-lookalike", "--elevate", "--json"],
             "restore" => &["--seen", "--select", "--elevate", "--json"],
             "holders" => &["--out", "--json", "--elevate"],
             "close-retry" => &["--seen", "--elevate", "--json"],
@@ -261,12 +261,14 @@ fn run() -> Result<(), String> {
         "lookalikes" => {
             // read only: for every listed registry program, the folders named almost like it (docs/lookalike-names.md); --csv is the measuring protocol's format
             let env = Env::from_process_env().map_err(|e| e.0)?;
+            // the offer is measured too (docs/lookalike-names.md): the previews hold the removable rows, nothing is ever applied here
+            uni_core::lookalike::measure_only();
             let t = std::time::Instant::now();
             let apps = inventory::list_programs(&env, false).map_err(|e| e.0)?;
             let mut rows: Vec<uni_core::lookalike::Row> = Vec::new();
             for a in &apps {
                 match uni_core::ops::preview(&env, &a.id) {
-                    Ok(p) => rows.extend(p.lookalikes.into_iter().map(|lookalike| uni_core::lookalike::Row { app_id: a.id.clone(), name: a.display_name.clone(), publisher: a.publisher.clone().unwrap_or_default(), lookalike })),
+                    Ok(p) => rows.extend(uni_core::lookalike::rows(a, &p)),
                     Err(e) => eprintln!("{}: {}", a.display_name, e.0),
                 }
             }
@@ -276,7 +278,7 @@ fn run() -> Result<(), String> {
                 print!("{}", uni_core::lookalike::csv(&rows));
             } else {
                 for r in &rows {
-                    println!("{:?}\t{}\t{}\t{}", r.lookalike.rule, r.name, r.lookalike.path.display(), if r.lookalike.user_data { "data" } else { "" });
+                    println!("{:?}\t{}\t{}\t{}\t{}", r.lookalike.rule, r.name, r.lookalike.path.display(), if r.lookalike.user_data { "data" } else { "" }, r.offer);
                 }
             }
             use uni_core::model::LookalikeRule as R;
@@ -339,7 +341,7 @@ fn run() -> Result<(), String> {
         }
         _ => println!(
             "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
-             acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
+             acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-lookalike] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
             env!("CARGO_PKG_VERSION")
         ),
     }

@@ -90,6 +90,12 @@
       { path: P + '\\Local\\Blue\\Notes<b>', rule: 'someNewRule', userData: false },
     ];
   }
+  // LOOKALIKE-CAND-MOCK: look-alike folders as removable rows (docs/lookalike-names.md "Removal"): two Weak rows (one with the data warning) and a blocked one; test data only
+  if (is('lookalikecandsb', 'lookalikecands')) {
+    const lk = (id, p, rule, more, blocks) => ({ ...c(id, 'lookalike', path(p, 'dir'), blocks ? 'blocked' : 'weak', 15, 20480, false, [{ code: 'lookalike', points: 15, detail: rule }, ...more]), blocks: blocks || [] });
+    plan.candidates.push(lk('lk1', P + '\\Local\\BlueNotes', 'squashed', []), lk('lk2', P + '\\Roaming\\Other Vendor\\Blue Notes', 'otherVendor', [ev('userDataLikely', -50)]),
+      lk('lk3', P + '\\Local\\Foo\\Blue Notes', 'otherVendor', [], [{ code: 'sharedWithOtherApp', detail: 'holds the install records of other games' }]));
+  }
   // every group, the two report cards and a trace strip
   if (is('reviewall', 'reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb')) {
     plan.candidates.push(
@@ -168,7 +174,7 @@
     plan.saves = ['C:\\Sandbox\\Documents\\My Games\\Sandbox Game', 'C:\\Sandbox\\Steam\\userdata\\777\\4242'];
     plan.installDirStatus = { type: 'confirmed' };
   }
-  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb')) { op.status = 'awaitingReview'; op.items = []; }
+  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb', 'lookalikecandsb', 'lookalikecands')) { op.status = 'awaitingReview'; op.items = []; }
   if (is('restored')) { op.status = 'restored'; op.items.forEach((i, k) => { i.restore = k === 0 ? 'conflict' : 'restored'; }); }
   if (is('resultlocked', 'modalclose')) {
     op.status = 'partiallyCompleted'; op.statusDetail = 'some items were not removed';
@@ -1892,9 +1898,9 @@
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await openB();
-    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="confirm"]');
-    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="modal-run"]');
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await openB();
+    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="confirm"]');
+    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
     if (['previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
     if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
@@ -1918,6 +1924,31 @@
       ok('review: a report row is not a candidate (no group for it)', !document.querySelector('input[data-act="toggle"][data-id^="lk"]') && !/NaN|undefined/.test(txt('#main')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
+    if (s === 'lookalikecandsb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 600)));
+      await wait(300);
+      await click('[data-act="expand"][data-group="lookalike"]'); await wait(150);
+      const head = document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]'), row = (id) => document.querySelector('input[data-act="toggle"][data-id="' + id + '"]');
+      const rowsOf = () => [...document.querySelectorAll('#grp-lookalike .child')], rows = rowsOf();
+      ok('lookalike: the group card has its title and its warning', /Папки с похожим именем/.test(txt('#main')) && /прежде чем удалять/.test(txt('#main')));
+      ok('lookalike: three rows', rows.length === 3);
+      ok('lookalike: the group box is disabled (nothing in it can be ticked as a group)', !!head && head.disabled && !head.checked);
+      ok('lookalike: no row is ticked at the start', !!row('lk1') && !row('lk1').checked && !row('lk2').checked);
+      const gt = document.querySelector('.group-toggle[data-group="lookalike"]'); gt.focus();
+      gt.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })); await wait(120);
+      ok('lookalike: Ctrl+A ticks nothing in the group', !document.querySelector('input[data-act="toggle"][data-id^="lk"]:checked'));
+      row('lk1').focus(); row('lk1').click(); await wait(120);
+      ok('lookalike: a single tick works and keeps focus', row('lk1').checked && document.activeElement === row('lk1'));
+      ok('lookalike: the head box stays disabled after a tick', document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]').disabled);
+      const el = (id) => document.querySelector('input[data-act="toggle"][data-id="' + id + '"]')?.closest('.child'), r = [el('lk1'), el('lk2'), el('lk3')];
+      ok('lookalike: the row names its rule in Russian', r[0] && /имя без пробелов и знаков/.test(r[0].textContent) && !/слабое совпадение/.test(r[0].textContent));
+      ok('lookalike: the data warning is in the row that has it, only there', r[1] && /в папке другого производителя/.test(r[1].textContent) && /похоже на ваши данные/.test(r[1].textContent) && !/похоже на ваши данные/.test(r[0].textContent));
+      ok('lookalike: a blocked row has no usable box and says why in Russian', !!row('lk3') && row('lk3').disabled && /Заблокировано/.test(r[2].textContent) && /записи об установленных играх/.test(r[2].textContent));
+      ok('lookalike: nothing is undefined', !/NaN|undefined/.test(txt('#main')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
+    if (s === 'lookalikecands') { await wait(300); await click('[data-act="expand"][data-group="lookalike"]'); document.querySelector('#grp-lookalike').scrollIntoView({ block: 'center' }); await wait(100); }
     if (s === 'blocked') await click('[data-act="expand"][data-group="data"]');
     if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewfwsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
     if (s === 'rights' || s === 'rightsop' || s === 'rightsopsb') { await wait(300); for (const g of ['registry', 'services', 'handlers']) await click('[data-act="expand"][data-group="' + g + '"]'); }

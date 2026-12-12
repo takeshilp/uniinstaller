@@ -1,8 +1,8 @@
-# Look-alike folders (roadmap 13, report only)
+# Look-alike folders (roadmap 13: report, and removal behind a switch)
 
 Folders in the AppData and ProgramData roots whose names are a deterministic variant of a listed program's name, found by four fixed rules, shown on the review as a card
-"Папки с похожим именем. Мы их не трогаем — проверьте сами" and listed by `uni lookalikes`. **Report only**: a row is never a candidate, never removed, moved or restored, and no
-score, anchor, evidence or hard block of the scan changes. Removal (roadmap 13, S2b) is **not built**; its gate is at the end of this file. The code is `crates/core/src/lookalike.rs`;
+"Папки с похожим именем. Мы их не трогаем — проверьте сами" and listed by `uni lookalikes`. **Report only while the switch is off**: a row is never a candidate, never removed, moved or restored, and no
+score, anchor, evidence or hard block of the scan changes. Removal (roadmap 13, S2b) is **built and switched off** (`lookalike::OFFER = false`, section "Removal (S2b)" at the end of this file); with the switch off nothing below changes. The code is `crates/core/src/lookalike.rs`;
 `Plan.lookalikes` (`Vec<Lookalike { path, rule, userData }>`, `serde(default, skip_serializing_if = "Vec::is_empty")`) carries the rows.
 
 ## Why
@@ -43,7 +43,7 @@ at most 50. `userData` is a shallow read of one level (never a walk: `Google\Chr
 `lookalikesb` (10 checks).
 
 ## `uni lookalikes [--json|--csv]` and the measuring protocol
-Read only. For every listed registry program it runs `ops::preview` and prints the rows of `Plan.lookalikes`; the CSV has `app,name,publisher,path,rule,userData,label,note` (cells
+Read only. For every listed registry program it runs `ops::preview` and prints the rows of `Plan.lookalikes`; the CSV has `app,name,publisher,path,rule,userData,label,note,offer,userDataLikely,entries` (the last three are S2b's; cells
 cleaned by `orphans::csv_cell`: control and bidi characters removed, a leading `= + - @` quoted). It is the product's own code, so what the owner labels is exactly what a removal would
 offer (a PowerShell copy of the rules, like `docs/measure/orphans.ps1`, could drift). The run takes about a minute (one preview per program).
 
@@ -89,15 +89,57 @@ Pooled with the owner's machine (M1, 13/13), per rule: `otherVendor` 61 rows, 60
 two entries, one folder) must block its folder as shared; `ProgramData\Epic\EpicGamesLauncher` holds the manifests of installed Epic games; many rows hold user data
 (browser profiles, saves). Every row belongs to an installed program: precision on the leftovers of removed programs is not measured.
 
-## Gate for removal (S2b, not built)
-Starts only when the protocol is done: rows of the owner's two other machines labelled; per rule at least 20 labelled rows over the three machines, at least 90% `true`, no `data` row
-outside `userData`; a rule that misses stays report only. Then a new plan with its own critic (data loss, stored format). What that design must contain: an anchor side strictly wider
-than the candidate side (the sibling guard and the parent check run again at apply; the target-side exclusions never apply to the anchor side; a separate `Anchors` field read only by
-`eval_path`); a candidate inside another program's settings folder blocked; a look-alike evidence code excluded from `heuristic` so it never lifts a far `TraceCreated`; look-alike
-rows added after every other section and never taking part in `holds_found` or the nested drop; the rule and the data warning in the row; no `serde(other)` on `EvidenceCode`
-(an older build lists such an operation `Broken`: say so in docs/architecture.md); a measured walk budget for a large look-alike folder (`Google\Chrome`); a lab scenario.
+## Removal (S2b, built, switched off)
+**The switch.** `lookalike::OFFER` is `false`. `offering(env)` is `OFFER || env.sandbox || ON`; `ON` is set only by `lookalike::allow_in_guest()` (`uni-lab`, after its guest check, like the
+firewall switch) and `lookalike::measure_only()` (read-only callers: `uni lookalikes`, the second pass of the real dump). A test greps `src-tauri/src/*.rs` and `crates/cli/src/flow.rs`
+and fails if either calls them. With the switch off a real plan has no look-alike candidate, the report rows are what they were, and the real dump is byte-equal to the build before
+(measured, below). The owner turns it on by changing the constant after the data condition of the old gate is met (below).
+
+**What may be offered.** Only the rules `otherVendor` and `squashed` (the two that met 20 rows and 90%). `suffix` and `noPublisher` stay report only. The offered row is a new group
+`Group::Lookalike` with the evidence `EvidenceCode::Lookalike` (`detail` = the rule's JSON name), both appended last to their enums, **no `serde(other)`**, SCHEMA stays 2: an older build
+that opens such an operation lists it `Broken` (no real-system plan has one while the switch is off). The weight `W_LOOKALIKE = 15` is below `REVIEW_AT` (a `const` assert), so the
+row is always Weak (-35 more with `UserDataLikely`); `default_selected` excludes the group; `scan::heuristic` ignores the evidence, so it never lifts a far `TraceCreated`. In
+`scan_pre`, after the other sections, `take_offered` moves the offered rows out of the report into candidates: a row inside another removable row is dropped (`nested` in the CSV),
+at most `OFFER_ROWS = 20` per plan (the rest `over-limit`; blocked rows count). Look-alike candidates never take part in `holds_found` or the nested drop of the other groups.
+
+**The judgement** (`lookalike::problem`, run by `eval_path` at scan and again at apply; the first that fits blocks, and a block gives `Ident::None` and size 0, nothing is walked):
+not offering -> Unsupported; the target is not a folder, or a link (`look_link` Unknown -> Unverifiable); not `eligible` (a forced removal, Microsoft, a package, a manager program);
+not at depth 1 or 2 under Roaming, Local, LocalLow or ProgramData; a ProgramData row only when the program has an HKLM source ("a folder shared by every user of a program installed
+for one user"); the name must still be `Squashed` or `OtherVendor` against `Subject::new(app, &[])` (a forged row of another rule fails); then, against the **anchor side**
+`Anchors.names` (the other programs' names, wider than the candidate side): equal to another program's name (also its `-updater` and `-desktop` forms), a parent that is a tool prefix
+of one (4 letters or more), a sibling token contained in another program's name, a remainder, or a folder holding a child named like another program: `SharedWithOtherApp`; inside any
+`anchors.dirs`, `derived_dirs` or `data_dirs`: `SharedWithOtherApp`; the install folder is, holds or lies in it: `OutsideAllowedZone`; Epic's `Data\Manifests\*.item` inside (the
+install records of other games): `SharedWithOtherApp`. Every read is bounded and **fails closed**: a link, a read error or too many entries is `Unverifiable`, never "fine".
+
+**The walk and the data warning.** `eval_path` walks an offered folder with a budget of `LOOKALIKE_WALK_MAX = 10,000` entries (over it: TooLarge, "more than 10000 entries (a folder
+named like the program)"). `data_marks` (bounded) sets `UserDataLikely` when it finds a folder `saved`, `savesystem`, `saveslots`, `savedata` or `savedgames`, or a file
+`steam_autocloud.vdf` (a read error counts as data). That is the correction to the old gate: its data condition ("no `data` row outside `userData`") is **not measured on M2 to M5**
+(their labels carry no `data` column), and `squashed` **fails it on M1** (`SouthOfMidnight` holds `Saved\SaveSystem` and `userData` did not mark it); `UserDataLikely` now marks it, which is
+why the offered row can warn.
+
+**Never pre-checked.** The GUI group `lookalike` is collapsed and unticked, `okAlone` refuses Weak rows (so the group box and Ctrl+A never tick them) and the row shows the rule and the
+data warning in words instead of "слабое совпадение". The CLI: `select::is_lookalike`, `--confirm-lookalike` (without it a selected look-alike row is refused, exit 2; `--select default`
+never includes one; the retry flow and the interactive review never pass it). `docs/cli.md`.
+
+**Apply and restore.** Apply judges again from the stored row (the sibling registered after the scan blocks it); a changed folder is `Changed`; a tampered row (depth 3, Program Files)
+is `Blocked`. The folder goes to the quarantine like any other path and is restored whole; **restore ignores the anchors** (`tests/lookalike.rs`).
+
+**`uni lookalikes --csv`** adds three columns after `note`: `offer` (`report`, `weak`, `blocked:<code>:<detail>`, `over-limit`, `nested`), `userDataLikely` and `entries` (walked entries, to size the
+budget). The command calls `measure_only()`, so it shows what a removal would offer without a sandbox. The real dump (`UNI_PREVIEW_OFFER=1`) writes a second file `<dump>.offer` after
+`measure_only()`; the first pass is the byte-equal check.
+
+**Before the switch goes on** (owner): re-run `uni lookalikes --csv` on M2 to M5 (new columns), label `data` rows or waive the column, check that no `blocked` row hides a `true` row that
+matters and no `weak` row is another program's. Lab scenario `lookalike` (rule 46; see docs/lab-scenarios.md) proves the real flow in the guest.
+
+**Tests.** Unit (`lookalike.rs`): `anchor_side_is_strictly_wider`, `problem_refuses_other_places`, `problem_sees_the_other_programs`, `problem_reads_fail_closed`, `epic_records_block`,
+`data_marks_find_unreal_and_steam_saves`, `nested_rows_keep_the_outer_and_the_plan_keeps_twenty`, `measure_only_is_not_called_by_acting_code`; `scan::heuristic_ignores_lookalike`.
+Sandbox (`tests/lookalike.rs`, 5): apply and restore round trip (hidden attribute kept), apply judges again after a sibling is registered, a changed folder, tampered rows, restore
+ignores anchors, switch off keeps the rows in the report and a forged row is Unsupported. `tests/scan.rs`: the test above was **renamed and its comparison narrowed on purpose**
+(`lookalike_folders_are_reported_per_rule_and_change_no_other_candidate`: it reads the rows through `lookalike::rows`, because the sandbox offers, and compares the candidates
+without the look-alike group); no safety rule or threshold was changed. CLI: `a_lookalike_folder_needs_its_own_confirmation_and_is_never_default`. Harness: scenes `lookalikecandsb`
+(11 checks) and `lookalikecands` (shots).
 
 ## Shortcuts
-Each is a `// shortcut:` comment in `lookalike.rs` and a line in docs/shortcuts-scan.md. Report only until S2b. Folders only (no registry key by look-alike name). Two levels only.
+Each is a `// shortcut:` comment in `lookalike.rs` and a line in docs/shortcuts-scan.md. Report only while the switch is off. Folders only (no registry key by look-alike name). Two levels only.
 Registry programs only. Suffixes `-updater` and `-desktop` only. The generic-word and tool-manager lists come from one machine. `userData` knows the names of `DATA_DIR_NAMES` only
 (Unreal's `Saved` is not one; upgrade: add it for this report when the labels show it matters). The sibling guard compares whole words of at least three letters (`orphans::rules::tokens`).

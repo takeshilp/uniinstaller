@@ -55,6 +55,8 @@ fn lab_env() -> Result<Env, String> {
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
     // The guest may remove and restore firewall rules through WMI before `firewall::ENABLED` flips (docs/firewall.md); outside the guest nothing sets this.
     uni_core::firewall::allow_in_guest();
+    // The guest offers look-alike folders as removable rows before `lookalike::OFFER` flips (docs/lookalike-names.md "The switch"); the same guest check.
+    uni_core::lookalike::allow_in_guest();
     store::open(&Env::system().map_err(|e| e.0)?).map_err(|e| e.0)
 }
 
@@ -516,11 +518,11 @@ fn package_request(kind: &str, op: &str) -> Option<Request> {
 }
 
 /// `default`: the product's preselection. `default+reverts`: the preselection plus every unblocked revert, like a user who also
-/// confirms the "previous values" group. `default+system`: the preselection plus every unblocked service, task, file-type command shell, usage trace, firewall rule, browser extension key and policy value (the
+/// confirms the "previous values" group. `default+lookalike`: the preselection plus every unblocked look-alike folder (docs/lookalike-names.md). `default+system`: the preselection plus every unblocked service, task, file-type command shell, usage trace, firewall rule, browser extension key and policy value (the
 /// groups the product never preselects). `unblocked`: every candidate without a hard block and without a user-data warning, i.e. a
 /// user who ticks everything the product does not warn about.
 fn select(plan: &Plan, policy: &str) -> Result<Vec<String>, String> {
-    if !matches!(policy, "default" | "default+reverts" | "default+system" | "unblocked") {
+    if !matches!(policy, "default" | "default+reverts" | "default+system" | "default+lookalike" | "unblocked") {
         return Err(format!("unknown policy '{policy}'"));
     }
     Ok(plan
@@ -529,6 +531,7 @@ fn select(plan: &Plan, policy: &str) -> Result<Vec<String>, String> {
         .filter(|c| match policy {
             "default" => c.selected,
             "default+reverts" => c.selected || (c.group == Group::Revert && c.blocks.is_empty()),
+            "default+lookalike" => c.selected || (c.group == Group::Lookalike && c.blocks.is_empty()),
             "default+system" => c.selected || (matches!(c.group, Group::Services | Group::Handlers | Group::Traces | Group::Firewall | Group::Browser | Group::Policies) && c.blocks.is_empty()),
             _ => c.blocks.is_empty() && !c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely),
         })
@@ -856,6 +859,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         // The helper restores firewall rules too (the scenario key `helper`); same guest check as `lab_env`.
         uni_core::firewall::allow_in_guest();
+        uni_core::lookalike::allow_in_guest();
         return match cmd {
             "store-probe" => store_probe(arg(1)?, arg(2)?),
             "policy" => {
@@ -1287,6 +1291,10 @@ mod tests {
         ext.group = Group::Browser;
         let mut force = cand("force", false, vec![], vec![]);
         force.group = Group::Policies;
+        let mut look = cand("look", false, vec![], vec![]);
+        look.group = Group::Lookalike;
+        let mut blocked_look = cand("blocked-look", false, vec![Block { code: BlockCode::SharedWithOtherApp, detail: String::new() }], vec![]);
+        blocked_look.group = Group::Lookalike;
         let plan = Plan {
             schema: SCHEMA,
             created_ms: 0,
@@ -1303,9 +1311,11 @@ mod tests {
             saves: vec![],
             managers_unread: None,
             lookalikes: vec![],
-            candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc, shell, blocked_shell, trace, rule, ext, force],
+            candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc, shell, blocked_shell, trace, rule, ext, force, look, blocked_look],
         };
         assert_eq!(select(&plan, "default").unwrap(), ["safe"], "a service or a shell is never preselected");
         assert_eq!(select(&plan, "default+system").unwrap(), ["safe", "service", "shell", "trace", "rule", "ext", "force"], "only an unblocked service, task, shell, trace, rule, extension key or policy value is added");
+        assert_eq!(select(&plan, "default+lookalike").unwrap(), ["safe", "look"], "an unblocked look-alike folder is added, nothing else");
+        assert!(select(&plan, "unblocked").unwrap().contains(&"look".to_string()), "a user who ticks everything not warned about takes it");
     }
 }

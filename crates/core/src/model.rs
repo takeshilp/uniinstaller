@@ -503,6 +503,9 @@ pub enum Group {
     Browser,
     /// Extension force-install policy values (docs/browser-extensions.md); never preselected, administrator rights. Appended last.
     Policies,
+    /// A folder named like the program (`otherVendor` or `squashed` rule only, docs/lookalike-names.md "Removal"); Weak by construction, never preselected,
+    /// offered only while `lookalike::offering`. Appended last.
+    Lookalike,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -607,6 +610,8 @@ pub enum EvidenceCode {
     MsiComponent,
     /// Listed by the program's Inno Setup log before its uninstaller ran (docs/inno.md).
     InnoLog,
+    /// The folder's name is a look-alike of the program's (`detail` is the rule's JSON name); the weakest evidence there is (docs/lookalike-names.md).
+    Lookalike,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -183,6 +183,7 @@ fn anchors_in(env: &Env, others: &[InstalledApp], threads: usize) -> Anchors {
         a.data_dirs.extend(p.data_dirs);
         a.keys.extend(p.keys);
         a.derived_dirs.extend(p.derived_dirs);
+        a.names.extend(p.names);
     }
     a
 }
@@ -190,6 +191,7 @@ fn anchors_in(env: &Env, others: &[InstalledApp], threads: usize) -> Anchors {
 fn anchors_seq(env: &Env, others: &[InstalledApp]) -> Anchors {
     let mut a = Anchors::default();
     for o in others {
+        a.names.push(crate::lookalike::Other::of(o));
         if let Some(d) = o.install_location.as_deref().filter(|d| is_local_abs(d)) {
             a.dirs.push(canon_if_exists(d));
         }
@@ -470,6 +472,12 @@ pub fn data_volume(env: &Env) -> std::result::Result<u32, String> {
     file_id(&p).map(|i| i.volume).map_err(|e| e.to_string())
 }
 
+/// Evidence that makes a far `TraceCreated` more than a background writer: any positive evidence but the trace itself and a look-alike name (defence in depth:
+/// a look-alike row never lifts another's score).
+fn heuristic(evidence: &[Evidence]) -> bool {
+    evidence.iter().any(|x| x.points > 0 && !matches!(x.code, EvidenceCode::TraceCreated | EvidenceCode::Lookalike))
+}
+
 fn block(code: BlockCode, detail: impl Into<String>) -> Block {
     Block { code, detail: detail.into() }
 }
@@ -739,6 +747,15 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
             None => blocks.push(block(BlockCode::Unverifiable, "the shortcut's target cannot be read")),
         }
     }
+    // A look-alike folder (docs/lookalike-names.md): its own blocks, and a blocked row is not walked (it can never be applied).
+    if group == Group::Lookalike {
+        let extra = crate::lookalike::problem(ctx, path);
+        let refused = !extra.is_empty() || !blocks.is_empty();
+        blocks.extend(extra);
+        if refused {
+            return Eval { blocks, ident: Ident::None {}, size: 0, user_data: false };
+        }
+    }
     let md = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) => return unverifiable(blocks, e),
@@ -763,12 +780,13 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
         return Eval { blocks, ident: Ident::Link { id }, size: 0, user_data: false };
     }
     if md.is_dir() {
-        let w = match paths::walk(path, 200_000) {
+        let (cap, why) = if group == Group::Lookalike { (crate::lookalike::LOOKALIKE_WALK_MAX, "more than 10000 entries (a folder named like the program)") } else { (200_000, "more than 200000 entries") };
+        let w = match paths::walk(path, cap) {
             Ok(w) => w,
             Err(e) => return unverifiable(blocks, e),
         };
         if w.truncated {
-            blocks.push(block(BlockCode::TooLarge, "more than 200000 entries"));
+            blocks.push(block(BlockCode::TooLarge, why));
         }
         if group == Group::ProgramFiles
             && ctx.install_dir.is_some_and(|d| is_inside(path, d))
@@ -777,7 +795,7 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
             let rel = u.strip_prefix(path).unwrap_or(u);
             blocks.push(block(BlockCode::SharedWithOtherApp, format!("contains its own uninstaller {}", rel.display())));
         }
-        let user_data = w.user_data || DATA_DIR_NAMES.contains(&name.as_str());
+        let user_data = w.user_data || DATA_DIR_NAMES.contains(&name.as_str()) || (group == Group::Lookalike && crate::lookalike::data_marks(path));
         Eval { blocks, ident: Ident::Dir { id, print: w.print() }, size: w.file_bytes, user_data }
     } else {
         let user_data = has_doc_ext(&name);
@@ -1501,7 +1519,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         }
         top_up_manifest(&mut evidence);
         // Trace-only evidence away from the program's folder is Review, never preselected (a background writer looks the same).
-        let heuristic = evidence.iter().any(|x| x.points > 0 && x.code != EvidenceCode::TraceCreated);
+        let heuristic = heuristic(&evidence);
         let is_near = matches!(&r.target, Target::Path { path, .. } if near_dir(confirmed.as_deref(), path));
         if !heuristic && !is_near {
             for x in evidence.iter_mut().filter(|x| x.code == EvidenceCode::TraceCreated) {
@@ -1650,8 +1668,10 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         candidates.extend(traces.into_iter().map(&make));
     }
 
-    // Look-alike folders (docs/lookalike-names.md): report only, read after every candidate is known so a row never repeats or shadows one.
-    let lookalikes = if crate::lookalike::eligible(app, forced.is_some()) {
+    // Look-alike folders (docs/lookalike-names.md): read after every candidate is known so a row never repeats or shadows one. Reported; while the offer is on
+    // (`lookalike::offering`) the `otherVendor` and `squashed` rows also become Weak candidates, added after every other section so they never take part in
+    // `holds_found`, the nested drop or the dedup above.
+    let mut lookalikes = if crate::lookalike::eligible(app, forced.is_some()) {
         let list = match pre.lookalikes.take() {
             Some(job) => job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
             None => crate::lookalike::listing(env),
@@ -1660,6 +1680,10 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     } else {
         vec![]
     };
+    for l in crate::lookalike::take_offered(env, &mut lookalikes) {
+        let rule = serde_json::to_value(l.rule).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        candidates.push(make(Raw { group: Group::Lookalike, target: Target::Path { path: l.path, kind: PathKind::Dir }, evidence: vec![ev(EvidenceCode::Lookalike, W_LOOKALIKE, rule)] }));
+    }
 
     Ok(Plan {
         schema: SCHEMA,
@@ -1691,6 +1715,14 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heuristic_ignores_lookalike() {
+        let e = |code, points| ev(code, points, "");
+        assert!(!heuristic(&[e(EvidenceCode::Lookalike, 15)]), "a look-alike name alone lifts nothing");
+        assert!(!heuristic(&[e(EvidenceCode::TraceCreated, 100), e(EvidenceCode::Lookalike, 15)]), "and never lifts a far trace");
+        assert!(heuristic(&[e(EvidenceCode::TraceCreated, 100), e(EvidenceCode::ExactName, 20)]));
+    }
 
     #[test]
     fn microsoft_in_russian_is_excluded_but_never_opens_reserved_keys() {
@@ -1793,9 +1825,9 @@ mod tests {
         let one = anchors_in(&env, &apps, 1);
         let four = anchors_in(&env, &apps, 4);
         let seven = anchors_in(&env, &apps, 7);
-        let show = |a: &Anchors| format!("{:?}|{:?}|{:?}|{:?}|{:?}", a.dirs, a.files, a.data_dirs, a.keys, a.derived_dirs);
+        let show = |a: &Anchors| format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}", a.dirs, a.files, a.data_dirs, a.keys, a.derived_dirs, a.names);
         let _ = crate::sandbox::clean(dir.path(), &tag);
-        assert!(!one.dirs.is_empty() && !one.files.is_empty() && !one.data_dirs.is_empty() && !one.keys.is_empty() && !one.derived_dirs.is_empty(), "the fixture reaches every vector");
+        assert!(!one.dirs.is_empty() && !one.files.is_empty() && !one.data_dirs.is_empty() && !one.keys.is_empty() && !one.derived_dirs.is_empty() && one.names.len() == apps.len(), "the fixture reaches every vector");
         assert_eq!(show(&one), show(&four));
         assert_eq!(show(&one), show(&seven));
     }

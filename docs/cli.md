@@ -43,14 +43,16 @@ the store or a live read.
 
 ## Selection and refusals (`select.rs`)
 No flag selects weak or look-alike rows wholesale (roadmap 13): `--select default` is the preselected rows only, anything else is chosen by number. Look-alike folders
-(docs/lookalike-names.md) are report only and are not rows of the plan at all.
+(docs/lookalike-names.md) are report only and are not rows of the plan at all while the switch `lookalike::OFFER` is off (it is). When it is on (a sandbox, the lab guest) a look-alike
+row (rules `otherVendor` and `squashed`, group `lookalike`, always Weak) is selected by number and needs `--confirm-lookalike`; without it the row is refused (exit 2, nothing
+changed). `--select default` and the retry flow never include one.
 Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
 revert without `--confirm-reverts`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
 
 ## Measuring command `lookalikes` (read only)
 `uni lookalikes [--json|--csv]` runs the preview scan (`ops::preview`) of every listed registry program (hidden entries not included) and prints the look-alike folders of each
-(`Plan.lookalikes`, docs/lookalike-names.md): the CSV has the columns `app,name,publisher,path,rule,userData,label,note` (`label` is the owner's: `true`, `false`, `data`,
+(`Plan.lookalikes`, docs/lookalike-names.md): the CSV has the columns `app,name,publisher,path,rule,userData,label,note,offer,userDataLikely,entries` (`offer` is `report`, `weak`, `blocked:<code>:<detail>`, `over-limit` or `nested`: what a removal would do with the row; the command calls `lookalike::measure_only()`, read only) (`label` is the owner's: `true`, `false`, `data`,
 `unsure`; every cell is cleaned like `uni orphans --csv`). One preview per program, so it takes about as long as `batch::prepare` plus 100 previews (a minute or two in a release
 build). It is the measuring protocol's input; it never changes anything.
 

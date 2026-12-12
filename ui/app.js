@@ -104,7 +104,7 @@ function loadIcons() {
   }
 }
 const pill = ([kind, text]) => `<span class="pill ${kind}">${esc(text)}</span>`;
-const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'browser', 'policies', 'data', 'traces', 'revert', 'package'];
+const GROUPS = ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'browser', 'policies', 'data', 'lookalike', 'traces', 'revert', 'package'];
 const lastPart = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 // a long path breaks after a backslash first, so a folder name stays in one piece
 const pathWbr = (p) => esc(p).replace(/\\/g, '\\<wbr>');
@@ -1621,7 +1621,10 @@ function childRow(c) {
   if (c.together && tg[0].id !== c.id) return ''; // the other parts of the record are in its one row
   const best = [...c.evidence].sort((a, b) => b.points - a.points)[0];
   const tip = [...c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`), S.score(c.score)].join('\n');
-  const why = c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
+  // a folder named like the program (docs/lookalike-names.md): the rule that named it, and the data warning, instead of "weak match"
+  const lk = c.group === 'lookalike' ? c.evidence.find((e) => e.code === 'lookalike') : null;
+  const why = lk ? [S.lookalikeRule[lk.detail] || S.lookalikeRule.unknown, ...(c.evidence.some((e) => e.code === 'userDataLikely') ? [S.lookalikeData] : [])].join(' · ')
+    : c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
   const blockWhy = c.blocks.map((b) => b.detail && (S.statusDetail[b.detail] || b.detail)).filter(Boolean).join('; ');
   const blocked = c.blocks.length
     ? `<div class="bl" title="${esc(blockWhy)}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}${blockWhy ? `<span class="bldetail"> — ${esc(blockWhy)}</span>` : ''}</div>` : '';

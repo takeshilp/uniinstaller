@@ -152,3 +152,5 @@ Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected on
   hidden PowerToys MSI); nothing else, no install-folder status changed. Preview of the 188 hidden programs: 929 candidates, 15 preselected (all Safe), no errors.
 - Lab proof: `shared-suite-hidden` (the nested plugin hidden) was FAIL before the change (run 20261118-235415, 7 unblocked offers removed) and PASS after
   (run 20261119-000039).
+
+Look-alike folders as candidates (docs/lookalike-names.md "Removal", switched off): the group `lookalike` is always Weak (`W_LOOKALIKE = 15`, below `REVIEW_AT`, a `const` assert), never preselected, never ticked by a group box or Ctrl+A, needs `--confirm-lookalike` in the CLI; a folder another listed program names (equal name, tool-prefix parent, sibling token, a child named like it), another program's install or settings folder, the install folder's family, and Epic's install records block it; every read fails closed.

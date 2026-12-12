@@ -54,6 +54,7 @@ pub struct Opts {
     pub retry: bool,
     pub confirm_system: bool,
     pub confirm_reverts: bool,
+    pub confirm_lookalike: bool,
     pub restore_point: bool,
 }
 
@@ -83,6 +84,7 @@ pub fn parse_opts(args: &[String], allowed: &[&str]) -> R<Opts> {
             "--retry" => o.retry = true,
             "--confirm-system" => o.confirm_system = true,
             "--confirm-reverts" => o.confirm_reverts = true,
+            "--confirm-lookalike" => o.confirm_lookalike = true,
             "--restore-point" => o.restore_point = true,
             _ => return Err(usage(format!("unknown option {a}"))),
         }
@@ -492,6 +494,12 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
         if select::is_revert(&c.target) {
             notes.push("revert: needs --confirm-reverts".into());
         }
+        if select::is_lookalike(c) {
+            // the rule that named the folder, and the data warning (docs/lookalike-names.md): look at the folder first
+            let rule = c.evidence.iter().find(|e| e.code == EvidenceCode::Lookalike).map_or("?", |e| e.detail.as_str());
+            let data = if c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely) { "; looks like your data (profiles, saves)" } else { "" };
+            notes.push(format!("named like the program, not proven (rule {rule}{data}): needs --confirm-lookalike"));
+        }
         ctx.say(format!("{:>3} {} {:?}/{:?}\t{}\t{}\t{}", i + 1, if default.contains(&i) { "*" } else { " " }, c.group, c.tier, size(c.size), select::target_text(&c.target), notes.join("; ")));
     }
     ctx.say("(* = chosen by default)");
@@ -559,7 +567,7 @@ fn apply_ids(ctx: &mut Ctx, op: &Operation, plan_ms: u64, ids: &[String]) -> R<O
 }
 
 pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
-    let id = one_op(o, "uni apply <op-id> --seen <file> [--select default|N,M,...] [--retry] [--confirm-system] [--confirm-reverts] [--elevate] [--json]")?;
+    let id = one_op(o, "uni apply <op-id> --seen <file> [--select default|N,M,...] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-lookalike] [--elevate] [--json]")?;
     if o.retry && o.select.is_some() {
         return Err(usage("--retry and --select cannot be combined"));
     }
@@ -587,7 +595,7 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
         }
         ids
     } else {
-        select::apply_ids(plan, o.select.as_deref(), missing, &Confirms { system: o.confirm_system, reverts: o.confirm_reverts })?
+        select::apply_ids(plan, o.select.as_deref(), missing, &Confirms { system: o.confirm_system, reverts: o.confirm_reverts, lookalike: o.confirm_lookalike })?
     };
     if o.seen.is_none() && !ctx.yes(&format!("Apply {} item(s)? [y/N] ", ids.len())) {
         return Err(refused("cancelled"));
@@ -606,7 +614,7 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
     let Some(plan) = op.plan.clone() else { return Ok(DONE) };
     let missing = ctx.rights_missing(&op);
     print_plan(ctx, &op);
-    let ids = select::apply_ids(&plan, None, missing, &Confirms { system: true, reverts: true });
+    let ids = select::apply_ids(&plan, None, missing, &Confirms { system: true, reverts: true, lookalike: false });
     let Ok(ids) = ids else {
         ctx.note(format!("nothing is chosen by default; choose rows with: uni apply {op_id} --seen plan.json --select N,M"));
         return Ok(DONE);

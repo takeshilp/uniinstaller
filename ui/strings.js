@@ -338,6 +338,7 @@ export const S = {
     services: ['Службы и задачи', 'Службы Windows и задачи планировщика, которые запускали программу. Не отмечены: работающая служба будет остановлена. Восстановленные службы и задачи не запускаются.'],
     handlers: ['Связи с файлами и ссылками', 'Типы файлов, расширения, ссылки вида имя:// и пункты меню, которые запускали файл программы, а файла уже нет. Не отмечены: после удаления Windows спросит, чем открывать такие файлы и ссылки.'],
     data: ['Настройки и данные', 'Папки и ключи с настройками. Там могут быть ваши данные, поэтому они не отмечены.'],
+    lookalike: ['Папки с похожим именем', 'Имя папки похоже на программу, но это не доказано. Не отмечены: откройте и проверьте, прежде чем удалять.'],
     revert: ['Прежние значения', 'Установщик направил эти значения на свою папку, а до установки в них было другое. Можно вернуть прежние, текущие сохранятся в истории операции.'],
   },
   groupIcon: { programFiles: '', shortcuts: '', registry: '', data: '', revert: '' },
@@ -357,6 +358,7 @@ export const S = {
     traceModified: 'журнал помнит прежнее значение',
     msiComponent: 'зарегистрировано установщиком Windows',
     innoLog: 'в списке установки Inno Setup',
+    lookalike: 'имя похоже на программу',
   },
   blockCode: {
     protectedPath: 'защищённый путь',
@@ -1125,6 +1127,7 @@ S.browserOpened = (b) => `Открыто в ${b}`;
 S.browserUsage = (list) => `Расширение из этого списка установлено в браузере: ${list.map((u) => `${u.browser}, профиль «${u.profile}»${u.enabled === false ? ' (отключено)' : ''}`).join('; ')}. Если убрать запись, браузер может удалить его вместе с данными.`;
 S.groups.firewall = ['Правила брандмауэра', 'Разрешения брандмауэра Windows для файлов программы, которых уже нет. Удаляется только это правило, по его идентификатору. Нужны права администратора. Не отмечены.'];
 S.groupIcon.firewall = '\uE72E';
+S.groupIcon.lookalike = '\uE8B7';
 S.fwProto = { 6: 'TCP', 17: 'UDP', 1: 'ICMP', 58: 'ICMPv6' };
 S.fwAnyProto = 'любой протокол';
 S.fwDir = { in: 'входящее', out: 'исходящее' };
@@ -1232,6 +1235,18 @@ Object.assign(S, {
   lookalikeData: 'похоже на ваши данные (профили, сохранения)',
   // the places Steam keeps per game and its icon are all anchored by the game's own id
   evidenceLauncher: { exactAnchor: 'принадлежит этой игре в Steam' },
+});
+// the blocks of an offered look-alike folder (docs/lookalike-names.md)
+Object.assign(S.statusDetail, {
+  'offering folders named like the program is not enabled yet': 'такие папки пока не предлагаются к удалению',
+  'not a folder': 'это не папка',
+  'a link, not a folder': 'это ссылка, а не папка',
+  'not a look-alike target': 'для этой программы такие папки не предлагаются',
+  'not a look-alike place': 'папка не в том месте, где ищутся папки с похожим именем',
+  'a folder shared by every user of a program installed for one user': 'общая папка всех пользователей, а программа установлена для одного',
+  'no longer named like the program': 'имя больше не похоже на программу',
+  'holds the install records of other games': 'в ней записи об установленных играх других программ',
+  'cannot look at the folder': 'не удалось посмотреть папку',
 });
 Object.assign(S.errors, {
   STEAM_NOT_INSTALLED: 'Steam не считает эту игру установленной: в его библиотеках нет её файла.',
