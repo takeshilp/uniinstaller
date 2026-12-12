@@ -7,10 +7,17 @@ use crate::wide;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToString};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{IShellLinkW, SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING, ShellLink};
-use windows::core::{Interface, PCWSTR};
+use windows::core::{GUID, Interface, PCWSTR};
+
+/// `System.AppUserModel.ID`: the explicit application ID of a shortcut or a window.
+pub const PKEY_APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
 
 /// Calls `CoUninitialize` on drop only if this guard's `CoInitializeEx` succeeded (RPC_E_CHANGED_MODE is fine).
 pub struct ComGuard(bool);
@@ -157,6 +164,67 @@ pub fn aumid(lnk: &Path) -> Option<String> {
     }
 }
 
+/// What a link holds, read only (never `Resolve()`), from one load: its local absolute target (None for an advertised MSI or non-file link) and its
+/// explicit `System.AppUserModel.ID` (None when empty, over 128 characters or with a control character). The outer None is a link that cannot be loaded.
+/// Both texts are untrusted: only matched.
+pub fn link_facts(lnk: &Path) -> Option<(Option<PathBuf>, Option<String>)> {
+    let _com = ComGuard::new();
+    let w = wide(lnk);
+    // SAFETY: as in `resolve`; the buffers outlive the calls.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf = link.cast::<IPersistFile>().ok()?;
+        pf.Load(PCWSTR(w.as_ptr()), STGM(0)).ok()?;
+        let mut buf = [0u16; 1024];
+        let target = link
+            .GetPath(&mut buf, std::ptr::null_mut::<WIN32_FIND_DATAW>(), 0)
+            .ok()
+            .map(|_| PathBuf::from(OsString::from_wide(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])))
+            .filter(|p| is_local_abs(p));
+        let id = link.cast::<IPropertyStore>().ok().and_then(|s| {
+            let pv = s.GetValue(&PKEY_APP_ID).ok()?;
+            let mut b = [0u16; 256];
+            PropVariantToString(&pv, &mut b).ok()?;
+            let t = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+            let t = t.trim();
+            (!t.is_empty() && t.chars().count() <= 128 && !t.chars().any(char::is_control)).then(|| t.to_string())
+        });
+        Some((target, id))
+    }
+}
+
+/// The explicit `System.AppUserModel.ID` of a link (`link_facts`).
+pub fn explicit_aumid(lnk: &Path) -> Option<String> {
+    link_facts(lnk)?.1
+}
+
+/// Sets the explicit ID of an existing link as VT_LPWSTR, the type Windows writes (`PROPVARIANT::from(&str)` makes a VT_BSTR). Sandbox, tests and lab only.
+pub fn set_aumid(lnk: &Path, id: &str) -> Result<()> {
+    let _com = ComGuard::new();
+    let w = wide(lnk);
+    let mut text: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: as in `resolve`; the string is copied to CoTaskMem memory that the PROPVARIANT owns and frees on drop.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| Error(e.to_string()))?;
+        let pf = link.cast::<IPersistFile>()?;
+        pf.Load(PCWSTR(w.as_ptr()), STGM(2))?; // STGM_READWRITE
+        let store = link.cast::<IPropertyStore>()?;
+        let mem = CoTaskMemAlloc(text.len() * 2) as *mut u16;
+        if mem.is_null() {
+            return Err(Error("out of memory".into()));
+        }
+        std::ptr::copy_nonoverlapping(text.as_mut_ptr(), mem, text.len());
+        let mut pv = PROPVARIANT::default();
+        let inner = &mut *pv.Anonymous.Anonymous;
+        inner.vt = VT_LPWSTR;
+        inner.Anonymous.pwszVal = windows::core::PWSTR(mem);
+        store.SetValue(&PKEY_APP_ID, &pv)?;
+        store.Commit()?;
+        pf.Save(PCWSTR(w.as_ptr()), true)?;
+    }
+    Ok(())
+}
+
 /// `(family, app id)` of a `shell:AppsFolder\<family>!<app id>` name; None for any other text, an invalid family or an unusual app id.
 pub fn aumid_parts(name: &str) -> Option<(String, String)> {
     const PREFIX: &str = "shell:appsfolder\\";
@@ -232,6 +300,27 @@ mod tests {
         create_args(&plain, &root.join("p.exe"), "/x").unwrap();
         assert_eq!(aumid(&plain), None);
         assert_eq!(aumid(&root.join("missing.lnk")), None);
+    }
+
+    #[test]
+    fn explicit_id_round_trips_as_a_string() {
+        let t = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonical(t.path()).unwrap();
+        let (target, lnk) = (root.join("app.exe"), root.join("A.lnk"));
+        create(&lnk, &target).unwrap();
+        assert_eq!(link_facts(&lnk), Some((Some(target.clone()), None)), "no ID yet");
+        for id in ["zoom.us.Zoom Video Meetings", "Vendor.App", "électron.app.x"] {
+            set_aumid(&lnk, id).unwrap();
+            assert_eq!(link_facts(&lnk), Some((Some(target.clone()), Some(id.to_string()))), "{id}: the target survives the write");
+            assert_eq!(explicit_aumid(&lnk).as_deref(), Some(id));
+        }
+        set_aumid(&lnk, &"x".repeat(129)).unwrap();
+        assert_eq!(explicit_aumid(&lnk), None, "over 128 characters");
+        set_aumid(&lnk, "a\u{1}b").unwrap();
+        assert_eq!(explicit_aumid(&lnk), None, "a control character");
+        set_aumid(&lnk, "  ").unwrap();
+        assert_eq!(explicit_aumid(&lnk), None, "blank");
+        assert_eq!(link_facts(&root.join("missing.lnk")), None);
     }
 
     #[test]

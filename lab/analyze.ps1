@@ -930,6 +930,44 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $res['inno'] = "manifest $($imp.Count) paths, innoLog on $(@($cands | Where-Object { @($_.evidence | Where-Object { $_.code -eq 'innoLog' }).Count }).Count) candidates"
     }
 
+    # Rule 40 (aumid scenarios, docs/usage-traces.md "By AUMID", roadmap 13a): the begin step recorded the application IDs of the program's links, the folder came from the uninstaller and
+    # the icon (the operation has no InstallLocation yet has links), every trace in those places is a Traces candidate and never preselected, the ID another program's link also carries is
+    # sharedWithOtherApp, the Microsoft-looking one is protectedRegistry, an ID nobody recorded is not offered, and a path tree whose folder is still there is appStillInstalled.
+    # NSIS writes the traces, so this proves the plumbing (real link property stores, real hives, apply and restore), not how Windows writes them. The inventory lists only the entries
+    # whose names match the lab IDs (Add-LabNamed), so a tile Start writes by itself in the guest after set-aumid is not counted. The generic rules judge the owned and control lists.
+    if ($sc.aumid) {
+        $got40 = @($op.aumids | Where-Object { $_ } | ForEach-Object { ([string]$_.id).ToLower() })
+        foreach ($w in @($sc.aumid.recorded)) { if ($got40 -cnotcontains ([string]$w).ToLower()) { Add-Reason 'FAIL' "the begin manifest lacks the ID $w (has: $($got40 -join ', '))" } }
+        $dir40 = ($tok['LOCALAPPDATA'] + '\programs\lab trail\').ToLower()
+        foreach ($a in @($op.aumids | Where-Object { $_ })) { if (-not ([string]$a.exe).ToLower().StartsWith($dir40)) { Add-Reason 'FAIL' "a recorded ID names an exe outside the program's folder: $($a.id) -> $($a.exe)" } }
+        if ($op.app.installLocation) { Add-Reason 'ERROR' 'the operation has an InstallLocation: the fallback folder (uninstaller and icon) was not exercised' }
+        if (-not @($op.links | Where-Object { $_ }).Count) { Add-Reason 'FAIL' 'no link was recorded for a program without an InstallLocation' }
+        $in40 = @($cands | Where-Object { $_.nid -match 'tileproperties|\\featureusage\\|notifications\\settings|appusermodelid|userassist' -and $_.nid -match 'labvendor|labcontrol|microsoft\.labtrail|electron\.app\.labtrail|ynoiraqbe|lab trail' })
+        foreach ($c in $in40) {
+            if ($c.group -ne 'traces') { Add-Reason 'FAIL' "an ID trace is not in the traces group: $($c.nid)" }
+            if ($c.selected) { Add-Reason 'FAIL' "an ID trace is preselected: $($c.nid)" }
+        }
+        $codes40 = { param($c) @($c.blocks | ForEach-Object { $_.code }) -join ',' }
+        foreach ($id in @($sc.aumid.shared)) {
+            $cs = @($cands | Where-Object { $_.nid -like "*|$id" -or $_.nid -like "*\w~$id" })
+            if (-not $cs.Count) { Add-Reason 'FAIL' "the shared ID $id is not offered with a block" }
+            foreach ($c in $cs) { if ((& $codes40 $c) -ne 'sharedWithOtherApp') { Add-Reason 'FAIL' "the shared ID is not sharedWithOtherApp ($(& $codes40 $c)): $($c.nid)" } }
+        }
+        foreach ($id in @($sc.aumid.reserved)) {
+            $cs = @($cands | Where-Object { $_.nid -like "*|$id" -or $_.nid -like "*\w~$id" })
+            if (-not $cs.Count) { Add-Reason 'FAIL' "the reserved ID $id is not offered with a block" }
+            foreach ($c in $cs) { if ((& $codes40 $c) -ne 'protectedRegistry') { Add-Reason 'FAIL' "the reserved ID is not protectedRegistry ($(& $codes40 $c)): $($c.nid)" } }
+        }
+        foreach ($c in @($cands | Where-Object { $_.nid -like '*labcontrol.other*' })) { Add-Reason 'FAIL' "an ID nobody recorded is offered: $($c.nid)" }
+        foreach ($t in @($sc.aumid.blockedTrees)) {
+            $tt = ([string]$t); foreach ($k in $tok.Keys) { $tt = $tt.Replace("{$k}", $tok[$k]) }
+            $cs = @($cands | Where-Object { $_.nid.EndsWith($tt.ToLower(), 'Ordinal') -and $_.nid -match 'tileproperties|notifications\\settings' })
+            if (-not $cs.Count) { Add-Reason 'FAIL' "the path tree $tt is not offered with a block" }
+            foreach ($c in $cs) { if ((& $codes40 $c) -ne 'appStillInstalled') { Add-Reason 'FAIL' "the path tree is not appStillInstalled ($(& $codes40 $c)): $($c.nid)" } }
+        }
+        $res['aumid'] = "recorded $($got40.Count), $($in40.Count) candidates in the ID places, shared/reserved/tree blocks checked"
+    }
+
     # Rule 19 (close scenarios): Restart Manager names the program that holds the file, only that program is closed (a second copy that holds
     # nothing survives), and the retry removes the locked item.
     if ($sc.close) {

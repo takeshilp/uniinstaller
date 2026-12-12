@@ -1093,6 +1093,19 @@ pub struct Operation {
     /// byte-identical; an older build drops it at its next save (fewer ties: fails closed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ext_ids: Vec<ExtId>,
+    /// The application IDs (AUMIDs) the program's own shortcuts and taskbar pins carried when the operation began, each with the exe the shortcut
+    /// opens (docs/usage-traces.md, "By AUMID"). At most 20; absent when none, so other manifests stay byte-identical; an older build ignores it,
+    /// drops it at its next save and blocks the candidates it ties at apply (fewer ties: fails closed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aumids: Vec<LinkAumid>,
+}
+
+/// An application ID a shortcut of the removed program carried (`id`) and the exe that shortcut opened (`exe`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkAumid {
+    pub id: String,
+    pub exe: String,
 }
 
 /// An extension id a removed program's files named, and what named it (a manifest path or a registry key, for display).

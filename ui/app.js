@@ -189,13 +189,23 @@ const sysLines = (t, ident) => {
   const acts = ident?.actions || [];
   return { name: lastPart(t.path), where: S.taskWhere(t.path, acts[0] || ''), state: ident?.actions ? S.taskState(ident.enabled, acts.length) : '' };
 };
-// A usage trace (docs/usage-traces.md): the place of a value by its key, and the file path its name encodes (UserAssist names are ROT13).
+// A usage trace (docs/usage-traces.md): the place of a value or key by its key, and the file path or application ID its name encodes (UserAssist names are
+// ROT13; a tile key is `W~<id>` or, for a path, the path split into nested keys).
 const rot13 = (s) => s.replace(/[a-z]/gi, (ch) => { const b = ch <= 'Z' ? 65 : 97; return String.fromCharCode(((ch.charCodeAt(0) - b + 13) % 26) + b); });
 const traceOf = (t) => {
+  if (t.type === 'regKey') {
+    const p = t.key.path;
+    let m;
+    if ((m = /\\start\\tileproperties\\w~(.+)$/i.exec(p))) return { place: 'tiles', path: m[1] };
+    if ((m = /\\notifications\\settings\\(.+)$/i.exec(p))) return { place: 'notify', path: m[1] };
+    if ((m = /\\classes\\appusermodelid\\([^\\]+)$/i.exec(p))) return { place: 'aumidClass', path: m[1] };
+    return null;
+  }
   if (t.type !== 'regValue') return null;
   const p = t.key.path, n = t.name;
   if (/\\muicache$/i.test(p)) return { place: 'muiCache', path: n.replace(/\.(friendlyappname|applicationcompany)$/i, '') };
   if (/\\userassist\\\{[^}]+\}\\count$/i.test(p)) return { place: 'userAssist', path: rot13(n) };
+  if (/\\featureusage\\(appswitched|showjumpview|appbadgeupdated|applaunch)$/i.test(p)) return { place: 'featureUsage', path: n };
   if (/\\appcompatflags\\layers$/i.test(p)) return { place: 'layers', path: n };
   if (/\\compatibility assistant\\store$/i.test(p)) return { place: 'compatStore', path: n };
   return null;
@@ -209,7 +219,7 @@ const fwLines = (c) => {
   return { name: [app ? lastPart(app) : c.target.id, proto ? (S.fwProto[proto] || proto) : S.fwAnyProto, dir ? S.fwDir[dir.toLowerCase()] || dir : '', ports.length ? S.fwPorts(ports.map((p) => p.replace('-', '\u2013'))) : ''].filter(Boolean).join(', '), where: app || c.target.id };
 };
 const candName = (c) => c.target.type === 'firewallRule' ? fwLines(c).name : traceOf(c.target) ? lastPart(traceOf(c.target).path) : isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || (/\\Classes\\\.[^\\]+$/i.test(c.target.key.path) ? S.regDefaultOf(lastPart(c.target.key.path)) : S.regDefault);
-const candWhere = (c) => c.target.type === 'firewallRule' ? fwLines(c).where : traceOf(c.target) ? S.usageWhere(S.usagePlace[traceOf(c.target).place], c.target.name) : isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
+const candWhere = (c) => c.target.type === 'firewallRule' ? fwLines(c).where : traceOf(c.target) ? S.usageWhere(S.usagePlace[traceOf(c.target).place], c.target.type === 'regKey' ? traceOf(c.target).path : c.target.name) : isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
 // A registry value for people: text, list, number, else the first bytes in hex. Untrusted: callers pass the result through esc().
 const fmtVal = (v) => {
   if (!v) return S.valEmpty;

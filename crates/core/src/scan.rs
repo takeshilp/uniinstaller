@@ -319,6 +319,11 @@ fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: 
     Anchor { dir: Some(d.to_path_buf()), status: DirStatus::Confirmed {}, corroborated }
 }
 
+/// Whether a shortcut target is, or lies inside, `d`, as written or canonical.
+pub(crate) fn target_in(target: &Path, d: &Path) -> bool {
+    same_or_inside(target, d) || same_or_inside(&canon_if_exists(target), d)
+}
+
 /// Shortcuts (Start Menu to depth 4, desktops to depth 1) whose target is, or lies inside, `d`: (the `.lnk`, its target).
 pub(crate) fn links_into(env: &Env, d: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut links = shortcuts::list_links(&env.folders.start_menu, 4);
@@ -332,7 +337,7 @@ pub(crate) fn links_into(env: &Env, d: &Path) -> Vec<(PathBuf, PathBuf)> {
             continue;
         }
         let Some(target) = shortcuts::resolve(&lnk) else { continue };
-        if !(same_or_inside(&target, d) || same_or_inside(&canon_if_exists(&target), d)) {
+        if !target_in(&target, d) {
             continue;
         }
         out.push((lnk, target));
@@ -435,6 +440,9 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
             let browser = crate::browser::shape_of(ctx.env, target);
             if let Some(sh) = &browser {
                 blocks.extend(crate::browser::problem(ctx, sh, target));
+            }
+            if crate::usage::key_place_of(ctx.env, key).is_some() {
+                blocks.extend(crate::usage::key_problem(ctx, key));
             }
             if handler_base(ctx.env, key).is_some() {
                 match ctx.refs_dir() {
@@ -893,16 +901,17 @@ impl TraceScan<'_> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>) -> Result<Plan> {
-    scan_links(env, app, launch, others, dry_run, trace, forced, msi, None, &[], &[])
+    scan_links(env, app, launch, others, dry_run, trace, forced, msi, None, &[], &[], &[])
 }
 
-/// `scan` with the Inno Setup manifest, the shortcut paths and the extension ids recorded at `begin` (`Operation.inno`, `Operation.links`,
-/// `Operation.ext_ids`); usage traces and browser extension keys may be tied by the last two.
+/// `scan` with the Inno Setup manifest, the shortcut paths, the extension ids and the application IDs recorded at `begin` (`Operation.inno`,
+/// `Operation.links`, `Operation.ext_ids`, `Operation.aumids`); usage traces and browser extension keys may be tied by the last three.
 #[allow(clippy::too_many_arguments)]
-pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId]) -> Result<Plan> {
+pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid]) -> Result<Plan> {
     let mut anchors = anchors_of(env, others);
     anchors.links = links.to_vec();
     anchors.ext_ids = ext_ids.to_vec();
+    anchors.aumids = aumids.to_vec();
     let anchor = find_anchor(env, app, launch, &anchors);
     let confirmed: Option<PathBuf> = matches!(anchor.status, DirStatus::Confirmed {}).then(|| anchor.dir.clone()).flatten();
     // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated, never preselected.
@@ -1530,10 +1539,11 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
 
     // K4. Usage traces (docs/usage-traces.md): values Windows wrote about files of the program that are gone, by exact path, never preselected.
     if let Some(d) = ref_dir.as_deref() {
-        let mut traces: Vec<Raw> = crate::usage::find(env, d, &anchors.links)
+        let mut traces: Vec<Raw> = crate::usage::find(env, d, &anchors.links, &anchors.aumids)
             .into_iter()
-            .map(|t| Raw { group: Group::Traces, target: Target::RegValue { key: t.key, name: t.name }, evidence: refers(format!("Windows recorded {:?} for {}", t.place, t.path.display()), true) })
+            .map(|t| Raw { group: Group::Traces, target: Target::RegValue { key: t.key, name: t.name }, evidence: refers(format!("Windows recorded {:?} for {}", t.place, t.subject), true) })
             .collect();
+        traces.extend(crate::usage::find_keys(env, d, &anchors.aumids).into_iter().map(|(key, what)| Raw { group: Group::Traces, target: Target::RegKey { key }, evidence: refers(format!("Windows keeps a key for {what}"), true) }));
         traces.sort_by_key(|s| display_key(&s.target));
         candidates.extend(traces.into_iter().map(&make));
     }

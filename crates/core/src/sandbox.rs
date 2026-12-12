@@ -17,6 +17,8 @@ pub const BOB_SID: &str = "S-1-5-21-1000-1000-1000-1101";
 pub const CAROL_SID: &str = "S-1-5-21-1000-1000-1000-1102";
 /// COM classes of Sandbox Notes' stand-in references (docs/references.md): a local server and a 32-bit in-process server whose DLL is not there.
 pub const NOTES_CLSID: &str = "{5A4D1B2C-0000-4000-8000-00000000A001}";
+/// The explicit application ID of the Sandbox Notes shortcuts.
+pub const NOTES_AUMID: &str = "SandboxSoft.Notes";
 pub const NOTES_SHELL_CLSID: &str = "{5A4D1B2C-0000-4000-8000-00000000A002}";
 
 pub fn pf(env: &Env) -> PathBuf {
@@ -132,6 +134,10 @@ pub fn seed(root: &Path, tag: &str) -> Result<Env> {
     shortcuts::create(&lnk_dir.join("Sandbox Notes.lnk"), &exe)?;
     fs::create_dir_all(desktop(&env))?;
     shortcuts::create(&desktop(&env).join("Sandbox Notes.lnk"), &exe)?;
+    // its explicit application ID, as an installer writes it (docs/usage-traces.md, "By AUMID")
+    for l in [lnk_dir.join("Sandbox Notes.lnk"), desktop(&env).join("Sandbox Notes.lnk")] {
+        shortcuts::set_aumid(&l, NOTES_AUMID)?;
+    }
     let run = registry::create(&env.run_roots[0], KEY_ALL_ACCESS)?;
     set_string(&run, "SandboxNotes", &format!("\"{}\" --tray", exe.display()), false)?;
     // Its Windows service and scheduled task: stand-ins under the sandbox keys (`sysobj`), so the flow can be walked and tested without

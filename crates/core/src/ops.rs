@@ -444,15 +444,19 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     // packages are not; capture their packages if the lab or users show such leftovers.
     // shortcut: a failed read leaves the operation without a manifest, exactly as before stage 3 (no evidence and no Windows Installer rule).
     let msi = launch.msi_product.as_deref().and_then(|p| crate::msi::capture(env, p).ok());
-    // The shortcuts into the program's folder, read before the uninstaller removes them: a usage value (UserAssist) may name one afterwards.
-    // shortcut: only the Start Menu and desktop shortcuts into a confirmed InstallLocation, at most 50, no COM failure ever stops `begin`; upgrade: also the AUMID places (docs/next-plan.md).
-    let links = d.app.install_location.as_deref().filter(|dir| crate::scan::dir_problem(env, dir, &Default::default()).is_none()).map(|dir| {
+    // The shortcuts into the program's folder, read before the uninstaller removes them: a usage value (UserAssist) may name one afterwards, and the application IDs
+    // they carry tie the Start tile, notification and FeatureUsage traces (docs/usage-traces.md). The folder is the one `scan::own_folder_raw` knows (the
+    // InstallLocation, else the uninstaller's and icon's folder), as for `ext_ids`.
+    // shortcut: only the Start Menu and desktop shortcuts into a confirmed folder, at most 50, no COM failure ever stops `begin`; upgrade: more link places when measured.
+    let own = crate::scan::own_folder_raw(env, &d.app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none());
+    let links = own.as_deref().map(|dir| {
         let mut v: Vec<String> = crate::scan::links_into(env, dir).into_iter().filter_map(|(l, _)| l.to_str().map(str::to_string)).collect();
         v.sort();
         v.dedup();
         v.truncate(50);
         v
     });
+    let aumids = own.as_deref().map(|dir| crate::usage::capture_aumids(env, dir)).unwrap_or_default();
     // The extension ids the program's own host manifests and extension keys name, read before the uninstaller removes them (docs/browser-extensions.md).
     // shortcut: only the folder `scan::own_folder` knows is read, and an elevated process or the protected store reads machine-wide keys only (HKCU keys
     // are user-writable and could tie a foreign extension); a failed read means no ids, exactly as before 3d.
@@ -462,9 +466,10 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     let inno = crate::inno::capture(env, &d.app, &launch).ok().filter(|m| !m.paths.is_empty());
     let mut op = create(env, d.app, launch, None, msi)?;
     let ext_ids = ext_ids.unwrap_or_default();
-    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || inno.is_some() {
+    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || !aumids.is_empty() || inno.is_some() {
         op.links = links.unwrap_or_default();
         op.ext_ids = ext_ids;
+        op.aumids = aumids;
         op.inno = inno;
         save(env, &op)?;
     }
@@ -525,6 +530,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         startup: None,
         browser: None,
         ext_ids: vec![],
+        aumids: vec![],
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -782,7 +788,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let (others, unread) = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
-    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids)?;
+    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids, &op.aumids)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
@@ -918,6 +924,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     let mut anchors = anchors_of(env, &others);
     anchors.links = op.links.clone();
     anchors.ext_ids = op.ext_ids.clone();
+    anchors.aumids = op.aumids.clone();
     // Read once per call; `evaluate` checks every item against it right before acting.
     let live = op.msi.as_ref().map(|m| crate::msi::Live::read(env, m)).transpose()?;
     let confirmed: Option<PathBuf> = if matches!(plan.install_dir_status, DirStatus::Confirmed {}) { plan.install_dir.clone() } else { None };
@@ -2098,6 +2105,7 @@ mod tests {
             startup: None,
             browser: None,
             ext_ids: vec![],
+            aumids: vec![],
         }
     }
 

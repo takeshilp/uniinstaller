@@ -89,6 +89,12 @@
         ] : []),
         c('28', 'traces', { type: 'regValue', key: mui, name: exe2 + '.FriendlyAppName' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
         c('29', 'traces', { type: 'regValue', key: key('Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store'), name: exe2 }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        // by application ID (13a): FeatureUsage, a Start tile key and a tile tree, the notification settings and the AppUserModelId class
+        c('34', 'traces', { type: 'regValue', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppSwitched'), name: 'Contoso.BlueNotes' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('35', 'traces', { type: 'regKey', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Start\\TileProperties\\W~Contoso.BlueNotes') }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('36', 'traces', { type: 'regKey', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Start\\TileProperties\\W~C:\\Program Files\\Blue Notes') }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('37', 'traces', { type: 'regKey', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Contoso.BlueNotes') }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
+        c('38', 'traces', { type: 'regKey', key: key('Software\\Classes\\AppUserModelId\\Contoso.BlueNotes') }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
       );
     }
     plan.trace = { createdMs: 1794000000000, trusted: true, reported: 2 };

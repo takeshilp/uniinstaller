@@ -291,6 +291,7 @@ mod tests {
             startup: None,
             browser: None,
             ext_ids: vec![],
+            aumids: vec![],
         }
     }
 

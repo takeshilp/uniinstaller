@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | guard-probe <out-dir> | guard-child <path>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -65,7 +65,7 @@ const GUARDED: &[&str] = &["begin", "force", "scan", "apply", "holders", "close-
 #[cfg(test)]
 const UNGUARDED: &[&str] = &[
     "check", "list", "trace", "native", "batch", "show", "pkg-state", "sig", "sig-control", "sig-contain", "sig-worker", "sig-probe-worker", "sig-spawn-diag", "sig-container-remove",
-    "store-probe", "helper-serve", "helper-client", "policy", "spawn-medium", "plant", "guard-probe", "guard-child",
+    "store-probe", "helper-serve", "helper-client", "policy", "spawn-medium", "plant", "set-aumid", "guard-probe", "guard-child",
 ];
 
 fn guarded(cmd: &str) -> bool {
@@ -818,7 +818,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         return Ok(uni_core::sig::worker_main_with(arg(1)?, Some(&probe)));
     }
-    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control" | "sig-contain" | "sig-spawn-diag" | "sig-container-remove" | "policy" | "spawn-medium" | "plant" | "guard-probe") {
+    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control" | "sig-contain" | "sig-spawn-diag" | "sig-container-remove" | "policy" | "spawn-medium" | "plant" | "set-aumid" | "guard-probe") {
         if let Err(e) = check_guest(&token_user(), std::env::var_os(LAB_VAR)) {
             eprintln!("refused: {e}");
             return Ok(REFUSED);
@@ -841,6 +841,8 @@ fn run(args: &[String]) -> Result<i32, String> {
                 Ok(0)
             }
             "plant" => plant(arg(1)?, arg(2)?),
+            // roadmap 13a: the explicit application ID of a link the lab made (docs/usage-traces.md), written as Windows writes it
+            "set-aumid" => uni_core::shortcuts::set_aumid(std::path::Path::new(arg(1)?), arg(2)?).map(|()| 0).map_err(|e| e.to_string()),
             "guard-probe" => guard_probe(arg(1)?),
             "helper-serve" => helper_serve(arg(1)?, arg(2)?),
             "sig" => sig_run(&args[1..]),

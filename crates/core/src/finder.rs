@@ -699,12 +699,10 @@ fn class_of(h: windows::Win32::Foundation::HWND) -> String {
 
 /// `System.AppUserModel.ID` of a window of another process, through the shell's property store for the window.
 fn window_aumid(h: windows::Win32::Foundation::HWND) -> Option<String> {
-    use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::System::Com::StructuredStorage::PropVariantToString;
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
-    use windows::core::GUID;
     let _com = ComGuard::new();
-    let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
+    let key = shortcuts::PKEY_APP_ID;
     // SAFETY: COM calls on an interface created here; the string buffer is passed with its length.
     unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;

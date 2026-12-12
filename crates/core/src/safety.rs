@@ -248,6 +248,11 @@ pub struct Anchors {
     pub links: Vec<String>,
     /// The extension ids the target's own files named at `begin` (`Operation.ext_ids`); read by `browser::problem`. Empty for every other use.
     pub ext_ids: Vec<ExtId>,
+    /// The application IDs the target's own shortcuts carried at `begin` (`Operation.aumids`); read by `usage::aumid_problem`. Empty for every other use.
+    pub aumids: Vec<LinkAumid>,
+    /// Every shortcut and taskbar pin on this machine with its target and ID, read on first use only (`usage::live_links`): the shared-ID rule needs it
+    /// only when a recorded ID matched a value.
+    pub live_links: std::cell::OnceCell<Vec<crate::usage::LiveLink>>,
 }
 
 impl Anchors {
@@ -359,6 +364,7 @@ pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
         // their Services keys stay `ProtectedRegistry` below, and nothing routes these targets here.
         Target::Path { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => block(BlockCode::OutsideAllowedZone, "not a registry target"),
         Target::RegKey { .. } | Target::RegValue { .. } if crate::browser::shape_of(env, target).is_some() => vec![], // the shape only; `browser::problem` judges the content
+        Target::RegKey { key } if crate::usage::key_place_of(env, key).is_some() => vec![], // the shape only; `usage::key_problem` judges the content
         Target::RegKey { key } => {
             // The command shell of a file type, or a protocol or file-type key: their own rules (`references::shell_problem`, `type_problem`) run
             // in `scan::evaluate`; every other key under Classes keeps the blocks below.

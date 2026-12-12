@@ -83,6 +83,38 @@ function Add-LabValues([string]$Path, $Lines) {
     $k.Close()
 }
 
+# Roadmap 13a (docs/usage-traces.md): the names of the lab application IDs (LabVendor.*, LabControl.*, Microsoft.LabTrail, electron.app.labtrail) and the lab install folder, in the
+# FeatureUsage subkeys and in UserAssist (ROT13 names, decoded here). Windows' own entries of the same places are not listed; an entry Start writes by itself in the guest after
+# set-aumid is listed only when its name matches, which is the point of the filter.
+function Get-Rot13([string]$s) { -join ($s.ToCharArray() | ForEach-Object { if ($_ -cmatch '[a-z]') { [char]((([int]$_ - 97 + 13) % 26) + 97) } elseif ($_ -cmatch '[A-Z]') { [char]((([int]$_ - 65 + 13) % 26) + 65) } else { $_ } }) }
+function Test-LabId([string]$n) { $l = $n.ToLower(); $l.StartsWith('labvendor.') -or $l.StartsWith('labcontrol.') -or $l.StartsWith('microsoft.labtrail') -or $l.StartsWith('electron.app.labtrail') -or $l.Contains('\lab trail\') }
+function Add-LabNamed([string]$Path, [bool]$Rot, $Lines) {
+    $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64).OpenSubKey($Path)
+    if ($null -eq $k) { return }
+    foreach ($n in $k.GetValueNames()) {
+        if (-not (Test-LabId $(if ($Rot) { Get-Rot13 $n } else { $n }))) { continue }
+        $data = $k.GetValue($n, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $text = if ($data -is [byte[]]) { [BitConverter]::ToString($data) } else { "$data" }
+        $Lines.Add("v`tvalue:hkcu64:$($Path.ToLower())|$($n.ToLower())`t$($k.GetValueKind($n))|$(Get-Hash $text)")
+    }
+    $k.Close()
+}
+function Add-LabAumid($T, $Lines) {
+    $cv = 'Software\Microsoft\Windows\CurrentVersion'
+    foreach ($s in 'AppSwitched', 'ShowJumpView') { Add-LabNamed "$cv\Explorer\FeatureUsage\$s" $false $Lines }
+    Add-LabNamed "$cv\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count" $true $Lines
+    foreach ($id in 'LabVendor.LabTrail', 'LabVendor.Shared', 'Microsoft.LabTrail', 'LabControl.Other') {
+        # Windows rewrites the Category value of the tile key of an ID that a live link carries, a second after the link got the ID (measured, run 20261212-145056): names only for those two
+        Add-Reg 'hkcu' '64' "$cv\Start\TileProperties\W~$id" @() ($id -eq 'LabVendor.Shared' -or $id -eq 'Microsoft.LabTrail') $Lines
+        Add-Reg 'hkcu' '64' "$cv\Notifications\Settings\$id" @() $false $Lines
+        Add-Reg 'hkcu' '64' "Software\Classes\AppUserModelId\$id" @() $false $Lines
+    }
+    # the two path trees of the install folder (the key is the path split at the backslashes)
+    $dir = "$($T.LOCALAPPDATA)\Programs\Lab Trail"
+    Add-Reg 'hkcu' '64' "$cv\Start\TileProperties\W~$dir" @() $false $Lines
+    Add-Reg 'hkcu' '64' "$cv\Notifications\Settings\$dir" @() $false $Lines
+}
+
 # The firewall rules of the lab apps: one line per rule of the local store whose text names \lab vendor\ or \labcontrol\, id firewall:<lowercase id>, data
 # the hash of the rule body without its version prefix and with the fields sorted (a restored rule may carry another version, docs/firewall.md).
 function Add-LabRules($Lines) {
@@ -165,6 +197,7 @@ function Save-Inventory([string]$Dir, [string]$Name, $T) {
     foreach ($b in 'labtrail', 'ssh', '.labtrail', 'LabTrail.File', 'labcontrolproto') { Add-Reg 'hkcu' '64' "Software\Classes\$b" @() $false $L }
     Add-LabValues 'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache' $L
     Add-LabValues 'Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store' $L
+    Add-LabAumid $T $L
     Add-Reg 'hklm' '64' 'SYSTEM\CurrentControlSet\Services' @() $true $L
     Add-Services $T $L
     Add-LabRules $L

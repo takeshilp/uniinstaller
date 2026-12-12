@@ -336,6 +336,12 @@ pub struct Env {
     /// HKCU MuiCache and UserAssist (usage traces, docs/usage-traces.md). Layers and the Compatibility Assistant store are in `app_compat`.
     pub mui_cache: RegPath,
     pub user_assist: RegPath,
+    /// HKCU places that name a program by its application ID or its path (docs/usage-traces.md, "By AUMID"): the Start tiles' `TileProperties`,
+    /// `Explorer\FeatureUsage`, the notification settings and `Classes\AppUserModelId`.
+    pub tile_props: RegPath,
+    pub feature_usage: RegPath,
+    pub notify_settings: RegPath,
+    pub aumid_classes: RegPath,
     /// HKCU `Software\Valve\Steam\ActiveProcess`: `ActiveUser` is the account number of the signed-in Steam user (docs/launchers.md).
     pub steam: RegPath,
     /// Browser extension places (docs/browser-extensions.md): the registry roots browsers read, Group Policy files, management facts.
@@ -399,6 +405,10 @@ impl Env {
             event_log: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\EventLog"),
             mui_cache: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"),
             user_assist: RegPath::new(Hkcu, V64, r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"),
+            tile_props: RegPath::new(Hkcu, V64, r"Software\Microsoft\Windows\CurrentVersion\Start\TileProperties"),
+            feature_usage: RegPath::new(Hkcu, V64, r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage"),
+            notify_settings: RegPath::new(Hkcu, V64, r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings"),
+            aumid_classes: RegPath::new(Hkcu, V64, r"Software\Classes\AppUserModelId"),
             steam: RegPath::new(Hkcu, V64, r"Software\Valve\Steam\ActiveProcess"),
             package_repo: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"),
             packages: None,
@@ -498,6 +508,10 @@ impl Env {
             package_repo: k("PackageRepo", View::V64),
             mui_cache: k("MuiCache", View::V64),
             user_assist: k("UserAssist", View::V64),
+            tile_props: k("TileProps", View::V64),
+            feature_usage: k("FeatureUsage", View::V64),
+            notify_settings: k("NotifySettings", View::V64),
+            aumid_classes: k("AumidClasses", View::V64),
             steam: k("SteamActive", View::V64),
             packages: Some(k("Packages", View::V64)),
             browsers,

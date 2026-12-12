@@ -26,7 +26,7 @@ function Lab([string]$file, [string[]]$argv) {
     Step "uni-lab $($argv -join ' ') -> $code"
     return $code
 }
-# One scenario action (before_install and after_install share them): file, delete, plant, delkey or regval.
+# One scenario action (before_install and after_install share them): file, delete, plant, aumid, delkey or regval.
 function Invoke-Action($act) {
     if ($act.file) { $path = X $act.file; New-Item (Split-Path $path) -ItemType Directory -Force | Out-Null; Set-Content -LiteralPath $path 'lab' }
     elseif ($act.delete) { Remove-Item -LiteralPath (X $act.delete) -Force }
@@ -36,6 +36,10 @@ function Invoke-Action($act) {
         New-Item (Split-Path $target) -ItemType Directory -Force | Out-Null
         Move-Item -LiteralPath $link -Destination $target
         ((& "$bin\uni-lab.exe" plant $link $target) -join "`n") | Set-Content "$out\plant.json" -Encoding UTF8
+    }
+    elseif ($act.aumid) {
+        # Roadmap 13a (docs/usage-traces.md): the explicit application ID of a link, written by uni-lab as VT_LPWSTR (a PowerShell COM write makes a BSTR).
+        if ((Lab "aumid-$([IO.Path]::GetFileNameWithoutExtension((X $act.aumid.lnk))).txt" @('set-aumid', (X $act.aumid.lnk), $act.aumid.id)) -ne 0) { throw "set-aumid failed for $($act.aumid.lnk)" }
     }
     elseif ($act.delkey) {
         $m = [regex]::Match($act.delkey, '^(hklm|hkcu)(64|32):(.+)$')

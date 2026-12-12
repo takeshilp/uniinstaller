@@ -76,7 +76,9 @@ Section
   WriteRegStr ${HIVE} "${ARP}" "DisplayName" "${NAME}"
   WriteRegStr ${HIVE} "${ARP}" "DisplayVersion" "${VERSION}"
   WriteRegStr ${HIVE} "${ARP}" "Publisher" "Lab Vendor"
+!ifndef TRAIL
   WriteRegStr ${HIVE} "${ARP}" "InstallLocation" "$INSTDIR"
+!endif
   WriteRegStr ${HIVE} "${ARP}" "DisplayIcon" "$INSTDIR\${EXE}"
 !ifdef ASKUNINST
   ; An uninstaller of no known kind (lab/apps/labask.cs): the product must run it with its own window and never quietly.
@@ -240,6 +242,34 @@ Section
   WriteRegStr HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "C:\LabControl\control.exe.FriendlyAppName" "Lab Control"
   WriteRegStr HKCU "Software\Classes\labcontrolproto" "" "URL:labcontrolproto"
   WriteRegStr HKCU "Software\Classes\labcontrolproto" "URL Protocol" ""
+  ; Application IDs (roadmap 13a, docs/usage-traces.md): the program's own ID LabVendor.LabTrail in every place Windows keeps one, an ID shared with another
+  ; program's link (LabVendor.Shared), a Microsoft-looking ID (Microsoft.LabTrail) and a foreign ID (LabControl.Other). NSIS writes them, so this proves the plumbing
+  ; (real shortcut property stores, real hives, apply and restore), not how Windows writes them; run.ps1 sets the IDs of the links (the scenario's after_install).
+  ; There is no InstallLocation under TRAIL: the folder comes from the uninstaller and the icon beside it.
+  CreateShortCut "$SMPROGRAMS\Lab Vendor\${NAME} Help.lnk" "$INSTDIR\${EXE}"
+  CreateShortCut "$SMPROGRAMS\Lab Control.lnk" "C:\LabControl\control.exe"
+  !define TILES "Software\Microsoft\Windows\CurrentVersion\Start\TileProperties"
+  !define FUSE "Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage"
+  !define NOTIF "Software\Microsoft\Windows\CurrentVersion\Notifications\Settings"
+  WriteRegDWORD HKCU "${TILES}\W~LabVendor.LabTrail" "Category" 2
+  WriteRegDWORD HKCU "${TILES}\W~LabVendor.Shared" "Category" 2
+  WriteRegDWORD HKCU "${TILES}\W~Microsoft.LabTrail" "Category" 2
+  WriteRegDWORD HKCU "${TILES}\W~LabControl.Other" "Category" 2
+  WriteRegDWORD HKCU "${TILES}\W~$INSTDIR" "Category" 3
+  WriteRegDWORD HKCU "${TILES}\W~$INSTDIR\${EXE}" "Category" 3
+  WriteRegDWORD HKCU "${FUSE}\AppSwitched" "LabVendor.LabTrail" 4
+  WriteRegDWORD HKCU "${FUSE}\AppSwitched" "LabVendor.Shared" 4
+  WriteRegDWORD HKCU "${FUSE}\AppSwitched" "Microsoft.LabTrail" 4
+  WriteRegDWORD HKCU "${FUSE}\AppSwitched" "LabControl.Other" 4
+  WriteRegDWORD HKCU "${FUSE}\AppSwitched" "$INSTDIR\${EXE}" 2
+  WriteRegDWORD HKCU "${FUSE}\AppSwitched" "electron.app.labtrail" 2
+  WriteRegDWORD HKCU "${FUSE}\ShowJumpView" "LabVendor.LabTrail" 1
+  ; UserAssist names are ROT13: YnoIraqbe.YnoGenvy is LabVendor.LabTrail
+  WriteRegBin HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count" "YnoIraqbe.YnoGenvy" 0000000001000000
+  WriteRegDWORD HKCU "${NOTIF}\LabVendor.LabTrail" "ShowInActionCenter" 1
+  WriteRegDWORD HKCU "${NOTIF}\$INSTDIR" "Enabled" 1
+  WriteRegDWORD HKCU "${NOTIF}\$INSTDIR\${EXE}" "Enabled" 1
+  WriteRegStr HKCU "Software\Classes\AppUserModelId\LabVendor.LabTrail" "DisplayName" "${NAME}"
 !endif
 !ifdef BACKGROUND
   ; Stands in for a background writer during the trace (the trace cannot tell writers apart): unrelated to this program,

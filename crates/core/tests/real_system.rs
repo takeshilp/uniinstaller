@@ -1173,3 +1173,20 @@ fn real_system_inno_counts() {
     }
     println!("{logs} logs, {checked} checked against the table");
 }
+
+/// Roadmap 13a, read only: how many Start Menu, desktop and pinned links the machine has, how many carry an ID, and what the lazy shared-ID walk costs
+/// (the plan's gate: at most +100 ms; `links_into` alone takes about 60 ms for 155 links).
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_aumids() {
+    let env = Env::system().unwrap();
+    let t = Instant::now();
+    let links = uni_core::usage::live_links(&env);
+    let ms = t.elapsed().as_millis();
+    let ids = links.iter().filter(|l| l.id.is_some()).count();
+    println!("{} links, {ids} with an explicit ID, {} without a readable target; live_links {ms} ms", links.len(), links.iter().filter(|l| l.target.is_none()).count());
+    for p in [&env.tile_props, &env.feature_usage, &env.notify_settings, &env.aumid_classes] {
+        println!("{}: {} subkeys", p.display(), uni_core::registry::capture(p).map(|n| n.keys.len()).unwrap_or(0));
+    }
+    assert!(ms < 1000, "{ms} ms");
+}

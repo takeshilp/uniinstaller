@@ -176,3 +176,9 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - `Stop-Job` on a job blocked in `Accept`/`Receive` hung the guest, so the listener jobs are left running (the guest shuts down at the end).
 - One `Measure-Run` observation pass costs 35 to 67 s in the guest (event logs, pktmon, listener files), so the scenario runs over 20 minutes: start it with `-TimeoutMin 45`.
 - Verified: the same lines reproduced in a local `powershell.exe` and fixed.
+
+## Windows rewrites the Category of a tile key whose ID has a live link (registry-trail, run 20261212-145056)
+- Symptom: rule 40's first run FAILED with "the scan changed the system" and "control object changed" for `Start\TileProperties\W~LabVendor.Shared|Category` and `W~Microsoft.LabTrail|Category` (the value hash changed between the native uninstall and the scan), although the product's scan only reads.
+- Cause: after `uni-lab set-aumid` gave a link an ID, Windows (Start) rewrote the `Category` DWORD of the `W~<ID>` key about a second later; the keys of IDs whose links were gone (`LabVendor.LabTrail`) or that had no link (`LabControl.Other`) did not change.
+- Fix: `inventory.ps1` lists the tile keys of the two IDs that live links carry by name only (`Add-Reg` with `NamesOnly`); the value is not a property of the product.
+- Verified: rerun 20261212-145454 PASS (a trace Windows writes after a link has an ID is exactly the "Windows rewriting a trace" risk of docs/usage-traces.md: only a present app makes Windows write again, and a present app is blocked).

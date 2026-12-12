@@ -347,6 +347,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - Offer by exact AUMID: `Start\TileProperties` `W~<path>` keys, `FeatureUsage` values, AUMID-named UserAssist values, `electron.app.<Name>`.
   - Unchecked, Traces group, same rules as docs/usage-traces.md (exact match only, never a Microsoft or shared AUMID).
   - Lab: extend `registry-trail` (it already leaves these traces) and turn its gaps into `owned`.
+  - Status 2026-12-12: built on branch `claude/aumid-traces` (docs/usage-traces.md "By AUMID"): the IDs of Start Menu, desktop and pinned links are recorded at `begin` (the folder from `own_folder_raw`), the Start tile, FeatureUsage, UserAssist, notification and `AppUserModelId` traces are offered by recorded ID, and the tile and notification path trees by folder; Electron's ID is derived from the exe stem; reserved, shared and still-installed IDs are blocked; lab `registry-trail` (rule 40).
 - **13b Whole-registry search, report only (L; owner, 2026-12-09).**
   - Walk HKCU and HKLM\SOFTWARE (both views; read only, no other users' hives) for value data and key names that contain the program's
     folder or exe path (exact path prefix, normalized; also the 8.3 form). Budget the walk (measure first: key count and time on the owner's machine).
