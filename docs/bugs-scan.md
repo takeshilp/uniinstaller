@@ -184,3 +184,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: several checkers created or looked up the one per-user profile at the same moment; Windows does not serialize the registry and folder work of the profile.
 - Fix: `sig/proc.rs` `ProfileLock`: creation and removal take a named mutex `Local\Uniinstaller.SigWorker.Profile` (10 s, then go on without it); a failing first start still falls back, once.
 - Verified: the suite 19 passed, `cargo test --workspace` 876 passed 0 failed.
+
+## An RH oplock on a file we share read only does not break for a conflicting open (offline hives, roadmap 10, 2026-12-12)
+- Symptom: the item 10 plan said "the user's own sign-in breaks our hold and wins"; in a host test a child process that opened the held file with write access or deny-read sharing (what the kernel's hive load asks for) failed at once with a sharing violation (0x80070020, after 6 ms), and our hold stayed for the whole copy.
+- Cause: the share modes of the open handle are checked first; an oplock breaks only for an open that does not conflict with the holder's share (read access with sharing waited for our close).
+- Fix: none within the rule "never write or delete-share another user's file"; the owner dropped the feature (docs/profiles.md "A2: abandoned"). Do not rely on an oplock to yield a file to a conflicting opener.
+- Verified: 2026-12-12, `an_open_that_breaks_the_hold_wins_and_one_that_conflicts_does_not` on the shelved branch `claude/offline-hives` (fbead71), Windows 11 26300.

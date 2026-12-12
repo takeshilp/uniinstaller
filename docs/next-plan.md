@@ -362,14 +362,12 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - the `AppxAllUserStore` read (measure readability without rights first);
   - re-provisioning while Windows keeps the package.
   - Older builds must not show the new kind as an ordinary operation: a new `SCHEMA` or a marker they refuse. The critic flagged this.
-- **10 A2: signed-out users' hives (L).**
-  - `offreg.dll` in a restricted child process: low integrity, a job with memory and time limits, a crash marker.
-  - Reads only, never loads a hive; replaces "нет доступа" in the other-users report.
-- **11 Profiles B: removing other users' leftovers (L).**
-  - Only after A2.
-  - Through the helper, per user, with that user's own quarantine inside the protected store.
-  - Never touching a signed-in user's live files.
-  - The prerequisites list in docs/profiles.md is the checklist.
+- **10 A2: signed-out users' hives: rejected by the owner (2026-12-12).** Built and shelved on `claude/offline-hives` (fbead71, never merged):
+  `offreg.dll` in the 6b container worker on an admin-only copy. A host test showed that our share-read hold on the hive file is not broken by an
+  open that conflicts with it (sharing violation at once), so a sign-in during the copy can get a temporary profile; the owner chose to drop the
+  feature (docs/profiles.md "A2: abandoned", docs/bugs-scan.md). Only a VSS-based read could bring it back.
+- **11 Profiles B: removing other users' leftovers: rejected by the owner (2026-12-12):** "not a priority; keep only showing the information about
+  other accounts' leftover files". The report-only other-users card stays as it is.
 
 ## Release 1.0: polish and the rest
 - **12 Speed (M).**

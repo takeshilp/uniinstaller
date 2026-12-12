@@ -59,6 +59,11 @@ which must print nothing.
   integrity, a memory-limited job, a timeout), with a marker so a hive that crashed a read is not read again. `RegLoadKey` of a copy is worse: while it is
   mounted its keys carry the other user's permissions, so they can hold a handle and block the unload.
 - The unmerged branch `claude/profiles-a2` holds the application-hive reader; it does not work on real hives.
+- **Second attempt, rejected by the owner (2026-12-12).** Roadmap item 10 built the restricted-child option: an admin-only copy of the hive read
+  with `offreg.dll` in the signature worker's AppContainer (shelved on `claude/offline-hives`, fbead71, never merged). A host test showed the blocker:
+  our share-read handle with an RH oplock is not broken by an open that conflicts with it (write access or deny-read sharing, which the kernel's hive
+  load asks for): that open fails at once with a sharing violation, so a sign-in during the copy can get a temporary profile. Sharing write and delete
+  would break the rule above; the owner dropped the feature. A read from a VSS shadow copy is the only way back if it is ever needed.
 
 ## Invariants
 - **Findings are never candidates.** They live in `Plan.other_users`, so `ops::apply`, restore, the helper protocol (ids only), plan binding and the
@@ -110,7 +115,7 @@ Not proven there: `noAccess` (the guest token is an elevated administrator), a p
 
 ## Next steps
 - **Signed-out users' hives:** not planned (see "A2: abandoned").
-- **B: removal** (deferred, RISK HIGH). Prerequisites: (1) handle-based moves: the other user is a real security principal who can swap a folder for a
+- **B: removal: rejected by the owner (2026-12-12)**, "not a priority; keep only showing the information about other accounts' leftover files". The prerequisites below stay as the record of why it is hard. (Was: deferred, RISK HIGH.) Prerequisites: (1) handle-based moves: the other user is a real security principal who can swap a folder for a
   junction between check and move, so the helper's path-based move (elevation shortcut 10, TOCTOU) would become a cross-user attack; (2) per-user
   known-folder blocks (Documents, Desktop, OneDrive and browser folders come only from that user's `User Shell Folders`); (3) BlockCodes for "a signed-in
   user", "service, Default, Public, temporary, .bak, mandatory, roaming"; (4) a safe way to read and write a signed-out user's hive (none today, see "A2: abandoned"); (5) ids carrying `hku...` and other-profile
