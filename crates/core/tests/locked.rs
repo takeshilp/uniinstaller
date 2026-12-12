@@ -124,6 +124,16 @@ fn close_and_retry_closes_only_the_confirmed_holder() {
     let h = &hs[0];
     assert_eq!(h.pid, holder.id());
     assert_eq!(h.kind, HolderKind::MainWindow, "{h:?}");
+    if uni_core::elevation::is_elevated() {
+        // an elevated runner: the holder runs elevated too, and an elevated holder is never closed from here (docs/redirection-guard.md)
+        assert_eq!(h.block, Some(HolderBlock::NeedsForce), "{h:?}");
+        let e = ops::close_and_retry(&f.env, &op.id, &hs).unwrap_err();
+        assert!(e.0.contains("cannot be closed"), "{e}");
+        assert!(holder.try_wait().unwrap().is_none(), "the elevated holder was not touched");
+        let _ = holder.kill();
+        drop(bystander);
+        return;
+    }
     assert_eq!(h.block, None);
     assert!(!h.name.trim().is_empty());
     assert_eq!((locks[0].reasons, locks[0].files), (0, 1));
