@@ -29,6 +29,14 @@
   ${EndIf}
 !macroend
 
+; The per-user AppContainer profile of the signature worker (roadmap 6b, docs/signatures.md) is removed with the program, but not by an update (the new version uses it
+; at once). The exe is still on disk here; a failure is ignored (the profile is a few registry keys and an empty folder; a portable copy leaves it as well).
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --remove-sig-container'
+  ${EndIf}
+!macroend
+
 ; An update keeps the keys (the new install rewrites them); any other uninstall removes them. The marker is left alone.
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1

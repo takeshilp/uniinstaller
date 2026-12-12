@@ -62,6 +62,18 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+std::thread_local! {
+    /// The SHA-1 thumbprints of the chain of the last verification on this thread (leaf first, at most `MAX_CHAIN`): the parent looks them up in the user's
+    /// Disallowed store, which an AppContainer worker cannot read.
+    static CHAIN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+pub(crate) const MAX_CHAIN: usize = 10;
+
+/// The chain of the last `verify_handle` of this thread (taken: the next call starts empty).
+pub(crate) fn take_chain() -> Vec<String> {
+    CHAIN.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
 struct Details {
     name: String,
     signed_ms: Option<u64>,
@@ -103,6 +115,18 @@ unsafe fn details(state: HANDLE, valid: bool) -> Option<Details> {
                 }
             }
         }
+        let mut chain = vec![];
+        if !s.pasCertChain.is_null() {
+            for i in 0..(s.csCertChain as usize).min(MAX_CHAIN) {
+                let cert = (*s.pasCertChain.add(i)).pCert;
+                let mut buf = [0u8; 20];
+                let mut len = 20u32;
+                if !cert.is_null() && CertGetCertificateContextProperty(cert, CERT_SHA1_HASH_PROP_ID, Some(buf.as_mut_ptr() as *mut c_void), &mut len).is_ok() && len == 20 {
+                    chain.push(buf.iter().map(|b| format!("{b:02X}")).collect());
+                }
+            }
+        }
+        CHAIN.with(|c| *c.borrow_mut() = chain);
         let signed_ms = if s.csCounterSigners > 0 { filetime_ms(s.sftVerifyAsOf) } else { None };
         let microsoft = valid && !s.pChainContext.is_null() && [0, MS_ROOT_APPLICATION].into_iter().any(|flags| {
             let para = CERT_CHAIN_POLICY_PARA { cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32, dwFlags: CERT_CHAIN_POLICY_FLAGS(flags), pvExtraPolicyPara: std::ptr::null_mut() };
@@ -150,7 +174,7 @@ fn base_data() -> WINTRUST_DATA {
 fn signer(kind: SigKind, hr: u32, d: Option<Details>) -> Signer {
     let (state, why) = classify(hr);
     let (name, signed_ms, microsoft) = d.map(|d| (d.name, d.signed_ms, d.microsoft)).unwrap_or_default();
-    Signer { name, microsoft: microsoft && state == SigState::Valid, state, kind: Some(kind), signed_ms, why, code: (hr != 0).then_some(hr) }
+    Signer { name, microsoft: microsoft && state == SigState::Valid, state, kind: Some(kind), signed_ms, why, code: (hr != 0).then_some(hr), isolated: None }
 }
 
 /// The embedded signature of the file behind `h`. `Err` carries the answer when there is none (and says whether the catalog is worth asking).
@@ -253,6 +277,7 @@ fn rewind(h: HANDLE) {
 
 /// The signature of the file behind `h` (opened for reading by somebody else): embedded first, then the catalog.
 pub(crate) fn verify_handle(h: HANDLE) -> Signer {
+    let _ = take_chain();
     rewind(h);
     let none = match embedded(h) {
         Ok(s) => return s,

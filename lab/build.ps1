@@ -163,6 +163,9 @@ $env:CARGO_TARGET_DIR = "$root\target\lab\cargo"
 Invoke-Native 'cargo' @('build', '--release', '-p', 'uni-lab', '--target', 'x86_64-pc-windows-msvc', '--manifest-path', "$root\Cargo.toml")
 Copy-Item "$root\target\lab\cargo\x86_64-pc-windows-msvc\release\uni-lab.exe" $build
 
+# The read-only state script of the sig-container scenario (docs/measure/container-state.ps1): the guest runs it before and after the container starts.
+Copy-Item "$root\docs\measure\container-state.ps1" $build
+
 $commit = git -C $root rev-parse HEAD
 $dirty = [bool](git -C $root status --porcelain)
 $lines = @("commit $commit", "dirty $dirty") + @(Get-ChildItem $build -Recurse -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash) $($_.FullName.Substring($build.Length + 1))" })

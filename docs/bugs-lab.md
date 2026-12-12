@@ -161,3 +161,15 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause: the create put every single option value into the WMI context as a plain BSTR, but `LocalPort` and `RemotePort` are `string[]` properties; the lists (string arrays) worked, the one-element value did not. The error had no message text, so the detail was empty.
 - Fix: `LocalPort` and `RemotePort` always go as a string array (`wmi::variant(vals, array)`), and a WMI error without text shows its code (`WMI error 0x...`).
 - Verified: run 20261212-073909 PASS, all six rules restored with their ids and equal bodies.
+
+## A process cannot start with an AppContainer SID that was only derived (sig-container, runs 20261212-080431 and 083856)
+- Symptom: `CreateProcessAsUserW` with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` and the SID from `DeriveAppContainerSidFromAppContainerName` failed with 0x80070002 (ERROR_FILE_NOT_FOUND) for every image tried (`System32\cmd.exe` too), with the Low token, with no token, with and without `DETACHED_PROCESS`, and with an ACE for ALL APPLICATION PACKAGES on the exe, its folder, or a copy under Program Files.
+- Cause: Windows needs the container's profile (the registry mapping and the folders `CreateAppContainerProfile` makes); a SID that was only derived has none. The same SID from a real profile starts `cmd.exe` and `uni-lab` with no ACE at all.
+- Fix: the worker uses one fixed per-user profile `Uniinstaller.SigWorker` (`sig/proc.rs`, `ensure_container`: create, or derive on ERROR_ALREADY_EXISTS); no random per-worker SIDs. The uninstaller removes it (`--remove-sig-container`, docs/signatures.md).
+- Verified: lab `sig-spawn-diag` matrix (guest only), then the stage 1 start of `sig-contain` with no ACE (run 20261212-084648).
+
+## Windows PowerShell 5.1 guest script traps (sig-container)
+- `@($list)` where `$list` is a `List[object]` throws "Argument types do not match" (use `.ToArray()`); `Get-Content -Raw` of an empty file gives AutomationNull and `([string]$x).Trim()` then fails with "cannot call a method on a null-valued expression" (use `"$x".Trim()`).
+- `Stop-Job` on a job blocked in `Accept`/`Receive` hung the guest, so the listener jobs are left running (the guest shuts down at the end).
+- One `Measure-Run` observation pass costs 35 to 67 s in the guest (event logs, pktmon, listener files), so the scenario runs over 20 minutes: start it with `-TimeoutMin 45`.
+- Verified: the same lines reproduced in a local `powershell.exe` and fixed.

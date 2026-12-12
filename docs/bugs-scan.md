@@ -178,3 +178,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: the draft refused "duplicate or overlapping" port values after folding `LPort2_10` into `LPort`; Zoom's rules hold `LPort=8888` next to `LPort2_10=7200-17210`, an overlap that mpssvc itself stores. The earlier mapping run was capped at the first 60 rules and never reached them.
 - Fix: only an exact duplicate value is refused; an overlap is allowed (the lab rule `LabMix` has one: `7400-7410` with `7405`). The mapping test lost its 60 cap, reads string arrays and compares port lists sorted.
 - Verified: the uncapped run on the owner's machine, read only: 155 rules equal, 10 of them with several local ports or a range, 0 refused by the port or size rules; unit test `ports_must_be_canonical`.
+
+## Parallel `CreateAppContainerProfile` calls failed with four different errors (signature worker, 6b)
+- Symptom: `cargo test -p uni-core --test sig` on the host: five of 19 tests failed, the worker fell back to the Low worker (`isolated: false`) with 0x8007000A, 0x80070020 (sharing violation), 0x800703FA (key marked for deletion) and 0x80070057.
+- Cause: several checkers created or looked up the one per-user profile at the same moment; Windows does not serialize the registry and folder work of the profile.
+- Fix: `sig/proc.rs` `ProfileLock`: creation and removal take a named mutex `Local\Uniinstaller.SigWorker.Profile` (10 s, then go on without it); a failing first start still falls back, once.
+- Verified: the suite 19 passed, `cargo test --workspace` 876 passed 0 failed.

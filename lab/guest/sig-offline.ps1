@@ -11,7 +11,7 @@ $script:SigRuns = New-Object System.Collections.Generic.List[object]
 $script:T0 = $null
 function Sig-Step([string]$Name, [scriptblock]$Do) {
     try { $r = & $Do; $script:SigSteps.Add([ordered]@{ name = $Name; ok = $true; detail = "$r" }) }
-    catch { $script:SigSteps.Add([ordered]@{ name = $Name; ok = $false; detail = "$_" }); Step "sig step '$Name' failed: $_" }
+    catch { $script:SigSteps.Add([ordered]@{ name = $Name; ok = $false; detail = "$_" }); Step "sig step '$Name' failed: $_ (line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" }
 }
 
 # ---- observers ----

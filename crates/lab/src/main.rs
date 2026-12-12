@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--fresh] <file>... | sig-control <file>... | sig-worker <pipe>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -422,15 +422,23 @@ fn pretty(v: &impl serde::Serialize) -> Result<String, String> {
 /// (Low, not elevated, every mitigation on), so a non-`failed` answer means a Low worker ran.
 fn sig_run(args: &[String]) -> Result<i32, String> {
     let fresh = args.iter().any(|a| a == "--fresh");
-    let paths: Vec<PathBuf> = args.iter().filter(|a| *a != "--fresh").map(PathBuf::from).collect();
+    let paths: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
     if paths.is_empty() {
         return Err(USAGE.to_string());
     }
-    let cmd = uni_core::sig::WorkerCmd::own(&["sig-worker"]).map_err(|e| e.0)?;
+    let mut cmd = uni_core::sig::WorkerCmd::own(&["sig-worker"]).map_err(|e| e.0)?;
+    // roadmap 6b: `--container` runs the worker in its own AppContainer, `--low` forces the Low worker; with neither, the product's default
+    if args.iter().any(|a| a == "--container") {
+        cmd.container = true;
+    }
+    if args.iter().any(|a| a == "--low") {
+        cmd.container = false;
+    }
+    let container = cmd.container;
     let mut checker = uni_core::sig::Checker::new(cmd);
     let got = checker.check(&paths, fresh);
     let rows: Vec<_> = paths.iter().zip(&got).map(|(p, s)| serde_json::json!({ "path": p, "signature": s })).collect();
-    let v = serde_json::json!({ "elevated": elevation::is_elevated(), "workers": checker.pids().len(), "lastError": checker.last_error(), "files": rows });
+    let v = serde_json::json!({ "elevated": elevation::is_elevated(), "container": container, "workers": checker.pids().len(), "lastError": checker.last_error(), "files": rows });
     println!("{}", pretty(&v)?);
     Ok(0)
 }
@@ -472,6 +480,170 @@ fn sig_control(files: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+/// The probe actions of `sig-probe-worker` (lab only, docs/signatures.md rule 38): what a worker in this process's rights can reach. Each answer is one short text.
+fn probe(action: &str) -> String {
+    use std::net::{SocketAddr, ToSocketAddrs};
+    let (kind, arg) = action.split_once(':').unwrap_or((action, ""));
+    let err = |e: std::io::Error| format!("err:{}", e.raw_os_error().map_or_else(|| e.kind().to_string(), |c| c.to_string()));
+    match kind {
+        "read" => std::fs::read(arg).map_or_else(err, |b| format!("ok:{}", b.len())),
+        "list" => std::fs::read_dir(arg).map_or_else(err, |d| format!("ok:{}", d.count())),
+        "tcp" => match arg.parse::<SocketAddr>() {
+            Ok(a) => std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(3)).map_or_else(err, |_| "ok".to_string()),
+            Err(e) => format!("bad address: {e}"),
+        },
+        "udp" => match arg.parse::<SocketAddr>() {
+            Ok(a) => {
+                let bind = if a.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+                std::net::UdpSocket::bind(bind).and_then(|s| s.send_to(b"uni-probe", a)).map_or_else(err, |n| format!("sent:{n}"))
+            }
+            Err(e) => format!("bad address: {e}"),
+        },
+        "dns" => (arg, 80).to_socket_addrs().map_or_else(err, |a| format!("resolved:{}", a.count())),
+        "pipe" => std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\{arg}")).map_or_else(err, |_| "ok".to_string()),
+        // whether this worker may open another process (its own container's worker, or the parent): the answer is a fact of the container's rules
+        "openproc" => {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ};
+            match arg.parse::<u32>() {
+                // SAFETY: the handle is opened and closed here.
+                Ok(pid) => match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid) } {
+                    Ok(h) => {
+                        let _ = unsafe { CloseHandle(h) };
+                        "ok".to_string()
+                    }
+                    Err(e) => format!("err:{}", e.code().0 as u32 & 0xFFFF),
+                },
+                Err(e) => format!("bad pid: {e}"),
+            }
+        }
+        "listpipes" => std::fs::read_dir(r"\\.\pipe\").map_or_else(err, |d| format!("ok:{}", d.count())),
+        _ => format!("unknown action {kind}"),
+    }
+}
+
+/// `uni-lab sig-spawn-diag` (lab only): starts a tiny process in an AppContainer with different SIDs (derived only, or with a profile made here) and tokens
+/// (Low filtered, or none) and prints the error of each, to tell what a container worker needs. Used when `sig-contain` cannot start a worker.
+fn sig_spawn_diag() -> Result<i32, String> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
+    use windows::Win32::Security::{PSID, SECURITY_CAPABILITIES};
+    use windows::Win32::System::Threading::{
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let token = elevation::worker_token().map_err(|e| e.0)?;
+    let cmd_exe = format!(r"{sys}\System32\cmd.exe");
+    let derived = unsafe { DeriveAppContainerSidFromAppContainerName(PCWSTR(wide("Uniinstaller.SigWorker.diag").as_ptr())) }.map_err(|e| e.to_string())?;
+    let prof_name = wide("Uniinstaller.SigWorker.diagprofile");
+    // a profile made in this disposable guest (deleted at the end): does a container with a real profile start?
+    let (profile, profile_note) = match unsafe { CreateAppContainerProfile(PCWSTR(prof_name.as_ptr()), PCWSTR(prof_name.as_ptr()), PCWSTR(prof_name.as_ptr()), None) } {
+        Ok(sid) => (Some(sid), "created".to_string()),
+        Err(e) => (None, format!("CreateAppContainerProfile failed: {e}")),
+    };
+    // (name, token, exe, command line, container SID, detached)
+    // (label, token, exe, command line, container SID, detached)
+    type Case<'a> = (&'a str, Option<HANDLE>, String, String, Option<PSID>, bool);
+    let mut cases: Vec<Case> = vec![
+        ("system cmd, derived SID, Low token", Some(token.0), cmd_exe.clone(), "cmd.exe /c exit 7".into(), Some(derived), true),
+        ("system cmd, derived SID, no DETACHED_PROCESS", Some(token.0), cmd_exe.clone(), "cmd.exe /c exit 7".into(), Some(derived), false),
+        ("system cmd, derived SID, no token (CreateProcess)", None, cmd_exe.clone(), "cmd.exe /c exit 7".into(), Some(derived), true),
+        ("system cmd, no container, Low token", Some(token.0), cmd_exe.clone(), "cmd.exe /c exit 7".into(), None, true),
+        ("uni-lab check, derived SID, Low token", Some(token.0), me.display().to_string(), "uni-lab check".into(), Some(derived), true),
+    ];
+    if let Some(p) = profile {
+        cases.push(("system cmd, profile SID, Low token", Some(token.0), cmd_exe.clone(), "cmd.exe /c exit 7".into(), Some(p), true));
+        cases.push(("system cmd, profile SID, no token", None, cmd_exe.clone(), "cmd.exe /c exit 7".into(), Some(p), true));
+        cases.push(("uni-lab check, profile SID, Low token", Some(token.0), me.display().to_string(), "uni-lab check".into(), Some(p), true));
+    }
+    let mut rows = vec![];
+    for (name, tok, exe, line, sid, detached) in cases {
+        let (exe_w, mut line_w, cwd) = (wide(&exe), wide(&line), wide(&format!(r"{sys}\System32")));
+        let caps = sid.map(|sid| SECURITY_CAPABILITIES { AppContainerSid: sid, Capabilities: std::ptr::null_mut(), CapabilityCount: 0, Reserved: 0 });
+        let mut size = 0usize;
+        // SAFETY: the attribute list buffer, the structures and the strings outlive the calls; the process handles are closed.
+        let row = unsafe {
+            let n = u32::from(caps.is_some());
+            let _ = InitializeProcThreadAttributeList(None, n, None, &mut size);
+            let mut buf = vec![0u8; size];
+            let list = LPPROC_THREAD_ATTRIBUTE_LIST(buf.as_mut_ptr() as *mut c_void);
+            InitializeProcThreadAttributeList(Some(list), n, None, &mut size).map_err(|e| e.to_string())?;
+            if let Some(c) = &caps {
+                UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize, Some(c as *const _ as *const c_void), std::mem::size_of::<SECURITY_CAPABILITIES>(), None, None)
+                    .map_err(|e| e.to_string())?;
+            }
+            let mut si = STARTUPINFOEXW::default();
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            si.lpAttributeList = list;
+            let mut pi = PROCESS_INFORMATION::default();
+            let mut cf = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+            if detached {
+                cf |= DETACHED_PROCESS;
+            }
+            let r = CreateProcessAsUserW(tok, PCWSTR(exe_w.as_ptr()), Some(PWSTR(line_w.as_mut_ptr())), None, None, false, cf, None, PCWSTR(cwd.as_ptr()), &si as *const _ as *const _, &mut pi);
+            let row = match r {
+                Ok(()) => {
+                    let w = WaitForSingleObject(pi.hProcess, 10_000);
+                    let mut code = 0u32;
+                    let _ = GetExitCodeProcess(pi.hProcess, &mut code);
+                    let _ = CloseHandle(pi.hThread);
+                    let _ = CloseHandle(pi.hProcess);
+                    format!("started, wait {} exit code {code:#x}", w.0)
+                }
+                Err(e) => format!("failed: {e}"),
+            };
+            DeleteProcThreadAttributeList(list);
+            row
+        };
+        rows.push(serde_json::json!({ "case": name, "exe": exe, "result": row }));
+    }
+    if profile.is_some() {
+        // SAFETY: the profile was made above by name.
+        let _ = unsafe { DeleteAppContainerProfile(PCWSTR(prof_name.as_ptr())) };
+    }
+    println!("{}", pretty(&serde_json::json!({ "profile": profile_note, "rows": rows }))?);
+    Ok(0)
+}
+
+/// `uni-lab sig-contain <container|low> <action>...` (rule 38): starts one worker of the mode (and a second one for the `pipe:@other` action, which tries to open the
+/// other worker's pipe), runs each probe action in it and prints the hello and the answers.
+fn sig_contain(args: &[String]) -> Result<i32, String> {
+    use uni_core::sig::{RawSession, WorkerCmd};
+    let container = match args.first().map(String::as_str) {
+        Some("container") => true,
+        Some("low") => false,
+        _ => return Err(USAGE.to_string()),
+    };
+    let mut cmd = WorkerCmd::own(&["sig-probe-worker"]).map_err(|e| e.0)?;
+    cmd.container = container;
+    let mut a = RawSession::start(&cmd)?;
+    let mut other = if args.iter().any(|x| x == "pipe:@other" || x == "openproc:@other") { Some(RawSession::start(&cmd)?) } else { None };
+    let mut results = vec![];
+    for action in &args[1..] {
+        let real = match (&other, action.as_str()) {
+            (Some(b), "pipe:@other") => format!("pipe:{}", b.pipe_name()),
+            (Some(b), "openproc:@other") => format!("openproc:{}", b.pid()),
+            (_, "openproc:@parent") => format!("openproc:{}", std::process::id()),
+            // pipes nobody is connected to: the open is decided by the DACL alone (no ACE for the worker's container, and the control with one)
+            (_, "pipe:@decoy-no-ace") => format!("pipe:{}", a.decoy_pipe(false)?),
+            (_, "pipe:@decoy-ace") => format!("pipe:{}", a.decoy_pipe(true)?),
+            _ => action.clone(),
+        };
+        let r = a.probe(&real, std::time::Duration::from_secs(20)).unwrap_or_else(|e| format!("worker error: {e}"));
+        results.push(serde_json::json!({ "action": action, "result": r }));
+    }
+    let v = serde_json::json!({ "mode": args[0], "pid": a.pid(), "hello": a.hello(), "containerName": a.container_name(), "containerSid": a.container_sid(),
+        "otherSid": other.as_ref().and_then(|b| b.container_sid()), "results": results });
+    drop(other.take());
+    println!("{}", pretty(&v)?);
+    Ok(0)
+}
+
 fn run(args: &[String]) -> Result<i32, String> {
     let arg = |i: usize| args.get(i).map(String::as_str).ok_or_else(|| USAGE.to_string());
     let cmd = arg(0)?;
@@ -489,7 +661,16 @@ fn run(args: &[String]) -> Result<i32, String> {
         return Ok(uni_core::sig::worker_main(arg(1)?));
     }
     // The commands that never go through `lab_env`: the same refusal outside the guest, before anything else happens.
-    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control") {
+    // The probe worker reads files and opens sockets on request, so it is guest-only; inside its container it cannot read the lab folder, so the guard here is
+    // the token user (the Windows Sandbox account) and the lab variable only. The parent that starts it (`sig-contain`) has the full guard.
+    if cmd == "sig-probe-worker" {
+        if !token_user().eq_ignore_ascii_case(GUEST_USER) || std::env::var_os(LAB_VAR).is_none() {
+            eprintln!("refused: not a Windows Sandbox guest");
+            return Ok(REFUSED);
+        }
+        return Ok(uni_core::sig::worker_main_with(arg(1)?, Some(&probe)));
+    }
+    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control" | "sig-contain" | "sig-spawn-diag" | "sig-container-remove") {
         if let Err(e) = check_guest(&token_user(), std::env::var_os(LAB_VAR)) {
             eprintln!("refused: {e}");
             return Ok(REFUSED);
@@ -501,6 +682,10 @@ fn run(args: &[String]) -> Result<i32, String> {
             "helper-serve" => helper_serve(arg(1)?, arg(2)?),
             "sig" => sig_run(&args[1..]),
             "sig-control" => sig_control(&args[1..]),
+            "sig-contain" => sig_contain(&args[1..]),
+            "sig-spawn-diag" => sig_spawn_diag(),
+            // the guest's cleanup of the per-user profile (what the uninstaller's `--remove-sig-container` does)
+            "sig-container-remove" => uni_core::sig::remove_container_profile().map(|()| 0),
             _ => {
                 // after the five fixed arguments: item types for `RestoreItems` or a package kind, and `--point=<app id>`, in any order
                 let rest = &args[6.min(args.len())..];

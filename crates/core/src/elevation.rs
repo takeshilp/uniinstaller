@@ -12,7 +12,7 @@ use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStr
 use windows::Win32::Security::{
     CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetLengthSid, GetTokenInformation, IsTokenRestricted, LUA_TOKEN, PSID, RevertToSelf,
     SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL,
-    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenImpersonation, TokenIntegrityLevel, TokenPrimary, TokenPrivileges, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenAppContainerSid, TokenCapabilities, TokenElevation, TokenIsAppContainer, TokenImpersonation, TokenIntegrityLevel, TokenPrimary, TokenPrivileges, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadToken,
@@ -155,6 +155,47 @@ pub fn process_peer(pid: u32) -> Result<(String, u32, u32, PathBuf)> {
     }
 }
 
+/// Whether `token` is an AppContainer (lowbox) token, and how many capability SIDs it carries (docs/signatures.md, roadmap 6b).
+pub fn token_app_container(token: HANDLE) -> Result<(bool, u32)> {
+    let (mut v, mut len) = (0u32, 0u32);
+    // SAFETY: the output is a DWORD of the stated size.
+    unsafe { GetTokenInformation(token, TokenIsAppContainer, Some(&mut v as *mut _ as *mut _), 4, &mut len) }?;
+    if v == 0 {
+        return Ok((false, 0));
+    }
+    let buf = token_info(token, TokenCapabilities)?;
+    // SAFETY: the buffer holds a TOKEN_GROUPS written by GetTokenInformation.
+    Ok((true, unsafe { (*(buf.as_ptr() as *const TOKEN_GROUPS)).GroupCount }))
+}
+
+/// This process's own `token_app_container`; an unreadable token reads as no container (a parent that asked for one then refuses the hello).
+pub fn own_app_container() -> (bool, u32) {
+    with_own_token(token_app_container).and_then(Result::ok).unwrap_or((false, 0))
+}
+
+/// The AppContainer SID of `token` as text, `None` for a token that is not a lowbox.
+pub fn token_app_container_sid(token: HANDLE) -> Result<Option<String>> {
+    let buf = token_info(token, TokenAppContainerSid)?;
+    // SAFETY: the buffer holds a TOKEN_APPCONTAINER_INFORMATION; a null SID means no container.
+    let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_APPCONTAINER_INFORMATION)).TokenAppContainer };
+    if sid.0.is_null() { Ok(None) } else { sid_string(sid).map(Some) }
+}
+
+/// The AppContainer SID of another process by id (read-only: query-limited access, token query); tests compare two workers with it.
+pub fn process_app_container_sid(pid: u32) -> Result<Option<String>> {
+    // SAFETY: the handles are opened, used and closed here.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let mut token = HANDLE::default();
+        let r = OpenProcessToken(p, TOKEN_QUERY, &mut token).map_err(Error::from).and_then(|_| token_app_container_sid(token));
+        if !token.is_invalid() {
+            let _ = CloseHandle(token);
+        }
+        let _ = CloseHandle(p);
+        r
+    }
+}
+
 /// The mandatory integrity level (the last component of the label SID): 8192 medium, 12288 high.
 pub fn integrity_rid(token: HANDLE) -> Result<u32> {
     let buf = token_info(token, TokenIntegrityLevel)?;
@@ -205,7 +246,7 @@ pub const LOW_RID: u32 = 4096;
 /// restricted version of the caller's token. The result is read back: Low, not elevated, not restricted. Never raises rights.
 // shortcut: no restricting SIDs: with Everyone, Users and RESTRICTED (also with Authenticated Users, Interactive, Local, Service and the logon SID) a native
 // worker starts and verifies embedded signatures but the catalog lookup fails (the call to the cryptographic service gets error 1062), so a Low worker can
-// still read the user's own files; upgrade: the AppContainer worker (roadmap 6b).
+// still read the user's own files; this token is the lowbox base of the AppContainer worker (roadmap 6b) and the fallback when no container starts.
 pub fn worker_token() -> Result<OwnedToken> {
     let step = |what: &str, e: windows::core::Error| Error(format!("{what}: {e}"));
     let mut admin = [0u32; 17]; // SECURITY_MAX_SID_SIZE is 68 bytes

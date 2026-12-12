@@ -84,7 +84,11 @@ fn run() -> Result<(), String> {
             }
             let cmd = uni_core::sig::WorkerCmd::own(&["sig-worker"]).map_err(|e| e.0)?;
             let paths: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();
-            let rows: Vec<_> = paths.iter().zip(uni_core::sig::check(&cmd, &paths, true)).map(|(p, s)| serde_json::json!({ "path": p, "signature": s })).collect();
+            let sigs = uni_core::sig::check(&cmd, &paths, true);
+            if sigs.iter().any(|s| s.isolated == Some(false)) {
+                eprintln!("note: no AppContainer could start; the files were checked in a Low-integrity worker without that isolation");
+            }
+            let rows: Vec<_> = paths.iter().zip(sigs).map(|(p, s)| serde_json::json!({ "path": p, "signature": s })).collect();
             println!("{}", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?);
         }
         "sig-worker" => {

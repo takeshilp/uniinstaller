@@ -176,7 +176,11 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 
 ## Signatures (docs/signatures.md)
 - `sig.rs`: revocation is never checked; a stolen, later revoked certificate shows valid; upgrade: an online check on an explicit click, after the owner's word.
-- `elevation.rs` (`worker_token`): no restricting SIDs (the catalog lookup fails with 1062 under every set tried), so a compromised worker can read the user's files and use the network; upgrade: the AppContainer worker (roadmap 6b).
+- `elevation.rs` (`worker_token`): no restricting SIDs (the catalog lookup fails with 1062 under every set tried); the Low token is now the base of the AppContainer worker and the fallback when no container starts (roadmap 6b done).
+- `sig.rs` (`start_session`): a first worker start that fails makes the checker use the Low worker (no container: network and the user's files reachable), shown as `isolated: false`; after a container worker has passed hello and canary the checker never falls back. Upgrade: none.
+- `sig.rs` / `sig/proc.rs`: all workers of one user share the one profile container `Uniinstaller.SigWorker` (a SID that was only derived does not start: 0x80070002), so a compromised worker can open another worker of the same user; only the pipe name, first instance, pid check and fail-closed keep checkers apart. Upgrade: per-worker SIDs if Windows ever accepts derived ones.
+- `src-tauri/nsis/hooks.nsh`: the profile is removed by the uninstaller (`--remove-sig-container`) but not by an update; a portable copy leaves it (a few registry keys and an empty folder). Upgrade: a "remove" item in settings.
+- `sig.rs` (`user_distrusts`): the container cannot read the user's own Disallowed store, so the parent applies it by thumbprint; a user `Disallowed\CTLs` subkey forces the Low worker. Upgrade: parse the user CTL.
 - `sig.rs`: a rare CA's root that Windows would download on first sight shows as `root` ("нет на этом компьютере"); upgrade: none while no network is the rule.
 - `sig/verify.rs`: only the primary signature; nested signatures are not listed; upgrade: `WSS_VERIFY_SPECIFIC` per index.
 - `sig/verify.rs`: PE files only through the in-box PE SIP; scripts, MSI, CAB and MSIX are not checked; upgrade: the SIP GUID per extension after a measurement.

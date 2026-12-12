@@ -7,7 +7,8 @@ if (-not (Test-Guest)) { Write-Output 'refused: not a Windows Sandbox guest'; ex
 # Never use two variable names that differ only in case: PowerShell treats them as one ($T holds the tokens).
 $out = 'C:\out'; $lab = 'C:\lab'; $bin = 'C:\labbin'
 $done = [ordered]@{ ok = $false; error = $null; exitCodes = [ordered]@{} }
-function Step([string]$text) { Add-Content "$out\progress.log" "$(Get-Date -Format o) $text" -Encoding UTF8 }
+# a host reader that holds progress.log open (a `tail -f` on the shared folder) must not kill the run: the line is dropped
+function Step([string]$text) { try { Add-Content "$out\progress.log" "$(Get-Date -Format o) $text" -Encoding UTF8 -ErrorAction Stop } catch { } }
 function Read-Json([string]$file) { Get-Content "$out\$file" -Raw -Encoding UTF8 | ConvertFrom-Json }
 # Start-Process -Wait also waits for descendants (a stuck msiexec client), so wait for the process itself only.
 function Wait-Exit($proc, [int]$Minutes, [string]$What) {
@@ -132,6 +133,7 @@ try {
     if ($sc.menuProbe) { . "$lab\guest\menu-probe.ps1"; Invoke-MenuProbe; $done.ok = $true; return }
     if ($sc.managersProbe) { . "$lab\guest\managers.ps1"; Invoke-ManagersProbe; $done.ok = $true; return }
     if ($sc.sigOffline) { . "$lab\guest\sig-offline.ps1"; Invoke-SigOffline; $done.ok = $true; return }
+    if ($sc.sigContainer) { . "$lab\guest\sig-offline.ps1"; . "$lab\guest\sig-container.ps1"; Invoke-SigContainer; $done.ok = $true; return }
     if ($sc.ownMenu) { . "$lab\guest\own-menu.ps1"; Invoke-OwnMenu; $done.ok = $true; return }
 
     # State that must exist before the baseline (a trace scenario overwrites it during the install).
@@ -433,7 +435,7 @@ try {
     $done.ok = $true
 } catch {
     $done.error = "$_"
-    Step "error: $_"
+    Step "error: $_ ($($_.InvocationInfo.ScriptName):$($_.InvocationInfo.ScriptLineNumber) $($_.InvocationInfo.Line.Trim()))"
 } finally {
     if ($bobProc -and -not $bobProc.HasExited) { Stop-Process -Id $bobProc.Id -Force -ErrorAction SilentlyContinue }
     $done | ConvertTo-Json -Depth 10 | Set-Content "$out\done.json" -Encoding UTF8

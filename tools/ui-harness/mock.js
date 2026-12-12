@@ -230,12 +230,13 @@
       { source: 'process', name: 'helper.exe', place: 'PID 4242', text: null, byName: false, decoded: false, disabled: false },
     ], unchecked: [{ source: 'task', why: 'rights', count: 3, place: null, detail: null }], dropped: 0, droppedUnchecked: 0 };
   // SIG-WHO-MOCK: the signature row of "О файле" (docs/signatures.md); one report per shot.
-  const sgd = { name: 'Microsoft Windows', microsoft: true, state: 'valid', kind: 'catalog', signedMs: 1794207984797 };
+  const sgd = { name: 'Microsoft Windows', microsoft: true, state: 'valid', kind: 'catalog', signedMs: 1794207984797, isolated: true };
   const whoSigs = {
     whosig: sgd,
     whosigbad: { name: 'Zip Works Ltd', microsoft: false, state: 'bad', kind: 'embedded', why: 'digest', code: 2148073488 },
     whosignone: { name: '', microsoft: false, state: 'none' },
     whosigskip: { name: '', microsoft: false, state: 'unchecked', why: 'cloud' },
+    whosignoiso: { ...sgd, isolated: false },
     whosigfakems: { name: 'Microsoft Windows', microsoft: false, state: 'valid', kind: 'embedded', signedMs: 1794207984797 },
   };
   const batchRecord = { id: 'b-1', endedMs: 1795000100000, stopped: null, items: [
@@ -1756,7 +1757,7 @@
     if (['forcechecking', 'forcerefused', 'forcelisted', 'forceconfirm', 'forceready'].includes(s)) await click('[data-act="force-pick-folder"]');
     if (s === 'forceready') { await wait(200); await click('[data-act="force-un"][data-i="0"]'); }
     if (s.startsWith('who')) await click('[data-act="who-open"]');
-    if (['whobusy', 'whoerr', 'whoresult', 'whosig', 'whosigbad', 'whosignone', 'whosigskip', 'whosigfakems'].includes(s)) { await type('#whopath', whoReport.target); await click('[data-act="who-find"]'); }
+    if (['whobusy', 'whoerr', 'whoresult', 'whosig', 'whosigbad', 'whosignone', 'whosigskip', 'whosigfakems', 'whosignoiso'].includes(s)) { await type('#whopath', whoReport.target); await click('[data-act="who-find"]'); }
     if (s.startsWith('trace')) await click('[data-act="trace-open"]');
     if (['tracepicked', 'tracebefore', 'tracerunning', 'tracelaunch', 'tracedone'].includes(s)) await click('[data-act="trace-pick"]');
     if (['tracebefore', 'tracerunning', 'tracelaunch', 'tracedone'].includes(s)) await click('[data-act="trace-begin"]');

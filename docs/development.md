@@ -136,3 +136,6 @@ npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.
   the old key cannot auto-update and must be reinstalled manually.
 
 Moved out (2026-12-07): screenshots, the UI harness and the UI style are in docs/ui.md; the manual checks are in docs/manual-checks.md.
+
+## The signature worker's profile (roadmap 6b)
+`cargo test -p uni-core --test sig` (and any test that checks a signature with the default `WorkerCmd`) creates the per-user AppContainer profile `Uniinstaller.SigWorker` on the machine that runs it (registry keys under `HKCU\...\AppContainer` and `%LOCALAPPDATA%\Packages\uniinstaller.sigworker`). Remove it with `cargo test -p uni-core --test sig remove_the_profile -- --ignored` or `uniinstaller.exe --remove-sig-container`. `docs/measure/container-state.ps1` lists what a profile adds (read-only). See docs/signatures.md.

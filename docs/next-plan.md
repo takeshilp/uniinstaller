@@ -312,10 +312,11 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - Shown as a row in "Кто ссылается на файл" and as pills and a signer line on the Startup tab; the cache is per window, keyed by file id, size and times.
   - Cut: the window picker's signer, restricting SIDs (the catalog service answers 1062 under them), the SHA-1 catalog fallback (0 extra hits in System32).
   - Lab `sig-offline` (rule 37): PASS with one known gap on 2026-12-12 (the download of a missing Microsoft root not demonstrated); `SIG_OFFLINE_BUILD` is set.
-- **6b AppContainer signature worker (M; next).**
-  - The residual of 6: a compromised worker still reads the user's files and uses the network. An AppContainer worker without capabilities removes both.
-  - First measure inside a container: the catalog lookup (the catalog service) and the duplicated file handle; keep the Low worker as the fallback if either fails.
-  - Creating the container profile changes system state: decide where it lives (per user, removed on uninstall) before building.
+- **6b AppContainer signature worker (M). Built 2026-12-12** (branch `claude/appcontainer-sig`, docs/signatures.md).
+  - The worker is a lowbox on top of the Low token, with no capability: it cannot read the user's files or open a TCP connection (lab `sig-container`, rule 38, run 20261212-131032 RISK: six unrelated guest keys and an unproven UNC control); DNS queries through the resolver stay possible and said so.
+  - A per-user profile `Uniinstaller.SigWorker` is required (a derived-only SID cannot start a process: 0x80070002); the owner's Q1 default was taken: removed by the NSIS pre-uninstall hook (`--remove-sig-container`, not on an update), left by a portable copy. All workers of a user share the container.
+  - Fallback to the Low worker only for a first start that fails, never after a container start and never on a pid mismatch; `Signer.isolated` says which; the user's `Disallowed` store is applied by the parent from the worker's chain thumbprints.
+  - Left: first CI run as a measurement; the FAT, 1.1.1.1 and LPAC probes of the plan were cut.
 - **7 Stage 4: Inno uninstall logs (M).**
   - Our own parser for `unins000.dat` records: a bounded reader, a fuzz-style hostile-input test set, no allocation from file lengths
     without limits.

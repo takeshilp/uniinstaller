@@ -6,8 +6,10 @@
 //! duplicate that this side opened under impersonation of the worker's own token (so a handle never grants the worker more than it could open itself).
 //! No network and no revocation check: WinTrust runs with `WTD_REVOKE_NONE`, `WTD_REVOCATION_CHECK_NONE` and `WTD_CACHE_ONLY_URL_RETRIEVAL`.
 // shortcut: revocation is never checked: a stolen, later revoked certificate shows as valid; upgrade: an online check on an explicit click, after the owner's word.
-// shortcut: a compromised worker (Low, job, flags only) can still use the network and, without restricting SIDs, read the user's files; upgrade: the
-// AppContainer worker (roadmap 6b).
+// shortcut: the worker runs in an AppContainer (a per-user profile `Uniinstaller.SigWorker`) on top of the Low token; if the container cannot start the checker
+// uses the Low worker (no AppContainer: it can still use the network and read the user's files), shown as `isolated: false`; upgrade: none, see docs/signatures.md.
+// shortcut: all workers of one user share one container (a profile cannot be made per worker), so a compromised worker can open another worker of the same user;
+// the pipe (128-bit name, first instance, pid check, fail-closed after the first start) is what keeps checkers apart; upgrade: per-worker SIDs if Windows ever starts derived ones.
 // shortcut: a rare CA's root that Windows would download on first sight is `root` ("нет на этом компьютере"): we never let it download; upgrade: none while no network is the rule.
 // shortcut: the cache lives for the process, on NTFS and ReFS only, keyed by volume serial, file id, size, last write and change time; a file rewritten with its
 // times put back is shown from the cache on the Startup tab (who always checks fresh); upgrade: the file's USN.
@@ -19,6 +21,8 @@
 // shortcut: app execution aliases and links (Scoop `current`, `All Users`) are `link`; upgrade: resolve the alias or the junction target as who would.
 mod proc;
 mod verify;
+
+pub use proc::{PROFILE_NAME, remove_container_profile};
 
 use crate::elevation::{self, Impersonating, LOW_RID, OwnedToken};
 use crate::model::{SigKind, SigState, SigWhy, Signer};
@@ -62,6 +66,15 @@ pub struct WorkerCmd {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub mitigations: u64,
+    /// Run the worker in its own AppContainer (docs/signatures.md, roadmap 6b); the default. A checker whose first start fails falls back to the Low worker
+    /// (`Checker`, docs/signatures.md). Set from code only: no argument or variable reaches it.
+    pub container: bool,
+    /// Tests: the container's name instead of a random one (an over-long name cannot be derived, so the start fails).
+    #[doc(hidden)]
+    pub container_name_override: Option<String>,
+    /// Tests, debug builds only: the pipe's DACL does not name the worker's container (the negative control of the pipe).
+    #[doc(hidden)]
+    pub no_pipe_ace: bool,
 }
 
 impl WorkerCmd {
@@ -69,7 +82,7 @@ impl WorkerCmd {
     pub fn new(exe: PathBuf, args: &[&str]) -> WorkerCmd {
         let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         args.push("{pipe}".into());
-        WorkerCmd { exe, args, env: vec![], mitigations: MITIGATIONS }
+        WorkerCmd { exe, args, env: vec![], mitigations: MITIGATIONS, container: true, container_name_override: None, no_pipe_ace: false }
     }
 
     /// This very exe as the worker, with `args` before the pipe name.
@@ -154,6 +167,21 @@ pub(crate) struct HelloMsg {
     pub elevated: bool,
     pub restricted: bool,
     pub policies: Policies,
+    /// The token is an AppContainer token, with this many capability SIDs, and the worker could list the user's profile folder (a self-check before any file).
+    #[serde(default)]
+    pub app_container: bool,
+    #[serde(default)]
+    pub caps: u32,
+    #[serde(default)]
+    pub profile: bool,
+}
+
+/// What a worker is asked to run as.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    Low,
+    /// An AppContainer with this many capabilities.
+    Container { caps: u32 },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -178,6 +206,9 @@ struct Wire {
     signed_ms: Option<u64>,
     why: Option<SigWhy>,
     code: u32,
+    /// The SHA-1 thumbprints of the signer's chain, leaf first (what the parent looks up in the user's Disallowed store). Empty when no chain was built.
+    #[serde(default)]
+    chain: Vec<String>,
 }
 
 fn required_policies(mitigations: u64) -> Policies {
@@ -189,12 +220,20 @@ fn required_policies(mitigations: u64) -> Policies {
     }
 }
 
-/// Whether a hello is what the parent asked for: Low, not elevated, not restricted, every requested mitigation on.
-fn hello_ok(h: &HelloMsg, mitigations: u64) -> Result<(), String> {
+/// Whether a hello is what the parent asked for: Low, not elevated, not restricted, every requested mitigation on, and in `mode` a container with the asked
+/// capabilities that cannot list the user's profile, or no container at all.
+fn hello_ok(h: &HelloMsg, mitigations: u64, mode: Mode) -> Result<(), String> {
     let want = required_policies(mitigations);
     let on = |need: bool, got: bool| !need || got;
     if h.hello != 1 || h.rid != LOW_RID || h.elevated || h.restricted {
         return Err(format!("the worker runs as integrity {} elevated {} restricted {}", h.rid, h.elevated, h.restricted));
+    }
+    match mode {
+        Mode::Low if h.app_container => return Err("the worker runs in an AppContainer, which was not asked for".into()),
+        Mode::Container { caps } if !h.app_container || h.caps != caps || h.profile => {
+            return Err(format!("the worker is not the container that was asked for: appContainer {} capabilities {} (want {caps}) profile readable {}", h.app_container, h.caps, h.profile));
+        }
+        _ => {}
     }
     let p = h.policies;
     if !(on(want.signed, p.signed) && on(want.dynamic_code, p.dynamic_code) && on(want.extension, p.extension) && on(want.child, p.child)) {
@@ -209,12 +248,15 @@ fn clean_name(s: &str) -> String {
 
 /// What the parent believes of a reply line (docs/signatures.md): anything inconsistent is `None`, the caller answers `unchecked(failed)`. The worker may be
 /// compromised, so the line is checked, not trusted.
-fn validate(line: &str, n: u32, now_ms: u64) -> Option<Signer> {
+fn validate(line: &str, n: u32, now_ms: u64) -> Option<(Signer, Vec<String>)> {
     if line.len() > MAX_LINE {
         return None;
     }
     let w: Wire = serde_json::from_str(line).ok()?;
     if w.n != n || w.microsoft && w.state != SigState::Valid {
+        return None;
+    }
+    if w.chain.len() > verify::MAX_CHAIN || !w.chain.iter().all(|t| t.len() == 40 && t.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))) {
         return None;
     }
     if w.signed_ms.is_some_and(|t| !(631_152_000_000..=now_ms + 86_400_000).contains(&t)) {
@@ -234,11 +276,48 @@ fn validate(line: &str, n: u32, now_ms: u64) -> Option<Signer> {
         SigState::Unchecked => w.kind.is_none() && name.is_empty() && w.signed_ms.is_none(),
         _ => true,
     };
-    (ok_why && ok_shape).then_some(Signer { name, microsoft: w.microsoft, state: w.state, kind: w.kind, signed_ms: w.signed_ms, why: w.why, code: (w.code != 0).then_some(w.code) })
+    (ok_why && ok_shape).then_some((Signer { name, microsoft: w.microsoft, state: w.state, kind: w.kind, signed_ms: w.signed_ms, why: w.why, code: (w.code != 0).then_some(w.code), isolated: None }, w.chain))
 }
 
 fn unchecked(why: SigWhy) -> Signer {
     Signer::bare(SigState::Unchecked, Some(why))
+}
+
+const USER_DISALLOWED: &str = r"Software\Microsoft\SystemCertificates\Disallowed";
+
+/// The user's own Disallowed store, which an AppContainer worker cannot read, applied by the parent: a chain that holds a certificate the user distrusted is
+/// `untrusted/distrusted` (0x800B0111), as WinVerifyTrust says it in a Low worker. It only ever lowers an answer. The lookup is a key name, with no blob parsed.
+fn apply_user_disallowed(s: &mut Signer, chain: &[String], distrusted: &dyn Fn(&str) -> bool) {
+    if matches!(s.state, SigState::Valid | SigState::Untrusted) && s.why != Some(SigWhy::Distrusted) && chain.iter().any(|t| distrusted(t)) {
+        (s.state, s.why, s.microsoft, s.code) = (SigState::Untrusted, Some(SigWhy::Distrusted), false, Some(0x800B_0111));
+    }
+}
+
+/// Whether `HKCU\...\Disallowed\Certificates\<thumbprint>` exists (the thumbprint is 40 hex characters, validated on the wire).
+fn user_distrusts(thumb: &str) -> bool {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(r"{USER_DISALLOWED}\Certificates\{thumb}")).is_ok()
+}
+
+/// A user-level Disallowed trust list (CTL): a distrust list the parent does not interpret, so the checker uses the Low worker, which reads it itself.
+fn user_disallowed_ctl_present() -> bool {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(r"{USER_DISALLOWED}\CTLs")).is_ok_and(|k| k.enum_keys().next().is_some())
+}
+
+/// Where a checker is (docs/signatures.md, the fallback rule): `First` has started no worker; `Container` has had a container worker pass its hello and canary and
+/// stays there for life (any later start failure fails closed); `Low` runs the Low worker (asked for, or fallen back to).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Life {
+    First,
+    Container,
+    Low,
+}
+
+/// Whether a failed start may be answered by the Low worker: only the very first start of a checker, before any file was given to a worker, and never when the
+/// pipe was taken by another process (that is evidence of an attack, not a missing feature).
+pub(crate) fn fallback_allowed(life: Life, attack: bool) -> bool {
+    life == Life::First && !attack
 }
 
 // ---------- the cache and the deny list ----------
@@ -436,6 +515,7 @@ pub struct Checker {
     pids: Vec<u32>,
     test: Vec<(String, String)>,
     last_error: Option<String>,
+    life: Life,
 }
 
 fn now_ms() -> u64 {
@@ -449,7 +529,14 @@ impl Checker {
 
     pub fn with(cmd: WorkerCmd, limits: Limits, cache: Arc<Cache>) -> Checker {
         let sys = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        Checker { cmd, limits, canary: Path::new(&sys).join(r"System32\cmd.exe"), cache, tokens: None, session: None, n: 0, pids: vec![], test: vec![], last_error: None }
+        let (life, last_error) = if !cmd.container {
+            (Life::Low, None)
+        } else if user_disallowed_ctl_present() {
+            (Life::Low, Some("the user has a Disallowed trust list (CTL) that only the Low worker reads".to_string()))
+        } else {
+            (Life::First, None)
+        };
+        Checker { cmd, limits, canary: Path::new(&sys).join(r"System32\cmd.exe"), cache, tokens: None, session: None, n: 0, pids: vec![], test: vec![], last_error, life }
     }
 
     /// A file that must come back `valid` from the catalog before any "no signature" is believed (tests change it).
@@ -460,6 +547,12 @@ impl Checker {
     /// Why the last worker could not be had or was ended (English, for logs and tests).
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Tests: the container name of every later worker start (an over-long name cannot be derived, so the start fails).
+    #[doc(hidden)]
+    pub fn set_container_name_override(&mut self, name: Option<String>) {
+        self.cmd.container_name_override = name;
     }
 
     /// Process ids of every worker this checker started (tests look at them after the checker is gone).
@@ -556,6 +649,7 @@ impl Checker {
                 return unchecked(why);
             }
         };
+        s.isolated = Some(self.life == Life::Container);
         if s.state == SigState::None && !canary_ok {
             // a broken catalog service must not turn into "no signature"
             s = unchecked(SigWhy::CatalogUnavailable);
@@ -575,7 +669,9 @@ impl Checker {
         let h = sess.worker.give(HANDLE(f.as_raw_handle())).map_err(Fail::Dead)?;
         let req = serde_json::to_string(&Request { n, h: Some(h), test }).map_err(|e| Fail::Dead(e.to_string()))?;
         let line = sess.worker.call(&req, wait)?;
-        validate(&line, n, now_ms()).ok_or_else(|| Fail::Dead("the worker's reply is inconsistent".into()))
+        let (mut s, chain) = validate(&line, n, now_ms()).ok_or_else(|| Fail::Dead("the worker's reply is inconsistent".into()))?;
+        apply_user_disallowed(&mut s, &chain, &user_distrusts);
+        Ok(s)
     }
 
     fn end_session(&mut self) {
@@ -584,32 +680,60 @@ impl Checker {
         }
     }
 
-    /// Starts a worker and runs the canary through it. False: no worker could be had.
+    /// Starts a worker and runs the canary through it. False: no worker could be had. The first start of a checker may fall back from the container to the Low
+    /// worker; after a container worker has passed, a failed start never changes the mode (`fallback_allowed`).
+    // shortcut: a first start that fails (no container, an ACE the container needs, a canary that is not valid in it) makes this checker use the Low worker, and the
+    // answers say `isolated: false`; the cause is in `last_error`; upgrade: none, the page says "Изоляция недоступна".
     fn start_session(&mut self, alloc: &mut Allowance) -> bool {
         self.end_session();
         if alloc.left().is_zero() {
             return false;
         }
-        let (mitigations, hello) = (self.cmd.mitigations, self.limits.hello.min(alloc.left()));
-        let Some(t) = self.have_tokens().then_some(()).and(self.tokens.as_ref()) else { return false };
-        let worker = match Worker::start(&self.cmd, &t.primary, hello) {
+        loop {
+            let container = self.life != Life::Low;
+            match self.try_session(container, alloc) {
+                Ok(()) => {
+                    if container {
+                        self.life = Life::Container;
+                    }
+                    return true;
+                }
+                Err(attack) if fallback_allowed(self.life, attack) => self.life = Life::Low,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// One start in the given mode. `Err(attack)`: it failed, and `attack` says the pipe was taken by another process.
+    fn try_session(&mut self, container: bool, alloc: &mut Allowance) -> Result<(), bool> {
+        let mut cmd = self.cmd.clone();
+        cmd.container = container;
+        let hello = self.limits.hello.min(alloc.left());
+        let Some(t) = self.have_tokens().then_some(()).and(self.tokens.as_ref()) else { return Err(false) };
+        let worker = match Worker::start(&cmd, &t.primary, hello) {
             Ok(w) => w,
             Err(e) => {
-                self.last_error = Some(e);
-                return false;
+                self.last_error = Some(e.msg);
+                return Err(e.attack);
             }
         };
         self.pids.push(worker.pid);
-        if let Err(e) = hello_ok(&worker.hello, mitigations) {
+        let mode = if container { Mode::Container { caps: 0 } } else { Mode::Low };
+        if let Err(e) = hello_ok(&worker.hello, cmd.mitigations, mode) {
             self.last_error = Some(e);
-            return false; // the worker drops here and ends
+            return Err(false); // the worker drops here and ends
         }
         self.session = Some(Session { worker, canary_ok: false });
         let ok = self.canary_passes();
         if let Some(s) = self.session.as_mut() {
             s.canary_ok = ok;
         }
-        true
+        if container && self.life == Life::First && !ok {
+            self.last_error = Some("the canary (cmd.exe) was not valid, catalog, Microsoft in the container".into());
+            self.end_session();
+            return Err(false);
+        }
+        Ok(())
     }
 
     /// `cmd.exe` (catalog-only on every measured build) must be `valid`, `catalog`, `microsoft`.
@@ -631,16 +755,73 @@ pub fn check_after_hash(cmd: &WorkerCmd, hashed: &File, walked: &Path) -> Signer
     Checker::new(cmd.clone()).check_after_hash(hashed, walked)
 }
 
+/// A bare worker for the lab and the tests (`doc(hidden)`; never used by the product): started like a checker's worker and checked against its mode, then driven
+/// by raw probe lines (`worker_main_with`). It holds no file and verifies nothing.
+#[doc(hidden)]
+pub struct RawSession {
+    worker: Worker,
+    decoys: Vec<proc::Decoy>,
+}
+
+impl RawSession {
+    pub fn start(cmd: &WorkerCmd) -> Result<RawSession, String> {
+        let token = elevation::worker_token().map_err(|e| e.0)?;
+        let worker = Worker::start(cmd, &token, Duration::from_secs(10)).map_err(|e| e.msg)?;
+        hello_ok(&worker.hello, cmd.mitigations, if cmd.container { Mode::Container { caps: 0 } } else { Mode::Low })?;
+        Ok(RawSession { worker, decoys: vec![] })
+    }
+    pub fn pid(&self) -> u32 {
+        self.worker.pid
+    }
+    /// The worker's pipe name (`uni-sig-<hex>`), for a probe that tries to open another worker's pipe.
+    pub fn pipe_name(&self) -> &str {
+        &self.worker.pipe_name
+    }
+    pub fn container_name(&self) -> Option<&str> {
+        self.worker.container.as_ref().map(|c| c.name.as_str())
+    }
+    pub fn container_sid(&self) -> Option<&str> {
+        self.worker.container.as_ref().map(|c| c.text.as_str())
+    }
+    /// A pipe nobody is connected to, named like a worker's: with an ACE for this worker's container (the positive control) or without (the probe).
+    pub fn decoy_pipe(&mut self, ace_for_me: bool) -> Result<String, String> {
+        let d = proc::Decoy::new(self.worker.container.as_ref().filter(|_| ace_for_me).map(|c| c.text.as_str()))?;
+        let name = d.name.clone();
+        self.decoys.push(d);
+        Ok(name)
+    }
+    /// The hello as the worker said it, as JSON.
+    pub fn hello(&self) -> serde_json::Value {
+        serde_json::to_value(&self.worker.hello).unwrap_or_default()
+    }
+    /// One probe action and the worker's answer text (`worker_main_with`'s closure).
+    pub fn probe(&mut self, action: &str, wait: Duration) -> Result<String, String> {
+        let req = serde_json::to_string(&Request { n: 0, h: None, test: Some(format!("probe:{action}")) }).map_err(|e| e.to_string())?;
+        let line = self.worker.call(&req, wait).map_err(|f| format!("{f:?}"))?;
+        let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        v["probe"].as_str().map(str::to_string).ok_or_else(|| format!("no probe answer: {line}"))
+    }
+}
+
 // ---------- the worker ----------
 
-fn wire(n: u32, s: &Signer) -> String {
-    let w = Wire { n, state: s.state, kind: s.kind, name: s.name.clone(), microsoft: s.microsoft, signed_ms: s.signed_ms, why: s.why, code: s.code.unwrap_or(0) };
+fn wire(n: u32, s: &Signer, chain: Vec<String>) -> String {
+    let w = Wire { n, state: s.state, kind: s.kind, name: s.name.clone(), microsoft: s.microsoft, signed_ms: s.signed_ms, why: s.why, code: s.code.unwrap_or(0), chain };
     serde_json::to_string(&w).unwrap_or_default()
 }
 
 /// The worker's whole life: connect to the parent's pipe, say hello, then one reply line per request line until the pipe ends. Exit codes: 0 normal,
 /// 3 this process is not Low or is elevated, 4 no pipe, 5 a protocol error.
 pub fn worker_main(pipe: &str) -> i32 {
+    worker_main_with(pipe, None)
+}
+
+/// A lab or test worker's extra actions: a request whose `test` is `probe:<action>` is answered by `probe(<action>)` with one line `{"probe":"<text>"}`.
+/// The product's own entries pass `None`.
+pub type Probe<'a> = &'a dyn Fn(&str) -> String;
+
+/// `worker_main` with the probe actions of the lab and of the tests (`None` in the product).
+pub fn worker_main_with(pipe: &str, probe: Option<Probe>) -> i32 {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode};
     if elevation::integrity().ok() != Some(LOW_RID) || elevation::is_elevated() {
@@ -668,7 +849,9 @@ pub fn worker_main(pipe: &str) -> i32 {
         }
     };
     let [signed, dynamic_code, extension, child] = verify::policies();
-    let hello = HelloMsg { hello: 1, rid: LOW_RID, elevated: false, restricted, policies: Policies { signed, dynamic_code, extension, child } };
+    let (app_container, caps) = elevation::own_app_container();
+    let profile = std::env::var_os("USERPROFILE").is_some_and(|p| std::fs::read_dir(p).is_ok());
+    let hello = HelloMsg { hello: 1, rid: LOW_RID, elevated: false, restricted, policies: Policies { signed, dynamic_code, extension, child }, app_container, caps, profile };
     let mut out = &file;
     if writeln!(out, "{}", serde_json::to_string(&hello).unwrap_or_default()).is_err() {
         return 5;
@@ -684,6 +867,12 @@ pub fn worker_main(pipe: &str) -> i32 {
             Err(_) => return 0,
         }
         let Ok(req) = serde_json::from_str::<Request>(line.trim_end()) else { return 5 };
+        if let (Some(f), Some(action)) = (probe, req.test.as_deref().and_then(|t| t.strip_prefix("probe:"))) {
+            if writeln!(out, "{}", serde_json::json!({ "probe": f(action) })).is_err() {
+                return 0;
+            }
+            continue;
+        }
         if test_ok && let Some(t) = &req.test {
             match t.as_str() {
                 "hang" => loop {
@@ -693,17 +882,18 @@ pub fn worker_main(pipe: &str) -> i32 {
                 _ => {}
             }
         }
-        let answer = match req.h {
+        let (answer, chain) = match req.h {
             Some(h) => {
                 let handle = HANDLE(h as usize as *mut std::ffi::c_void);
                 let s = verify::verify_handle(handle);
+                let chain = verify::take_chain();
                 // SAFETY: the duplicate was given to this process for this request only; closed once.
                 let _ = unsafe { CloseHandle(handle) };
-                s
+                (s, chain)
             }
-            None => unchecked(SigWhy::Failed),
+            None => (unchecked(SigWhy::Failed), vec![]),
         };
-        if writeln!(out, "{}", wire(req.n, &answer)).is_err() {
+        if writeln!(out, "{}", wire(req.n, &answer, chain)).is_err() {
             return 0;
         }
     }
@@ -714,7 +904,7 @@ mod tests {
     use super::*;
 
     fn wire_of(f: impl FnOnce(&mut Wire)) -> String {
-        let mut w = Wire { n: 7, state: SigState::Valid, kind: Some(SigKind::Catalog), name: "Microsoft Windows".into(), microsoft: true, signed_ms: Some(1_700_000_000_000), why: None, code: 0 };
+        let mut w = Wire { n: 7, state: SigState::Valid, kind: Some(SigKind::Catalog), name: "Microsoft Windows".into(), microsoft: true, signed_ms: Some(1_700_000_000_000), why: None, code: 0, chain: vec![] };
         f(&mut w);
         serde_json::to_string(&w).unwrap()
     }
@@ -722,7 +912,7 @@ mod tests {
     #[test]
     fn the_reply_validator_refuses_what_is_inconsistent() {
         let now = 1_800_000_000_000u64;
-        let ok = |l: &str| validate(l, 7, now);
+        let ok = |l: &str| validate(l, 7, now).map(|x| x.0);
         assert!(ok(&wire_of(|_| {})).is_some());
         assert!(validate(&wire_of(|_| {}), 8, now).is_none(), "another n");
         assert!(ok(&wire_of(|_| {}).replace("}", ",\"extra\":1}")).is_none(), "an unknown field");
@@ -768,14 +958,73 @@ mod tests {
 
     #[test]
     fn hello_must_be_low_unelevated_restricted_and_mitigated() {
-        let good = HelloMsg { hello: 1, rid: LOW_RID, elevated: false, restricted: false, policies: Policies { signed: true, dynamic_code: true, extension: true, child: true } };
+        let good = HelloMsg { hello: 1, rid: LOW_RID, elevated: false, restricted: false, policies: Policies { signed: true, dynamic_code: true, extension: true, child: true }, ..Default::default() };
+        let hello_ok = |h: &HelloMsg, m: u64| super::hello_ok(h, m, Mode::Low);
         assert!(hello_ok(&good, MITIGATIONS).is_ok());
         assert!(hello_ok(&HelloMsg { rid: 8192, ..good.clone() }, MITIGATIONS).is_err());
         assert!(hello_ok(&HelloMsg { elevated: true, ..good.clone() }, MITIGATIONS).is_err());
         assert!(hello_ok(&HelloMsg { restricted: true, ..good.clone() }, MITIGATIONS).is_err(), "a restricted worker is not what was asked for");
         assert!(hello_ok(&HelloMsg { policies: Policies { child: false, ..good.policies }, ..good.clone() }, MITIGATIONS).is_err());
         assert!(hello_ok(&HelloMsg { policies: Policies { signed: false, ..good.policies }, ..good.clone() }, MITIGATIONS).is_err());
-        assert!(hello_ok(&HelloMsg { policies: Policies { signed: false, ..good.policies }, ..good }, MITIGATIONS & !MIT_BLOCK_NON_MICROSOFT).is_ok(), "a policy not asked for need not be on");
+        assert!(hello_ok(&HelloMsg { policies: Policies { signed: false, ..good.policies }, ..good.clone() }, MITIGATIONS & !MIT_BLOCK_NON_MICROSOFT).is_ok(), "a policy not asked for need not be on");
+        assert!(hello_ok(&HelloMsg { app_container: true, ..good.clone() }, MITIGATIONS).is_err(), "a container that was not asked for");
+        let c = HelloMsg { app_container: true, caps: 0, profile: false, ..good };
+        let in_container = |h: &HelloMsg| super::hello_ok(h, MITIGATIONS, Mode::Container { caps: 0 });
+        assert!(in_container(&c).is_ok());
+        assert!(in_container(&HelloMsg { app_container: false, ..c.clone() }).is_err(), "Low is not a container");
+        assert!(in_container(&HelloMsg { caps: 1, ..c.clone() }).is_err(), "a capability that was not asked for");
+        assert!(in_container(&HelloMsg { profile: true, ..c.clone() }).is_err(), "a container that can list the profile");
+        assert!(in_container(&HelloMsg { rid: 8192, ..c.clone() }).is_err(), "a container above Low");
+        assert!(super::hello_ok(&c, MITIGATIONS, Mode::Container { caps: 1 }).is_err(), "one capability asked for, none held");
+    }
+
+    #[test]
+    fn a_pid_mismatch_never_falls_back_and_only_a_first_start_may() {
+        assert!(fallback_allowed(Life::First, false), "the first start of a checker may fall back");
+        assert!(!fallback_allowed(Life::First, true), "a pipe taken by another process never does");
+        assert!(!fallback_allowed(Life::Container, false), "after a container worker passed, a failed start fails closed");
+        assert!(!fallback_allowed(Life::Container, true));
+        assert!(!fallback_allowed(Life::Low, false), "there is nothing weaker than Low");
+    }
+
+    #[test]
+    fn user_disallowed_overrides_valid_and_untrusted_but_never_raises() {
+        let leaf = "A".repeat(40);
+        let inter = "B".repeat(40);
+        let root = "C".repeat(40);
+        let chain = vec![leaf.clone(), inter.clone(), root];
+        let valid = || Signer { name: "Lab".into(), microsoft: true, state: SigState::Valid, kind: Some(SigKind::Embedded), signed_ms: Some(1), why: None, code: None, isolated: None };
+        let mut s = valid();
+        apply_user_disallowed(&mut s, &chain, &|t| t == leaf);
+        assert_eq!((s.state, s.why, s.microsoft, s.code), (SigState::Untrusted, Some(SigWhy::Distrusted), false, Some(0x800B_0111)), "the leaf distrusted by the user");
+        assert_eq!(s.name, "Lab", "the name stays for display");
+        let mut s = valid();
+        apply_user_disallowed(&mut s, &chain, &|t| t == inter);
+        assert_eq!(s.why, Some(SigWhy::Distrusted), "an intermediate distrusted by the user");
+        let mut s = valid();
+        apply_user_disallowed(&mut s, &chain, &|_| false);
+        assert_eq!(s.state, SigState::Valid, "nothing distrusted: untouched");
+        let mut s = Signer { state: SigState::Untrusted, why: Some(SigWhy::Chain), microsoft: false, ..valid() };
+        apply_user_disallowed(&mut s, &chain, &|t| t == leaf);
+        assert_eq!(s.why, Some(SigWhy::Distrusted), "an untrusted chain with a distrusted certificate says why");
+        for state in [SigState::None, SigState::Bad, SigState::Unchecked] {
+            let mut s = Signer { state, why: None, ..valid() };
+            apply_user_disallowed(&mut s, &chain, &|_| true);
+            assert_eq!(s.state, state, "only valid and untrusted answers are lowered");
+        }
+    }
+
+    #[test]
+    fn the_wire_chain_is_forty_uppercase_hex_characters_and_at_most_ten() {
+        let now = 1_800_000_000_000u64;
+        let with = |chain: Vec<String>| validate(&wire_of(|w| w.chain = chain), 7, now);
+        let t = "0123456789ABCDEF0123456789ABCDEF01234567".to_string();
+        assert!(with(vec![t.clone(); 10]).is_some_and(|x| x.1.len() == 10));
+        assert!(with(vec![t.clone(); 11]).is_none(), "more than ten");
+        assert!(with(vec![t.to_lowercase()]).is_none(), "lowercase");
+        assert!(with(vec![t[..39].to_string()]).is_none(), "39 characters");
+        assert!(with(vec![format!("{}G", &t[..39])]).is_none(), "not hex");
+        assert!(with(vec![]).is_some(), "no chain is fine");
     }
 
     #[test]

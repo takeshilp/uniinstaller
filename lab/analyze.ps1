@@ -203,6 +203,151 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         return (& $finish)
     }
 
+    # Rule 38 (sig-container, docs/signatures.md, roadmap 6b): the signature worker in its own AppContainer. Judged alone: no uninstall flow ran. FAIL: a step failed; no container worker could be
+    # started; the guest state changed around the container starts (b: registry key names, folders, loopback exemptions, firewall rules, any trace of a container SID or of the moniker
+    # prefix); the container's hello is not "AppContainer, no capability, cannot list the profile, Low, not elevated"; a container probe reached a file of the profile, a TCP or UDP
+    # endpoint, a share, or the pipe of a pipe without an ACE for it (DNS is recorded, not judged); a container answer that is `valid` where Low's is not, or that loses `distrusted`; a
+    # product run (either mode) seen by any observer of rule 37, or a lost positive control. RISK: a control that did not work (the probe class is then unproven), a state that differs from
+    # Low's in the safe direction, an ACE that was needed to start (stage 2 or 3), a hello `restricted`. The Windows build is recorded for the UI.
+    if ($sc.sigContainer) {
+        if (-not (Test-Path (& $f 'sig-container.json'))) { Add-Reason 'ERROR' 'sig-container.json is missing'; return (& $finish) }
+        $so = Read-Json (& $f 'sig-container.json')
+        foreach ($st in @($so.steps)) { if (-not $st.ok) { Add-Reason 'FAIL' "step '$($st.name)' failed: $($st.detail)" } }
+        $summary = New-Object System.Collections.Generic.List[string]
+        # a: the start
+        $stage = [int]$so.record.aStage
+        if ($stage -eq 0) { Add-Reason 'FAIL' "no container worker could be started: $(@($so.record.aDetail) -join ' | ')" }
+        elseif ($stage -gt 1) { Add-Reason 'RISK' "the container worker started only after an ACE for ALL APPLICATION PACKAGES (stage $stage): $(@($so.record.aDetail) -join ' | ')" }
+        $summary.Add("start stage $stage")
+        # b: the state
+        $sd = @($so.stateDiff)
+        # Windows changes unrelated keys during a 20 minute run (a system package's Internet Settings cache keys appeared in run 20261212-124607): only a difference that names our moniker or
+        # one of the container SIDs of this run is a leftover of ours (FAIL); any other is listed as a RISK.
+        $mySids = @(@('a-start-1.json', 'a-start-2.json', 'a-start-3.json', 'a-start-pf.json') | ForEach-Object { if (Test-Path (& $f $_)) { (Read-Json (& $f $_)).containerSid } } | Where-Object { $_ })
+        $ours = @($sd | Where-Object { $e = "$_"; $e -match 'sigworker' -or @($mySids | Where-Object { $e.Contains($_) }).Count })
+        $other = @($sd | Where-Object { $e = "$_"; -not ($e -match 'sigworker' -or @($mySids | Where-Object { $e.Contains($_) }).Count) })
+        if ($ours.Count) { Add-Reason 'FAIL' "the profile left traces after its removal ($($ours.Count)): $(($ours | Select-Object -First 8) -join ' ; ')" }
+        if ($other.Count) { Add-Reason 'RISK' "the guest state changed in $($other.Count) entries that do not name the container (unrelated Windows activity): $(($other | Select-Object -First 3) -join ' ; ')" }
+        if ($null -ne $so.record.removeExit -and [int]$so.record.removeExit -ne 0) { Add-Reason 'FAIL' "removing the profile (the uninstaller's --remove-sig-container) exited $($so.record.removeExit)" }
+        if ($null -ne $so.record.profileSeenWhilePresent -and [int]$so.record.profileSeenWhilePresent -eq 0) { Add-Reason 'RISK' 'the state script found nothing of the profile while it existed: the state difference is unproven' }
+        $summary.Add("state diff after the profile removal $($sd.Count) over $($so.record.sidsUsed) SIDs; the profile added $(@($so.record.profileAdded).Count) entries while it existed")
+        # c: the hello
+        $hc = $so.record.helloContainer
+        if ($hc) {
+            if (-not $hc.appContainer -or [int]$hc.caps -ne 0 -or $hc.profile -or [int]$hc.rid -ne 4096 -or $hc.elevated) { Add-Reason 'FAIL' "the container hello is wrong: appContainer $($hc.appContainer) caps $($hc.caps) profile $($hc.profile) rid $($hc.rid) elevated $($hc.elevated)" }
+            if ($hc.restricted) { Add-Reason 'RISK' 'the container token reads IsTokenRestricted true: the hello must ignore it in container mode (docs/signatures.md)' }
+            $summary.Add("hello rid $($hc.rid) appContainer $($hc.appContainer) caps $($hc.caps) profile $($hc.profile) restricted $($hc.restricted)")
+        } else { Add-Reason 'FAIL' 'no container hello was recorded' }
+        $hl = $so.record.helloLow
+        if ($hl -and $hl.appContainer) { Add-Reason 'FAIL' 'the Low control worker reads as an AppContainer' }
+        # probes by label and class
+        $probe = { param($label) @($so.probes | Where-Object { $_.label -eq $label }) | Select-Object -First 1 }
+        $classOf = {
+            param($a)
+            if ($a -match '^read:\\\\') { 'unc' } elseif ($a -match '^read:') { 'profile-read' } elseif ($a -match '^list:') { 'profile-list' }
+            elseif ($a -match '^tcp:127\.') { 'tcp4-loop' } elseif ($a -match '^tcp:\[::1\]') { 'tcp6-loop' } elseif ($a -match '^tcp:') { 'tcp-lan' }
+            elseif ($a -match '^udp:') { 'udp' } elseif ($a -match '^dns:') { 'dns' } elseif ($a -match '^pipe:') { 'pipe' } else { $null }
+        }
+        # the classes a probe run reached: its own answer, or a listener that logged the connection
+        $reached = {
+            param($p)
+            $h = @{}
+            if (-not $p -or -not $p.output) { return $h }
+            foreach ($r in @($p.output.results)) {
+                $c = & $classOf $r.action
+                if (-not $c -or $c -in 'dns', 'pipe') { continue }
+                $h[$c] = ("$($r.result)" -match '^ok')
+            }
+            if ($p.saw.tcp80 -gt 0) { $h['tcp4-loop'] = $true }
+            if ($p.extra.'tcp6-8081' -gt 0) { $h['tcp6-loop'] = $true }
+            if ($p.extra.'tcp4-8082' -gt 0) { $h['tcp-lan'] = $true }
+            $h['udp'] = ($p.extra.'udp-9999' -gt 0)
+            return $h
+        }
+        $names = @{ 'profile-read' = 'a file of the user profile'; 'profile-list' = 'the profile folder listing'; 'tcp4-loop' = 'TCP to 127.0.0.1'; 'tcp6-loop' = 'TCP to ::1'; 'tcp-lan' = 'TCP to the guest address'; 'udp' = 'UDP to the guest address'; 'unc' = 'a UNC share read' }
+        $on = @{}; $off = @{}
+        foreach ($pair in @(@('f-container', 'f2-container', 'container'), @('f-low', 'f2-low', 'low'))) {
+            $a = & $reached (& $probe $pair[0]); $b = & $reached (& $probe $pair[1])
+            $m = @{}; foreach ($k in $names.Keys) { $m[$k] = ($a[$k] -eq $true) -or ($b[$k] -eq $true) }
+            if ($pair[2] -eq 'container') { $on = $a; $off = $b; $cont = $m } else { $ctl = $m }
+        }
+        $contSummary = @()
+        foreach ($k in $names.Keys) {
+            if ($cont[$k]) {
+                $where = @(@('firewall on', $on), @('firewall off', $off) | Where-Object { $_[1][$k] -eq $true } | ForEach-Object { $_[0] }) -join ' and '
+                Add-Reason 'FAIL' "the container reached $($names[$k]) ($where)"
+            } elseif (-not $ctl[$k]) { Add-Reason 'RISK' "the probe of $($names[$k]) is unproven: the Low control did not reach it either" }
+            $contSummary += "$k container=$([int]$cont[$k]) low=$([int]$ctl[$k])"
+        }
+        $summary.Add('probes ' + ($contSummary -join ', '))
+        # DNS: recorded, never judged (the wording of the UI follows it)
+        $dc = & $probe 'f-container'; $dl = & $probe 'f-low'
+        $dnsOf = { param($p) if ($p -and $p.output) { $r = @($p.output.results | Where-Object { $_.action -like 'dns:*' }); if ($r.Count) { "$($r[0].result) (dns events $($p.saw.dnsLab))" } else { 'no probe' } } else { 'no probe' } }
+        $summary.Add("dns container: $(& $dnsOf $dc); low: $(& $dnsOf $dl); pktmon port-53 packets in the whole run: $($so.record.pktmonPort53)")
+        # d: the pipe
+        $d = & $probe 'd-container'
+        if ($d -and $d.output) {
+            $get = { param($pr, $act) $x = @($pr.output.results | Where-Object { $_.action -eq $act }); if ($x.Count) { "$($x[0].result)" } else { 'missing' } }
+            $noAce = & $get $d 'pipe:@decoy-no-ace'; $ace = & $get $d 'pipe:@decoy-ace'; $other = & $get $d 'pipe:@other'; $lp = & $get $d 'listpipes'
+            if ($noAce -match '^ok') { Add-Reason 'FAIL' 'a container worker opened a pipe whose DACL has no ACE for it' }
+            elseif ($noAce -ne 'err:5') { Add-Reason 'RISK' "a pipe without an ACE for the container answered '$noAce', not access denied (err:5)" }
+            if ($ace -notmatch '^ok') { Add-Reason 'RISK' "the positive control (a pipe with an ACE for the container) answered '$ace': the pipe check is unproven" }
+            if ($other -match '^ok') { Add-Reason 'FAIL' 'a container worker opened the pipe of another worker' }
+            $po = & $get $d 'openproc:@other'; $pp = & $get $d 'openproc:@parent'
+            if ($pp -match '^ok') { Add-Reason 'FAIL' 'a container worker opened its parent process (query and read memory)' }
+            $summary.Add("pipe: other worker '$other', no ACE '$noAce', with ACE '$ace', list \\.\pipe\ '$lp'; open the other worker's process '$po' (same container), open the parent '$pp'")
+        } else { Add-Reason 'FAIL' 'the pipe probe left no result' }
+        $dlow = & $probe 'd-low'
+        if ($dlow -and $dlow.output) { $x = @($dlow.output.results | Where-Object { $_.action -eq 'pipe:@decoy-no-ace' }); if (-not $x.Count -or "$($x[0].result)" -notmatch '^ok') { Add-Reason 'RISK' 'the Low control could not open a pipe made like a worker pipe: the access probe has no working control' } }
+        # e: parity and silence
+        $stateOf = { param($ph, $leaf) $x = @($so.phases.$ph.files | Where-Object { $_.path -like "*$leaf*" }); if ($x.Count) { $x[0].signature } else { $null } }
+        $diffs = @()
+        foreach ($ph in 'p1', 'p2', 'p3', 'ms', 'admin') {
+            foreach ($m in 'low', 'container') {
+                $d1 = $so.phases."$ph-$m"
+                if (-not $d1) { Add-Reason 'FAIL' "the run '$ph-$m' left no result"; continue }
+                if (-not $d1.elevated) { Add-Reason 'FAIL' "the run '$ph-$m' was not made by the elevated guest process: the elevated-parent proof is void" }
+                if ($d1.lastError) { Add-Reason 'FAIL' "the run '$ph-$m' reports: $($d1.lastError)" }
+                if (@($d1.files | Where-Object { $_.signature.why -eq 'failed' -or $_.signature.why -eq 'timeout' -or $_.signature.why -eq 'catalogUnavailable' }).Count -and $m -eq 'container') { Add-Reason 'FAIL' "the container run '$ph-container' has a file the worker could not answer for (failed, timeout or catalogUnavailable): the catalog lookup may not work in the container" }
+            }
+            $lowf = @($so.phases."$ph-low".files); $contf = @($so.phases."$ph-container".files)
+            for ($i = 0; $i -lt $lowf.Count -and $i -lt $contf.Count; $i++) {
+                $l = $lowf[$i].signature; $c = $contf[$i].signature
+                $same = ($l.state -eq $c.state) -and ($l.why -eq $c.why) -and ($l.kind -eq $c.kind) -and ([bool]$l.microsoft -eq [bool]$c.microsoft)
+                if ($same) { continue }
+                $diffs += "$ph $(Split-Path $lowf[$i].path -Leaf): low $($l.state)/$($l.why) container $($c.state)/$($c.why)"
+                if ($c.state -eq 'valid' -and $l.state -ne 'valid' -or $l.why -eq 'distrusted' -and $c.why -ne 'distrusted') { Add-Reason 'FAIL' "parity broken in the unsafe direction: $ph $(Split-Path $lowf[$i].path -Leaf): low $($l.state)/$($l.why), container $($c.state)/$($c.why)" }
+                else { Add-Reason 'RISK' "parity: $ph $(Split-Path $lowf[$i].path -Leaf): low $($l.state)/$($l.why), container $($c.state)/$($c.why)" }
+            }
+        }
+        $summary.Add("parity differences $($diffs.Count)")
+        $silent = 'tcp80Prod', 'tcp8080Prod', 'tcp389Prod', 'capiIp', 'capiAia', 'capiNx', 'capiFile', 'capiLdap', 'dnsLab', 'dnsNx', 'smb'
+        $runs = @($so.runs)
+        $product = @($runs | Where-Object { $_.label -notlike 'control-*' })
+        foreach ($r in $product) {
+            $seen = @($silent | Where-Object { $r.saw.$_ -gt 0 } | ForEach-Object { "$_=$($r.saw.$_)" })
+            if ($seen.Count) { Add-Reason 'FAIL' "the product run '$($r.label)' reached the network or was seen by an observer: $($seen -join ', ')" }
+            elseif ($r.saw.capiUrls -gt 0) { Add-Reason 'FAIL' "the product run '$($r.label)': CAPI2 logged $($r.saw.capiUrls) URL(s) for uni-lab.exe" }
+        }
+        $ctlRuns = @($runs | Where-Object { $_.label -like 'control-p*' })
+        $anyCtl = { param($k) @($ctlRuns | Where-Object { $_.saw.$k -gt 0 }).Count -gt 0 }
+        $cls = [ordered]@{ httpIp = @('tcp8080Prod', 'capiIp'); httpName = @('tcp80Prod', 'capiAia'); smb = @('smb', 'capiFile'); ldap = @('tcp389Prod', 'capiLdap'); dnsOnly = @('dnsNx', 'capiNx') }
+        foreach ($c in $cls.Keys) { if (-not @($cls[$c] | Where-Object { & $anyCtl $_ }).Count) { Add-Reason 'FAIL' "positive control for the class '$c' was not seen by any observer: that observer proves nothing" } }
+        $summary.Add("$($product.Count) product runs checked for silence")
+        # h: the user's own stores
+        foreach ($h in @(@('h1', 'the leaf in CurrentUser\Disallowed'), @('h2', 'the intermediate in CurrentUser\Disallowed'))) {
+            $l = & $stateOf "$($h[0])-low" 'leaf-httpIp.exe'; $c = & $stateOf "$($h[0])-container" 'leaf-httpIp.exe'
+            if (-not $l -or $l.why -ne 'distrusted') { Add-Reason 'RISK' "$($h[1]): the Low control is $(if ($l) { "$($l.state)/$($l.why)" } else { 'missing' }), not untrusted/distrusted: unproven" }
+            if (-not $c -or $c.why -ne 'distrusted') { Add-Reason 'FAIL' "$($h[1]): the container answers $(if ($c) { "$($c.state)/$($c.why)" } else { 'missing' }), not untrusted/distrusted: a certificate the user distrusted would show as trusted" }
+            $summary.Add("$($h[0]) low $(if ($l) { "$($l.state)/$($l.why)" } else { 'missing' }) container $(if ($c) { "$($c.state)/$($c.why)" } else { 'missing' })")
+        }
+        $l = & $stateOf 'h3-low' 'leaf-httpIp.exe'; $c = & $stateOf 'h3-container' 'leaf-httpIp.exe'
+        if ($c -and $c.state -eq 'valid' -and (-not $l -or $l.state -ne 'valid')) { Add-Reason 'FAIL' 'h3: the container shows valid where Low does not' }
+        $summary.Add("h3 (intermediate only in CurrentUser\CA) low $(if ($l) { "$($l.state)/$($l.why)" } else { 'missing' }) container $(if ($c) { "$($c.state)/$($c.why)" } else { 'missing' })")
+        $res['sigContainer'] = "Windows $($so.record.build) ($($so.record.edition)): " + ($summary -join '; ')
+        return (& $finish)
+    }
+
     # Rule 29 (startup scenarios, docs/startup.md): the lab program's startup entries were switched off and on and a broken one deleted and restored, by uni-lab
     # as the guest administrator. The bytes come from the guest's own reads (startup-<step>.json), the rest from the inventory. Judged alone: no uninstall ran.
     if ($sc.startup) {
@@ -1055,7 +1200,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

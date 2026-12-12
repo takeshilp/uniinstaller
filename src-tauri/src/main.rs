@@ -1803,6 +1803,11 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "--sig-worker") {
         std::process::exit(args.get(2).and_then(|a| a.to_str()).map_or(4, uni_core::sig::worker_main));
     }
+    // The uninstaller's cleanup (src-tauri/nsis/hooks.nsh, docs/signatures.md): removes the per-user AppContainer profile of the signature worker by its fixed name,
+    // and nothing else. No window, no state.
+    if args.get(1).is_some_and(|a| a == "--remove-sig-container") {
+        std::process::exit(i32::from(uni_core::sig::remove_container_profile().is_err()));
+    }
     if args.get(1).is_some_and(|a| a == "--helper") {
         // A non-Unicode helper argument fails closed, like any bad one.
         let Some(rest) = args[2..].iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<String>>>() else { std::process::exit(helper::exit::REFUSED) };

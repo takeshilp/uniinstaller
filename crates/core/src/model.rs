@@ -1876,12 +1876,16 @@ pub struct Signer {
     /// The HRESULT behind the state, for "Подробнее".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<u32>,
+    /// Which worker answered (roadmap 6b): `true` an AppContainer worker, `false` the Low-rights worker (the fallback, or a test's Low mode), absent when no
+    /// worker was asked (a skip). Never stored; a cache hit keeps the value of the run that made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated: Option<bool>,
 }
 
 impl Signer {
     /// A result with no signature facts: `state`, an optional reason.
     pub fn bare(state: SigState, why: Option<SigWhy>) -> Signer {
-        Signer { name: String::new(), microsoft: false, state, kind: None, signed_ms: None, why, code: None }
+        Signer { name: String::new(), microsoft: false, state, kind: None, signed_ms: None, why, code: None, isolated: None }
     }
 }
 

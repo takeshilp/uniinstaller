@@ -6,13 +6,33 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uni_core::model::*;
-use uni_core::sig::{Cache, Checker, Limits, WorkerCmd};
+use uni_core::sig::{Cache, Checker, Limits, RawSession, WorkerCmd};
 
 /// The worker's entry: a test binary started as a worker returns here at once unless the pipe variable is set.
 #[test]
 fn sig_worker_entry() {
     let Ok(pipe) = std::env::var("UNIINSTALLER_SIG_WORKER") else { return };
-    std::process::exit(uni_core::sig::worker_main(&pipe));
+    std::process::exit(uni_core::sig::worker_main_with(&pipe, Some(&probe)));
+}
+
+/// What a worker of the container tests can be asked to reach (`RawSession::probe`): a file, or a TCP port.
+fn probe(action: &str) -> String {
+    let (kind, arg) = action.split_once(':').unwrap_or((action, ""));
+    match kind {
+        "read" => std::fs::read(arg).map_or_else(|e| format!("err:{}", e.raw_os_error().unwrap_or(0)), |b| format!("ok:{}", b.len())),
+        "tcp" => match arg.parse::<std::net::SocketAddr>() {
+            Ok(a) => std::net::TcpStream::connect_timeout(&a, Duration::from_secs(3)).map_or_else(|e| format!("err:{}", e.raw_os_error().unwrap_or(0)), |_| "ok".into()),
+            Err(e) => format!("bad address: {e}"),
+        },
+        "pipe" => std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\{arg}")).map_or_else(|e| format!("err:{}", e.raw_os_error().unwrap_or(0)), |_| "ok".into()),
+        _ => "unknown".into(),
+    }
+}
+
+fn low() -> WorkerCmd {
+    let mut c = cmd();
+    c.container = false;
+    c
 }
 
 fn cmd() -> WorkerCmd {
@@ -129,13 +149,15 @@ fn skips_are_answered_without_a_worker() {
 }
 
 #[test]
-fn the_worker_is_low_and_gone_after_drop() {
+fn the_worker_is_an_appcontainer_and_gone_after_drop() {
     let (mut c, _) = checker();
     c.check(&[sys(r"System32\ntdll.dll")], false);
     let pid = c.pids()[0];
     let (sid, _, rid, _) = uni_core::elevation::process_peer(pid).unwrap();
     assert_eq!(rid, 4096, "the worker runs at Low integrity");
     assert_eq!(sid, uni_core::elevation::user_sid().unwrap());
+    let container = uni_core::elevation::process_app_container_sid(pid).unwrap();
+    assert!(container.is_some_and(|c| c.starts_with("S-1-15-2-")), "the worker runs in an AppContainer (a fallback would fail here: {:?})", c.last_error());
     assert!(alive(pid));
     let t = Instant::now();
     drop(c);
@@ -280,6 +302,23 @@ fn real_system_sig() {
     let warm = c.check(&files, false);
     println!("warm pass (cache hits): {:?}, cache {:?}", t.elapsed(), cache.stats());
     assert_eq!(cold, warm);
+    assert!(cold.iter().all(|s| s.isolated != Some(false)) && cold.iter().any(|s| s.isolated == Some(true)), "the default pass must run in the container; a skip has no worker, `isolated` None (is it unavailable on this machine?): {:?}", c.last_error());
+    // the same files in the Low worker: the container may only say less than Low did (never "valid" where Low said otherwise), docs/signatures.md
+    let t = Instant::now();
+    let mut lowc = Checker::with(low(), Limits::default(), Arc::new(Cache::default()));
+    let lowr = lowc.check(&files, false);
+    println!("low cold pass: {:?}", t.elapsed());
+    let (mut same, mut safer) = (0, 0);
+    for ((f, a), b) in files.iter().zip(&cold).zip(&lowr) {
+        if (a.state, a.kind, a.microsoft, &a.name) == (b.state, b.kind, b.microsoft, &b.name) {
+            same += 1;
+        } else {
+            safer += 1;
+            println!("  container {:?}/{:?}/{:?} low {:?}/{:?}/{:?}: {}", a.state, a.why, a.microsoft, b.state, b.why, b.microsoft, f.display());
+            assert!(a.state != SigState::Valid || b.state == SigState::Valid, "the container said valid where Low did not: {}", f.display());
+        }
+    }
+    println!("container against low: {same} equal, {safer} different");
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (f, s) in files.iter().zip(&cold) {
         *counts.entry(format!("{:?}/{:?}/{:?}", s.state, s.kind, s.why)).or_default() += 1;
@@ -342,4 +381,112 @@ fn the_gui_and_cli_exes_work_as_workers() {
         let r = c.check(&[sys(r"System32\ntdll.dll"), sys(r"System32\cmd.exe")], false);
         assert_eq!((r[0].state, r[1].state), (SigState::Valid, SigState::Valid), "{}: {r:?} {:?}", exe.display(), c.last_error());
     }
+}
+
+/// All workers of a user run in the one per-user profile (a derived SID alone cannot start a process: docs/signatures.md); each has its own pipe, which is busy
+/// once its worker is connected, so a second worker cannot use it.
+#[test]
+fn workers_share_the_profile_container_but_not_pipes() {
+    let (mut a, _) = checker();
+    let (mut b, _) = checker();
+    assert_eq!(a.check(&[sys(r"System32\ntdll.dll")], false)[0].isolated, Some(true), "{:?}", a.last_error());
+    b.check(&[sys(r"System32\ntdll.dll")], false);
+    let sa = uni_core::elevation::process_app_container_sid(a.pids()[0]).unwrap().expect("a container");
+    let sb = uni_core::elevation::process_app_container_sid(b.pids()[0]).unwrap().expect("a container");
+    assert_eq!(sa, sb, "one profile per user");
+    let mut x = RawSession::start(&cmd()).expect("a container worker");
+    let y = RawSession::start(&cmd()).expect("a second container worker");
+    assert_ne!(x.pipe_name(), y.pipe_name());
+    let r = x.probe(&format!("pipe:{}", y.pipe_name()), Duration::from_secs(10)).unwrap();
+    assert!(r.starts_with("err:"), "a worker opened another worker's pipe: {r}");
+}
+
+/// The cleanup of the per-user profile that the tests made (what the uninstaller's `--remove-sig-container` does):
+/// `cargo test -p uni-core --test sig remove_the_profile -- --ignored`.
+#[test]
+#[ignore = "removes the per-user AppContainer profile of the signature workers"]
+fn remove_the_profile() {
+    uni_core::sig::remove_container_profile().unwrap();
+}
+
+#[test]
+fn low_mode_still_verifies_embedded_and_catalog() {
+    let mut c = Checker::with(low(), Limits::default(), Arc::new(Cache::default()));
+    let r = c.check(&[sys(r"System32\ntdll.dll"), sys(r"System32\cmd.exe")], false);
+    assert_eq!((r[0].state, r[0].kind, r[0].isolated), (SigState::Valid, Some(SigKind::Embedded), Some(false)), "{r:?} {:?}", c.last_error());
+    assert_eq!((r[1].state, r[1].kind, r[1].isolated), (SigState::Valid, Some(SigKind::Catalog), Some(false)));
+    assert!(uni_core::elevation::process_app_container_sid(c.pids()[0]).unwrap().is_none(), "the Low worker is no container");
+}
+
+#[test]
+fn isolated_is_set_by_mode_kept_by_the_cache_and_absent_for_a_skip() {
+    let t = tempfile::tempdir().unwrap();
+    let p = copy_ntdll(t.path(), "a.dll");
+    let cache = Arc::new(Cache::default());
+    let mut c = Checker::with(cmd(), Limits::default(), cache.clone());
+    assert_eq!(c.check(std::slice::from_ref(&p), false)[0].isolated, Some(true), "{:?}", c.last_error());
+    let mut l = Checker::with(low(), Limits::default(), cache.clone());
+    let hit = l.check(std::slice::from_ref(&p), false);
+    assert_eq!((cache.stats().0, hit[0].isolated), (1, Some(true)), "a cache hit keeps the value of the run that made it");
+    let skip = l.check(&[t.path().join("missing.exe")], false);
+    assert_eq!(skip[0].isolated, None, "a skip asks no worker");
+}
+
+/// A container worker cannot read a file of the profile (a `%TEMP%` file, which has the user's ACEs and no AppContainer one) or connect to a loopback listener;
+/// the Low control worker can do both.
+#[test]
+fn container_cannot_read_a_profile_file_or_connect() {
+    let t = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(t.path(), "profile data").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (read, tcp) = (format!("read:{}", t.path().display()), format!("tcp:{addr}"));
+    let mut c = RawSession::start(&cmd()).expect("a container worker");
+    assert!(uni_core::elevation::process_app_container_sid(c.pid()).unwrap().is_some());
+    let r = c.probe(&read, Duration::from_secs(10)).unwrap();
+    assert!(r.starts_with("err:"), "the container read a file of the profile: {r}");
+    let n = c.probe(&tcp, Duration::from_secs(10)).unwrap();
+    assert!(n.starts_with("err:"), "the container connected to a loopback listener: {n}");
+    let mut l = RawSession::start(&low()).expect("a Low worker");
+    assert_eq!(l.probe(&read, Duration::from_secs(10)).unwrap(), "ok:12", "the Low control reads it");
+    assert_eq!(l.probe(&tcp, Duration::from_secs(10)).unwrap(), "ok", "the Low control connects");
+}
+
+/// The negative control of the pipe: with no ACE for the container in its DACL the worker cannot connect (debug builds only).
+#[test]
+#[cfg(debug_assertions)]
+fn pipe_refuses_a_container_without_its_ace() {
+    let mut c = cmd();
+    c.no_pipe_ace = true;
+    let e = RawSession::start(&c).err().expect("the worker must not connect");
+    assert!(e.contains("did not connect"), "{e}");
+}
+
+/// A first start that fails (a container name that cannot be a profile) is answered by one Low worker, said so in `isolated` and `last_error`.
+#[test]
+fn first_start_failure_falls_back_once() {
+    let mut c = cmd();
+    c.container_name_override = Some("x".repeat(200));
+    let mut k = Checker::with(c, Limits::default(), Arc::new(Cache::default()));
+    let r = k.check(&[sys(r"System32\ntdll.dll"), sys(r"System32\cmd.exe")], false);
+    assert_eq!((r[0].state, r[0].isolated), (SigState::Valid, Some(false)), "{r:?}");
+    assert_eq!(r[1].isolated, Some(false));
+    assert!(k.last_error().is_some_and(|e| e.contains("CreateAppContainerProfile")), "{:?}", k.last_error());
+    assert_eq!(k.pids().len(), 1, "one Low worker, no second attempt");
+}
+
+/// After a container worker passed, a later start that fails does not go to the Low worker: the answer is `unchecked/failed`.
+#[test]
+fn failure_after_a_container_start_fails_closed() {
+    let t = tempfile::tempdir().unwrap();
+    let crash = copy_ntdll(t.path(), "crashme.dll");
+    let fine = copy_ntdll(t.path(), "fine.dll");
+    let mut k = Checker::with(cmd(), quick(), Arc::new(Cache::default()));
+    k.test_hook("crashme", "crash");
+    assert_eq!(k.check(&[sys(r"System32\ntdll.dll")], false)[0].isolated, Some(true), "{:?}", k.last_error());
+    k.set_container_name_override(Some("x".repeat(200))); // every later start now fails
+    let r = k.check(&[crash, fine], false);
+    assert_eq!(state(&r[0]), (SigState::Unchecked, Some(SigWhy::Failed)), "the crash");
+    assert_eq!(state(&r[1]), (SigState::Unchecked, Some(SigWhy::Failed)), "the next start fails, and a Low worker must not answer: {:?}", r[1]);
+    assert_eq!(k.pids().len(), 1, "no Low worker was started");
 }
