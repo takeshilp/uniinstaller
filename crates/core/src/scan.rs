@@ -28,7 +28,7 @@ pub(crate) const STOP_NAMES: &[&str] = &[
 const ARCH_TOKENS: &[&str] = &["x64", "x86", "64-bit", "32-bit", "amd64"];
 const PUBLISHER_SUFFIXES: &[&str] = &[", inc.", " inc.", " llc", " ltd.", " gmbh", " corporation", " corp."];
 
-fn usable_name(s: &str) -> bool {
+pub(crate) fn usable_name(s: &str) -> bool {
     let low = s.to_lowercase();
     s.chars().count() >= 3
         && !STOP_NAMES.contains(&low.as_str())
@@ -122,7 +122,7 @@ pub(crate) fn ev(code: EvidenceCode, points: i32, detail: impl Into<String>) -> 
     Evidence { code, points, detail: detail.into() }
 }
 
-fn is_microsoft(publisher: Option<&str>) -> bool {
+pub(crate) fn is_microsoft(publisher: Option<&str>) -> bool {
     // `publisher_variants` drops "microsoft" as a stop name, so the suffixes are stripped here.
     publisher.is_some_and(|p| {
         let low = p.trim().to_lowercase();
@@ -131,7 +131,7 @@ fn is_microsoft(publisher: Option<&str>) -> bool {
     })
 }
 
-fn is_package(app: &InstalledApp) -> bool {
+pub(crate) fn is_package(app: &InstalledApp) -> bool {
     app.package.is_some() || app.id.starts_with(crate::msix::ID_PREFIX)
 }
 
@@ -379,6 +379,8 @@ pub(crate) struct Prefetch {
     /// Every shortcut with its target and the target's canonical form (what `target_in` compares).
     links: Option<std::thread::JoinHandle<Vec<(PathBuf, PathBuf, PathBuf)>>>,
     live: Option<std::thread::JoinHandle<Result<crate::msi::Live>>>,
+    /// The look-alike folder listing (docs/lookalike-names.md), started only for a program that gets rows.
+    lookalikes: Option<std::thread::JoinHandle<Vec<crate::lookalike::Entry>>>,
 }
 
 /// Starts the prefetch for a scan of `app`: the tasks and shortcuts when the scan can have a folder to look into (the guess below, or a forced target), the
@@ -407,6 +409,10 @@ pub(crate) fn prefetch(env: &Env, app: &InstalledApp, launch: Option<&Launch>, f
     if let Some(m) = msi {
         let (e, m) = (env.clone(), m.clone());
         pre.live = start(move || crate::msi::Live::read(&e, &m));
+    }
+    if crate::lookalike::eligible(app, forced.is_some()) {
+        let e = env.clone();
+        pre.lookalikes = start(move || crate::lookalike::listing(&e));
     }
     pre
 }
@@ -1636,6 +1642,17 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         candidates.extend(traces.into_iter().map(&make));
     }
 
+    // Look-alike folders (docs/lookalike-names.md): report only, read after every candidate is known so a row never repeats or shadows one.
+    let lookalikes = if crate::lookalike::eligible(app, forced.is_some()) {
+        let list = match pre.lookalikes.take() {
+            Some(job) => job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+            None => crate::lookalike::listing(env),
+        };
+        crate::lookalike::find(&list, app, others, &anchors, confirmed.as_deref(), &candidates)
+    } else {
+        vec![]
+    };
+
     Ok(Plan {
         schema: SCHEMA,
         created_ms: now_ms(),
@@ -1651,10 +1668,14 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         references,
         packages_unread: None,
         managers_unread: None,
+        lookalikes,
+        // A Steam game: its Documents places and the other accounts' `userdata`. Every other program (a launcher game of another kind included): the Documents
+        // places of its names, minus what lies in its own folder. A forced removal: none.
         saves: match launch {
-            Some(l) if forced.is_none() => l.launcher.as_ref().zip(crate::launcher::root(l)).filter(|_| crate::launcher::steam_id(l).is_some())
+            _ if forced.is_some() => vec![],
+            Some(l) if crate::launcher::steam_id(l).is_some() => l.launcher.as_ref().zip(crate::launcher::root(l))
                 .map(|(g, root)| crate::launcher::saves(env, g, &app.display_name, root, crate::launcher::account(env, root))).unwrap_or_default(),
-            _ => vec![],
+            _ => crate::launcher::doc_places(env, &names).into_iter().filter(|p| !confirmed.as_deref().is_some_and(|d| same_or_inside(p, d))).collect(),
         },
     })
 }

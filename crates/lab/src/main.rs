@@ -1228,6 +1228,7 @@ mod tests {
             packages_unread: None,
             saves: vec![],
             managers_unread: None,
+            lookalikes: vec![],
             candidates: vec![
                 cand("safe", true, vec![], vec![]),
                 cand("review", false, vec![], vec![]),
@@ -1277,6 +1278,7 @@ mod tests {
             packages_unread: None,
             saves: vec![],
             managers_unread: None,
+            lookalikes: vec![],
             candidates: vec![cand("safe", true, vec![], vec![]), cand("review", false, vec![], vec![]), svc, blocked_svc, shell, blocked_shell, trace, rule, ext, force],
         };
         assert_eq!(select(&plan, "default").unwrap(), ["safe"], "a service or a shell is never preselected");

@@ -1659,12 +1659,22 @@ function otherUsersCard(plan) {
   return `<div class="card">${head}${open ? `<div class="children" id="grp-otherUsers">${ps.map(profile).join('')}</div>` : ''}</div>`;
 }
 
-// Folders that may hold a launcher game's saves (docs/launchers.md): a report only, so no checkbox; one button per folder opens it in Explorer.
+// Folders that may hold the program's own files, saves for a Steam game (docs/launchers.md): a report only, so no checkbox; one button per folder opens it in Explorer.
 function savesCard(plan) {
   const ps = plan.saves || [];
   if (!ps.length) return '';
-  return `<div class="card" id="saves"><h3 style="margin-bottom:8px">${esc(S.savesTitle)}</h3>${ps.map((p) => `<div class="child"><span class="grow"><div class="s mono">${pathWbr(p)}</div></span>
+  const l = state.preview ? state.details?.launch : state.op?.launch;
+  return `<div class="card" id="saves"><h3 style="margin-bottom:8px">${esc(l?.launcher?.kind === 'steam' ? S.savesTitle : S.yourFilesTitle)}</h3>${ps.map((p) => `<div class="child"><span class="grow"><div class="s mono">${pathWbr(p)}</div></span>
     <button class="btn secondary" data-act="folder" data-path="${esc(p)}">${S.showInFolder}</button></div>`).join('')}</div>`;
+}
+
+// Folders named almost like the program (docs/lookalike-names.md): a report only, never removed here; the rule and the data warning sit in the row.
+function lookalikeCard(plan) {
+  const ps = plan.lookalikes || [];
+  if (!ps.length) return '';
+  return `<div class="card" id="lookalikes"><h3 style="margin-bottom:8px">${esc(S.lookalikeTitle)}</h3>${ps.map((x) => `<div class="child"><span class="grow"><div class="s mono">${pathWbr(x.path)}</div>
+    <div class="s muted">${esc(S.lookalikeRule[x.rule] || S.lookalikeRule.unknown)}${x.userData ? ' · ' + esc(S.lookalikeData) : ''}</div></span>
+    <button class="btn secondary" data-act="folder" data-path="${esc(x.path)}">${S.showInFolder}</button></div>`).join('')}</div>`;
 }
 
 // References into the program's folder (docs/references.md): a report only, so no checkbox and no folder button anywhere in the card.
@@ -1862,7 +1872,7 @@ views.review = () => {
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
   const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .mrow">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + savesCard(plan)}</div>`;
+    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + lookalikeCard(plan) + savesCard(plan)}</div>`;
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;

@@ -1215,6 +1215,11 @@ Object.assign(S, {
   steamStillListed: 'Игра всё ещё в библиотеке Steam. Дождитесь, пока Steam её удалит, и проверьте снова.',
   steamRemovedEyebrow: (name) => `${name} · Steam удалил игру`,
   savesTitle: 'Возможно, здесь сохранения игры. Мы их не трогаем:',
+  // the same report card for every other program (docs/launchers.md, Saves), and the look-alike folders card (docs/lookalike-names.md)
+  yourFilesTitle: 'Возможно, здесь ваши файлы этой программы. Мы их не трогаем:',
+  lookalikeTitle: 'Папки с похожим именем. Мы их не трогаем — проверьте сами:',
+  lookalikeRule: { squashed: 'имя без пробелов и знаков', noPublisher: 'имя без названия издателя', otherVendor: 'в папке другого производителя', suffix: 'папка обновлений или настольной версии', unknown: 'похожее имя' },
+  lookalikeData: 'похоже на ваши данные (профили, сохранения)',
   // the places Steam keeps per game and its icon are all anchored by the game's own id
   evidenceLauncher: { exactAnchor: 'принадлежит этой игре в Steam' },
 });

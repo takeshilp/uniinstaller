@@ -58,6 +58,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/browser-extensions.md`: browser extensions (roadmap 3d): the registry places, ties and blocks, force-install policies, the manager tab, sandbox stand-ins, tests, lab rule 30.
 - `docs/explorer-menu.md`: the Explorer context menu "Удалить через Uniinstaller" (roadmap 3g stage 1): the S0 probe, the key set, the off marker, the `--open-path` hand-off pipe, the NSIS hooks, the switch, tests, lab, the owner's checks.
 - `docs/startup.md`: the startup manager (roadmap 3c): places, StartupApproved format, scopes and the helper, the change journal, broken-entry deletion, GUI, lab, gates, shortcuts.
+- `docs/lookalike-names.md`: look-alike folders (roadmap 13, report only): the four rules, the listing and what is dropped, the card, `uni lookalikes` and the owner's measuring protocol, the gate for removal, tests, shortcuts.
 - `docs/launchers.md`: launcher games (Steam): detection, the launcher-aware wait, entry state, Steam's per-game places, the account rule, saves (report only), measurements, other launchers, shortcuts.
 - `docs/handlers.md`: removable file-type command shells (stage 6): value, unit, rules, apply, restore, rights, measurements, shortcuts.
 - `docs/protocols.md`: protocol keys, ProgID keys and extension keys offered whole instead of their shell: measurements, the rules, apply and restore, shortcuts.

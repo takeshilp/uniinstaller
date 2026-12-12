@@ -58,8 +58,12 @@ exists); and a cold Steam made the wait run until "Не ждать дальше"
   account) and at restore (the shape, any account number: restore puts back what an apply took). Every other block stays (`ProtectedPath`,
   `NonCanonicalPath`, `SharedWithOtherApp`, `OtherVolume`, `TooLarge`, `Unverifiable`); a library inside Documents keeps its protected blocks.
 - Saves (report only, `Plan.saves`): existing folders `Documents\<name>`, `Documents\My Games\<name>`, `Saved Games\<name>` for the name variants and the
-  acf folder name, and every other Steam account's `userdata\<number>\<id>` (all of them when the account is unknown); canonical, not a reparse point,
+  acf folder name (`launcher::doc_places`), and every other Steam account's `userdata\<number>\<id>` (all of them when the account is unknown); canonical, not a reparse point,
   sorted, at most 20. Never a candidate; the review shows them in a card with one "Показать в папке" button each.
+- **The same list for every other program** (roadmap 13, 2026-12-12): a registry program, a Store package and a launcher game of another kind get `doc_places` of their name
+  variants, minus any place equal to or inside the confirmed install folder; a forced removal gets none. The card's title is "Возможно, здесь сохранения игры" for a Steam game and
+  "Возможно, здесь ваши файлы этой программы" otherwise (`S.yourFilesTitle`; the GUI tells them by the launch kind). Measured on the owner's machine: 6 places for 5 programs
+  (Assetto Corsa, MOZA Pit House, ShareX, kimi, steamvr), one wrong (`Documents\ChatGPT` is the user's own project): it is a prompt to look, never a claim of ownership.
 
 ## Measurements (read only, 2026-12-09, the owner's machine)
 - 65 `Steam App <id>` keys (64-bit view, HKLM): 12 named, 53 empty (0 values, 0 subkeys). All 12 commands have the exact shape above; none in the bare

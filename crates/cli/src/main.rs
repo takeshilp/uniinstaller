@@ -1,4 +1,4 @@
-//! The CLI. Read-only: list, show, plan, provisioned (packages Windows installs for new users), startup, sig (signatures), browser, orphans (folders no program refers to), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only). Writing (roadmap 3r, docs/cli.md): prepare, uninstall, review, apply, restore, holders, close-retry.
+//! The CLI. Read-only: list, show, plan, provisioned (packages Windows installs for new users), startup, sig (signatures), browser, orphans (folders no program refers to), lookalikes (folders named almost like a listed program), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only). Writing (roadmap 3r, docs/cli.md): prepare, uninstall, review, apply, restore, holders, close-retry.
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -258,6 +258,31 @@ fn run() -> Result<(), String> {
                 if env.sandbox { " (sandbox)" } else { "" }
             );
         }
+        "lookalikes" => {
+            // read only: for every listed registry program, the folders named almost like it (docs/lookalike-names.md); --csv is the measuring protocol's format
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            let t = std::time::Instant::now();
+            let apps = inventory::list_programs(&env, false).map_err(|e| e.0)?;
+            let mut rows: Vec<uni_core::lookalike::Row> = Vec::new();
+            for a in &apps {
+                match uni_core::ops::preview(&env, &a.id) {
+                    Ok(p) => rows.extend(p.lookalikes.into_iter().map(|lookalike| uni_core::lookalike::Row { app_id: a.id.clone(), name: a.display_name.clone(), publisher: a.publisher.clone().unwrap_or_default(), lookalike })),
+                    Err(e) => eprintln!("{}: {}", a.display_name, e.0),
+                }
+            }
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?);
+            } else if args.iter().any(|a| a == "--csv") {
+                print!("{}", uni_core::lookalike::csv(&rows));
+            } else {
+                for r in &rows {
+                    println!("{:?}\t{}\t{}\t{}", r.lookalike.rule, r.name, r.lookalike.path.display(), if r.lookalike.user_data { "data" } else { "" });
+                }
+            }
+            use uni_core::model::LookalikeRule as R;
+            let n = |rule| rows.iter().filter(|r| r.lookalike.rule == rule).count();
+            eprintln!("{} rows from {} programs: squashed {}, noPublisher {}, otherVendor {}, suffix {}; {} ms{}", rows.len(), apps.len(), n(R::Squashed), n(R::NoPublisher), n(R::OtherVendor), n(R::Suffix), t.elapsed().as_millis(), if env.sandbox { " (sandbox)" } else { "" });
+        }
         "mentions" => {
             // read only: what the registry still says about a removed program's folder (docs/mentions.md); --csv is the measuring protocol's format
             let usage = "usage: uni mentions <op-id> [--json|--csv] | uni mentions --app <id> [--json|--csv]";
@@ -313,7 +338,7 @@ fn run() -> Result<(), String> {
             println!("{}", json.map_err(|e| e.to_string())?);
         }
         _ => println!(
-            "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
+            "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
              acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
             env!("CARGO_PKG_VERSION")
         ),

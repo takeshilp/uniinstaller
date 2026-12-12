@@ -79,6 +79,17 @@
     c('6', 'registry', { type: 'regKey', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bluenotes.exe') }, 'safe', 80, 0, true, [ev('refersToInstallDir', 60)]),
     c('7', 'data', path(P + '\\Roaming\\Contoso\\Blue Notes', 'dir'), 'review', 50, 12582912, false, [ev('innoLog', 50)]),
   ] };
+  // LOOKALIKE-MOCK: the report-only "your files" card (a program that is not a Steam game) and the look-alike folders card (docs/lookalike-names.md); test data only
+  if (is('lookalikesb', 'lookalikereviewsb')) {
+    plan.saves = ['C:\\Users\\user\\Documents\\Blue Notes', 'C:\\Users\\user\\Documents\\My Games\\Blue Notes'];
+    plan.lookalikes = [
+      { path: P + '\\Local\\BlueNotes', rule: 'squashed', userData: false },
+      { path: P + '\\Roaming\\Contoso\\Notes', rule: 'noPublisher', userData: false },
+      { path: 'C:\\ProgramData\\Fabrikam\\Blue Notes', rule: 'otherVendor', userData: true },
+      { path: P + '\\Local\\blue-notes-updater', rule: 'suffix', userData: false },
+      { path: P + '\\Local\\Blue\\Notes<b>', rule: 'someNewRule', userData: false },
+    ];
+  }
   // every group, the two report cards and a trace strip
   if (is('reviewall', 'reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb')) {
     plan.candidates.push(
@@ -1862,6 +1873,7 @@
       ok('recheck: the game is gone, the review opens', calls() === 2 && !!document.querySelector('#revlist'));
       const saves = document.querySelector('#saves');
       ok('saves: the card is there and says they are not touched', !!saves && /Мы их не трогаем/.test(saves.textContent));
+      ok('saves: a Steam game keeps its own title', !!saves && /сохранения игры/.test(saves.textContent) && !/ваши файлы/.test(saves.textContent));
       ok('saves: no checkbox', !!saves && !saves.querySelector('input'));
       const btns = saves ? [...saves.querySelectorAll('button[data-act="folder"]')] : [];
       ok('saves: one focusable folder button per path', btns.length === 2 && btns.every((b) => !b.disabled && b.tabIndex >= 0) && /Documents/.test(btns[0].dataset.path));
@@ -1877,12 +1889,32 @@
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await openB();
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await openB();
     if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="confirm"]');
     if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
-    if (['previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
+    if (['previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
     if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
+    // docs/lookalike-names.md: the look-alike card and the "your files" card, report only
+    if (s === 'lookalikereviewsb') { await wait(300); document.querySelector('#lookalikes').scrollIntoView({ block: 'center' }); await wait(100); }
+    if (s === 'lookalikesb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 600)));
+      await wait(300);
+      const la = document.querySelector('#lookalikes'), sv = document.querySelector('#saves');
+      ok('lookalikes: the card says they are not touched', !!la && /Мы их не трогаем/.test(la.textContent) && /Папки с похожим именем/.test(la.textContent));
+      ok('lookalikes: no checkbox', !!la && !la.querySelector('input'));
+      const rows = la ? [...la.querySelectorAll('.child')] : [];
+      ok('lookalikes: five rows, one focusable folder button each', rows.length === 5 && [...la.querySelectorAll('button[data-act="folder"]')].every((b) => !b.disabled && b.tabIndex >= 0) && la.querySelectorAll('button[data-act="folder"]').length === 5);
+      ok('lookalikes: each row says its rule in Russian', ['имя без пробелов и знаков', 'имя без названия издателя', 'в папке другого производителя', 'папка обновлений или настольной версии'].every((t, i) => rows[i] && rows[i].textContent.includes(t)));
+      ok('lookalikes: an unknown rule still renders, a path is escaped', rows[4] && /похожее имя/.test(rows[4].textContent) && !la.querySelector('b') && /Notes<b>/.test(rows[4].textContent));
+      ok('lookalikes: the data warning is in the row it belongs to, only there', rows[2] && /похоже на ваши данные/.test(rows[2].textContent) && rows.filter((r) => /похоже на ваши данные/.test(r.textContent)).length === 1);
+      ok('lookalikes: the card sits before the saves card', !!la && !!sv && !!(la.compareDocumentPosition(sv) & Node.DOCUMENT_POSITION_FOLLOWING));
+      ok('saves: a program that is not a Steam game gets the "your files" title', !!sv && /ваши файлы этой программы/.test(sv.textContent) && !/сохранения игры/.test(sv.textContent) && /Мы их не трогаем/.test(sv.textContent));
+      ok('saves: two folder buttons, no checkbox', !!sv && sv.querySelectorAll('button[data-act="folder"]').length === 2 && !sv.querySelector('input'));
+      ok('review: a report row is not a candidate (no group for it)', !document.querySelector('input[data-act="toggle"][data-id^="lk"]') && !/NaN|undefined/.test(txt('#main')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
     if (s === 'blocked') await click('[data-act="expand"][data-group="data"]');
     if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewfwsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
     if (s === 'rights' || s === 'rightsop' || s === 'rightsopsb') { await wait(300); for (const g of ['registry', 'services', 'handlers']) await click('[data-act="expand"][data-group="' + g + '"]'); }

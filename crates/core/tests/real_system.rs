@@ -81,6 +81,13 @@ fn real_system_preview_dump() {
                         let missing = r.found.iter().filter(|x| x.missing).count();
                         lines.push(format!("{id}\tREFS\t{}\t{missing}\t{}\t{}\t{}\t{}", r.found.len(), r.unchecked.len(), r.dropped, r.dropped_keys, u8::from(r.error.is_some())));
                     }
+                    // counts only, and only when non-empty: the report-only places (docs/launchers.md Saves, docs/lookalike-names.md); no candidate line changes
+                    if !p.saves.is_empty() {
+                        lines.push(format!("{id}\tSAVES\t{}", p.saves.len()));
+                    }
+                    if !p.lookalikes.is_empty() {
+                        lines.push(format!("{id}\tLOOKALIKE\t{}", p.lookalikes.len()));
+                    }
                 }
             }
         }

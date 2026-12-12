@@ -76,6 +76,7 @@ fn build_plan(env: &Env, op: &Operation, items: &[Item], old: Option<&Plan>) -> 
         packages_unread: None,
         saves: vec![],
         managers_unread: None,
+        lookalikes: vec![],
     };
     note_unread(&mut plan, unread);
     if let Some(o) = old {

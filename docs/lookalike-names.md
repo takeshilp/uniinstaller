@@ -1,0 +1,90 @@
+# Look-alike folders (roadmap 13, report only)
+
+Folders in the AppData and ProgramData roots whose names are a deterministic variant of a listed program's name, found by four fixed rules, shown on the review as a card
+"Папки с похожим именем. Мы их не трогаем — проверьте сами" and listed by `uni lookalikes`. **Report only**: a row is never a candidate, never removed, moved or restored, and no
+score, anchor, evidence or hard block of the scan changes. Removal (roadmap 13, S2b) is **not built**; its gate is at the end of this file. The code is `crates/core/src/lookalike.rs`;
+`Plan.lookalikes` (`Vec<Lookalike { path, rule, userData }>`, `serde(default, skip_serializing_if = "Vec::is_empty")`) carries the rows.
+
+## Why
+The exact-name rule (`<root>\<name>` and `<root>\<publisher>\<name>`) misses folders that belong to a program under another spelling. Measured on the owner's machine (read only,
+2026-12-12, 102 listed registry programs): 13 rows, all 13 judged true by the owner's agent (they hold the program's own cache, settings or logs); two hold data (Chrome's
+`User Data`, South of Midnight's `Saved\SaveSystem`). Real leftovers of removed programs are the same shape: that is why it is a report on the review.
+One machine is not enough to offer removal (orphans and "installed together" were measured on three), so removal waits for the protocol below.
+
+## Who gets rows
+Registry programs only. Not a forced removal, not a Store or MSIX package (common names such as "Photos"), not a program whose publisher is Microsoft (`scan::is_microsoft`), not a
+Scoop or Chocolatey program (`manager::is_manager_id`). The names are `name_variants`, the publishers `publisher_variants`. **Every name, remainder and folder name must have at
+least 4 letters and digits** (`squash_name`: lower case, letters and digits of every script) and must not start with `.` or hold `+` or `#` (`.minecraft`; `Notepad++` and `C#`
+name other products, so such names compare exactly only, and exactly is the scan's own rule).
+
+## The four rules (`lookalike::matches`, pure functions of names; the first that fits names the row)
+| Rule | Shape | Example (measured) |
+|---|---|---|
+| `squashed` | `<root>\<leaf>` or `<root>\<publisher>\<leaf>`: the leaf is not an exact match and its squashed form equals the program's | `Local\NoHesiLauncher` for "No Hesi Launcher", `Local\SouthOfMidnight` |
+| `noPublisher` | the name starts with the first word of a publisher (3 letters or more) and a space; the rest `r` is the extra name. A one-word `r` only under the publisher's folder (`<root>\<p>\<r>`), a longer `r` also at `<root>\<r>`. `r` must not be made of generic words (`GENERIC_REST`: launcher, client, software, service, ... and Russian диск, браузер, клиент, ...) and **no other listed program may have `r` as a whole word of its name** (the sibling guard: "Firefox Developer Edition" keeps `Mozilla\Firefox` out of "Mozilla Firefox"'s rows, "Adobe Acrobat Reader" keeps `Adobe\Acrobat` out of "Adobe Acrobat") | `Roaming\G HUB` for "Logitech G HUB", `Local\Google\Chrome` for "Google Chrome" |
+| `otherVendor` | `<root>\<parent>\<leaf>`: the leaf equals or squash-equals the name, the parent is not a publisher variant (that is the exact rule), not in `NOT_A_VENDOR` (microsoft, windows, packages, programs, temp, tmp, common files, crashdumps, virtualstore and the tool managers uv, pip, pipx, npm, npm-cache, pnpm, pnpm-store, yarn, nvm, fnm, volta, conda, .conda, jetbrains, nuget, pypoetry, hatch, deno, bun) and not in the allow list of `orphans::rules` for that root | `ProgramData\ASUS\ROG Live Service`, `Local\Moonshot\Kimi`, `Roaming\Virtual Desktop, Inc\Virtual Desktop Streamer`, `LocalLow\Funselektor\over the hill` |
+| `suffix` | depth 1: the leaf minus a trailing `-updater` and/or `-desktop` (at least one) squash-equals the name | `Local\obsidian-updater`, `Roaming\kimi-desktop`, `Local\kimi-desktop-updater` |
+
+## The listing and what is dropped
+`lookalike::listing` reads the four roots (Roaming, Local, LocalLow, ProgramData) two levels deep with `FindFirstFileEx` (`orphans::disk::list_dir`): folders only, no reparse
+point (a junction is never listed and never entered), names that are not Unicode skipped. It **fails closed**: a root that cannot be read or holds more than 20,000 entries gives no
+rows; a folder that cannot be read or holds more than 20,000 children gives none below it. About 15 ms warm (266 top folders, 5,612 children). It starts in `scan::prefetch` (only for a
+program that gets rows) and is joined at the end of the scan.
+
+`lookalike::find` drops a row when its path is, holds or lies inside: any path candidate the scan produced, the confirmed install folder; when `Anchors::covering` names it (another
+program's install folder, file or settings folder); or when it lies inside another program's install folder or settings folder (`anchors.dirs`, `anchors.data_dirs`). Sorted by path,
+at most 50. `userData` is a shallow read of one level (never a walk: `Google\Chrome` holds hundreds of thousands of files): the folder's own name or one of its direct children is in
+`DATA_DIR_NAMES` (`User Data`, `Profiles`, `saves`, ...). `Anchors` and `anchors_of` are untouched, so none of the nine `anchors_of` callers sees a change.
+
+## GUI
+`lookalikeCard` in `ui/app.js` (`#lookalikes`), before the saves card: the path, the rule in words (`S.lookalikeRule`: `squashed` "имя без пробелов и знаков", `noPublisher` "имя без
+названия издателя", `otherVendor` "в папке другого производителя", `suffix` "папка обновлений или настольной версии", anything else "похожее имя"), the data warning in the same row
+("похоже на ваши данные (профили, сохранения)") and one "Показать в папке" button; no checkbox. Harness: the shots `lookalikereviewsb` (light, dark, glass) and the self-test
+`lookalikesb` (10 checks).
+
+## `uni lookalikes [--json|--csv]` and the measuring protocol
+Read only. For every listed registry program it runs `ops::preview` and prints the rows of `Plan.lookalikes`; the CSV has `app,name,publisher,path,rule,userData,label,note` (cells
+cleaned by `orphans::csv_cell`: control and bidi characters removed, a leading `= + - @` quoted). It is the product's own code, so what the owner labels is exactly what a removal would
+offer (a PowerShell copy of the rules, like `docs/measure/orphans.ps1`, could drift). The run takes about a minute (one preview per program).
+
+**Protocol.** On each machine: `uni lookalikes --csv > lookalikes.csv`, then fill `label` for each row: `true` (the folder is this program's own or its leftover), `false` (another
+program's or the user's), `data` (true, but it holds the user's data: profiles, saves, documents), `unsure`. M2 = the second machine's run, M3 = the third. After M2 the rules are fixed
+(a false row means a rule or a list changes, with a test); M3 runs with the rules frozen and decides.
+
+## Measured (2026-12-12, owner's machine, release build, 102 programs, 13 rows, 61 s)
+| Rule | Rows | Label |
+|---|---|---|
+| `squashed` | 2 | `Local\NoHesiLauncher` true; `Local\SouthOfMidnight` true, **data** (`Saved\Config`, `Saved\Logs`, `Saved\SaveSystem`; `userData` is not set: the child is `Saved`, which `DATA_DIR_NAMES` does not know) |
+| `noPublisher` | 2 | `Roaming\G HUB` true; `Local\Google\Chrome` true, **data** (`User Data`, `userData` set) |
+| `otherVendor` | 6 | `ProgramData\ASUS\Armoury Crate Service`, `Local\ASUS\Armoury Crate Service`, `ProgramData\ASUS\ROG Live Service`, `Local\Moonshot\Kimi`, `LocalLow\Funselektor\over the hill` (a Unity player log, no saves), `Roaming\Virtual Desktop, Inc\Virtual Desktop Streamer`: all true |
+| `suffix` | 3 | `Local\obsidian-updater`, `Local\kimi-desktop-updater`, `Roaming\kimi-desktop`: all true |
+
+13 true, 0 false, 2 of them data. The decoys of the first survey no longer appear: `Roaming\uv\python` for "Python" (tool-manager parent), `Software` for "AMD Software" (generic rest).
+Real dump (`real_system_preview_dump`, 102 programs, previews and reviews): 19 `LOOKALIKE` lines (10 programs: the preview, and the review where the program has a launch) and 14 `SAVES` lines, every candidate line byte-identical to the build before.
+
+**Cost** (release, warm, 4,271 entries listed): the listing 16 ms (34 ms the first time) on the prefetch thread; the rules and the drop checks 1.1 ms per program on the scan's thread
+(`lookalike::tests::real_cost`, ignored, read only: 102 programs in 112-122 ms). Preview medians of `real_system_preview_timing`, base and this build alternating, 135 rows: 535 and 601 ms
+(base), 600 and 570 ms (new); p90 814 and 816, 1,381 and 809 ms. The difference is inside the spread of the base build against itself, so the ship condition "not slower by more than
+10 ms" is met by the direct measure (about 1-2 ms on the scan's thread) and not provable by the medians on a machine this noisy.
+
+## Tests
+- Unit (`lookalike.rs`): `rules_find_the_measured_folders` (12 rows of the measured shapes), `rules_leave_the_decoys_alone` (the sibling guard, tool managers, `Temp`, `Programs`, `Microsoft`,
+  `Packages`, `.minecraft`, `Notepad++`, generic rests in two scripts, a 3-letter name, a Cyrillic name whose Latin part equals a folder, the program's own exact place),
+  `a_known_vendor_folder_is_not_a_vendor`, `rows_drop_what_the_scan_knows`, `listing_is_two_levels_and_fails_closed`, `csv_cells_are_sanitised`.
+- Sandbox (`tests/scan.rs`): `lookalike_folders_are_reported_per_rule_and_change_no_candidate` (one folder per rule, the decoys, another program's settings folder, `userData`,
+  candidates equal with and without the folders, a junction at a rule's place, a Microsoft program, a forced removal and a package get none, no `lookalikes` in the JSON when empty),
+  `your_files_are_reported_for_every_program_and_never_offered` (the "your files" card, docs/launchers.md).
+- `scan::prefetch_equals_scan_without_it` covers the listing started in `prefetch`.
+
+## Gate for removal (S2b, not built)
+Starts only when the protocol is done: rows of the owner's two other machines labelled; per rule at least 20 labelled rows over the three machines, at least 90% `true`, no `data` row
+outside `userData`; a rule that misses stays report only. Then a new plan with its own critic (data loss, stored format). What that design must contain: an anchor side strictly wider
+than the candidate side (the sibling guard and the parent check run again at apply; the target-side exclusions never apply to the anchor side; a separate `Anchors` field read only by
+`eval_path`); a candidate inside another program's settings folder blocked; a look-alike evidence code excluded from `heuristic` so it never lifts a far `TraceCreated`; look-alike
+rows added after every other section and never taking part in `holds_found` or the nested drop; the rule and the data warning in the row; no `serde(other)` on `EvidenceCode`
+(an older build lists such an operation `Broken`: say so in docs/architecture.md); a measured walk budget for a large look-alike folder (`Google\Chrome`); a lab scenario.
+
+## Shortcuts
+Each is a `// shortcut:` comment in `lookalike.rs` and a line in docs/shortcuts-scan.md. Report only until S2b. Folders only (no registry key by look-alike name). Two levels only.
+Registry programs only. Suffixes `-updater` and `-desktop` only. The generic-word and tool-manager lists come from one machine. `userData` knows the names of `DATA_DIR_NAMES` only
+(Unreal's `Saved` is not one; upgrade: add it for this report when the labels show it matters). The sibling guard compares whole words of at least three letters (`orphans::rules::tokens`).

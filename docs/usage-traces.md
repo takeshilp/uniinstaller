@@ -83,6 +83,11 @@ shared by two programs); `TileProperties` 181 keys (40 `P~`, 141 `W~`: flat IDs,
 511 values are ROT13 IDs; Notifications\Settings 26 keys; AppUserModelId 3 keys. `real_system_aumids` (ignored, read only): `live_links` over 153 links takes about 100 ms (debug and release
 alike, COM bound), paid at `begin` once and at scan only when a recorded ID matched a value or key. One uninstall offers 3 to 8 rows (Discord 6, Kimi 6, NoHesi 6, Telegram 5, Obsidian 3).
 
+**BAM stays out (measured 2026-12-12, read only, Medium token).** `HKLM\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings` gives "Requested registry access is not allowed"; the ACL of
+`bam\State` cannot be read (its parent `bam` gives Users ReadKey, so `State` has its own restrictive ACL). The window cannot read it, the helper is an administrator and not SYSTEM (that an
+administrator can read or delete it is unverified), and Windows rewrites a value at the next run of any file and ages old ones out (unverified); the user never sees BAM. No probe was run
+with an administrator token (not elevated, by rule). Details: docs/research.md section 13.
+
 **Known limits** are `// shortcut:` comments and lines in docs/shortcuts-scan.md: the Electron ID is the exe stem (no `productName` from `app.asar`), an ID set only at run time is not
 recorded, Microsoft products' own IDs are never offered, an ID another program uses without a shortcut or pin is not seen, the emptied parent keys of a tree stay, a tree with a file
 still present is not offered key by key.

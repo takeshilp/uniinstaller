@@ -16,6 +16,7 @@ pub mod installed_with;
 pub mod inventory;
 pub mod kv;
 pub mod launcher;
+pub mod lookalike;
 pub mod manager;
 pub mod mentions;
 pub mod model;

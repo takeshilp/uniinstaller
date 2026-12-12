@@ -476,3 +476,119 @@ fn forced_target_rules() {
     assert!(!plan.candidates.iter().any(|c| path_of(c).is_some_and(|p| p.ends_with("neighbour.dll"))), "files next to the picked one are not offered");
     assert!(plan.candidates.iter().all(|c| !c.selected));
 }
+
+// ---- "your files" for every program, and look-alike folders (roadmap 13: docs/launchers.md, docs/lookalike-names.md) ----
+
+fn named_app(name: &str, publisher: Option<&str>, loc: Option<&Path>) -> InstalledApp {
+    let mut a = bogus_app(loc.unwrap_or(Path::new(r"C:\no\such")));
+    a.id = format!("HKCU64:{name}");
+    a.key_name = name.into();
+    a.display_name = name.into();
+    a.publisher = publisher.map(str::to_string);
+    a.install_location = loc.map(Path::to_path_buf);
+    a
+}
+
+#[test]
+fn your_files_are_reported_for_every_program_and_never_offered() {
+    let f = Fixture::new();
+    let docs = documents(&f.env);
+    let tool = pf(&f.env).join("Bogus App");
+    fs::create_dir_all(&tool).unwrap();
+    fs::write(tool.join("Bogus.exe"), b"x").unwrap();
+    for d in [r"Bogus App", r"My Games\Bogus App", r"Other"] {
+        fs::create_dir_all(docs.join(d)).unwrap();
+    }
+    fs::write(docs.join(r"Bogus App\slot.sav"), b"s").unwrap();
+    let app = named_app("Bogus App", None, Some(&tool));
+    let plan = scan::scan(&f.env, &app, None, &[], true, None, None, None).unwrap();
+    let mut want = vec![docs.join("Bogus App"), docs.join(r"My Games\Bogus App")];
+    want.sort_by_key(|p| paths::norm(p));
+    assert_eq!(plan.saves, want);
+    for s in &plan.saves {
+        assert!(plan.candidates.iter().all(|c| !path_of(c).is_some_and(|p| paths::is_inside(p, s) || paths::is_inside(s, p) || paths::norm(p) == paths::norm(s))), "{}", s.display());
+    }
+    // a forced removal has none; a junction named like the program is not listed
+    let picked = forced_of(&tool, Some(&tool), &["Bogus App"]);
+    let plan = scan::scan(&f.env, &uni_core::force::app_for(&picked, "Bogus App", None, None), None, &[], true, None, Some(&picked), None).unwrap();
+    assert!(plan.saves.is_empty());
+    let outside = f.second_dir().join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    paths::make_junction(&docs.join("Linked App"), &outside).unwrap();
+    let plan = scan::scan(&f.env, &named_app("Linked App", None, None), None, &[], true, None, None, None).unwrap();
+    assert!(plan.saves.is_empty(), "{:?}", plan.saves);
+    // a place inside the confirmed folder is not "your files": it is the program's own
+    let inner = documents(&f.env).join("Docs Home");
+    fs::create_dir_all(inner.join("Bogus Home")).unwrap();
+    let plan = scan::scan(&f.env, &named_app("Bogus Home", None, Some(&inner)), None, &[], true, None, None, None).unwrap();
+    assert!(plan.saves.is_empty(), "{:?}", plan.saves);
+    // a launcher game of another kind takes the general branch
+    let launch: Launch = serde_json::from_value(serde_json::json!({
+        "raw": "x", "exe": r"C:\x\app.exe", "args": "", "argv": [], "msiProduct": null,
+        "launcher": { "kind": "unknown", "appId": "7", "library": r"C:\lib" }
+    }))
+    .unwrap();
+    let plan = scan::scan(&f.env, &app, Some(&launch), &[], true, None, None, None).unwrap();
+    assert_eq!(plan.saves, want);
+}
+
+#[test]
+fn lookalike_folders_are_reported_per_rule_and_change_no_candidate() {
+    let f = Fixture::new();
+    let (ro, lo, pd) = (roaming(&f.env), orphan_root(&f.env, "LocalAppData"), orphan_root(&f.env, "ProgramData"));
+    let tool = pf(&f.env).join("Acme Ledger Pad");
+    fs::create_dir_all(&tool).unwrap();
+    fs::write(tool.join("Ledger.exe"), b"x").unwrap();
+    let app = named_app("Acme Ledger Pad", Some("Acme Software, Inc."), Some(&tool));
+    let exact = ro.join("Acme Ledger Pad");
+    fs::create_dir_all(&exact).unwrap();
+    fs::write(exact.join("a.cfg"), b"x").unwrap();
+    let rows_dirs = [
+        (lo.join("AcmeLedgerPad"), LookalikeRule::Squashed),
+        (ro.join("Ledger Pad"), LookalikeRule::NoPublisher),
+        (pd.join("Other Vendor").join("Acme Ledger Pad"), LookalikeRule::OtherVendor),
+        (lo.join("acme-ledger-pad-updater"), LookalikeRule::Suffix),
+    ];
+    // not rows: a one-word-looking decoy, a tool manager's folder, a folder of another program's settings
+    let decoys = [lo.join("AcmeLedgerPadX"), lo.join("Temp").join("Acme Ledger Pad"), pd.join("Packages").join("Acme Ledger Pad")];
+    for d in rows_dirs.iter().map(|r| &r.0).chain(&decoys) {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(lo.join("AcmeLedgerPad").join("Profiles")).unwrap();
+    let other = named_app("Another Vendor", None, None);
+    let before = scan::scan(&f.env, &app, None, std::slice::from_ref(&other), true, None, None, None).unwrap();
+    let mut got: Vec<(PathBuf, LookalikeRule, bool)> = before.lookalikes.iter().map(|r| (r.path.clone(), r.rule, r.user_data)).collect();
+    got.sort_by_key(|r| paths::norm(&r.0));
+    let mut want: Vec<(PathBuf, LookalikeRule, bool)> = rows_dirs.iter().map(|(p, r)| (p.clone(), *r, p.ends_with("AcmeLedgerPad"))).collect();
+    want.sort_by_key(|r| paths::norm(&r.0));
+    assert_eq!(got, want);
+    assert!(before.lookalikes.iter().all(|r| before.candidates.iter().all(|c| !path_of(c).is_some_and(|p| paths::norm(p) == paths::norm(&r.path)))), "a row is never a candidate");
+    // another program's settings folder holds `Other Vendor`: its row goes, nothing else changes
+    let owner = named_app("Other Vendor", None, None);
+    let with_owner = scan::scan(&f.env, &app, None, &[owner], true, None, None, None).unwrap();
+    assert_eq!(with_owner.lookalikes.len(), 3, "{:?}", with_owner.lookalikes);
+    assert_eq!(with_owner.candidates, before.candidates);
+    // with every look-alike gone the candidates are the same and the plan has no rows (and no `lookalikes` in its JSON)
+    for (p, _) in &rows_dirs {
+        fs::remove_dir_all(p).unwrap();
+    }
+    let after = scan::scan(&f.env, &app, None, &[other], true, None, None, None).unwrap();
+    assert!(after.lookalikes.is_empty(), "{:?}", after.lookalikes);
+    assert_eq!(after.candidates, before.candidates, "the report changes no candidate");
+    assert!(!serde_json::to_string(&after).unwrap().contains("lookalikes"));
+    // a junction at a rule's place gives no row; a forced removal, a Microsoft program and a package get none
+    let outside = f.second_dir().join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    paths::make_junction(&lo.join("AcmeLedgerPad"), &outside).unwrap();
+    fs::create_dir_all(lo.join("acme-ledger-pad-updater")).unwrap();
+    let plan = scan::scan(&f.env, &app, None, &[], true, None, None, None).unwrap();
+    assert_eq!(plan.lookalikes.iter().map(|r| r.rule).collect::<Vec<_>>(), [LookalikeRule::Suffix], "{:?}", plan.lookalikes);
+    let ms = named_app("Acme Ledger Pad", Some("Microsoft Corporation"), Some(&tool));
+    assert!(scan::scan(&f.env, &ms, None, &[], true, None, None, None).unwrap().lookalikes.is_empty());
+    let picked = forced_of(&tool, Some(&tool), &["Acme Ledger Pad"]);
+    let forced = scan::scan(&f.env, &uni_core::force::app_for(&picked, "Acme Ledger Pad", None, None), None, &[], true, None, Some(&picked), None).unwrap();
+    assert!(forced.lookalikes.is_empty());
+    let mut pkg = app.clone();
+    pkg.id = format!("{}x", uni_core::msix::ID_PREFIX);
+    assert!(scan::scan(&f.env, &pkg, None, &[], true, None, None, None).unwrap().lookalikes.is_empty());
+}

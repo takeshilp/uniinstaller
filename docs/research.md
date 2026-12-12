@@ -137,11 +137,11 @@ Re-measured with the product's anchor rules and parsed paths: docs/references.md
 | Idea | Why not |
 |---|---|
 | Reading the MFT or USN journal ([ntfs-reader](https://crates.io/crates/ntfs-reader), [usn-journal-rs](https://github.com/wangfu91/usn-journal-rs)) | needs administrator rights (the window has none), reads the whole volume past file permissions, and parses raw NTFS in an elevated process. It pays off for whole-disk search; we walk only candidate folders, and the trace capture already takes 1.8 s |
-| `jwalk` or another walking crate | about 60 lines of `std` threads gave the measured speed-up; jwalk was reported (2021) to query metadata twice (unverified today) |
-| Everything SDK | a third-party service and binary as a dependency |
-| `winapp2.ini` rules | licence unclear (a mirror says it has no explicit licence, another source says CC-BY-SA 4.0); rules target caches, not evidence that a program owns something |
-| cleaning UserAssist, MuiCache, BAM wholesale | usage history, not leftovers; removing it wipes traces and gains the user nothing. Revisited 2026-12-09: values naming a removed file of an uninstalled program are offered one by one, opt-in, never preselected (docs/usage-traces.md); BAM stays out |
-| fuzzy name matching | more false positives |
+| `jwalk` or another walking crate | about 60 lines of `std` threads gave the measured speed-up; jwalk was reported (2021) to query metadata twice (unverified today). Re-evaluated 2026-12-12: section 13, still rejected |
+| Everything SDK | a third-party service and binary as a dependency. Re-evaluated 2026-12-12: section 13, still rejected |
+| `winapp2.ini` rules | licence unclear (a mirror says it has no explicit licence, another source says CC-BY-SA 4.0); rules target caches, not evidence that a program owns something. Re-evaluated 2026-12-12: section 13, licence is CC BY-SA 4.0, still rejected |
+| cleaning UserAssist, MuiCache, BAM wholesale | usage history, not leftovers; removing it wipes traces and gains the user nothing. Revisited 2026-12-09: values naming a removed file of an uninstalled program are offered one by one, opt-in, never preselected (docs/usage-traces.md); BAM stays out (section 13: unreadable from the window) |
+| fuzzy name matching | more false positives. Re-evaluated 2026-12-12: section 13, the deterministic look-alike forms are built as a report, edit-distance matching stays rejected |
 | vendor "leftover count" benchmarks | the two found contradict each other and come from a competing vendor's blog |
 
 ## 7. Plan, in order of value for risk
@@ -323,7 +323,42 @@ nothing to serve; `batch::prepare` was the only multi-program request and S5 is 
 **Cold cache is still not measured** (all runs here are warm; the first pass in a fresh process equals the warm one). The owner's protocol, once before 1.0: after a reboot,
 before opening anything, `Measure-Command { uni list }`, then `uni plan <id>` for three programs twice (the first call of each is the cold one).
 
+## 13. Rejected ideas re-evaluated (2026-12-12, roadmap 13)
+Branch `claude/reeval-13`, from `claude/cli-uninstall`. Each rejected idea of section 6 was measured again on the owner's machine (read only, 135 listed programs); two of
+them became report-only features, the rest stay rejected with the numbers below.
+
+| Idea | Original reason | Measured now | Decision |
+|---|---|---|---|
+| `jwalk` | "about 60 lines of `std` threads gave the speed-up; jwalk queried metadata twice" | with the same per-entry read jwalk 0.8.1 is 1.3-1.6x faster on per-program folders under Program Files and Roaming, equal or slower on the largest LocalAppData trees, and on an access-denied tree it walks on for 3.2 s where ours stops at the first error. The walk share of a preview is inside `evaluate` (61 ms median, section 12): the ceiling is about 15-25 ms per preview. It adds jwalk, rayon and crossbeam and needs the same order-exact fallback (first error, limit, uninstaller list) | **Keep rejected.** The gain comes from the level barrier of `walk_par`; if walks ever dominate a scan, replace the barrier with a shared work queue in `std`, no crate |
+| Usage traces (UserAssist, MuiCache, BAM) | "usage history, not leftovers" | already built except BAM: MuiCache, Compatibility Assistant, Layers, UserAssist by exact path and by recorded shortcut (docs/usage-traces.md) and the AUMID places of 13a. BAM from a Medium token: `HKLM\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings` gives "Requested registry access is not allowed"; the ACL of `bam\State` cannot be read either (its parent `bam` gives Users ReadKey, so `State` has its own restrictive ACL) | **Done except BAM; BAM stays rejected.** The window cannot read it; the helper is an administrator, not SYSTEM (whether an administrator can read or delete it is unverified; reaching SYSTEM would be a new privilege path); Windows rewrites a value at the next run of any file and ages old ones out (unverified); the user never sees BAM |
+| `winapp2.ini` | "licence unclear; rules target caches, not ownership" | **licence settled: CC BY-SA 4.0** (GitHub API `repos/MoscaDotTo/Winapp2` -> `license.spdx_id = CC-BY-SA-4.0`, file `License.md`; the header of `Non-CCleaner/Winapp2.ini` version 261121 says the same and asks for attribution and the same licence). Shipping the file unmodified with attribution is allowed; a converted rule set is Adapted Material and must itself be CC BY-SA 4.0 (our MIT code stays a separate work; not legal advice). Value against the 135 listed programs: 4,068 entries, 237 detect here; an entry links to a program only by its name (14 programs) or by a `Detect=` of an Uninstall key (49 entries in the file); 0 by DetectFile inside an InstallLocation. Of 59 existing FileKey paths of linked entries 35 lie in folders the exact-name rule already finds, 4 inside install folders, 4 outside the zones (`Documents\ShareX`, which the "your files" card now reports), 16 are Store-package internals; new roots: `Roaming\G HUB` (look-alike rule 2 finds it), `ProgramData\LGHUB` and `ProgramData\LogiShrd\LGHUB` (nothing else finds them), `Local\Pip\cache` (shared by every Python, must not be offered) | **Keep rejected.** After the two features below the rule set adds one program's folder (LGHUB) per 135 programs, for a 1.8 MB community file with ShareAlike data, a parser and an update channel. Revisit only the 49 `Detect=<Uninstall key>` entries (an exact link) if users report misses they name |
+| Fuzzy name matching | "more false positives"; BCU's Sift4 "trades precision for recall" | on the 4 AppData roots (2 levels, 266 top folders, 5,612 children, listed in about 15 ms warm): deterministic look-alike forms found real leftovers the exact rule misses: squashed equality (`Local\NoHesiLauncher`, `Local\SouthOfMidnight`), publisher prefix removed (`Roaming\G HUB` for "Logitech G HUB", `Local\Google\Chrome`), exact name under another vendor folder (`ProgramData\ASUS\ROG Live Service`, `Local\Moonshot\Kimi`, `Roaming\Virtual Desktop, Inc\Virtual Desktop Streamer`), updater and desktop suffix (`Local\obsidian-updater`, `Roaming\kimi-desktop`). About 15 true and 1 false (`Roaming\uv\python` for "Python") on one machine. True fuzzy matching (any prefix, edit distance 2): about 1-3 true of 12 | **Built as a report, not as removal:** the four fixed rules (docs/lookalike-names.md) fill a card "Папки с похожим именем" and the measuring tool `uni lookalikes`. Removal waits for the owner's two other machines (one machine, 16 rows, is not enough; orphans and "installed together" were measured on three). **Edit-distance and free-prefix matching stay rejected** (15-25% precision) |
+| Everything SDK | "a third-party service and binary as a dependency" | not installed here, so not measurable directly. SDK licence MIT (`include/Everything.h`, `src/Everything.c`, David Carpenter); IPC is `WM_COPYDATA` to the window class `EVERYTHING_TASKBAR_NOTIFICATION`. The value it would bring was measured with our own read-only walk of both fixed drives (1.72 M entries, 329 k folders, 25 s): folders named exactly like a listed program outside the places the scan looks: 178; after removing Temp, caches, `.git`, `node_modules`, `site-packages`, build trees, Start Menu and depth over 4: 32, of which the useful ones are `Documents\<name>` and `Documents\My Games\<name>` (7, one false: `Documents\ChatGPT` is the user's own project), the vendor-folder cases the look-alike rule 3 takes (6), install folders on D: of programs still listed (anchors already), Common Files (protected), `Downloads\Telegram Desktop` (user downloads) and `D:\KimiData\kimi` (another volume: blocked `OtherVolume` anyway) | **Keep rejected as a dependency.** Its measured value is captured by two cheap probes we do ourselves: the "your files" card for every program (Documents places) and the look-alike vendor-folder rule. A whole-drive search would add about 0-2 useful rows per machine, all on another volume or in user folders that can never be removed. Revisit when per-volume quarantine lands (the `OtherVolume` shortcut in `scan.rs`) |
+
+**jwalk measurement** (release, warm, 8 threads, 16 logical CPUs, Windows 11 26300). Each child folder of a root was walked once by `uni_core::paths::walk` (sequential head, threaded
+levels, every entry opened with `symlink_metadata`) and once by jwalk 0.8.1 (`RayonExistingPool` of 8 threads, `process_read_dir` doing the same `symlink_metadata`, reparse points not
+descended, hidden kept), two rounds:
+
+| Root (children) | entries | base | jwalk | equal results |
+|---|---|---|---|---|
+| Program Files (48) | 37,504 | 713 / 699 ms | 458 / 442 ms | 45 of 45 readable |
+| Program Files (x86) (29) | 31,774 | 636 / 621 ms | 467 / 438 ms | 28 of 28 |
+| Roaming (62) | 24,802 | 678 / 669 ms | 426 / 420 ms | 61 (1 changed while walking) |
+| Local (143) | 191-201 k | 6,386 / 6,390 ms | 6,734 / 5,239 ms | 136-137 (live caches changed) |
+| ProgramData (38) | 2.7 k | 81 / 91 ms | 5,644 / 2,874 ms | jwalk walks all of `ProgramData\Microsoft` after an access-denied entry (3.2 s); ours stops at the first error |
+
+Largest single folders, 3 runs: `Program Files\dotnet` (12,853) 124-127 vs 89-91 ms; `Microsoft Visual Studio` (13,713) 140-197 vs 111-114 ms; `Local\Regaliant` (38,859) 966-978 vs 991-1,017 ms;
+`Roaming\uv` (5,748) 58-64 vs 38-39 ms.
+
+**Built from this re-evaluation** (both report only, nothing is ever removed by them):
+- "Your files of this program" (docs/launchers.md, Saves): the Documents places by name, now for every program, not only Steam games.
+- Look-alike folders and `uni lookalikes` (docs/lookalike-names.md). Removal of a look-alike folder is **not built**: it needs per rule at least 20 labelled rows over three machines with
+  at least 90% true and no `data` row outside `userData` (docs/lookalike-names.md, "Gate"), and then its own plan and critic pass (data loss, stored format).
+
+For the write CLI (roadmap 3r): no flag may select weak or look-alike rows wholesale; rows are chosen by number from the plan the token binds (docs/cli.md).
+
 ## Not checked
 Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; whether the Inno record numbers hold for versions before 1048;
 cold-cache timings (all runs were warm); how many of the 41 programs' references survive the anchor rules; BCU's scanner bodies and its drive
-scanners; commercial tools' internals (nothing public found).
+scanners; commercial tools' internals (nothing public found); Everything's own speed and its 1.5 pipe IPC (not installed here); BAM readability with an administrator token (not
+elevated, by rule); the precision of the look-alike rules on a second and third machine (`uni lookalikes --csv`, docs/lookalike-names.md).

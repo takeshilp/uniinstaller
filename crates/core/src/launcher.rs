@@ -208,38 +208,46 @@ pub fn place_paths(g: &LauncherGame, root: &Path, account: Option<u32>) -> Vec<P
     v
 }
 
-/// Folders that may hold the game's saves, report only (never a candidate): `Documents\<name>`, `Documents\My Games\<name>` and `Saved Games\<name>`
-/// for the game's name variants and its folder name in `common`, plus every other Steam account's `userdata\<number>\<id>` (all of them when the
-/// signed-in account is unknown). Existing, canonical, plain folders only; sorted, at most `SAVES_MAX`.
-// shortcut: saves are found by name and for launcher games only; extend to every program if users ask.
+/// The most places `saves` and `doc_places` report.
+const SAVES_MAX: usize = 20;
+
+/// Documents places that may hold a program's own files, report only (never a candidate): `Documents\<name>`, `Documents\My Games\<name>` and
+/// `Saved Games\<name>` for each name. Existing, canonical, plain folders only (a junction is not listed); sorted, no duplicates, at most `SAVES_MAX`.
+// shortcut: Documents places only (no Public Documents, no OneDrive copy when Documents is not redirected, no other drive); upgrade when users report
+// files elsewhere.
+pub(crate) fn doc_places(env: &crate::env::Env, names: &[String]) -> Vec<PathBuf> {
+    let plain = |p: &Path| crate::paths::look(p) == crate::paths::Look::Dir && crate::paths::is_canonical(p) && !crate::paths::is_reparse(p).unwrap_or(true) && p.to_str().is_some();
+    let named = &env.folders.named;
+    let mut out: Vec<PathBuf> = Vec::new();
+    for n in names {
+        let places = [named.get("Documents").map(|d| d.join(n)), named.get("Documents").map(|d| d.join("My Games").join(n)), named.get("SavedGames").map(|s| s.join(n))];
+        for p in places.into_iter().flatten() {
+            if plain(&p) && !out.iter().any(|o| norm(o) == norm(&p)) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort_by_key(|p| norm(p));
+    out.truncate(SAVES_MAX);
+    out
+}
+
+/// Folders that may hold the game's saves, report only (never a candidate): the `doc_places` of the game's name variants and its folder name in
+/// `common`, plus every other Steam account's `userdata\<number>\<id>` (all of them when the signed-in account is unknown). Sorted, at most `SAVES_MAX`.
 pub fn saves(env: &crate::env::Env, g: &LauncherGame, display: &str, root: &Path, account: Option<u32>) -> Vec<PathBuf> {
-    const SAVES_MAX: usize = 20;
     let plain = |p: &Path| crate::paths::look(p) == crate::paths::Look::Dir && crate::paths::is_canonical(p) && !crate::paths::is_reparse(p).unwrap_or(true) && p.to_str().is_some();
     let mut names = crate::scan::name_variants(display);
     names.extend(g.install_dir.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()).map(str::to_string));
     let mut out: Vec<PathBuf> = Vec::new();
-    let mut add = |p: PathBuf| {
-        if plain(&p) && !out.iter().any(|o| norm(o) == norm(&p)) {
-            out.push(p);
-        }
-    };
     if g.kind == LauncherKind::Steam {
-        let named = &env.folders.named;
-        for n in &names {
-            if let Some(d) = named.get("Documents") {
-                add(d.join(n));
-                add(d.join("My Games").join(n));
-            }
-            if let Some(s) = named.get("SavedGames") {
-                add(s.join(n));
-            }
-        }
+        out = doc_places(env, &names);
         if let Ok(rd) = std::fs::read_dir(root.join("userdata")) {
             for e in rd.flatten().take(200) {
                 let who = e.file_name();
                 let who = who.to_str().unwrap_or("");
-                if !who.is_empty() && who.bytes().all(|b| b.is_ascii_digit()) && Some(who) != account.map(|a| a.to_string()).as_deref() {
-                    add(e.path().join(&g.app_id));
+                let p = e.path().join(&g.app_id);
+                if !who.is_empty() && who.bytes().all(|b| b.is_ascii_digit()) && Some(who) != account.map(|a| a.to_string()).as_deref() && plain(&p) && !out.iter().any(|o| norm(o) == norm(&p)) {
+                    out.push(p);
                 }
             }
         }

@@ -701,6 +701,37 @@ pub struct Plan {
     /// is preselected. None, and absent from the JSON, otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managers_unread: Option<String>,
+    /// Folders named almost like the program (docs/lookalike-names.md): report only, never candidates. Empty, and absent from the JSON, for a forced
+    /// removal, a package, a Microsoft program and every program with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lookalikes: Vec<Lookalike>,
+}
+
+/// Which look-alike rule found a folder (docs/lookalike-names.md). Display only: a build that does not know a rule reads it as `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LookalikeRule {
+    /// The name without spaces and punctuation equals the program's.
+    Squashed,
+    /// The program's name starts with its publisher's name; the folder carries the rest.
+    NoPublisher,
+    /// The program's exact name inside another vendor's folder.
+    OtherVendor,
+    /// The program's name plus `-updater` or `-desktop`.
+    Suffix,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One folder that looks like the program's own and is not any known place of it. Never removed, moved or restored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lookalike {
+    pub path: PathBuf,
+    pub rule: LookalikeRule,
+    /// The folder or one of its direct children is named like a profile or a save folder (`DATA_DIR_NAMES`).
+    #[serde(default)]
+    pub user_data: bool,
 }
 
 /// One other user's profile as the report sees it (docs/profiles.md). Nothing in it is ever removed, moved or restored.

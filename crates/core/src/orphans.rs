@@ -10,7 +10,7 @@
 // shortcut: the deadline is 60 s per pass, fixed (the owner's answer to Q10); upgrade to a setting if a slow disk needs more.
 pub(crate) mod disk;
 mod index;
-mod rules;
+pub(crate) mod rules;
 
 use crate::env::Env;
 use crate::inventory;

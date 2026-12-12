@@ -373,12 +373,15 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 - **12 Speed (M).** Built 2026-12-12 on branch `claude/speed-12` (docs/research.md section 12 has the numbers and what was left):
   - Done: the scheduled-tasks read on 4 workers and started before the other programs are read (`scan::prefetch`); `anchors_of` on threads; the Windows Installer registrations on 8 threads; `batch::prepare` reads the list once (the only request that handles many programs: no batch preview exists, so no multi-scan snapshot was built); the registry search on 8 threads.
   - Left: the package read in `others()` (175 ms) is now the largest cost; (lab `nsis-machine-svc` and `msi-keep` PASS 2026-12-12); the timings again on a quiet machine; the cold-cache protocol (row 15) before 1.0.
-- **13 Rejected ideas re-evaluated (M each, report only first):**
-  - **Everything SDK.** Optional; used only if Everything runs.
-  - **Usage traces.** UserAssist, MuiCache, BAM as an opt-in clean-up.
-  - **`winapp2.ini` rules.** Licence first.
-  - **Fuzzy name matching.** Only unchecked low-confidence findings.
-  - **`jwalk`.** Measure again.
+- **13 Rejected ideas re-evaluated (M each, report only first):** done 2026-12-12 on `claude/reeval-13`, measured in docs/research.md section 13.
+  - **Everything SDK.** Keep rejected: its measured value is the two features built below; the rest is another volume or user folders. Revisit with per-volume quarantine.
+  - **Usage traces.** Done except BAM (the window cannot read it; docs/usage-traces.md). BAM stays rejected.
+  - **`winapp2.ini` rules.** Licence is CC BY-SA 4.0; keep rejected (one program's folder per 135). Revisit the 49 `Detect=<Uninstall key>` entries if users report named misses.
+  - **Fuzzy name matching.** Built as the four deterministic look-alike rules, report only, plus `uni lookalikes` (docs/lookalike-names.md). **Gate for removal:** the owner runs
+    `uni lookalikes --csv` on two other machines and labels the rows; per rule at least 20 labelled rows over three machines, at least 90% true, no `data` row outside `userData`;
+    then a new plan with its own critic (data loss, stored format). Edit-distance and free-prefix matching stay rejected.
+  - **`jwalk`.** Keep rejected (15-25 ms per preview at most).
+  - **"Your files" for every program** (new, from the Everything measurement): the Documents places by name for every program, report only (docs/launchers.md).
 - **14 Known shortcuts (ongoing).** Triage docs/shortcuts.md by user impact; each upgrade is an S or M item. Do the ones that block other
   items first (for example the package bundle and dependency shortcuts before 3a2).
 - **15 Not checked yet:**
