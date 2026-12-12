@@ -334,7 +334,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
     every screen and the UI harness are touched (largeChange). Its own plan, critic and harness shots at 100-200% scaling.
 - **8 Firewall rules removable (M).**
   - Status 2026-12-12: built (docs/firewall.md). The removal is WMI by id in the helper, not `INetFwPolicy2` (it has no rule id); the full rule is the backup text.
-    Added now: local port lists and ranges (Zoom), delete-on-mismatch at restore, Group Policy and MDM rules reported and never offered. The `PORT_LISTS` gate flips in its own commit after the lab.
+    Added now: local port lists and ranges (Zoom), delete-on-mismatch at restore, Group Policy and MDM rules reported and never offered. The `PORT_LISTS` gate is on since lab run 20261212-073909.
   - **Lab:** `nsis-machine-svc` removes and restores six rules of the program and keeps the control rule.
 - **9 / 2b RedirectionGuard (S to M).**
   - `ProcessRedirectionTrustPolicy` in the helper and `uni-lab`, with the conditions in docs/research.md section 7.

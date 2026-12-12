@@ -29,9 +29,9 @@ fn enabled() -> bool {
     ENABLED || GUEST.load(Ordering::SeqCst)
 }
 
-// shortcut: rules with several local ports or a port range are removable only after the lab proves the create puts them back (docs/firewall.md);
-// upgrade: flip this to `true` in its own commit once `nsis-machine-svc` passes with the three port rules.
-pub const PORT_LISTS: bool = false;
+// Rules with several local ports or a port range: on since lab run 20261212-073909 proved the create puts them back (docs/firewall.md).
+// Set it to `false` again to make them report only if a release finds a shape the create does not keep.
+pub const PORT_LISTS: bool = true;
 
 fn ports_enabled() -> bool {
     PORT_LISTS || GUEST.load(Ordering::SeqCst)
