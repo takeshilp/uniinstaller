@@ -254,7 +254,12 @@ fn gone(p: &Path) -> bool {
 }
 
 fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
-    Block { code, detail: detail.into() }
+    Block { code, detail: detail.into(), path: None }
+}
+
+/// A "still there" block that names its file, so `ops::rescan_may_find` can tell when the apply removed it.
+fn blk_at(code: BlockCode, detail: impl Into<String>, path: &Path) -> Block {
+    Block { code, detail: detail.into(), path: Some(path.to_path_buf()) }
 }
 
 /// Why a usage value may not be deleted, if it may not (scan and apply, the same rules): it is one of the places, its name decodes to a path inside the
@@ -277,7 +282,7 @@ pub fn problem(ctx: &Ctx, key: &RegPath, name: &str) -> Option<Block> {
     match look_link(&path) {
         Look::Absent => None,
         Look::Unknown => Some(blk(BlockCode::Unverifiable, format!("cannot look at {}", path.display()))),
-        Look::File | Look::Dir => Some(blk(BlockCode::AppStillInstalled, format!("{} is still there", path.display()))),
+        Look::File | Look::Dir => Some(blk_at(BlockCode::AppStillInstalled, format!("{} is still there", path.display()), &path)),
     }
 }
 
@@ -365,7 +370,7 @@ pub fn aumid_problem(ctx: &Ctx, id: &str) -> Option<Block> {
         match look_link(exe) {
             Look::Absent => {}
             Look::Unknown => return Some(blk(BlockCode::Unverifiable, format!("cannot look at {}", a.exe))),
-            Look::File | Look::Dir => return Some(blk(BlockCode::AppStillInstalled, format!("{} is still there", a.exe))),
+            Look::File | Look::Dir => return Some(blk_at(BlockCode::AppStillInstalled, format!("{} is still there", a.exe), exe)),
         }
     }
     let stem = id.get(..13).filter(|p| p.eq_ignore_ascii_case("electron.app.")).map(|_| &id[13..]);
@@ -382,7 +387,7 @@ pub fn aumid_problem(ctx: &Ctx, id: &str) -> Option<Block> {
             return Some(blk(BlockCode::SharedWithOtherApp, format!("the shortcut {} has this ID and opens {}", l.lnk.display(), t.display())));
         }
         if look_link(t) != Look::Absent {
-            return Some(blk(BlockCode::AppStillInstalled, format!("the shortcut {} opens {}, which is still there", l.lnk.display(), t.display())));
+            return Some(blk_at(BlockCode::AppStillInstalled, format!("the shortcut {} opens {}, which is still there", l.lnk.display(), t.display()), t));
         }
     }
     None
@@ -479,7 +484,7 @@ fn tree_problem(ctx: &Ctx, key: &RegPath, path: &Path) -> Option<Block> {
         match look_link(&p) {
             Look::Absent => {}
             Look::Unknown => return Some(blk(BlockCode::Unverifiable, format!("cannot look at {}", p.display()))),
-            Look::File | Look::Dir => return Some(blk(BlockCode::AppStillInstalled, format!("{} is still there", p.display()))),
+            Look::File | Look::Dir => return Some(blk_at(BlockCode::AppStillInstalled, format!("{} is still there", p.display()), &p)),
         }
     }
     None
@@ -488,7 +493,8 @@ fn tree_problem(ctx: &Ctx, key: &RegPath, path: &Path) -> Option<Block> {
 /// The keys that exist for the program: the flat ID keys of each recorded ID, and the folder-level key of the path trees (as the drive path and as each
 /// known-folder form that contains the folder), with what each is for. `scan::evaluate` judges them (`key_problem`).
 // shortcut: the emptied parent keys of a path tree (W~D:\2Programs) stay; they hold no value; upgrade: never.
-// shortcut: a tree with a file still present is not offered key by key; upgrade: offer the gone keys when measured.
+// shortcut: a tree with a file still present is not offered key by key; a rescan offers the freed rows (the result counts them by `Block.path`,
+// `Verify.rescan_may_find`); upgrade: offer the gone keys when measured.
 pub fn find_keys(env: &Env, dir: &Path, aumids: &[LinkAumid]) -> Vec<(RegPath, String)> {
     let mut out: Vec<(RegPath, String)> = Vec::new();
     let mut put = |key: RegPath, subject: String| {

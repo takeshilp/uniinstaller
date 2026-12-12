@@ -19,7 +19,8 @@ Known folders (`KNOWN_FOLDERS`): ProgramFiles (and its X64 id), ProgramFilesX86,
 ## Rules (`usage::problem`, scan and apply)
 The key is one of the places; a confirmed folder exists; the name decodes to a path (else `Unsupported`); the path is inside the folder and is not the
 folder (else `OutsideAllowedZone`); it does not point into another program's folder (`SharedWithOtherApp`, a nested program stays its own); the file is gone
-(`symlink_metadata` NotFound; present = `AppStillInstalled`, other errors `Unverifiable`). `find` keeps at most 5,000 values read per place and 300 kept.
+(`symlink_metadata` NotFound; present = `AppStillInstalled` with `Block.path` set to that file, other errors `Unverifiable`). After an apply that removes the file,
+the result screen offers the rescan first (`Verify.rescan_may_find`, docs/handlers.md "Rescan hint"). `find` keeps at most 5,000 values read per place and 300 kept.
 Apply is the ordinary registry value delete with a backup (`Ident::Value`); restore writes the value back only into an existing key and only when absent
 (a missing place is a `Conflict`). HKLM Layers values need administrator rights like every HKLM value.
 

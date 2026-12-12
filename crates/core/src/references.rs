@@ -184,7 +184,12 @@ pub fn find_no_disk(env: &Env, target: &Path, folder: bool) -> References {
 const COM_VERB_VALUES: [&str; 4] = ["SubCommands", "ExtendedSubCommandsKey", "ExplorerCommandHandler", "DelegateExecute"];
 
 fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
-    Block { code, detail: detail.into() }
+    Block { code, detail: detail.into(), path: None }
+}
+
+/// A "still there" block that names its file, so `ops::rescan_may_find` can tell when the apply removed it.
+fn blk_at(code: BlockCode, detail: impl Into<String>, path: &Path) -> Block {
+    Block { code, detail: detail.into(), path: Some(path.to_path_buf()) }
 }
 
 /// Machine-wide text (an HKLM shell command, Run value or App Paths default) that Windows expands per user is judged only when every variable
@@ -542,7 +547,7 @@ fn verbs_check(env: &Env, key: &RegPath, dir: &Path, absent_ok: bool) -> io::Res
             return Ok(Some(blk(BlockCode::ProtectedPath, format!("a command runs {shown} in a Windows component folder"))));
         }
         if !matches!(fs::symlink_metadata(&p), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-            return Ok(Some(blk(BlockCode::AppStillInstalled, format!("a command runs {shown} of the program, which is still there"))));
+            return Ok(Some(blk_at(BlockCode::AppStillInstalled, format!("a command runs {shown} of the program, which is still there"), &p)));
         }
     }
     Ok(None)

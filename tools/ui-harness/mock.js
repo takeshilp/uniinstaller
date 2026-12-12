@@ -181,6 +181,7 @@
     op.items.push({ candidateId: '1', target: plan.candidates[0].target, status: 'locked', detail: null, quarantine: null, regBackup: null, restore: null, restoreDetail: null });
     op.items.push({ candidateId: '2', target: plan.candidates[1].target, status: 'accessDenied', detail: null, quarantine: null, regBackup: null, restore: null, restoreDetail: null });
   }
+  if (is('reshintsb')) op.verify = { appStillListed: false, reappeared: [], rescanMayFind: 2 };
   if (is('resultfail')) { op.status = 'failed'; op.statusDetail = 'nothing could be removed'; op.items.forEach((i, k) => { i.status = 'failed'; i.detail = ['cannot move C:/Temp/x: Access is denied. (os error 5)', 'The process cannot access the file because it is being used by another process. (os error 32)', 'weird failure in quarantine', 'Не удаётся найти файл. (os error 2)'][k % 4]; i.quarantine = null; }); }
   // per-item restore: an operation with seven items in four groups (a folder with a file and a folder inside it, a service that runs from another folder)
   const RS = ['rsel0', 'rsel1', 'rsel2', 'rlinks', 'rmixed', 'rintr', 'rpurgeintr', 'rbusy', 'rhist', 'reskeyssb'];
@@ -1411,6 +1412,16 @@
       ok('with rights the point is made first', (window.__calls || []).map((c) => c.name).join() === 'restore_point_create,uninstall');
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (s === 'reshintsb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(300);
+      const btn = (act) => document.querySelector('#bar [data-act="' + act + '"]');
+      ok('the hint strip is shown', /освободили записи/.test(document.querySelector('#main')?.textContent || ''));
+      ok('the rescan is the primary button', btn('scan-op')?.classList.contains('primary') && !btn('scan-op')?.classList.contains('secondary'));
+      ok('"Готово" steps back to secondary', btn('home')?.classList.contains('secondary') && !btn('home')?.classList.contains('primary'));
+      ok('the rescan keeps its label', btn('scan-op')?.textContent.trim() === 'Искать остатки снова');
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
     if (s === 'reskeyssb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
       const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);

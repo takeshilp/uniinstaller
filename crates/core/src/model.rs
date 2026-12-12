@@ -643,6 +643,10 @@ pub enum BlockCode {
 pub struct Block {
     pub code: BlockCode,
     pub detail: String,
+    /// The one file a "still there" block is about (`AppStillInstalled` from usage traces, firewall rules and handler commands); `rescan_may_find`
+    /// uses it to tell when the apply freed the row. Absent for every other block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1065,6 +1069,13 @@ pub struct RestoreLinks {
 pub struct Verify {
     pub app_still_listed: bool,
     pub reappeared: Vec<String>,
+    /// How many rows the removed files freed (blocked "still there" rows and handler commands): a rescan may now offer them. 0 when none, and after a rescan.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub rescan_may_find: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -52,7 +52,7 @@ pub fn ms_product(name: &str) -> Option<&'static MsProduct> {
 /// The rule for a `Software\Microsoft\<product>` key, as a table (`scan::evaluate` supplies the facts). `blocker` is a registered package family that
 /// may share the key. The owner of an HKLM key is checked separately (TrustedInstaller).
 pub fn ms_key_rule(hive: Hive, has_hklm_source: bool, forced: bool, package: bool, microsoft: bool, entry_matches: bool, blocker: Option<&str>) -> Option<Block> {
-    let b = |code, d: String| Some(Block { code, detail: d });
+    let b = |code, d: String| Some(Block { code, detail: d, path: None });
     if forced || package || !microsoft || !entry_matches {
         return b(BlockCode::ProtectedRegistry, "reserved vendor key".into());
     }
@@ -336,7 +336,7 @@ pub fn text_refers_to(text: &str, dir: &Path) -> bool {
 /// Hard blocks that depend only on the path itself and the environment.
 pub fn path_blocks(env: &Env, path: &Path, group: Group, install_dir: Option<&Path>, anchors: &Anchors) -> Vec<Block> {
     let mut out = Vec::new();
-    let mut add = |code, detail: String| out.push(Block { code, detail });
+    let mut add = |code, detail: String| out.push(Block { code, detail, path: None });
     match real_folders() {
         Err(e) => add(BlockCode::Unverifiable, format!("real system folders unavailable: {e}")),
         Ok(real) => {
@@ -363,7 +363,7 @@ pub fn path_blocks(env: &Env, path: &Path, group: Group, install_dir: Option<&Pa
 
 /// Registry shapes the product may touch; anything else is blocked.
 pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
-    let block = |code, d: &str| vec![Block { code, detail: d.to_string() }];
+    let block = |code, d: &str| vec![Block { code, detail: d.to_string(), path: None }];
     match target {
         // Services and tasks are removed only through the Service Control Manager and the Task Scheduler, never as registry keys (spec 9.7):
         // their Services keys stay `ProtectedRegistry` below, and nothing routes these targets here.
@@ -492,7 +492,7 @@ pub fn program_protected(env: &Env, bin: &Path) -> Option<String> {
 // shortcut: drivers and per-user services are report-only (Unsupported); add their removal with its own safety rules if users need it.
 pub fn service_blocks(s: &Svc, dependents: &[String], protected: Option<String>) -> Vec<Block> {
     let mut out = Vec::new();
-    let mut add = |code, d: String| out.push(Block { code, detail: d });
+    let mut add = |code, d: String| out.push(Block { code, detail: d, path: None });
     if s.kind & TYPE_DRIVERS != 0 {
         add(BlockCode::Unsupported, "a driver: drivers are not removed".into());
     } else if s.kind & TYPE_USER != 0 {
@@ -515,10 +515,10 @@ pub fn service_blocks(s: &Svc, dependents: &[String], protected: Option<String>)
 pub fn task_blocks(t: &Task) -> Vec<Block> {
     let mut out = Vec::new();
     if is_windows_task(&t.path) {
-        out.push(Block { code: BlockCode::ProtectedPath, detail: "a Windows task (the \\Microsoft folder)".into() });
+        out.push(Block { code: BlockCode::ProtectedPath, detail: "a Windows task (the \\Microsoft folder)".into(), path: None });
     }
     if t.other > 0 {
-        out.push(Block { code: BlockCode::Unsupported, detail: "it also runs actions other than a program".into() });
+        out.push(Block { code: BlockCode::Unsupported, detail: "it also runs actions other than a program".into(), path: None });
     }
     out
 }

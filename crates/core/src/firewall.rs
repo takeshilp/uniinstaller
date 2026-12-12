@@ -10,7 +10,7 @@ use crate::registry;
 use crate::scan::{Ctx, Eval};
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use winreg::enums::{KEY_READ, RegType};
 
@@ -154,7 +154,12 @@ fn uses_port_lists(rule: &Rule) -> bool {
 }
 
 fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
-    Block { code, detail: detail.into() }
+    Block { code, detail: detail.into(), path: None }
+}
+
+/// A "still there" block that names its file, so `ops::rescan_may_find` can tell when the apply removed it.
+fn blk_at(code: BlockCode, detail: impl Into<String>, path: &Path) -> Block {
+    Block { code, detail: detail.into(), path: Some(path.to_path_buf()) }
 }
 
 // shortcut: only the local persistent store is read (the registry value), never Group Policy rules or the active store, and a rule Windows regenerates is not detected; upgrade: read the active store too if the lab or a user shows it.
@@ -241,7 +246,7 @@ pub fn evaluate(ctx: &Ctx, id: &str) -> Eval {
     match std::fs::symlink_metadata(&app) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => done(vec![]),
         Err(e) => done(vec![blk(BlockCode::Unverifiable, format!("cannot look at {}: {e}", app.display()))]),
-        Ok(_) => done(vec![blk(BlockCode::AppStillInstalled, format!("{} is still there", app.display()))]),
+        Ok(_) => done(vec![blk_at(BlockCode::AppStillInstalled, format!("{} is still there", app.display()), &app)]),
     }
 }
 

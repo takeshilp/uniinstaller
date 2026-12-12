@@ -479,7 +479,7 @@ fn heuristic(evidence: &[Evidence]) -> bool {
 }
 
 fn block(code: BlockCode, detail: impl Into<String>) -> Block {
-    Block { code, detail: detail.into() }
+    Block { code, detail: detail.into(), path: None }
 }
 
 fn unverifiable(mut blocks: Vec<Block>, why: impl std::fmt::Display) -> Eval {
@@ -1572,7 +1572,8 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     // K2. The command shell of a file type whose every command runs a file of the program that is gone (docs/handlers.md): seeded by the
     // handler records the uninstall left dangling, judged by `evaluate` like every candidate, never preselected (group Handlers).
     // shortcut: only dangling commands are offered: a verb whose file still exists (a leftover this apply removes) is offered by a rescan
-    // only, and a file-only forced target (no confirmed folder) gets none; seeds come from the capped, nested-filtered records.
+    // only, and a file-only forced target (no confirmed folder) gets none; seeds come from the capped, nested-filtered records. The result counts
+    // the shells this apply freed (`ops::rescan_may_find`, `Verify.rescan_may_find`) and offers the rescan first.
     if ref_dir.is_some()
         && let Some(r) = &references
     {

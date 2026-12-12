@@ -146,7 +146,7 @@ mod tests {
             target,
             size: 0,
             evidence: vec![],
-            blocks: if blocked { vec![Block { code: BlockCode::ProtectedPath, detail: "protected".into() }] } else { vec![] },
+            blocks: if blocked { vec![Block { code: BlockCode::ProtectedPath, detail: "protected".into(), path: None }] } else { vec![] },
             score: 0,
             tier: if blocked { Tier::Blocked } else { Tier::Safe },
             selected,

@@ -900,7 +900,7 @@ pub fn leftovers(env: &Env, dir: &Path, ext_ids: &[ExtId]) -> Vec<Tie> {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 
 fn block(code: BlockCode, detail: impl Into<String>) -> Block {
-    Block { code, detail: detail.into() }
+    Block { code, detail: detail.into(), path: None }
 }
 
 /// A file Windows owns: the Windows folder and `ProgramData\Microsoft` (BrowserCore, Defender's host).

@@ -398,3 +398,40 @@ fn shell_needs_an_absent_file_type() {
     assert_eq!(item(&r, &id(&f.env, NOTE)).restore, Some(RestoreStatus::Restored));
     assert!(item(&r, &ops::target_key(&Target::RegKey { key: ftype })).restore.is_none());
 }
+
+/// The candidate that removes one file of the program.
+fn path_id(op: &Operation, p: &std::path::Path) -> String {
+    let want = ops::target_key(&Target::Path { path: p.to_path_buf(), kind: PathKind::File });
+    plan(op).candidates.iter().find(|c| c.id == want && c.blocks.is_empty()).unwrap_or_else(|| panic!("no applicable candidate {want}")).id.clone()
+}
+
+#[test]
+fn removed_folder_frees_a_handler_and_the_rescan_offers_it() {
+    let f = Fixture::new();
+    // A file type whose command runs a file that exists at scan time, a file this apply removes: not offered now (K2 needs a dangling file).
+    text(&f.env, r"LabKeep.note\shell\open\command", &command_of(&notes_dir(&f.env).join("config.ini")));
+    let op = flow(&f.env, NOTES);
+    let keep = id(&f.env, r"LabKeep.note\shell");
+    assert!(!ids(&op).contains(&keep));
+    let r = plan(&op).references.as_ref().unwrap().found.iter().find(|x| x.kind == RefKind::Handler && x.key.path.contains("LabKeep.note")).expect("the record is read");
+    assert!(!r.missing);
+    assert_eq!(op.verify, None);
+    let applied = ops::apply(&f.env, &op.id, &[path_id(&op, &notes_dir(&f.env).join("config.ini"))]).unwrap();
+    assert!(!notes_dir(&f.env).join("config.ini").exists());
+    assert!(applied.verify.as_ref().unwrap().rescan_may_find >= 1, "{:?}", applied.verify);
+    let again = ops::scan_leftovers(&f.env, &op.id).unwrap();
+    // A ProgID whose only command dangles is offered whole (docs/protocols.md), so the key stands for its shell.
+    assert!(ids(&again).contains(&keep) || ids(&again).contains(&id(&f.env, "LabKeep.note")), "the rescan offers the freed key: {:?}", ids(&again));
+    assert_eq!(again.verify.as_ref().unwrap().rescan_may_find, 0, "the hint does not outlive the rescan");
+}
+
+#[test]
+fn data_only_apply_frees_nothing() {
+    let f = Fixture::new();
+    text(&f.env, r"LabKeep.note\shell\open\command", &command_of(&notes_dir(&f.env).join("config.ini")));
+    let op = flow(&f.env, NOTES);
+    let data = plan(&op).candidates.iter().find(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with(r"Sandbox Soft\Sandbox Notes")) && c.blocks.is_empty()).expect("a data folder").id.clone();
+    let applied = ops::apply(&f.env, &op.id, &[data]).unwrap();
+    assert!(notes_dir(&f.env).join("config.ini").exists());
+    assert_eq!(applied.verify.as_ref().unwrap().rescan_may_find, 0, "{:?}", applied.verify);
+}

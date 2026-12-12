@@ -16,7 +16,7 @@ the name or `EmbedCtxt` starts with `@` (a Windows rule group, `ProtectedRegistr
 `SharedWithOtherApp`); `App` is not a full local path (`OutsideAllowedZone`) or lies in a Windows component folder (`ProtectedPath`); the text has a
 field outside the whitelist (`Unsupported`: `LUOwn`, `RMauth`, `LPort=RPC`, `RPort2_10`, `LPort2_20`, ...) or one the WMI create cannot set (several remote ports or a remote range, any address or ICMP
 type), or longer than the size limits (4096 characters, 64 port values); `App` is outside the operation's confirmed folder (`OutsideAllowedZone`) or inside another program's folder (`SharedWithOtherApp`); the file is
-still there (`AppStillInstalled`); on the real system when real removal is off (`Unsupported`), when it has several local ports or a port range while `PORT_LISTS` is off (see "Local port lists and ranges") or the firewall service `mpssvc` is not running
+still there (`AppStillInstalled`, with `Block.path` set to the file: after an apply that removes it the result screen offers the rescan first, docs/handlers.md "Rescan hint"); on the real system when real removal is off (`Unsupported`), when it has several local ports or a port range while `PORT_LISTS` is off (see "Local port lists and ranges") or the firewall service `mpssvc` is not running
 (`Unverifiable`).
 
 ## Apply and restore (`firewall::remove`, `firewall::restore`)

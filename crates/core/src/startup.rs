@@ -450,7 +450,7 @@ impl<'a> Reader<'a> {
     /// The reasons the entry is not switched (shown instead of a switch; recomputed under the lock before every write).
     fn toggle_blocks(&mut self, it: &Item) -> Vec<Block> {
         let mut out = Vec::new();
-        let mut add = |code, d: &str| out.push(Block { code, detail: d.to_string() });
+        let mut add = |code, d: &str| out.push(Block { code, detail: d.to_string(), path: None });
         if it.e.file.as_deref().is_some_and(is_self) && it.e.kind != StartupKind::Folder {
             add(BlockCode::ProtectedPath, "Uniinstaller itself");
         }
@@ -1236,7 +1236,7 @@ pub fn set_machine(env: &Env, id: &str, seen: &str, on: bool) -> Result<StartupS
 /// service; a task with a stored password and a service whose account is not built in cannot be recreated, so they are not offered.
 pub(crate) fn delete_blocks(env: &Env, it: &Item) -> Vec<Block> {
     let mut out = Vec::new();
-    let mut add = |code, d: &str| out.push(Block { code, detail: d.to_string() });
+    let mut add = |code, d: &str| out.push(Block { code, detail: d.to_string(), path: None });
     if it.del.is_none() {
         add(BlockCode::Unsupported, "this kind of entry is not deleted");
     }

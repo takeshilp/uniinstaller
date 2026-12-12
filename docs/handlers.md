@@ -155,6 +155,21 @@ rule 5): they are already broken, are backed up in the protected store and can b
 user-dependent text) keep Windows' own shells out of reach whatever `d` is. Rule 1 refuses Windows Installer descriptors, whose missing file does not
 mean "dangling". An elevated scan still reads HKCU (docs/elevation.md).
 
+## Rescan hint (`ops::rescan_may_find`)
+K2 offers a shell only when its command's file is gone, and a usage trace or firewall rule whose file is still on disk is Blocked `AppStillInstalled`.
+When the apply removes that file (a forced removal always does: the exe is on disk at scan time), those rows become removable, but only a rescan finds
+them. So the places that block on one file name it as data (`Block.path`: `usage.rs`, `firewall.rs`, `references.rs` `shell_problem`), and the apply
+stores `Verify.rescan_may_find` (`ops::rescan_may_find`, from the paths themselves, never from the text):
+- `gone` is every path item of the operation with status `Removed`, all applies together (a retry that moves nothing keeps the count). A path is freed when it
+  is inside an entry of `gone` or absent on disk now.
+- Counted once each: a plan candidate not yet removed whose blocks are all `AppStillInstalled`, all with a freed `path`; and a handler record (`kind
+  Handler`, not `missing`, path freed) per shell, unless a counted candidate is that shell or its protocol or ProgID key.
+- An upper bound (K2 needs every command of a shell to dangle; a rescan judges whole protocol keys again), so the window shows no number: an info strip
+  (`S.rescanMayFind`) and the rescan button is the primary one, "Готово" the secondary one. A blocked row with no path (Steam, MSI, packages) is never
+  counted. `scan_leftovers` sets the count to 0 when it replaces the plan. Nothing is offered without the usual rescan and review.
+Tests: `ops.rs` unit tests (`rescan_may_find_*`), `tests/handlers.rs` (`removed_folder_frees_a_handler_and_the_rescan_offers_it`, `data_only_apply_frees_nothing`),
+the UI scene `reshintsb`. Shortcut: docs/shortcuts-scan.md "Rescan hint".
+
 ## Data model, downgrade and the other flows
 `Target::RegKey`, `Ident::Key` and the existing evidence codes; only `Group::Handlers` is new. No schema bump; manifests without a handler candidate stay
 byte-identical. Downgrade: an older build lists an operation whose plan holds a handler candidate as `Broken` (as for services); do not open, rescan or
@@ -250,8 +265,8 @@ Each is a `// shortcut:` comment where named.
 3. Shared Windows bases, SystemFileAssociations, `Directory\Background` and extension keys are no shape (`safety.rs` `handler_base`).
 4. The unit is one root's whole shell. A shell with another program's verb, or whose file type has other commands in the other root, is blocked whole
    (`references.rs` `shell_problem`; stricter than needed for HKCU).
-5. Only dangling commands are offered; leftovers this apply removes need a rescan; file-only forced targets get none; seeds come from capped records
-   (`scan.rs` K2).
+5. Only dangling commands are offered; leftovers this apply removes need a rescan (the result screen says so, see "Rescan hint"); file-only forced
+   targets get none; seeds come from capped records (`scan.rs` K2).
 6. Doc only: the ProgID, extension, OpenWithProgids, DefaultIcon, shellex, `URL Protocol` and UserChoice stay. Without a shell they open nothing.
 7. Doc only: the 32-bit view of Classes is no shape (Classes is shared between the views, measured in stage 5).
 8. An existing shell of a removed item is left untouched at restore (`ops.rs` `restore_handler`).

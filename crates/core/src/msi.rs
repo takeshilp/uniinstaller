@@ -270,10 +270,10 @@ impl Live {
                 Why::Permanent => (BlockCode::SharedWithOtherApp, format!("Windows Installer keeps {} as a permanent component", h.shown)),
                 Why::Other => (BlockCode::SharedWithOtherApp, format!("Windows Installer registers {} for another product or another user", h.shown)),
             };
-            return Some(Block { code, detail });
+            return Some(Block { code, detail, path: None });
         }
         let s = self.shared.iter().find(|s| under(s))?;
-        Some(Block { code: BlockCode::SharedWithOtherApp, detail: format!("another installer counts a reference to {s} (SharedDLLs)") })
+        Some(Block { code: BlockCode::SharedWithOtherApp, detail: format!("another installer counts a reference to {s} (SharedDLLs)"), path: None })
     }
 }
 

@@ -2035,6 +2035,8 @@ views.result = () => {
   const scanLabel = !op.backupDeleted && (['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
   // A finished operation can be searched again (docs/restore.md "Rescan"): what the program or Windows left later is found, earlier items stay.
   const rescan = !scanLabel && !op.backupDeleted && !intr.size && !pkgUnsettled(op) && ['completed', 'completedWithWarnings', 'partiallyCompleted', 'restored', 'partiallyRestored'].includes(op.status);
+  // The apply freed rows that were blocked or dangling-to-be (docs/handlers.md, "Rescan hint"): the rescan leads, "Готово" steps back.
+  const hint = rescan && op.verify?.rescanMayFind > 0;
   const item = (act, label, cls = '', off = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()} ${off ? `disabled title="${esc(off)}"` : ''}>${label}</button>`;
   const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="res-menu" aria-haspopup="menu" aria-expanded="${state.menu === 'result'}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu === 'result'
     ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${restorable(op).length || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger', pkgUnsettled(op) ? S.purgeBlocked : '') : ''}</div>` : ''}</div>`;
@@ -2043,15 +2045,15 @@ views.result = () => {
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
     ${rsel.size ? `<button class="btn secondary" data-act="restore-sel" ${dis()}>${S.restoreSel}</button>` : ''}
     ${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
-    ${rescan ? `<button class="btn secondary" data-act="scan-op" ${dis()}>${S.rescanLeftovers}</button>` : ''}
-    ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn primary" data-act="home">${S.done}</button>`}</div>`;
+    ${rescan ? `<button class="btn ${hint ? 'primary' : 'secondary'}" data-act="scan-op" ${dis()}>${S.rescanLeftovers}</button>` : ''}
+    ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn ${hint ? 'secondary' : 'primary'}" data-act="home">${S.done}</button>`}</div>`;
   const intrStrip = intr.size ? strip('warn', S.restoreInterrupted, `<button class="btn secondary" data-act="restore-resume" ${dis()}>${S.restoreResume}</button>`) : '';
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
   const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}${pkgBack(op) ? ` ${pill(['accent', S.reinstalledPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${forcedStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
+    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 

@@ -1245,7 +1245,7 @@ mod tests {
     #[test]
     fn select_policies() {
         let doc = Evidence { code: EvidenceCode::UserDataLikely, points: -50, detail: String::new() };
-        let block = Block { code: BlockCode::ProtectedPath, detail: String::new() };
+        let block = Block { code: BlockCode::ProtectedPath, detail: String::new(), path: None };
         let mut revert = cand("revert", false, vec![], vec![]);
         revert.group = Group::Revert;
         let mut blocked_revert = cand("blocked-revert", false, vec![block.clone()], vec![]);
@@ -1283,14 +1283,14 @@ mod tests {
 
     #[test]
     fn system_policy() {
-        let block = Block { code: BlockCode::ProtectedPath, detail: String::new() };
+        let block = Block { code: BlockCode::ProtectedPath, detail: String::new(), path: None };
         let mut svc = cand("service", false, vec![], vec![]);
         svc.group = Group::Services;
         let mut blocked_svc = cand("blocked-service", false, vec![block], vec![]);
         blocked_svc.group = Group::Services;
         let mut shell = cand("shell", false, vec![], vec![]);
         shell.group = Group::Handlers;
-        let mut blocked_shell = cand("blocked-shell", false, vec![Block { code: BlockCode::Unsupported, detail: String::new() }], vec![]);
+        let mut blocked_shell = cand("blocked-shell", false, vec![Block { code: BlockCode::Unsupported, detail: String::new(), path: None }], vec![]);
         blocked_shell.group = Group::Handlers;
         let mut trace = cand("trace", false, vec![], vec![]);
         trace.group = Group::Traces;
@@ -1302,7 +1302,7 @@ mod tests {
         force.group = Group::Policies;
         let mut look = cand("look", false, vec![], vec![]);
         look.group = Group::Lookalike;
-        let mut blocked_look = cand("blocked-look", false, vec![Block { code: BlockCode::SharedWithOtherApp, detail: String::new() }], vec![]);
+        let mut blocked_look = cand("blocked-look", false, vec![Block { code: BlockCode::SharedWithOtherApp, detail: String::new(), path: None }], vec![]);
         blocked_look.group = Group::Lookalike;
         let plan = Plan {
             schema: SCHEMA,

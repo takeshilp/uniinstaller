@@ -374,11 +374,11 @@ fn a_forced_begin_captures_the_picked_folder() {
 fn a_trace_created_extension_key_is_still_never_ticked() {
     assert!(!uni_core::safety::default_selected(Tier::Safe, Group::Browser, false));
     assert!(!uni_core::safety::default_selected(Tier::Safe, Group::Policies, false));
-    let tie = Block { code: BlockCode::OutsideAllowedZone, detail: browser::UNTIED.into() };
+    let tie = Block { code: BlockCode::OutsideAllowedZone, detail: browser::UNTIED.into(), path: None };
     let traced = [Evidence { code: EvidenceCode::TraceCreated, points: 100, detail: "x".into() }];
     assert!(browser::untie(vec![tie.clone()], &traced).is_empty(), "a traced install ties the key");
     assert_eq!(browser::untie(vec![tie.clone()], &[]).len(), 1);
-    let other = Block { code: BlockCode::SharedWithOtherApp, detail: "x".into() };
+    let other = Block { code: BlockCode::SharedWithOtherApp, detail: "x".into(), path: None };
     assert_eq!(browser::untie(vec![tie, other], &traced).len(), 1, "only the tie block is lifted");
 }
 

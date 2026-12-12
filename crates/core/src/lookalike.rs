@@ -405,7 +405,7 @@ fn place(env: &Env, path: &Path) -> Option<(RootKind, Option<String>, String)> {
 /// place, a list over the limit or a link where a folder is expected fails closed (`Unverifiable`).
 pub(crate) fn problem(ctx: &crate::scan::Ctx, path: &Path) -> Vec<Block> {
     let (env, app) = (ctx.env, ctx.app);
-    let one = |code, d: &str| vec![Block { code, detail: d.to_string() }];
+    let one = |code, d: &str| vec![Block { code, detail: d.to_string(), path: None }];
     if !offering(env) {
         return one(BlockCode::Unsupported, "offering folders named like the program is not enabled yet");
     }
@@ -442,19 +442,19 @@ pub(crate) fn problem(ctx: &crate::scan::Ctx, path: &Path) -> Vec<Block> {
     let kid_names: Vec<&str> = kids.iter().map(|k| k.name.as_str()).collect();
     let matched: Vec<Vec<String>> = subject.names.iter().filter(|n| same_squash(&leaf, n)).map(|n| rules::tokens(n)).collect();
     if let Some(why) = claimed_by(&comps, &kid_names, &matched, &ctx.anchors.names) {
-        out.push(Block { code: BlockCode::SharedWithOtherApp, detail: why });
+        out.push(Block { code: BlockCode::SharedWithOtherApp, detail: why, path: None });
     }
     let a = ctx.anchors;
     if let Some(d) = a.dirs.iter().chain(&a.derived_dirs).chain(&a.data_dirs).find(|d| same_or_inside(path, d)) {
-        out.push(Block { code: BlockCode::SharedWithOtherApp, detail: format!("inside another app's folder {}", d.display()) });
+        out.push(Block { code: BlockCode::SharedWithOtherApp, detail: format!("inside another app's folder {}", d.display()), path: None });
     }
     if let Some(d) = ctx.install_dir.filter(|d| same_or_inside(path, d) || same_or_inside(d, path)) {
-        out.push(Block { code: BlockCode::OutsideAllowedZone, detail: format!("the program's install folder {} is, holds or lies in it", d.display()) });
+        out.push(Block { code: BlockCode::OutsideAllowedZone, detail: format!("the program's install folder {} is, holds or lies in it", d.display()), path: None });
     }
     match keeps_records(path, &kids, LIST_MAX) {
         Ok(false) => {}
-        Ok(true) => out.push(Block { code: BlockCode::SharedWithOtherApp, detail: "holds the install records of other games".into() }),
-        Err(e) => out.push(Block { code: BlockCode::Unverifiable, detail: e }),
+        Ok(true) => out.push(Block { code: BlockCode::SharedWithOtherApp, detail: "holds the install records of other games".into(), path: None }),
+        Err(e) => out.push(Block { code: BlockCode::Unverifiable, detail: e, path: None }),
     }
     out
 }

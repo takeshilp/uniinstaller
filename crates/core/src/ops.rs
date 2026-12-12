@@ -902,6 +902,10 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
         plan.created_ms = plan.created_ms.max(old.created_ms + 1);
     }
     op.plan = Some(plan);
+    // The rescan happened: the hint that one may find more must not outlive it.
+    if let Some(v) = &mut op.verify {
+        v.rescan_may_find = 0;
+    }
     // The search is the continuation of a native run that asked for a restart; a locked-retry operation that is rescanned keeps its marker.
     if op.items.is_empty() {
         op.continue_after_reboot = None;
@@ -1217,7 +1221,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         listed.iter().any(|a| a.id == op.app.id || a.sources.iter().any(|s| op.app.sources.iter().any(|x| x.same(s))))
     };
     let reappeared = op.items.iter().filter(|i| i.status == ItemStatus::Removed && target_exists(env, &i.target)).map(|i| i.candidate_id.clone()).collect();
-    op.verify = Some(Verify { app_still_listed, reappeared });
+    let rescan_may_find = rescan_may_find(env, op.plan.as_ref(), &op.items);
+    op.verify = Some(Verify { app_still_listed, reappeared, rescan_may_find });
     if let Some(n) = &op.native {
         op.entry_after = Some(if is_package_op(&op) { package::live_entry(env, &op)? } else { live_entry_of(env, &op.app, &op.launch, n.exit_code) });
     }
@@ -1225,6 +1230,37 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
     Ok(op)
+}
+
+/// How many places a rescan may now find that the plan showed blocked or dangling-to-be: blocked "still there" rows (usage traces, firewall rules,
+/// handler commands) whose file this operation removed or that is gone now, and handler references whose file is freed. Counted from the paths
+/// themselves (`Block.path`, `Reference.path`), never from text. An upper bound: the rescan judges whole protocol keys and every command of a shell
+/// again, so the UI shows no number. `items` holds every apply of the operation, so a retry that moves nothing keeps the count.
+fn rescan_may_find(env: &Env, plan: Option<&Plan>, items: &[ItemRecord]) -> u32 {
+    let Some(plan) = plan else { return 0 };
+    let gone: Vec<&Path> = items.iter().filter(|i| i.status == ItemStatus::Removed).filter_map(|i| if let Target::Path { path, .. } = &i.target { Some(path.as_path()) } else { None }).collect();
+    let freed = |p: &Path| gone.iter().any(|g| paths::same_or_inside(p, g)) || paths::look_link(p) == paths::Look::Absent;
+    let mut counted: Vec<String> = vec![];
+    for c in &plan.candidates {
+        let removed = items.iter().any(|i| i.candidate_id == c.id && i.status == ItemStatus::Removed);
+        let all_freed = !c.blocks.is_empty() && c.blocks.iter().all(|b| b.code == BlockCode::AppStillInstalled && b.path.as_deref().is_some_and(&freed));
+        if !removed && all_freed {
+            counted.push(target_key(&c.target));
+        }
+    }
+    let n = counted.len() as u32;
+    // shortcut: a handler record is counted once per shell; a candidate that covers the shell or its protocol or ProgID key is not counted twice, but one that
+    // a rescan would judge differently (a shell with a command that stays) is still counted; upgrade: judge it as K2 does if users see a wrong hint.
+    let mut shells: Vec<String> = vec![];
+    for x in plan.references.iter().flat_map(|r| &r.found).filter(|x| x.kind == RefKind::Handler && !x.missing && freed(&x.path)) {
+        let Some(shell) = crate::safety::handler_shell(env, &x.key) else { continue };
+        let base = RegPath::new(shell.hive, shell.view, shell.path.rsplit_once('\\').map_or("", |(p, _)| p));
+        let (ks, kb) = (target_key(&Target::RegKey { key: shell }), target_key(&Target::RegKey { key: base }));
+        if !counted.contains(&ks) && !counted.contains(&kb) && !shells.contains(&ks) {
+            shells.push(ks);
+        }
+    }
+    n + shells.len() as u32
 }
 
 /// A key of the file-association shapes: a handler shell, a protocol or ProgID key, an extension key (docs/handlers.md, docs/protocols.md).
@@ -2172,6 +2208,106 @@ mod tests {
         (Env::sandbox(&root, tag), root)
     }
 
+    fn hint_cand(id: &str, blocks: Vec<Block>, target: Target) -> Candidate {
+        Candidate {
+            id: id.into(), group: Group::Traces, target, size: 0, evidence: vec![], blocks, score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None,
+        }
+    }
+
+    fn still_there(path: Option<&Path>) -> Block {
+        Block { code: BlockCode::AppStillInstalled, detail: "still there".into(), path: path.map(Path::to_path_buf) }
+    }
+
+    fn hint_plan(candidates: Vec<Candidate>, found: Vec<Reference>) -> Plan {
+        Plan {
+            schema: 1, created_ms: 1, app_id: "x".into(), dry_run: false, install_dir: None, install_dir_status: DirStatus::NotSet {}, corroborated: false, still_running: vec![],
+            candidates, trace: None, other_users: vec![], references: Some(References { found, ..Default::default() }), packages_unread: None, saves: vec![], managers_unread: None,
+            lookalikes: vec![],
+        }
+    }
+
+    fn removed_dir(p: &Path) -> ItemRecord {
+        ItemRecord { target: Target::Path { path: p.to_path_buf(), kind: PathKind::Dir }, candidate_id: "dir".into(), ..item(ItemStatus::Removed) }
+    }
+
+    fn value_target(n: &str) -> Target {
+        Target::RegValue { key: RegPath::new(Hive::Hkcu, View::V64, r"Software\Test"), name: n.into() }
+    }
+
+    fn handler_ref(env: &Env, class: &str, path: &Path, missing: bool) -> Reference {
+        let c = &env.classes[0];
+        Reference { kind: RefKind::Handler, key: RegPath::new(c.hive, c.view, format!(r"{}\{class}\shell\open\command", c.path)), value: String::new(), label: String::new(), path: path.to_path_buf(), missing }
+    }
+
+    #[test]
+    fn rescan_may_find_counts_freed_rows_only() {
+        let (env, root) = route_store("hint", 3);
+        let (inst, data, gone_dir) = (root.join("inst"), root.join("data"), root.join("nowhere"));
+        fs::create_dir_all(&inst).unwrap();
+        let exe = inst.join("app.exe");
+        fs::write(&exe, b"x").unwrap();
+        let removed_inst = [removed_dir(&inst)];
+        let c = |id: &str, blocks: Vec<Block>| hint_cand(id, blocks, value_target(id));
+        let plan = hint_plan(
+            vec![
+                c("inside", vec![still_there(Some(&exe))]),                                     // counted: its file lies in the removed folder
+                c("absent", vec![still_there(Some(&gone_dir.join("x.exe")))]),                   // counted: its file is absent on disk
+                c("nopath", vec![still_there(None)]),                                            // Steam, MSI: never counted
+                c("mixed", vec![still_there(Some(&exe)), Block { code: BlockCode::SharedWithOtherApp, detail: "x".into(), path: None }]),
+            ],
+            vec![],
+        );
+        assert_eq!(rescan_may_find(&env, Some(&plan), &removed_inst), 2);
+        assert_eq!(rescan_may_find(&env, None, &removed_inst), 0);
+        // Only the data folder went: the file in the install folder is still there, so the "inside" row stays blocked (the "absent" one stays counted).
+        assert_eq!(rescan_may_find(&env, Some(&plan), &[removed_dir(&data)]), 1);
+        // A candidate that was itself removed is not counted again.
+        let mut done = removed_dir(&inst);
+        done.candidate_id = "absent".into();
+        assert_eq!(rescan_may_find(&env, Some(&plan), &[removed_dir(&inst), done]), 1);
+        // A retry apply that moves nothing keeps the count: items hold every apply, the second only adds a record.
+        let retry = ItemRecord { candidate_id: "other".into(), ..item(ItemStatus::NotFound) };
+        assert_eq!(rescan_may_find(&env, Some(&plan), &[removed_dir(&inst), retry]), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rescan_may_find_counts_handler_records_once_per_shell() {
+        let (env, root) = route_store("hint2", 4);
+        let inst = root.join("inst");
+        fs::create_dir_all(&inst).unwrap();
+        let exe = inst.join("app.exe");
+        fs::write(&exe, b"x").unwrap();
+        let removed = [removed_dir(&inst)];
+        let refs = vec![
+            handler_ref(&env, "App.file", &exe, false),
+            handler_ref(&env, "App.file", &exe, false), // the same shell again
+            handler_ref(&env, "Dangling.file", &exe, true), // missing: K2 seeds it already
+            handler_ref(&env, "Other.file", &root.join("kept.exe"), false),
+        ];
+        // The kept file is present and outside the removed folder, so it is not freed.
+        fs::write(root.join("kept.exe"), b"x").unwrap();
+        let plan = hint_plan(vec![], refs.clone());
+        assert_eq!(rescan_may_find(&env, Some(&plan), &removed), 1);
+        // The shell is also a blocked candidate: it is counted once (as the candidate).
+        let c = &env.classes[0];
+        let shell = RegPath::new(c.hive, c.view, format!(r"{}\App.file\shell", c.path));
+        let cand = hint_cand("shell", vec![still_there(Some(&exe))], Target::RegKey { key: shell });
+        assert_eq!(rescan_may_find(&env, Some(&hint_plan(vec![cand], refs)), &removed), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_hint_is_additive_in_json() {
+        let v = Verify { app_still_listed: false, reappeared: vec![], rescan_may_find: 0 };
+        assert!(!serde_json::to_string(&v).unwrap().contains("rescanMayFind"));
+        assert_eq!(serde_json::from_str::<Verify>(r#"{"appStillListed":false,"reappeared":[]}"#).unwrap().rescan_may_find, 0);
+        assert!(serde_json::to_string(&Verify { rescan_may_find: 2, ..v }).unwrap().contains(r#""rescanMayFind":2"#));
+        let b = Block { code: BlockCode::AppStillInstalled, detail: "x".into(), path: None };
+        assert!(!serde_json::to_string(&b).unwrap().contains("path"));
+        assert_eq!(serde_json::from_str::<Block>(r#"{"code":"appStillInstalled","detail":"x"}"#).unwrap(), b);
+    }
+
     fn put_manifest(e: &Env, id: &str) {
         let d = e.data_dir.join("operations").join(id);
         fs::create_dir_all(&d).unwrap();
@@ -2367,16 +2503,16 @@ mod tests {
         assert_eq!(st(&op(Some(run()), Some(Gone), vec![item(NotFound), item(AccessDenied)])), OpStatus::Failed);
         // warnings
         let mut o = op(Some(run()), Some(Gone), vec![item(Removed)]);
-        o.verify = Some(Verify { app_still_listed: true, reappeared: vec![] });
+        o.verify = Some(Verify { app_still_listed: true, reappeared: vec![], rescan_may_find: 0 });
         assert_eq!(st(&o), OpStatus::CompletedWithWarnings);
-        o.verify = Some(Verify { app_still_listed: false, reappeared: vec!["c".into()] });
+        o.verify = Some(Verify { app_still_listed: false, reappeared: vec!["c".into()], rescan_may_find: 0 });
         assert_eq!(st(&o), OpStatus::CompletedWithWarnings);
         assert_eq!(st(&op(Some(run()), Some(Orphaned), vec![item(Removed)])), OpStatus::CompletedWithWarnings);
         assert_eq!(st(&op(Some(NativeRun { exit_code: Some(1), ..run() }), Some(Gone), vec![item(Removed)])), OpStatus::CompletedWithWarnings);
         assert_eq!(st(&op(Some(NativeRun { timed_out: true, ..run() }), Some(Gone), vec![item(Removed)])), OpStatus::CompletedWithWarnings);
         // clean
         let mut o = op(Some(run()), Some(Gone), vec![item(Removed), item(NotFound)]);
-        o.verify = Some(Verify { app_still_listed: false, reappeared: vec![] });
+        o.verify = Some(Verify { app_still_listed: false, reappeared: vec![], rescan_may_find: 0 });
         assert_eq!(st(&o), OpStatus::Completed);
         // restore: requires at least one restorable item, all with a restore result
         let mut a = item(Removed);
@@ -2393,7 +2529,7 @@ mod tests {
         // forced, nothing to run: the items decide
         assert_eq!(st(&forced(None, vec![])), OpStatus::AwaitingReview);
         let mut o = forced(None, vec![item(Removed)]);
-        o.verify = Some(Verify { app_still_listed: false, reappeared: vec![] });
+        o.verify = Some(Verify { app_still_listed: false, reappeared: vec![], rescan_may_find: 0 });
         assert_eq!(st(&o), OpStatus::Completed);
         assert_eq!(st(&forced(None, vec![item(Removed), item(Locked)])), OpStatus::PartiallyCompleted);
         assert_eq!(st(&forced(None, vec![item(Blocked)])), OpStatus::Failed);
