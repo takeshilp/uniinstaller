@@ -674,7 +674,7 @@ fn eval_service(ctx: &Ctx, name: &str) -> Eval {
         }
         // shortcut: non-elevated, a service with an unreadable Security subkey is Unverifiable (9 of 38 third-party services on the owner's
         // machine) and tasks the user cannot read are not seen. The fix is to restart as administrator before removing anything (an operation
-        // made without rights cannot be continued with rights); after a first apply the operation offers no rescan.
+        // made without rights cannot be continued with rights).
         Err(e) if e.raw_os_error() == Some(5) => unverifiable(blocks, "access denied: run as administrator to read the service's settings"),
         Err(e) => unverifiable(blocks, e),
     }

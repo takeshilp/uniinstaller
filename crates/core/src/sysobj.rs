@@ -290,7 +290,7 @@ pub fn services(env: &Env) -> io::Result<Vec<Svc>> {
 
 /// Strict: a service is offered only when every other key could be read (fail closed).
 // shortcut: any dependent blocks, including one of the same program and a group dependency; remove the program that owns the dependent
-// first. After a first apply the operation offers no rescan.
+// first; that removal frees it, so search again after the apply.
 pub fn dependents(env: &Env, s: &Svc) -> io::Result<Vec<String>> {
     let (all, unreadable) = read_services(env)?;
     dependents_of(&all, unreadable, s)

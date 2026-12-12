@@ -1170,6 +1170,7 @@ views.force = () => {
     return { html: `<div class="col">${back}${strip('info', S.forceListed[c.how](c.app.displayName))}</div>`,
       bar: `<div></div><div class="acts"><button class="btn secondary" data-act="force-other">${S.forceOther}</button>${open}</div>` };
   }
+  // shortcut: the forced removal confirmation has no restore-point box (only the single and batch confirmations do); upgrade: the same box here (docs/shortcuts.md, Restore point 7).
   if (f.phase === 'confirm') {
     const fd = f.check.found;
     const row = (k, v, mono) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span></dd>`;

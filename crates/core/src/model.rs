@@ -1116,6 +1116,7 @@ pub struct Operation {
     pub links: Vec<String>,
     /// The Windows restore point the user asked for before this uninstall, and what came of it (docs/restore-point.md). Display only: nothing ever acts
     /// on it. Absent when the user did not ask, so other manifests stay byte-identical; an older build ignores it and drops it on its next save.
+    // shortcut: an older build drops `restorePoint` when it next saves the manifest (display only); upgrade: none needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_point: Option<RestorePoint>,
     /// What Windows Installer registered for the program, read by `ops::begin` before the uninstaller ran (docs/msi.md). Only on operations

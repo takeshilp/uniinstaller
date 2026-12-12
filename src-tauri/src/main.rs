@@ -50,7 +50,7 @@ fn dwm_set_u32(hwnd: isize, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIB
 /// The Mica backdrop (docs/ui.md "Прозрачная"): the system backdrop type "main window" through DWM, only from build 22621. Below it (Windows 10, Windows 11
 /// 21H2, whose undocumented attribute Tauri's `set_effects` used) the page keeps its opaque gradient fallback. `set_effects` is not used because Tauri 2.12
 /// drops its result on Windows, so it always looked like success.
-// shortcut: no backdrop on builds below 22621, the page draws its gradient fallback there, upgrade: the undocumented attribute 1029 of 21H2 if that build matters.
+// shortcut: no backdrop on builds below 22621, the page draws its gradient fallback there; upgrade: none planned for Windows 10.
 fn apply_backdrop(hwnd: Option<isize>) -> bool {
     use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE};
     windows_build() >= 22621 && hwnd.is_some_and(|h| dwm_set_u32(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0 as u32))

@@ -20,7 +20,6 @@
 // shortcut: a Task Manager change between our read and our write is caught only by `seen`; upgrade: a share lock does not exist for these values.
 // shortcut: toggling never stops a running program or service; upgrade: offer the stop next to the switch.
 // shortcut: deleting stored-password tasks and own-account services is refused in the startup flow; upgrade: with the password flow of docs/services.md.
-// shortcut: signatures of the program files are not read (roadmap 5c); upgrade: `sig.rs` in a non-elevated window only.
 use crate::env::{Env, RunPlace};
 use crate::expand::expand_system;
 use crate::model::*;
