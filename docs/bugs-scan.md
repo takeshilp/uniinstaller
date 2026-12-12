@@ -190,3 +190,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: the share modes of the open handle are checked first; an oplock breaks only for an open that does not conflict with the holder's share (read access with sharing waited for our close).
 - Fix: none within the rule "never write or delete-share another user's file"; the owner dropped the feature (docs/profiles.md "A2: abandoned"). Do not rely on an oplock to yield a file to a conflicting opener.
 - Verified: 2026-12-12, `an_open_that_breaks_the_hold_wins_and_one_that_conflicts_does_not` on the shelved branch `claude/offline-hives` (fbead71), Windows 11 26300.
+
+## A Russian Windows names Microsoft "Корпорация Майкрософт" (look-alike folders, 2026-12-12)
+- Symptom: `uni lookalikes` on M3 listed `Local\csdevkit\copilot` for the Copilot app, though Microsoft programs are excluded from look-alike rows.
+- Cause: `scan::is_microsoft` compares the publisher with English "microsoft" only; the Copilot entry's publisher was localized.
+- Fix: `scan::is_microsoft_any` also takes "Корпорация Майкрософт" and "Майкрософт"; used where Microsoft is excluded (look-alike rows, installed together). The allow list of Microsoft keys keeps the English-only check, so a localized name never opens a reserved key (fail closed).
+- Verified: unit test `microsoft_in_russian_is_excluded_but_never_opens_reserved_keys`; `cargo test --workspace` 2026-12-12.

@@ -41,7 +41,7 @@ fn why_not(env: &Env, app: &InstalledApp, target_pub: &str) -> Option<&'static s
     if ops::is_self(app) || !runnable || app.manager.is_some() {
         return Some("other");
     }
-    let key = app.publisher.as_deref().map(pub_key).unwrap_or_default();
+    let key = if crate::scan::is_microsoft_any(app.publisher.as_deref()) { "microsoft".to_string() } else { app.publisher.as_deref().map(pub_key).unwrap_or_default() };
     if app.hidden.is_some() || component_name(&app.display_name, &app.key_name) {
         // shortcut: Microsoft is never suggested even when the traced installer created it (VS Code bundled by another installer); upgrade: show it collapsed.
         Some(if key == "microsoft" { "microsoft" } else { "components" })
@@ -67,7 +67,7 @@ pub(crate) fn journal_mates(env: &Env, target: &InstalledApp, live: bool) -> Ins
         return out;
     }
     let is_target = |a: &InstalledApp| a.id == target.id || a.sources.iter().any(|s| target.sources.iter().any(|x| x.same(s)));
-    let target_pub = target.publisher.as_deref().map(pub_key).unwrap_or_default();
+    let target_pub = if crate::scan::is_microsoft_any(target.publisher.as_deref()) { "microsoft".to_string() } else { target.publisher.as_deref().map(pub_key).unwrap_or_default() };
     let mut programs: Option<Vec<InstalledApp>> = None;
     let mut seen: HashSet<String> = HashSet::new();
     for id in trace::journal_ids(env) {

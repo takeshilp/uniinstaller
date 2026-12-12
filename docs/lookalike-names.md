@@ -76,6 +76,19 @@ Real dump (`real_system_preview_dump`, 102 programs, previews and reviews): 19 `
   `your_files_are_reported_for_every_program_and_never_offered` (the "your files" card, docs/launchers.md).
 - `scan::prefetch_equals_scan_without_it` covers the listing started in `prefetch`.
 
+## Measured on four more machines (2026-12-12, `uni lookalikes --csv`, labels by the dispatcher from names and paths)
+| Machine | Rows | True | False |
+|---|---|---|---|
+| M2 | 10 | 10 | 0 |
+| M3 | 28 | 27 | 1: "Copilot" (publisher "Корпорация Майкрософт") -> `Local\csdevkit\copilot`, the VS Code C# Dev Kit's folder; the Microsoft exclusion knew only English (fixed: `scan::is_microsoft_any`) |
+| M4 | 2 | 2 | 0 |
+| M5 | 50 | 50 | 0 |
+
+Pooled with the owner's machine (M1, 13/13), per rule: `otherVendor` 61 rows, 60 true (98%); `squashed` 22/22; `suffix` 12/12; `noPublisher` 8/8. The removal gate below
+(at least 20 rows and 90% per rule) is met by `otherVendor` and `squashed`, not yet by `suffix` and `noPublisher`. Notes for the removal design: one game listed twice (PEAK,
+two entries, one folder) must block its folder as shared; `ProgramData\Epic\EpicGamesLauncher` holds the manifests of installed Epic games; many rows hold user data
+(browser profiles, saves). Every row belongs to an installed program: precision on the leftovers of removed programs is not measured.
+
 ## Gate for removal (S2b, not built)
 Starts only when the protocol is done: rows of the owner's two other machines labelled; per rule at least 20 labelled rows over the three machines, at least 90% `true`, no `data` row
 outside `userData`; a rule that misses stays report only. Then a new plan with its own critic (data loss, stored format). What that design must contain: an anchor side strictly wider

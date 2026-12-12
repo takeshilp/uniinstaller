@@ -73,7 +73,7 @@ fn list_with(env: &Env, max: usize) -> Vec<Entry> {
 
 /// Whether a program gets look-alike rows: a registry program that is not Microsoft's and was not forced.
 pub(crate) fn eligible(app: &InstalledApp, forced: bool) -> bool {
-    !forced && !crate::scan::is_package(app) && !crate::manager::is_manager_id(&app.id) && !crate::scan::is_microsoft(app.publisher.as_deref())
+    !forced && !crate::scan::is_package(app) && !crate::manager::is_manager_id(&app.id) && !crate::scan::is_microsoft_any(app.publisher.as_deref())
 }
 
 /// What the rules compare the folders with: the program's names and publishers, and the words of every other listed program's name.

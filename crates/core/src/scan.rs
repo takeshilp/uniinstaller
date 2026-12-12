@@ -131,6 +131,14 @@ pub(crate) fn is_microsoft(publisher: Option<&str>) -> bool {
     })
 }
 
+/// Microsoft in any language the uninstall entries use ("Корпорация Майкрософт" on a Russian Windows), for the places that EXCLUDE Microsoft
+/// programs (look-alike folders, installed together). The allow list of Microsoft keys keeps the English-only `is_microsoft`, so a localized name
+/// never opens a reserved key (fail closed).
+// shortcut: Russian only besides English; upgrade: more languages when an entry in one is seen.
+pub(crate) fn is_microsoft_any(publisher: Option<&str>) -> bool {
+    is_microsoft(publisher) || publisher.is_some_and(|p| matches!(p.trim().to_lowercase().as_str(), "корпорация майкрософт" | "майкрософт"))
+}
+
 pub(crate) fn is_package(app: &InstalledApp) -> bool {
     app.package.is_some() || app.id.starts_with(crate::msix::ID_PREFIX)
 }
@@ -1683,6 +1691,13 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microsoft_in_russian_is_excluded_but_never_opens_reserved_keys() {
+        assert!(is_microsoft_any(Some("Корпорация Майкрософт")) && is_microsoft_any(Some("Microsoft Corporation")));
+        assert!(!is_microsoft(Some("Корпорация Майкрософт")), "the allow list stays English only");
+        assert!(!is_microsoft_any(Some("Майкрософт Фан Клаб")) && !is_microsoft_any(None));
+    }
 
     #[test]
     fn name_variants_strip_version_arch_and_stop_words() {
