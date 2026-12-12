@@ -182,3 +182,13 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause: after `uni-lab set-aumid` gave a link an ID, Windows (Start) rewrote the `Category` DWORD of the `W~<ID>` key about a second later; the keys of IDs whose links were gone (`LabVendor.LabTrail`) or that had no link (`LabControl.Other`) did not change.
 - Fix: `inventory.ps1` lists the tile keys of the two IDs that live links carry by name only (`Add-Reg` with `NamesOnly`); the value is not a property of the product.
 - Verified: rerun 20261212-145454 PASS (a trace Windows writes after a link has an ID is exactly the "Windows rewriting a trace" risk of docs/usage-traces.md: only a present app makes Windows write again, and a present app is blocked).
+
+## Windows adds and removes empty locale folders of its own components (2026-12-12)
+- Symptom: the 0.8 full run 20261212-170108 had `nsis-machine-svc`, `scoop-app` and `startup-toggle` FAIL by the snapshot rules (rescan, restore,
+  startup deletion), 3 to 6 differences each, all of them empty `en-us` / `ru-ru` folders under Windows Media Player, Windows NT\TableTextService,
+  Common Files\microsoft shared\MSInfo and Windows Defender Advanced Threat Protection; the rerun 20261212-180740 failed the same way. No restore
+  point was made before the snapshots (the 2026-12-09 cause above), so the guest now does it in the background on its own.
+- Cause: Windows' own servicing, not our code; the folders are empty and outside anything a lab program installs.
+- Fix: `analyze.ps1` `Test-LocaleNoise` drops only the folder entries `<parent>\xx-yy` of those six parents from every snapshot; files inside are
+  still compared, and rule 17 fails a removed item that covers or lies inside one of the parents. No other rule or path changed.
+- Verified: re-analysis (`analyze.ps1 -RunDir`) of 20261212-170108 gives 34 PASS and 2 known RISK, of 20261212-180740 3 PASS.

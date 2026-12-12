@@ -31,6 +31,16 @@ fn fixture() -> Option<Fixture> {
     }
 }
 
+/// A fixture for the tests whose junction must be untrusted: a junction made by an elevated process (an elevated CI runner) is made with rights, so the
+/// guard rightly lets it through and these tests have nothing to show; skipped with a note there (the lab's guard-junction runs them unelevated).
+fn untrusted_fixture() -> Option<Fixture> {
+    if elevation::is_elevated() {
+        eprintln!("skipped: this process is elevated, so a junction it makes is trusted");
+        return None;
+    }
+    fixture()
+}
+
 /// `<dir>\target` (with `x`, `sub\y`) and `<dir>\j`, a junction made by this unelevated process to it: untrusted.
 struct Link {
     link: PathBuf,
@@ -103,7 +113,7 @@ fn measured_table_of_the_crates_calls() {
 
 #[test]
 fn the_rows_the_design_relies_on() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let l = link_in(f.second_dir());
     let (j, jx) = (l.link.clone(), l.link.join("x"));
     // inside the junction every call fails with 448; the junction itself can still be looked at and identified
@@ -139,7 +149,7 @@ fn the_rows_the_design_relies_on() {
 /// Children inherit the policy: a `cmd` reading through the junction fails too.
 #[test]
 fn children_inherit_the_guard() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let l = link_in(f.second_dir());
     let out = Command::new("cmd").arg("/C").arg("type").arg(l.link.join("x")).output().unwrap();
     assert!(!out.status.success(), "a child of a guarded process traversed the junction: {out:?}");
@@ -169,7 +179,7 @@ fn mitigation_events(id: u32, pid: u32) -> Option<Vec<String>> {
 /// one process may log, and the other tests of this binary use up this process's share.
 #[test]
 fn a_blocked_traversal_logs_event_32() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let l = link_in(f.second_dir());
     let mut child = Command::new("cmd").arg("/C").arg("type").arg(l.link.join("x")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
     let pid = child.id();
@@ -193,7 +203,7 @@ fn a_blocked_traversal_logs_event_32() {
 /// S3: `canonical` resolves a junction the guard refuses, the answer is the one an unguarded process gets, and `is_canonical` still refuses the path.
 #[test]
 fn canonical_resolves_an_untrusted_junction() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let l = link_in(f.second_dir());
     let want = paths::canonical(&l.target).unwrap();
     assert_eq!(paths::canonical(&l.link.join("x")).unwrap(), want.join("x"));
@@ -214,7 +224,7 @@ fn canonical_resolves_an_untrusted_junction() {
 /// A junction to a folder under a mount the resolver does not accept (UNC, a device) is refused with 448, not followed.
 #[test]
 fn canonical_refuses_other_targets() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let dir = paths::canonical(f.second_dir()).unwrap();
     let unc = dir.join("unc");
     // `mklink /J` accepts only a local folder, so the refused forms are covered by the pure table in paths.rs; here a junction to a missing folder
@@ -232,7 +242,7 @@ fn canonical_refuses_other_targets() {
 /// with the redirected-folder detail, and no empty folder is created behind the link.
 #[test]
 fn restore_behind_an_untrusted_junction_fails_and_creates_nothing() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let l = link_in(f.second_dir());
     let q = f.second_dir().join("q-payload");
     fs::write(&q, b"payload").unwrap();
@@ -251,7 +261,7 @@ fn restore_behind_an_untrusted_junction_fails_and_creates_nothing() {
 /// `move_checked` of a path behind an untrusted junction moves nothing and says why (an error, not "changed"): the open of the object is refused.
 #[test]
 fn move_checked_behind_an_untrusted_junction_moves_nothing() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let l = link_in(f.second_dir());
     let id = paths::file_id(&l.target.join("x")).unwrap();
     let dst = f.second_dir().join("moved");
@@ -301,7 +311,7 @@ fn a_guarded_helper_session_applies_and_restores() {
 /// `make_mount_point` (the lab's plant) makes a real junction, in process, that the guard refuses like one made by `mklink`.
 #[test]
 fn an_in_process_junction_is_untrusted_too() {
-    let Some(f) = fixture() else { return };
+    let Some(f) = untrusted_fixture() else { return };
     let (target, link) = (paths::canonical(f.second_dir()).unwrap().join("t"), paths::canonical(f.second_dir()).unwrap().join("l"));
     fs::create_dir(&target).unwrap();
     fs::write(target.join("x"), b"x").unwrap();

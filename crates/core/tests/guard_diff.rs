@@ -102,6 +102,11 @@ fn guarded_and_unguarded_dry_runs_differ_only_where_expected() {
     }
     let unexpected: Vec<&String> = diffs.iter().filter(|d| !EXPECTED_DIFFS.iter().any(|(p, _)| d[2..].contains(p))).collect();
     assert!(unexpected.is_empty(), "unexpected differences between the guarded and the unguarded run:\n{}", unexpected.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
+    if elevation::is_elevated() {
+        // an elevated process makes its junctions with rights, so the guard trusts them all: the runs must not differ at all
+        assert!(diffs.is_empty(), "an elevated run made trusted junctions, yet the guarded run differs");
+        return;
+    }
     for (p, why) in EXPECTED_DIFFS {
         assert!(diffs.iter().any(|d| d[2..].contains(p)), "the expected difference {p} ({why}) no longer happens: remove it from the list");
     }

@@ -25,6 +25,15 @@ function Norm-Id([string]$id) {
     return ($x -replace '^(key|value):hklm32:(software\\microsoft\\windows\\currentversion\\app paths\\)', '$1:hklm64:$2')
 }
 function New-Map { New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal) }
+# Windows adds and removes empty locale folders (xx-yy) of its own components in the background (docs/bugs-lab.md): the folder entries
+# themselves are not compared; files inside still are, and rule 17 fails a removed item that covers or lies inside one of these parents.
+$script:LocaleParents = @('c:\program files (x86)\common files\microsoft shared\msinfo', 'c:\program files (x86)\windows media player',
+    'c:\program files (x86)\windows nt\tabletextservice', 'c:\program files\windows defender advanced threat protection',
+    'c:\program files\windows media player', 'c:\program files\windows nt\tabletextservice')
+function Test-LocaleNoise([string]$Type, [string]$Id) {
+    if ($Type -ne 'd' -or $Id -notmatch '^path:(.+)\\[a-z]{2}-[a-z]{2}$') { return $false }
+    return $script:LocaleParents -contains $Matches[1]
+}
 
 function Load-Tsv([string]$Path, $Errors) {
     $map = New-Map
@@ -33,7 +42,9 @@ function Load-Tsv([string]$Path, $Errors) {
         $parts = $line.Split("`t")
         if ($parts.Count -lt 2) { continue }
         if ($parts[0] -eq 'e') { [void]$Errors.Add("$($parts[1]) $($parts[2])"); continue }
-        $map[(Norm-Id $parts[1])] = $parts[0] + "`t" + $(if ($parts.Count -gt 2) { $parts[2] } else { '' })
+        $nid = Norm-Id $parts[1]
+        if (Test-LocaleNoise $parts[0] $nid) { continue }
+        $map[$nid] = $parts[0] + "`t" + $(if ($parts.Count -gt 2) { $parts[2] } else { '' })
     }
     return $map
 }
@@ -833,6 +844,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     # there would go unmeasured. Keep in sync with the skips in inventory.ps1 that lie inside the trace scope.
     $skipList = @('d3dscache', 'connecteddevicesplatform') | ForEach-Object { "path:$($tok['LOCALAPPDATA'].ToLower())\$_" }
     $skipList += "path:$($tok['PD'].ToLower())\uniinstaller"
+    $skipList += @($script:LocaleParents | ForEach-Object { "path:$_" })
     foreach ($sk in $skipList) {
         foreach ($i in $R) {
             if ((Test-Contains $i.nid $sk) -or (Test-Contains $sk $i.nid)) { Add-Reason 'FAIL' "a removed item covers or lies inside a place the inventory does not measure: $($i.nid) vs $sk" }
