@@ -486,8 +486,8 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
         if let Some(b) = c.blocks.first() {
             notes.push(format!("BLOCKED: {}", b.detail));
         }
-        if missing && select::needs_rights(&c.target) {
-            notes.push("needs --elevate".into());
+        if missing && select::needs_rights_row(c) {
+            notes.push(format!("needs administrator rights: {}", select::rights_advice(Some(op.protected))));
         }
         if select::is_system(&c.target) {
             notes.push("service/task: needs --confirm-system".into());
@@ -504,6 +504,16 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
         ctx.say(format!("{:>3} {} {:?}/{:?}\t{}\t{}\t{}", i + 1, if default.contains(&i) { "*" } else { " " }, c.group, c.tier, size(c.size), select::target_text(&c.target), notes.join("; ")));
     }
     ctx.say("(* = chosen by default)");
+}
+
+/// The default choice leaves out the preselected rows this process cannot change, and says so, one line each: the apply used to try them and end with
+/// `ATTENTION`, and a script still sees that code. True when any row was left out. Not for an explicit `--select` or `--retry`.
+fn note_skipped(ctx: &Ctx, op: &Operation, plan: &Plan, missing: bool) -> bool {
+    let rows = select::skipped_for_rights(plan, missing);
+    for i in &rows {
+        ctx.note(format!("row {} skipped: needs administrator rights; {}", i + 1, select::rights_advice(Some(op.protected))));
+    }
+    !rows.is_empty()
 }
 
 fn print_items(ctx: &Ctx, op: &Operation) {
@@ -589,6 +599,8 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
         None => return Err(refused("needs --seen <file> (made by `uni review <op-id> --out <file>`): a script shows first, then acts")),
     }
     let missing = ctx.rights_missing(&op);
+    let default_choice = !o.retry && matches!(o.select.as_deref(), None | Some(select::DEFAULT));
+    let skipped = default_choice && note_skipped(ctx, &op, plan, missing);
     let ids = if o.retry {
         let ids = select::retry_ids(&op, missing);
         if ids.is_empty() {
@@ -596,7 +608,7 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
         }
         ids
     } else {
-        select::apply_ids(plan, o.select.as_deref(), missing, &Confirms { system: o.confirm_system, reverts: o.confirm_reverts, lookalike: o.confirm_lookalike })?
+        select::apply_ids(plan, o.select.as_deref(), missing, select::rights_advice(Some(op.protected)), &Confirms { system: o.confirm_system, reverts: o.confirm_reverts, lookalike: o.confirm_lookalike })?
     };
     if o.seen.is_none() && !ctx.yes(&format!("Apply {} item(s)? [y/N] ", ids.len())) {
         return Err(refused("cancelled"));
@@ -606,7 +618,7 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     if ctx.json {
         ctx.json_out(&after)?;
     }
-    Ok(of_status(after.status))
+    Ok(if skipped { worst(of_status(after.status), ATTENTION) } else { of_status(after.status) })
 }
 
 /// The console flow after a queue: search, show the numbered plan, ask once, apply the default choice.
@@ -615,10 +627,11 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
     let Some(plan) = op.plan.clone() else { return Ok(DONE) };
     let missing = ctx.rights_missing(&op);
     print_plan(ctx, &op);
-    let ids = select::apply_ids(&plan, None, missing, &Confirms { system: true, reverts: true, lookalike: false });
+    let skipped = note_skipped(ctx, &op, &plan, missing);
+    let ids = select::apply_ids(&plan, None, missing, select::rights_advice(Some(op.protected)), &Confirms { system: true, reverts: true, lookalike: false });
     let Ok(ids) = ids else {
         ctx.note(format!("nothing is chosen by default; choose rows with: uni apply {op_id} --seen plan.json --select N,M"));
-        return Ok(DONE);
+        return Ok(if skipped { ATTENTION } else { DONE });
     };
     // services and tasks, and values put back, ask separately (the window's two dialogs)
     let (sys, rev) = (plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_system(&c.target)), plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_revert(&c.target)));
@@ -639,7 +652,7 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
     }
     let after = apply_ids(ctx, &op, plan.created_ms, &ids)?;
     print_items(ctx, &after);
-    Ok(of_status(after.status))
+    Ok(if skipped { worst(of_status(after.status), ATTENTION) } else { of_status(after.status) })
 }
 
 // ---------- history, restore ----------

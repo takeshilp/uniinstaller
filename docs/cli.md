@@ -49,6 +49,17 @@ changed). `--select default` and the retry flow never include one.
 Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
 revert without `--confirm-reverts`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
+**Rights rows.** A row needs rights when its target does (service, task, firewall rule, HKLM and policy registry) or when the scan marked the path row `needsRights`
+(this process could not open the path for deleting, outside the user's profile; docs/elevation.md, "Rows that need rights"): `select::needs_rights_row`. Without rights
+(`rights_missing`: not the sandbox, not elevated, a user-store operation) such a row is not in `--select default`, and an explicit choice of it is refused (exit 2).
+- **Advice follows the store** (`select::rights_advice`). For a user-store operation `--elevate` changes nothing (it is changed by this process whatever the flag says), so the
+  text is "this operation was started without administrator rights and cannot change this row; remove the rest by path with rights in the window"; a protected operation
+  (or no operation yet) gets "add --elevate". Used in the refusal of `apply` and in the notes of `review` and `apply`. This also corrects the same advice for HKLM rows.
+- **Skipped rows keep exit 3.** When `apply` runs with no `--select` or `--select default` (not `--retry`), each preselected, unblocked row that the rights rule leaves out
+  prints "row N skipped: needs administrator rights; <advice>" on stderr, and the command ends with at least 3 (attention, "an item skipped"). Before this change a
+  preselected folder under Program Files was tried, failed with `AccessDenied` and ended with 3, while an HKLM row was dropped silently with exit 0; both now end with 3.
+  This changes a public exit code for HKLM rows: note it in the release notes. The same holds for the console flow after `uninstall`.
+- `--retry` skips an item whose plan row has `needsRights` as it skips a rights target.
 
 ## `uni shared-log` (roadmap 3l, report only)
 `uni shared-log check <file> [--app <id>] [--json] | export <trace-id> <file> [--force] [--include-marked] | import <file> --app <id> [--replace] | list [--json] | remove <id>`: a friend's install log as a report, never a removal; it reads the data folder only and needs no token. Details in docs/shared-logs.md.
@@ -131,6 +142,6 @@ The `--elevate` route from a non-elevated release `uni.exe` (a real UAC prompt) 
 handler and the interactive prompts are covered by scripted-`ask` tests, not by a real console.
 
 ## Shortcuts
-1. No SYSTEM / session 0 mode (above). 2. `select.rs` mirrors the window's `needsRights`; upgrade: one shared function in the core. 3. The queue lock is per store and the single-program
+1. No SYSTEM / session 0 mode (above). 2. `select.rs` mirrors the window's `needsRights` for targets (a path row is marked by the scan's probe); upgrade: one shared function in the core. 3. The queue lock is per store and the single-program
 GUI uninstall takes no lock (docs/batch.md). 4. `--select` takes row numbers of a plan that the same token binds; there are no row ids that survive a rescan. 5. One program set per
 `uninstall`; no resume of an interrupted CLI queue (a window offers it, the CLI does not).

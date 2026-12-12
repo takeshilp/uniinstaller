@@ -2223,7 +2223,7 @@ mod tests {
 
     fn hint_cand(id: &str, blocks: Vec<Block>, target: Target) -> Candidate {
         Candidate {
-            id: id.into(), group: Group::Traces, target, size: 0, evidence: vec![], blocks, score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None,
+            id: id.into(), group: Group::Traces, target, size: 0, evidence: vec![], blocks, score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false,
         }
     }
 

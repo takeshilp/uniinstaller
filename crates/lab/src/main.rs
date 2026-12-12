@@ -1239,6 +1239,7 @@ mod tests {
             selected,
             ident: Ident::None {},
             together: None,
+            needs_rights: false,
         }
     }
 

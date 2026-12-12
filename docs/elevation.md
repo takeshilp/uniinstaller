@@ -122,6 +122,7 @@ Moved to `docs/elevation-checks.md`: "Measured on the owner's machine", "Lab (st
 7. **Readable manifests** (`store.rs`): readable by their user, including HKLM backups and service security descriptors in clear text (extends "Secrets at rest").
 8. **Sandbox store** (`store.rs`): `<root>\pstore` has no DACL; the DACL is proven on temp dirs and in the lab.
 9. **Quarantine volume** (`scan.rs`): see above.
+10. **Rights probe** (`paths.rs`, `scan.rs`): one DELETE open per offered path outside the profile, so an oplock may break for that instant (as `rm.rs` does when it moves the file); a Controlled folder access folder added outside the profile could make a preview raise a toast and mark the row falsely. Upgrade: a query-only access check; check on a machine with the feature on (docs/manual-checks.md).
 10. **Folder creation on restore** (`paths.rs`): moves, restores and empty-folder removal work on checked handles; missing parent folders and removed empty folders are still created by path, so a swap
     can make a restore create empty folders elsewhere (nothing is moved into them). Upgrade: create each level relative to a checked parent handle. **Closed for junctions made without rights**: the helper
     runs with RedirectionGuard (docs/redirection-guard.md), so a restore whose parent chain starts behind such a junction fails with `REDIRECTED_DETAIL` and creates nothing (`tests/guard.rs`). It still holds for links an administrator made and
@@ -140,6 +141,17 @@ Moved to `docs/elevation-checks.md`: "Measured on the owner's machine", "Lab (st
 21. **Restore point** (docs/restore-point.md, `restore_point.rs`): END right after BEGIN; the rate limit and the in-flight flag are per process; the wait is bounded at 10 minutes but creation cannot be cancelled; the elevated GUI sets no COM security (only the helper does). One `// shortcut:` each.
 
 22. **RedirectionGuard** (docs/redirection-guard.md, one `// shortcut:` each): (1) on a build without the policy the helper runs without it and nothing tells the user; upgrade: report the state in `Hello`. (2) A GUI started "Run as administrator" applies and restores without the guard (its children, the uninstallers, would inherit it); upgrade: route an elevated window's destructive requests through the helper. (3) `close_and_retry` does not restart the programs it closed in a guarded or elevated process; upgrade: let the GUI reopen them unelevated.
+
+## Rows that need rights
+A row needs the store's rights when its target is a service, task, firewall rule or an HKLM or policy registry record (`needsRights` in `ui/app.js`, `select::needs_rights`), or when
+the scan found that the process cannot delete the path (`Candidate.needs_rights`). The probe is `paths::delete_denied`: the apply's own open (`open_object`: `DELETE |
+READ_ATTRIBUTES`, share 7, the object itself, a link as the link) refused with error 5; any other error is "not denied". It runs in `scan::make`, not in `evaluate` (which the
+apply runs again), only for a `Target::Path` with no block and only outside the current user's profile (the user's own files stay deletable by the user, and Defender's Controlled
+folder access guards Documents, Desktop and Pictures there). It opens and closes; it never deletes, moves or changes anything. It runs in the process and token that will apply: the window for a
+user-store operation, the helper for a protected one. Not verified: whether the helper enables the backup and restore privileges; if it does, its probe answers "not denied" wherever the privileged open would succeed, which is again the apply's answer. Without rights the window shows the pill, does not tick the row, does
+not retry it, and the strip names "файлы в защищённых папках"; the CLI drops it from the default (docs/cli.md). `selected`, tier and blocks are not changed. Tests: `paths.rs`
+`delete_denied_agrees_with_the_move` (four fixtures: the probe equals "the move fails with error 5"), `tests/scan.rs` `a_path_this_process_cannot_delete_needs_rights`, the
+harness self-test `rightsfile`.
 
 ## Package-manager tools (roadmap 3i)
 The helper never runs a tool and gains no request for it: the GUI runs Scoop, Chocolatey and winget itself and reports `Native` with `NativeRun.tool`. winget never runs in an elevated process (its alias folder is user-writable); machine Chocolatey runs only in a GUI started as administrator on a root that passes `admin_only`; global Scoop never runs (docs/package-managers.md).

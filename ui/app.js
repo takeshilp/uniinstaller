@@ -240,14 +240,15 @@ const evText = (code) => (state.op?.forced && S.evidenceForced[code]) || (state.
 const isRegistry = (c) => ['regKey', 'regValue', 'regRevert'].includes(c.target.type);
 const isRevert = (c) => c.target.type === 'regRevert';
 // Rows only a process with administrator rights can change: services, tasks and registry records under HKLM (machine-wide). `t` is a target.
-// shortcut: files under Program Files and other admin-only folders are not marked (the GUI cannot know a path's ACL); roadmap item 2 (interface
-// overhaul) can move the decision into the core.
+// A path row is marked by the scan itself (`Candidate.needsRights`: this process could not open it for deleting, docs/elevation.md), see `candNeedsRights`.
+// shortcut: the rule for services, tasks and HKLM rows is mirrored here and in the CLI (`select.rs`); roadmap item 2 (interface overhaul) can move it into the core.
 const needsRights = (t) => isSystem(t) || t.type === 'firewallRule' || (['regKey', 'regValue', 'regRevert'].includes(t.type) && (t.key?.hive === 'hklm' || /^software\\policies\\/i.test(t.key?.path || '')));
 // This window cannot change them: no administrator rights. An operation lives in the store it was made in (docs/elevation.md): one of the user
 // store never gains rights, even when the helper is on; a preview (`op` null) only looks at the helper.
 const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op ? !op.protected : !helperOn());
 // In an operation such a row cannot succeed: it is not ticked, not in the group tick, not retried.
-const noRightsRow = (c, op = state.op) => !!op && needsRights(c.target) && rightsMissing(op);
+const candNeedsRights = (c) => needsRights(c.target) || !!c.needsRights;
+const noRightsRow = (c, op = state.op) => !!op && candNeedsRights(c) && rightsMissing(op);
 const okAlone = (c) => c.blocks.length === 0 && (c.tier === 'safe' || c.tier === 'review') && !noRightsRow(c);
 // The Chocolatey record of a package is one choice (docs/package-managers.md): its parts are ticked, applied and restored together.
 const togetherOf = (c) => (c.together ? (state.plan?.candidates || []).filter((x) => x.together === c.together) : [c]);
@@ -256,7 +257,7 @@ const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === 
 const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && c.blocks.length === 0 && !noRightsRow(c));
 const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0 && !noRightsRow(c, op)).map((c) => c.id));
 const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
-const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && !(needsRights(i.target) && rightsMissing(op))));
+const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
 // Per-item restore (docs/architecture.md): `state.rsel` is {opId, ids}; ids that cannot be restored any more are dropped when it is read.
 // `restoreDone` mirrors ops::restore_done (every item with a backup has an outcome); `interrupted` marks a restore that started and never saved its outcome.
 const restoreDone = (op) => { const b = op.items.filter((i) => i.quarantine || i.regBackup); return b.length > 0 && b.every((i) => i.restore); };
@@ -1661,7 +1662,7 @@ function childRow(c) {
   const bnote = c.group === 'browser' ? `<div class="s bnote">${esc(S.browserRowNote)}</div>` : c.group === 'policies' ? `<div class="s bnote">${esc(S.policiesRowNote)}</div>` : '';
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}"` : ''}>
     ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.some((x) => x.blocks.length || noRightsRow(x)) ? 'disabled' : ''}>`}
-    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${needsRights(c.target) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>${was}${sys}
+    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${candNeedsRights(c) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>${was}${sys}
       <div class="s">${esc(why)}</div>${bnote}${blocked}</span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
@@ -1959,7 +1960,7 @@ views.review = () => {
     strips.push(strip('info', S.forceReviewNote));
     if (!op.forced.searchNames.length) strips.push(strip('warn', S.forceNoNameSearch(op.app.displayName)));
   }
-  strips.push(...rightsStrips(op, plan.candidates.some((c) => needsRights(c.target))));
+  strips.push(...rightsStrips(op, plan.candidates.some(candNeedsRights)));
   if (state.busage?.length) strips.push(strip('info', S.browserUsage(state.busage)));
   if (plan.packagesUnread) strips.push(strip('warn', S.packagesUnread));
   const tu = plan.trace;

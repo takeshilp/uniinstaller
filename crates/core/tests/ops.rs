@@ -724,7 +724,7 @@ fn add_revert(f: &Fixture, op: &Operation, key: &RegPath, name: &str, previous: 
     let target = Target::RegRevert { key: key.clone(), name: name.into(), previous };
     let id = ops::target_key(&target);
     let mut o = ops::load(&f.env, &op.id).unwrap();
-    let c = Candidate { id: id.clone(), group: Group::Revert, target, size: 0, evidence: vec![], blocks: vec![], score: 50, tier: Tier::Review, selected: false, ident: Ident::Value { val: live }, together: None };
+    let c = Candidate { id: id.clone(), group: Group::Revert, target, size: 0, evidence: vec![], blocks: vec![], score: 50, tier: Tier::Review, selected: false, ident: Ident::Value { val: live }, together: None, needs_rights: false };
     o.plan.as_mut().unwrap().candidates.push(c);
     ops::save(&f.env, &o).unwrap();
     id

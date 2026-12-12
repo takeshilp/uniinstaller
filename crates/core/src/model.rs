@@ -669,6 +669,11 @@ pub struct Candidate {
     /// Candidates with the same value are applied and restored only together (the Chocolatey record of a package, docs/package-managers.md). Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub together: Option<String>,
+    /// This process could not delete or move the path when the plan was made (`paths::delete_denied`): a path outside the user's profile whose
+    /// DELETE open was refused. The GUI and the CLI treat the row like a service or an HKLM row: it needs the store's rights. False, and absent from
+    /// the JSON, otherwise and in plans of older builds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_rights: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

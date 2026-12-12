@@ -58,7 +58,7 @@ fn build_plan(env: &Env, op: &Operation, items: &[Item], old: Option<&Plan>) -> 
         let evidence = vec![ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the program file of this startup entry no longer exists")];
         let score: i32 = evidence.iter().map(|x| x.points).sum();
         let tier = tier(score, !e.blocks.is_empty());
-        candidates.push(Candidate { id: target_key(&target), group, target, size: e.size, evidence, blocks: e.blocks, score, tier, selected: false, ident: e.ident, together: None });
+        candidates.push(Candidate { id: target_key(&target), group, target, size: e.size, evidence, blocks: e.blocks, score, tier, selected: false, ident: e.ident, together: None, needs_rights: false });
     }
     candidates.sort_by_key(|c| (c.group, c.id.clone()));
     let mut plan = Plan {

@@ -224,7 +224,9 @@
       c('16', 'handlers', { type: 'regKey', key: key('Software\\Classes\\BlueNotes.old\\shell') }, 'safe', 80, 0, false, e1),
       c('17', 'programFiles', path('C:\\Program Files\\Blue Notes\\cache.db', 'file'), 'review', 45, 48234496, false, [ev('inInstallDir', 45)]),
     ];
-    if (is('rightsop', 'rightsopsb', 'rightsresult')) { op.status = shotName !== 'rightsresult' ? 'awaitingReview' : 'partiallyCompleted'; op.entryAfter = 'gone'; op.items = []; }
+    // the scan could not open this file for deleting (`needsRights`): a row like a service or an HKLM row (a self-test of its own: rightsfile)
+    if (is('rightsfile')) plan.candidates.push({ ...c('18', 'programFiles', path('C:\\Program Files\\Blue Notes\\data.bin', 'file'), 'safe', 80, 1024, true, e1), needsRights: true });
+    if (is('rightsop', 'rightsopsb', 'rightsfile', 'rightsresult')) { op.status = shotName !== 'rightsresult' ? 'awaitingReview' : 'partiallyCompleted'; op.entryAfter = 'gone'; op.items = []; }
     if (is('rightsresult')) {
       const st = (i, status, restore, restoreDetail) => ({ candidateId: plan.candidates[i].id, target: plan.candidates[i].target, status, detail: null, quarantine: null, regBackup: { type: 'key', node: { name: 'x', values: [], keys: [] } }, restore, restoreDetail });
       op.items = [st(2, 'removed', null, null), st(0, 'accessDenied', 'restored', 'was not removed'), st(1, 'removed', 'conflict', 'the key no longer exists; not recreated')];
@@ -1412,6 +1414,20 @@
       ok('after the grant the box is enabled and ticked again', !!box() && !box().disabled && box().checked && !document.querySelector('.dialog [data-act="grant"]'));
       window.__calls = []; document.querySelector('[data-act="modal-run"]').click(); await wait(400);
       ok('with rights the point is made first', (window.__calls || []).map((c) => c.name).join() === 'restore_point_create,uninstall');
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // a path the process cannot delete (`needsRights` from the scan) is a rights row without rights: not ticked, not offered, with the pill and the strip's wording
+    if (s === 'rightsfile') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 600)));
+      await openB(); await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); await wait(600); await click('[data-act="expand"][data-group="programFiles"]'); await wait(200);
+      const row = (id) => document.querySelector('#main [data-act="toggle"][data-id="' + id + '"]')?.closest('.child');
+      const box = (id) => document.querySelector('#main input[data-act="toggle"][data-id="' + id + '"]');
+      ok('the denied file has a row', !!box('18'));
+      ok('it is disabled and unticked although the scan preselected it', !!box('18') && box('18').disabled && !box('18').checked);
+      ok('it carries the rights pill', /нужны права администратора/.test(row('18')?.textContent || ''));
+      ok('a file the scan could open is not marked', !!box('17') && !box('17').disabled && !/нужны права администратора/.test(row('17')?.textContent || ''));
+      ok('the strip names files in protected folders', /файлы в защищённых папках/.test(txt('#main')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     if (s === 'reshintsb') try {

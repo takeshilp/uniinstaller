@@ -607,3 +607,67 @@ fn lookalike_folders_are_reported_per_rule_and_change_no_other_candidate() {
     pkg.id = format!("{}x", uni_core::msix::ID_PREFIX);
     assert!(scan::scan(&f.env, &pkg, None, &[], true, None, None, None).unwrap().lookalikes.is_empty());
 }
+
+/// Denies the current user DELETE on `p` and FILE_DELETE_CHILD on its folder: this process can then neither delete nor move `p`. The ACEs go on drop.
+struct DenyDelete(PathBuf, PathBuf);
+
+impl DenyDelete {
+    fn new(p: &Path) -> DenyDelete {
+        let parent = p.parent().unwrap().to_path_buf();
+        let user = std::env::var("USERNAME").unwrap();
+        for (path, right) in [(p, "(DE)"), (parent.as_path(), "(DC)")] {
+            let out = std::process::Command::new("icacls").arg(path).arg("/deny").arg(format!("{user}:{right}")).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        }
+        DenyDelete(p.to_path_buf(), parent)
+    }
+}
+
+impl Drop for DenyDelete {
+    fn drop(&mut self) {
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        for p in [&self.0, &self.1] {
+            let _ = std::process::Command::new("icacls").arg(p).arg("/remove:d").arg(&user).output();
+        }
+    }
+}
+
+#[test]
+fn a_path_this_process_cannot_delete_needs_rights() {
+    let f = Fixture::new();
+    let sd = suite_dir(&f.env);
+    let clean = ops::preview(&f.env, "HKCU64:SandboxSuite").unwrap();
+    assert!(clean.candidates.iter().all(|c| !c.needs_rights), "nothing is denied yet");
+    let before = snapshot(&f);
+    let _deny = DenyDelete::new(&sd.join("suite.exe"));
+    let plan = ops::preview(&f.env, "HKCU64:SandboxSuite").unwrap();
+    // the folder's deny covers every child; the flag is only on the unblocked path row, and `selected`, tier and blocks are as they were
+    let exe = find_path(&plan, &sd.join("suite.exe"));
+    assert!(exe.needs_rights);
+    let was = find_path(&clean, &sd.join("suite.exe"));
+    assert_eq!((exe.selected, exe.tier, exe.score, exe.blocks.len()), (was.selected, was.tier, was.score, was.blocks.len()));
+    for blocked in ["Shared Tool", "Portable Thing"] {
+        let c = find_path(&plan, &sd.join(blocked));
+        assert_eq!(c.tier, Tier::Blocked);
+        assert!(!c.needs_rights, "a blocked row is never probed: {blocked}");
+    }
+    // rows inside the user's profile are not probed, and rows that are not paths never are
+    let profile = f.env.folders.profile.clone().unwrap();
+    assert!(plan.candidates.iter().filter(|c| path_of(c).is_some_and(|p| paths::same_or_inside(p, &profile)) || path_of(c).is_none()).all(|c| !c.needs_rights));
+    drop(_deny);
+    assert!(before == snapshot(&f), "the probe changed nothing");
+}
+
+#[test]
+fn needs_rights_is_additive_in_a_stored_plan() {
+    let f = Fixture::new();
+    let plan = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    let json = serde_json::to_string(&plan).unwrap();
+    assert!(!json.contains("needsRights"), "false is not written");
+    let mut c = plan.candidates[0].clone();
+    c.needs_rights = true;
+    let text = serde_json::to_string(&c).unwrap();
+    assert!(text.contains("\"needsRights\":true"));
+    let back: Candidate = serde_json::from_str(&serde_json::to_string(&plan.candidates[0]).unwrap()).unwrap();
+    assert!(!back.needs_rights, "an older record reads false");
+}

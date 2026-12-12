@@ -1529,6 +1529,11 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         }
         let score: i32 = evidence.iter().map(|x| x.points).sum();
         let tier = tier(score, !e.blocks.is_empty());
+        // Needs the store's rights: this process cannot delete the path (docs/elevation.md). Probed here, not in `evaluate`, which the apply runs again; a
+        // blocked row is never probed, and neither is the user's own profile (the user can delete there, and Controlled folder access guards some folders in it).
+        // shortcut: probed outside the user's profile only; a Controlled folder access folder added outside the profile could make a preview raise a toast and mark the row falsely, upgrade: check on a machine with it on (docs/manual-checks.md).
+        let needs_rights = e.blocks.is_empty()
+            && matches!(&r.target, Target::Path { path, .. } if !env.folders.profile.as_deref().is_some_and(|p| same_or_inside(path, p)) && paths::delete_denied(path));
         Candidate {
             id: target_key(&r.target),
             group: r.group,
@@ -1541,6 +1546,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
             selected: forced.is_none() && default_selected(tier, r.group, e.user_data),
             ident: e.ident,
             together: None,
+            needs_rights,
         }
     };
     let mut candidates: Vec<Candidate> = raw.into_iter().map(&make).collect();

@@ -653,6 +653,15 @@ pub fn move_checked(src: &Path, id: FileId, dst: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+// shortcut: one DELETE open per offered path, so an oplock on the file may break for that instant (as `rm.rs` does when it moves the file), upgrade: ask for
+// the rights with a query-only access check if a program is seen to react.
+/// True when this process cannot delete or move `p` itself: the apply's own open (`open_object`, DELETE access, the object itself, no data access) is
+/// refused with error 5. Any other error (a sharing violation, a missing path) is "not denied": the apply reports those as it does today. Nothing is
+/// deleted, moved or changed, and the handle is closed at once.
+pub fn delete_denied(p: &Path) -> bool {
+    matches!(open_object(p), Err(e) if e.raw_os_error() == Some(5))
+}
+
 /// Deletes the empty folder `d` through a handle, only when that handle is `d` itself: not a link, not reached through a swapped folder. False when
 /// it is not empty (the delete is refused), is something else now, or cannot be deleted.
 pub fn remove_empty_dir(d: &Path) -> bool {
@@ -1037,6 +1046,60 @@ mod tests {
         assert_eq!(w.file_bytes, 3); // a.exe only: folders' index sizes are not shown as size
         assert!(!w.truncated);
         assert!(walk(&r.join("app"), 2).unwrap().truncated);
+    }
+
+    /// Denies the current user DELETE on `p` (and FILE_DELETE_CHILD on `parent`, a folder); the ACEs go on drop, even when the test fails.
+    struct DenyDelete(Vec<PathBuf>);
+
+    impl DenyDelete {
+        fn new(p: &Path, parent: &Path) -> DenyDelete {
+            let user = std::env::var("USERNAME").unwrap();
+            for (path, right) in [(p, "(DE)"), (parent, "(DC)")] {
+                let out = std::process::Command::new("icacls").arg(path).arg("/deny").arg(format!("{user}:{right}")).output().unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            }
+            DenyDelete(vec![p.to_path_buf(), parent.to_path_buf()])
+        }
+    }
+
+    impl Drop for DenyDelete {
+        fn drop(&mut self) {
+            let user = std::env::var("USERNAME").unwrap_or_default();
+            for p in &self.0 {
+                let _ = std::process::Command::new("icacls").arg(p).arg("/remove:d").arg(&user).output();
+            }
+        }
+    }
+
+    /// The probe says "denied" exactly when the apply's move fails with error 5, on a file and a folder with the deny and on the plain ones.
+    #[test]
+    fn delete_denied_agrees_with_the_move() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let q = r.join("q");
+        fs::create_dir(&q).unwrap();
+        let mut guards = Vec::new();
+        for (kind, deny) in [("file", true), ("dir", true), ("file", false), ("dir", false)] {
+            let parent = r.join(format!("{kind}-{deny}"));
+            fs::create_dir(&parent).unwrap();
+            let p = parent.join("item");
+            if kind == "file" {
+                fs::write(&p, b"x").unwrap();
+            } else {
+                fs::create_dir(&p).unwrap();
+            }
+            if deny {
+                guards.push(DenyDelete::new(&p, &parent));
+            }
+            let probe = delete_denied(&p);
+            let id = file_id(&p).unwrap();
+            let moved = move_checked(&p, id, &q.join(format!("{kind}-{deny}")));
+            assert_eq!(probe, matches!(&moved, Err(e) if e.raw_os_error() == Some(5)), "{kind} deny {deny}: {moved:?}");
+            assert_eq!(probe, deny, "{kind} deny {deny}");
+            assert_eq!(fs::symlink_metadata(&p).is_ok(), deny, "a denied item stays, a plain one moved");
+        }
+        assert!(!delete_denied(&r.join("missing")), "a missing path is not denied");
+        drop(guards);
     }
 
     /// Renames `dir` away to `<dir>.real` and puts a junction to `decoy` (or, without one, a new real folder) in its place.

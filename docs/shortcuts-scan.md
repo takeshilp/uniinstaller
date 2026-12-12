@@ -238,3 +238,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `shared.rs` (`list`): one log per program and version in the current user's folder, 200 files at most; the log of an uninstalled program stays until removed by hand.
 - `shared.rs` (`export_preview`): the scrub marks the user name, the profile folder name, the computer name and `S-1-5-21-` only; nicknames and transliterations rely on the user's eyes in the dialog; more than 500 rows export nothing.
 - `app.js` (`sharedCard`): the import button is in the preview only (an uninstalled program has no registry entry to match); the review of an operation shows the card only when a log is stored.
+
+## Rights probe (docs/elevation.md, roadmap 14 U4)
+- `paths.rs` (`delete_denied`): one DELETE open per offered path, so an oplock on the file may break for that instant (as `rm.rs` does when it moves the file); upgrade: a query-only access check if a program is seen to react.
+- `scan.rs` (`make`): probed outside the user's profile only; a Controlled folder access folder added outside the profile could make a preview raise a toast and mark the row falsely; upgrade: check on a machine with it on (docs/manual-checks.md).
