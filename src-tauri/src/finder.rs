@@ -1,7 +1,7 @@
 //! The finder's state and commands (roadmap 3b, docs/window-pick.md). The UI never sends a path or a window handle back: what the user pointed at lives
 //! here, bound to a request number, and the forced removal is reached only through `finder_force(seq)`, which re-checks exactly the path of the current
 //! request. Everything here is read only: no input is sent to any window, no process is touched.
-use super::{ForceSlot, Res, blocking, s};
+use super::{ForceSlot, ForceState, Res, blocking, s};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -58,12 +58,14 @@ impl Finder {
     }
 }
 
-/// Writes `ForceSlot` for request `seq` once its fresh check was `Ok`; nothing is written when the request is stale or the path differs.
-pub(crate) fn commit(finder: &Finder, force: &mut Option<PathBuf>, seq: u64, path: &Path) -> Result<(), &'static str> {
+/// Writes `ForceSlot` for request `seq` once its fresh check was `Ok` (so the path is also the checked one, I3); nothing is written when the request is
+/// stale or the path differs.
+pub(crate) fn commit(finder: &Finder, force: &mut ForceState, seq: u64, path: &Path) -> Result<(), &'static str> {
     if finder.bindable(seq).as_deref() != Some(path) {
         return Err(STALE);
     }
-    *force = Some(path.to_path_buf());
+    force.pick(path.to_path_buf());
+    force.record_check(path, true);
     Ok(())
 }
 
@@ -274,27 +276,28 @@ mod tests {
     #[test]
     fn a_current_request_binds_and_writes_the_slot() {
         let mut f = Finder::default();
-        let mut force = None;
+        let mut force = ForceState::default();
         let seq = answered(&mut f, r"C:\a\x.exe");
         assert_eq!(commit(&f, &mut force, seq, Path::new(r"C:\a\x.exe")), Ok(()));
-        assert_eq!(force.as_deref(), Some(Path::new(r"C:\a\x.exe")));
+        assert_eq!(force.picked.as_deref(), Some(Path::new(r"C:\a\x.exe")));
+        assert_eq!(force.checked, force.picked, "the finder checked it just now");
     }
 
     #[test]
     fn a_stale_seq_is_refused_and_the_slot_stays_untouched() {
         let mut f = Finder::default();
         let sentinel = Some(PathBuf::from(r"C:\earlier\pick.exe"));
-        let mut force = sentinel.clone();
+        let mut force = ForceState { picked: sentinel.clone(), checked: None };
         let old = answered(&mut f, r"C:\a\old.exe");
         let new = answered(&mut f, r"C:\b\new.exe");
         assert_ne!(old, new);
         // two requests in a row leave only the second bindable
         assert_eq!(f.bindable(old), None);
         assert_eq!(commit(&f, &mut force, old, Path::new(r"C:\a\old.exe")), Err(STALE));
-        assert_eq!(force, sentinel, "a refusal never writes the slot");
+        assert_eq!(force.picked, sentinel, "a refusal never writes the slot");
         assert_eq!(commit(&f, &mut force, new, Path::new(r"C:\a\old.exe")), Err(STALE), "the seq of the new request with the path of the old one");
         assert_eq!(commit(&f, &mut force, new + 1, Path::new(r"C:\b\new.exe")), Err(STALE), "a seq that was never issued");
-        assert_eq!(force, sentinel);
+        assert_eq!(force.picked, sentinel);
         assert_eq!(commit(&f, &mut force, new, Path::new(r"C:\b\new.exe")), Ok(()));
     }
 
@@ -314,12 +317,12 @@ mod tests {
     #[test]
     fn a_call_without_an_unlisted_answer_is_refused() {
         let mut f = Finder::default();
-        let mut force = None;
+        let mut force = ForceState::default();
         let seq = f.next();
         f.keep(seq, &FinderAnswer::Own { facts: FinderFacts { via: FinderVia::Drop, pid: None, exe: None, name: "x".into(), title: None, no_handle: false, host: None, web_app: false } });
         assert_eq!(f.bindable(seq), None);
         assert_eq!(commit(&f, &mut force, seq, Path::new(r"C:\a\x.exe")), Err(STALE));
-        assert_eq!(force, None);
+        assert_eq!(force.picked, None);
         assert_eq!(commit(&f, &mut force, 0, Path::new(r"C:\a\x.exe")), Err(STALE), "seq 0 is not a request");
     }
 

@@ -667,7 +667,7 @@ fn open_plain_dir(d: &Path) -> Option<File> {
 }
 
 /// A plain folder at exactly this path (see `open_plain_dir`).
-pub(crate) fn is_plain_dir_at(d: &Path) -> bool {
+pub fn is_plain_dir_at(d: &Path) -> bool {
     open_plain_dir(d).is_some()
 }
 

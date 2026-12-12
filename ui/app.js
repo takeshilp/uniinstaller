@@ -334,6 +334,8 @@ const storeStrip = () => (state.info.storeError ? strip('danger', S.storeError(s
 // An operation lives in the store it was made in: one made with rights only changes with rights, one made without only without.
 const helperOn = () => state.helper.state === 'on';
 const grantBtn = () => `<button class="btn secondary" data-act="grant" ${dis()}>${S.grantAdmin}</button>`;
+// "Remove by path" from an operation made without rights: the core takes the install folder from the operation (`force_from_op`), the page sends only the id.
+const forceOpBtn = (op) => `<button class="btn secondary" data-act="outcome-force" data-op="${esc(op.id)}" ${dis()}>${S.forceFromOp}</button>${helperOn() ? '' : grantBtn()}`;
 // A restore point needs administrator rights (the helper or an elevated window; the sandbox has a fake) and no policy that forbids it. `rpOn` is what a run does.
 const rpRights = () => state.info.sandbox || state.info.elevated || helperOn();
 const rpAvail = () => rpRights() && !state.rpStatus?.policyOff;
@@ -369,7 +371,7 @@ const rightsStrips = (op, hasAdminRows) => {
   if (op?.protected && !elevated && !helperOn()) return [strip('warn', S.helperNeeded, grantBtn())];
   if (sandbox || op?.protected) return [];
   if (elevated) return op ? [strip('info', S.userOpElevated)] : [];
-  if (hasAdminRows) return op ? [strip('warn', S.adminUserOp)] : (helperOn() ? [] : [strip('warn', S.adminNeedAdmin, grantBtn())]);
+  if (hasAdminRows) return op ? [strip('warn', S.adminUserOp, forceOpBtn(op))] : (helperOn() ? [] : [strip('warn', S.adminNeedAdmin, grantBtn())]);
   return [];
 };
 // What happened to the last request for rights (the state itself is in the popover).
@@ -1179,7 +1181,8 @@ views.force = () => {
       ? `<dt>${S.kFolder}</dt><dd><span class="mono">${vis(fd.forced.folder)}</span><button class="iconbtn" data-act="folder" data-path="${esc(fd.forced.folder)}" title="${S.showInFolder}">${ic('')}</button></dd>`
       : row(S.kFileOnly, vis(fd.forced.picked), true);
     const via = f.via ? strip('info', S.finderUnlisted) + (f.via.pid ? strip('warn', S.finderRunning) : '') : '';
-    const strips = via + (fd.otherVolume ? strip('warn', S.forceOtherVolume) : '')
+    // the path came from the operation's record, which a same-user process can rewrite: the user must see it (the folder row below) and say it is the right one
+    const strips = via + (f.fromOp ? strip('warn', S.forceFromOpNote) : '') + (fd.otherVolume ? strip('warn', S.forceOtherVolume) : '')
       + (fd.outsideZones ? strip('warn', S.forceOutsideZones) : '');
     const noUn = !fd.uninstallers.length;
     const radios = noUn ? `<div class="muted">${S.forceUnMissing}</div>`
@@ -1203,7 +1206,7 @@ views.force = () => {
   // pick
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.forceTitle}</h1><p class="subtitle">${S.forceSub}</p></div></div>
     ${strip('warn', S.forceNote)}
-    ${f.hint ? strip('info', S.forceHint(f.hint)) : ''}
+    ${f.gone ? strip('info', S.forceOpGone(visRaw(f.gone.hint))) : ''}
     <div class="card"><div style="display:flex;gap:12px;flex-wrap:wrap">
       <button class="btn secondary" data-act="force-pick-file" ${dis()}>${S.forcePickFile}</button>
       <button class="btn secondary" data-act="force-pick-folder" ${dis()}>${S.forcePickFolder}</button></div>
@@ -1411,12 +1414,28 @@ async function forcePick(folder) {
   try { picked = await invoke('force_pick', { folder, title: folder ? S.forcePickTitleFolder : S.forcePickTitleFile, filter: S.forceFilter }); }
   catch (e) { set({ busy: false, error: errText(e) }); return; }
   if (!picked) { set({ busy: false }); return; }
-  set({ force: { phase: 'checking' } });
+  await forceChecked(false);
+}
+
+// From the checking phase on, for any pick (dialog, finder, operation): the core checks the path in its slot; an `ok` answer is what binds the run to it.
+async function forceChecked(fromOp) {
+  set({ busy: true, force: { phase: 'checking' } });
   let check;
   try { check = await invoke('force_check'); } catch (e) { set({ force: { phase: 'pick' }, busy: false, error: errText(e) }); return; }
-  const f = { phase: check.type === 'ok' ? 'confirm' : check.type, check, un: null, name: '', publisher: '' };
+  const f = { phase: check.type === 'ok' ? 'confirm' : check.type, check, un: null, name: '', publisher: '', fromOp };
   if (check.type === 'ok') { f.name = check.found.name || ''; f.publisher = check.found.publisher || ''; }
   set({ force: f, busy: false });
+}
+
+// Prefilled from the operation's InstallLocation only (path only, I1: the name, publisher and uninstaller never come from the record): the core puts the folder
+// in its slot and the usual check and confirmation follow. A missing, linked or relative folder falls back to the dialog with the reason (docs/force.md).
+async function forceFromOp(opId) {
+  set({ busy: true });
+  let p;
+  try { p = await invoke('force_from_op', { opId }); } catch (e) { set({ busy: false, error: errText(e) }); return; }
+  if (!p) { set({ view: 'force', force: { phase: 'pick', gone: { hint: state.op?.id === opId ? state.op.app.installLocation || '' : '' } }, busy: false, popover: false }); return; }
+  set({ view: 'force', force: { phase: 'checking' }, popover: false });
+  await forceChecked(true);
 }
 
 async function forceRun() {
@@ -1428,7 +1447,12 @@ async function forceRun() {
   } else set({ view: 'loading', loading: S.forceStarting, busy: true });
   let op;
   try { op = await invoke('force_run', { name: f.name.trim(), publisher: f.publisher.trim() || null, uninstaller }); }
-  catch (e) { clearInterval(timer); set({ view: 'force', busy: false, loading: null, error: errText(e) }); return; }
+  catch (e) {
+    clearInterval(timer);
+    set({ view: 'force', busy: false, loading: null, error: errText(e) });
+    await forceChecked(f.fromOp); // a run uses its check up (I3): the same path is checked again before a retry
+    return;
+  }
   clearInterval(timer);
   state.busy = false;
   await afterNative(op);
@@ -2008,7 +2032,7 @@ views.result = () => {
   const forcedStrip = op.forced ? strip('info', op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped) : '';
   const verCard = vLines.length ? `<div class="card"><h3 style="margin-bottom:8px">${S.verification}</h3>${vLines.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}</div>` : '';
   const denied = op.items.some((i) => i.status === 'accessDenied' && i.target.type === 'path' && !lockFound(i)) && !state.info.elevated && !op.protected
-    ? strip('warn', S.deniedStrip) : '';
+    ? strip('warn', S.deniedStrip, forceOpBtn(op)) : '';
   const sysRestored = op.items.some((i) => isSystem(i.target) && i.restore === 'restored') ? strip('info', S.systemRestoredNote) : '';
   const restSet = new Set(restorableNow(op).map((i) => i.candidateId));
   const pick = restSet.size >= 2, rsel = rselOf(op), intr = new Set(interrupted(op).map((i) => i.candidateId));
@@ -3519,8 +3543,7 @@ const actions = {
   'tech-toggle': () => set({ techOpen: !state.techOpen }),
   'reset-filters': () => { state.query = ''; state.source = 'all'; topList(); dropStale(); render(); },
   'outcome-preview': () => { state.appId = state.op.app.id; doPreview(); },
-  // shortcut: the install folder is only shown as a hint on the removal-by-path screen; the core picks the path through its own dialog, so it cannot be prefilled, upgrade: a command that takes a path
-  'outcome-force': () => set({ view: 'force', force: { phase: 'pick', hint: state.op.app.installLocation || null }, popover: false }),
+  'outcome-force': (el) => forceFromOp(el.dataset.op || state.op.id),
   confirm: () => openUninstall(),
   'show-hidden': async (el) => { state.showHidden = el.checked; await loadApps(); if (dropStale()) render(); },
   'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = state.details?.app.package ? pkgGoOff(state.details) : runOff(state.details); },

@@ -476,3 +476,50 @@ fn debug_guard_refuses_forced_begin_on_the_real_system() {
     let e = ops::begin_forced(&env, Path::new(r"C:\x"), "X", None, None).unwrap_err();
     assert!(e.0.contains("sandbox"), "{e}");
 }
+
+/// An operation whose recorded install folder is `dir` (the record is user-writable, so anything can stand there).
+fn op_with_folder(f: &Fixture, dir: Option<&Path>) -> Operation {
+    let mut op = ops::begin(&f.env, NOTES, false).unwrap();
+    op.app.install_location = dir.map(Path::to_path_buf);
+    op
+}
+
+/// `force_start` (U2): the recorded folder is offered only while it is a local absolute path and a plain folder now; nothing is guessed.
+#[test]
+fn force_start_offers_only_a_plain_local_folder() {
+    let f = Fixture::new();
+    let dir = f.root.join("recorded");
+    put(&dir.join("app.exe"), b"MZ");
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(&dir))), Some(dir.clone()), "an existing folder");
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(&f.root.join("never-was")))), None, "a missing folder");
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(Path::new(r"relative\folder")))), None, "a relative path");
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(Path::new(r"\\server\share\app")))), None, "a network path");
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(&dir.join("app.exe")))), None, "a file");
+    assert_eq!(ops::force_start(&op_with_folder(&f, None)), None, "no recorded folder: no guess from elsewhere");
+    // a junction to a real folder, and a path reached through one
+    let link = f.root.join("junction");
+    paths::make_junction(&link, &dir).unwrap();
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(&link))), None, "a junction");
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(&link.join("sub")))), None, "a folder behind a junction");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    assert_eq!(ops::force_start(&op_with_folder(&f, Some(&link.join("sub")))), None, "an existing folder reached through a junction");
+}
+
+/// The critic's tamper case: a forged manifest points at a protected root or another program's folder. `force_start` passes it (it is a plain folder),
+/// and `force::check`, which runs again at the check and in `begin_forced`, refuses it. The path is never trusted for anything else.
+#[test]
+fn a_forged_install_folder_is_refused_by_the_check() {
+    let f = Fixture::new();
+    for forged in [pf(&f.env), user_programs(&f.env), f.root.join("users\\me")] {
+        fs::create_dir_all(&forged).unwrap();
+        let start = ops::force_start(&op_with_folder(&f, Some(&forged))).unwrap_or_else(|| panic!("{} passes the first filter", forged.display()));
+        let (code, _) = refused(verdict(&f, &start));
+        assert_eq!(code, ForceRefusal::NotAllowed, "{}", forged.display());
+        assert!(ops::begin_forced(&f.env, &start, "Forged", None, None).unwrap_err().0.contains("cannot be removed by force"));
+    }
+    // another listed program's folder: not an `Ok` either
+    let notes = notes_dir(&f.env);
+    let start = ops::force_start(&op_with_folder(&f, Some(&notes))).expect("a plain folder passes the first filter");
+    assert!(matches!(verdict(&f, &start), ForceCheck::Listed { .. }), "a listed program is sent to its card");
+    assert!(ops::begin_forced(&f.env, &start, "Forged", None, None).is_err());
+}

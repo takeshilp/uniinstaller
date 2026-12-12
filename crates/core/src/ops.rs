@@ -166,7 +166,8 @@ pub fn route(own: &Env, other: &crate::store::Other, op_id: &str) -> Result<Rout
 // shortcut: operations made without administrator rights live in the user-writable store, and an elevated process treats them as read-only, so
 // the admin-only items of an operation made by 0.3.x's elevated GUI (its backups sit in that store) can be restored only by copying from its
 // `q` folder by hand; remove this note after 1.0.
-// shortcut: operations made without rights cannot be continued with rights (no adoption); use forced removal. Upgrade: an adopt step that rescans.
+// shortcut: operations made without rights cannot be continued with rights (no adoption); "remove by path" is the one-click route (`force_start` prefills
+// the install folder, docs/force.md). Upgrade: an adopt step that rescans.
 // shortcut: install traces: an elevated process uses only journals in the protected store, journals made without rights are not used;
 // upgrade by tracing through the helper (docs/elevation.md).
 // shortcut: a quarantined payload keeps its original ACL, so a payload that was user-writable can be edited inside the store; if its
@@ -635,6 +636,15 @@ fn create_with(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forc
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
     Ok(op)
+}
+
+/// The folder a forced removal may start from for this operation: its recorded install folder, only while it is a local absolute path and a plain
+/// folder now (not a link, not reached through one). Nothing else is taken from the record (I1, docs/force.md): the caller puts only this path into
+/// the slot, and `force::check` judges it from scratch (here, at the check, and again in `begin_forced`); the manifest is user-writable, so it is a hint.
+// shortcut: only the recorded install folder is offered, never a guess from the uninstaller's or the shortcuts' folders; upgrade: more sources, each through `force::check`.
+pub fn force_start(op: &Operation) -> Option<PathBuf> {
+    let p = op.app.install_location.as_ref()?;
+    (paths::is_local_abs(p) && paths::is_plain_dir_at(p)).then(|| p.clone())
 }
 
 /// Starts a forced removal ("remove by path"): re-checks the pick (`force::check` must still say Ok), takes the name and publisher the

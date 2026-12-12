@@ -321,11 +321,46 @@ struct TraceState {
 
 struct TraceSlot(Mutex<TraceState>);
 
-/// The program file or folder the user picked for a forced removal ("remove by path"); the UI never sends a path back.
-struct ForceSlot(Mutex<Option<PathBuf>>);
+/// The program file or folder for a forced removal ("remove by path"); the UI never sends a path back. `picked` is what the user chose (a dialog, the
+/// finder, or the operation's install folder through `force_from_op`); `checked` is the path `force::check` last answered `Ok` for. A run acts only on a
+/// `picked` that equals `checked` (I3, docs/force.md): every writer of `picked` clears `checked`, so a confirmation cannot fire on a path nobody checked.
+#[derive(Default)]
+struct ForceState {
+    picked: Option<PathBuf>,
+    checked: Option<PathBuf>,
+}
+
+impl ForceState {
+    /// A new pick: the earlier check no longer counts.
+    fn pick(&mut self, path: PathBuf) {
+        self.picked = Some(path);
+        self.checked = None;
+    }
+
+    /// The answer of a check of `path`: only an `Ok` binds, and only while `path` is still the pick (another pick may have come in while the check ran).
+    fn record_check(&mut self, path: &Path, ok: bool) {
+        if self.picked.as_deref() == Some(path) {
+            self.checked = ok.then(|| path.to_path_buf());
+        }
+    }
+
+    /// The path a run may act on: the pick, only when it was checked `Ok`. Starting a run uses the check up: a retry checks again.
+    fn take_for_run(&mut self) -> Result<PathBuf, &'static str> {
+        match (self.picked.clone(), self.checked.take()) {
+            (Some(p), Some(c)) if p == c => Ok(p),
+            (None, _) => Err("choose a program or a folder first"),
+            _ => Err(FORCE_RECHECK),
+        }
+    }
+}
+
+/// Error code of `force_run` when the pick changed or was never checked; `ui/strings.js` has its text.
+const FORCE_RECHECK: &str = "FORCE_RECHECK";
+
+struct ForceSlot(Mutex<ForceState>);
 
 impl ForceSlot {
-    fn get(&self) -> MutexGuard<'_, Option<PathBuf>> {
+    fn get(&self) -> MutexGuard<'_, ForceState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -1448,18 +1483,35 @@ async fn force_pick(app: AppHandle, env: State<'_, Env>, slot: State<'_, ForceSl
         Ok(if folder { d.blocking_pick_folder() } else { d.blocking_pick_file() }.and_then(|f| f.into_path().ok()))
     })
     .await?;
-    if picked.is_some() {
-        *slot.get() = picked.clone();
+    if let Some(p) = &picked {
+        slot.get().pick(p.clone());
     }
     Ok(picked)
 }
 
-/// Read-only identity check of the picked path (`force::check`).
+/// Puts the operation's recorded install folder into the slot as the pick (`ops::force_start`) and returns it, or None when the record has no usable
+/// folder (the page then shows the dialog). I1: only the path goes into the slot; the name, publisher and uninstaller are never read from the record,
+/// they come from `force::check`'s answer and from the user, as after a browse. I2: the helper is never given the operation id: the next
+/// `force_check` and `force_run` work on this slot exactly as after a browse, and `begin_forced` (here or in the helper) runs `force::check` again.
+#[tauri::command]
+async fn force_from_op(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, ForceSlot>, op_id: String) -> Res<Option<PathBuf>> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    let path = blocking(move || Ok(ops::force_start(&read_op(&env, &other, &op_id)?.0))).await?;
+    if let Some(p) = &path {
+        slot.get().pick(p.clone());
+    }
+    Ok(path)
+}
+
+/// Read-only identity check of the picked path (`force::check`). An `Ok` answer binds a later run to that path (I3).
 #[tauri::command]
 async fn force_check(env: State<'_, Env>, slot: State<'_, ForceSlot>) -> Res<ForceCheck> {
     let env = env.inner().clone();
-    let path = slot.get().clone().ok_or("choose a program or a folder first")?;
-    blocking(move || s(force::check(&env, &path))).await
+    let path = slot.get().picked.clone().ok_or("choose a program or a folder first")?;
+    let p = path.clone();
+    let check = blocking(move || s(force::check(&env, &p))).await?;
+    slot.get().record_check(&path, matches!(check, ForceCheck::Ok { .. }));
+    Ok(check)
 }
 
 /// Read-only report of what references a pasted path (`who::find`), kept for the export. Runs in this process, never through the helper.
@@ -1582,7 +1634,7 @@ async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
     let helper = helper.inner().clone();
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
-    let path = slot.get().clone().ok_or("choose a program or a folder first")?;
+    let path = slot.get().take_for_run()?;
     blocking(move || {
         let via_helper = helper.connected();
         // With rights the helper begins the operation (it re-checks the pick), so the record is protected from the start.
@@ -1986,7 +2038,7 @@ fn main() {
         .manage(BatchSlot::default())
         .manage(PointSlot::default())
         .manage(TraceSlot(Mutex::new(TraceState::default())))
-        .manage(ForceSlot(Mutex::new(None)))
+        .manage(ForceSlot(Mutex::new(ForceState::default())))
         .manage(finder::FinderSlot(Mutex::new(finder::Finder { dropped: values.unwrap_or_default(), ..Default::default() })))
         .manage(finder::OpenPending(open_pending))
         .manage(finder::FinderBusy::default())
@@ -2121,6 +2173,7 @@ fn main() {
             pick_installer,
             force_pick,
             force_check,
+            force_from_op,
             force_run,
             finder::finder_resolve,
             finder::finder_dropped,
@@ -2218,6 +2271,38 @@ mod tests {
         let root = std::env::temp_dir().join(format!("uni-route-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
         std::fs::create_dir_all(&root).unwrap();
         (Env::sandbox(&root, tag), root)
+    }
+
+    /// I3: a run acts only on the path the last check answered `Ok` for.
+    #[test]
+    fn a_forced_run_needs_the_checked_pick() {
+        let (a, b) = (PathBuf::from(r"C:\a\x"), PathBuf::from(r"C:\b\y"));
+        let mut st = ForceState::default();
+        assert_eq!(st.take_for_run(), Err("choose a program or a folder first"));
+        // a pick that was never checked cannot run
+        st.pick(a.clone());
+        assert_eq!(st.take_for_run(), Err(FORCE_RECHECK));
+        // check Ok, then another pick (a dialog, the finder or the operation): the run is refused until the new pick is checked
+        st.pick(a.clone());
+        st.record_check(&a, true);
+        st.pick(b.clone());
+        assert_eq!(st.take_for_run(), Err(FORCE_RECHECK));
+        // a check that finishes after another pick came in does not bind the new pick to the old answer
+        st.pick(a.clone());
+        st.pick(b.clone());
+        st.record_check(&a, true);
+        assert_eq!(st.checked, None);
+        assert_eq!(st.take_for_run(), Err(FORCE_RECHECK));
+        // a check that is not Ok never binds
+        st.pick(a.clone());
+        st.record_check(&a, false);
+        assert_eq!(st.checked, None);
+        assert_eq!(st.take_for_run(), Err(FORCE_RECHECK));
+        // checked Ok: allowed for exactly that path, and once (a retry checks again)
+        st.pick(a.clone());
+        st.record_check(&a, true);
+        assert_eq!(st.take_for_run(), Ok(a));
+        assert_eq!(st.take_for_run(), Err(FORCE_RECHECK));
     }
 
     /// A provision call runs in the protected store only: here when this process holds it, through the helper, or nowhere.

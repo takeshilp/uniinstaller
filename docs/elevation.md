@@ -148,7 +148,7 @@ The helper never runs a tool and gains no request for it: the GUI runs Scoop, Ch
 The helper turns on RedirectionGuard as its first statement (roadmap 9, `docs/redirection-guard.md`): junctions made without administrator rights are refused (error 448), so a swapped-in link cannot redirect an elevated read or write. The GUI never does (its children would inherit it).
 
 ## Not done
-No Program Files copy of the helper and no per-machine install (the trust root stays the per-user exe), no install traces in helper operations, no adoption of operations made without rights, no NSIS hook that removes
+No Program Files copy of the helper and no per-machine install (the trust root stays the per-user exe), no install traces in helper operations, no adoption of operations made without rights (the one-click route is "remove by path" with the install folder prefilled, docs/force.md), no NSIS hook that removes
 the store, no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are
 not exercised by the lab (the guest has UAC off); they are the owner's manual checks above.
 

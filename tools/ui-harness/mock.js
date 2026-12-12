@@ -257,7 +257,7 @@
   const exe = 'C:\\Program Files\\Blue Notes\\unins000.exe';
   if (is('rhist')) history.splice(1, 0, { type: 'ok', op: summary('op-7', 'Blue Notes', 'partiallyRestored') });
   const listeners = {};
-  const native = () => (is('outreboot') ? { ...op, status: 'pendingReboot', items: [] } : is('outfail', 'outfailos', 'outforce') ? { ...op, status: 'failed', items: [], native: { launchError: is('outfailos') ? 'Access is denied. (os error 5)' : 'executable not found' } } : op);
+  const native = () => (is('outreboot') ? { ...op, status: 'pendingReboot', items: [] } : is('outfail', 'outfailos', 'outforce', 'outforcegone') ? { ...op, status: 'failed', items: [], native: { launchError: is('outfailos') ? 'Access is denied. (os error 5)' : 'executable not found' } } : op);
   const fpath = P + '\\Local\\Programs\\Portable Tool';
   const forceCheck = () => (is('forcechecking') ? never()
     : is('forcerefused') ? { type: 'refused', code: 'otherPrograms', detail: 'C:\\Program Files\\Common holds files of: Audio Studio, Video Editor' }
@@ -343,6 +343,7 @@
     trace_install: () => (is('tracerunning') ? never() : { exitCode: 0 }),
     trace_finish: () => ({ id: 'tr-1794000000001', link: { type: 'linked', app: apps[1] }, created: 26, modifiedValues: ['HKCU\\Software\\Classes\\.txt → (по умолчанию)', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run → Updater'], modifiedFiles: [], deleted: ['C:\\Users\\user\\Desktop\\old.lnk'], noise: 3, unreadable: 0, objects: 412345, beforeMs: 2100, afterMs: 2300, restorableValues: 1 }),
     force_pick: () => fpath,
+    force_from_op: () => (is('outforcegone') ? null : fpath),
     force_check: forceCheck,
     force_run: () => op,
     who_find: () => (is('whobusy') ? never() : is('whoerr') ? Promise.reject('who: not a local absolute path') : whoSigs[shotName] ? { ...whoReport, facts: { ...whoReport.facts, signature: whoSigs[shotName] } } : whoReport),
@@ -2041,9 +2042,9 @@
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await openB();
-    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="confirm"]');
-    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="modal-run"]');
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await openB();
+    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="confirm"]');
+    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
     if (['previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
     if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
@@ -2101,7 +2102,7 @@
     if (['result', 'resultmenu', 'restoring', 'restored', 'resultlocked', 'resultfail', 'rightsresult', 'modalpurge', 'modalclose'].includes(s)) await click('[data-act="open-op"]');
     if (s === 'resultmenu') await click('[data-act="res-menu"]');
     if (s === 'restoring') await click('[data-act="restore"]');
-    if (s === 'outforce') await click('[data-act="outcome-force"]');
+    if (s === 'outforce' || s === 'outforcegone') await click('[data-act="outcome-force"]');
     if (s === 'modalpurge') { await click('[data-act="res-menu"]'); await click('[data-act="purge-ask"]'); }
     if (s === 'modalclose') { await wait(300); await click('[data-act="close-ask"]'); }
     if (['rpdialogsb', 'rpneeds', 'rpfailsb'].includes(s)) { await openB(); await click('[data-act="confirm"]'); await wait(200); }

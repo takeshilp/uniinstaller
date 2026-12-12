@@ -46,3 +46,22 @@ treating a path as a program that something else owns. The GUI entry is "Уда�
   (`listed:<how>` or `refused:<code>`) must match and the system must be unchanged (the 1-to-5 snapshot comparison ignores the unreadable language folders the inventory lists
   unstably right after an MSI install). Scenarios: `force-portable` (NSIS `NOARP`, nothing run, 7 leftovers found, 0 false deletions, restore ok), `force-broken` (Uninstall key
   deleted after install, the found `uninstall.exe` is run, 5 leftovers found), `force-msi-bare` (`listed:installer`) and `force-service` (`refused:service`).
+
+## Prefill from an operation (`ops::force_start`, `force_from_op`)
+An operation made without administrator rights cannot gain them (no adoption, docs/elevation.md): its Program Files files, services, tasks, HKLM keys and firewall
+rules stay. The result screen, the review rights strip and the "denied" strip offer one button, "Удалить остальное по пути" (`outcome-force`), which opens the forced
+removal with the operation's install folder already picked; the usual check and the confirmation follow. The page sends only the operation id.
+- `ops::force_start(&Operation)` returns `app.install_location` only when it is a local absolute path (`is_local_abs`) and a plain folder now
+  (`paths::is_plain_dir_at`: not a link, not reached through one). Nothing is guessed from the uninstaller's or the shortcuts' folders. The real `C:\Windows` is not a plain
+  folder for this check (the handle needs delete access), which is a safe miss. Tests: `force_start_offers_only_a_plain_local_folder`, `a_forged_install_folder_is_refused_by_the_check`
+  (`tests/force.rs`).
+- `force_from_op(op_id)` (`src-tauri/src/main.rs`) reads the operation through `read_op` (the same store route as `load_op`), calls `force_start`, puts the path in the slot
+  and returns it, or `None` (the page then shows the pick screen with "Папка из записи операции не найдена или не подходит ... Выберите программу вручную").
+- Invariants. **I1**: only the path goes into the slot; the name, publisher and uninstaller come from `force::check`'s `found` and from the user, exactly as after a browse.
+  **I2**: the helper is never given the operation id; the GUI process reads the record, and the helper's `BeginForced` gets what `force_run` always sent and runs `force::check`
+  again in `ops::begin_forced`. **I3**: `ForceSlot` holds `picked` and `checked`; every writer of `picked` (`force_pick`, `force_from_op`, the finder's `commit`) clears
+  `checked`; `force_check` sets it only for an `Ok` answer about the path that is still the pick; `force_run` refuses with `FORCE_RECHECK` ("Выбор изменился после проверки")
+  unless `picked == checked`, and uses the check up (a failed run is followed by a new check of the same path). Tests: `a_forced_run_needs_the_checked_pick` and the finder's `commit` tests (`src-tauri`).
+- The manifest is user-writable, so its path is a hint: a forged record that names a protected root or another program's folder passes `force_start` and is refused by
+  `force::check` (here and in `begin_forced`). The confirmation shows the full checked path and the line "Путь взят из записи операции. Проверьте, что это папка нужной программы."
+  (`forceFromOpNote`). UI harness scenes: `outforce` (confirmation with the note), `outforcegone` (the folder is gone), `rightsresult` and `rightsop` (the buttons).
