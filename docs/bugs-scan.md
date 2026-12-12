@@ -166,3 +166,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause (the scenarios and the analyzer, not the product), read from the guest's `inno-log.dat` with an independent reader: the second install does not log `a.json` again (only the shared file, `0xC09` with ExistedBeforeInstall), so `a.json` has one clean record and belongs in the manifest; the two installs count the shared file twice, so the uninstaller deletes it and its folder; Inno removes the empty vendor folder it created; the log only tops up (docs/inno.md), so the program-named folder found by name (exactName 20) gets innoLog 30 and the total is the cap 50.
 - Fix: rule 38 checks the candidate's total score (`scores`) and the presence of the evidence; the two objects are no controls; `a.json` is expected in the manifest; the ExistedBeforeInstall drop is proven by the unit flag table and the shared file's records.
 - Verified: raw records of `inno-log.dat` (24 records, two installs) and the s1/s2 snapshots; the scenarios rerun.
+
+## Who references: the golden test failed when the whole `who` binary ran (2026-12-12)
+- Symptom: `who_find_unchanged_on_seed_who` failed in `cargo test --workspace` and in `cargo test -p uni-core --test who`, but passed alone; the diff was only the `spellings` line, `C:\...\Temp\TMPYH4~2\suspect\agent.exe` instead of `<8.3>\suspect\agent.exe`.
+- Cause (the test, not the product): the golden normalizer accepted only the `~1` short name of the sandbox folder; parallel tests create several `.tmp*` folders with the same six-letter prefix, so Windows gives the later ones `~2` and up.
+- Fix: the normalizer takes any `~<digits>` short name of the `TMP*` segment.
+- Verified: before the fix the binary failed on the first run; after it 12 runs out of 12 passed.

@@ -24,8 +24,71 @@ use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory
 
 struct StopFlag(Arc<AtomicBool>);
 
-/// Whether the Mica backdrop was applied to the main window (Windows 11 only; the UI stays solid when it was not).
+/// Whether the Mica backdrop was applied to the main window (Windows 11 22H2, build 22621 or later, and `DwmSetWindowAttribute` said yes; the UI stays
+/// solid when it was not).
 struct Backdrop(AtomicBool);
+
+/// The Windows build number; `RtlGetVersion` tells the truth where `GetVersionEx` lies. 0 when it cannot be read.
+fn windows_build() -> u32 {
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    let mut v = OSVERSIONINFOW { dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    // SAFETY: `v` is a valid `OSVERSIONINFOW` with its size set; the call only fills it.
+    if unsafe { RtlGetVersion(&mut v) }.is_ok() { v.dwBuildNumber } else { 0 }
+}
+
+/// Sets one 32-bit DWM window attribute; `false` when Windows refuses it.
+fn dwm_set_u32(hwnd: isize, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE, value: u32) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    // SAFETY: the handle belongs to the main window of this process and `value` outlives the call (4 bytes, as the attribute expects).
+    unsafe { DwmSetWindowAttribute(HWND(hwnd as *mut std::ffi::c_void), attr, (&value as *const u32).cast(), 4) }.is_ok()
+}
+
+/// The Mica backdrop (docs/ui.md "Прозрачная"): the system backdrop type "main window" through DWM, only from build 22621. Below it (Windows 10, Windows 11
+/// 21H2, whose undocumented attribute Tauri's `set_effects` used) the page keeps its opaque gradient fallback. `set_effects` is not used because Tauri 2.12
+/// drops its result on Windows, so it always looked like success.
+// shortcut: no backdrop on builds below 22621, the page draws its gradient fallback there, upgrade: the undocumented attribute 1029 of 21H2 if that build matters.
+fn apply_backdrop(hwnd: Option<isize>) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE};
+    windows_build() >= 22621 && hwnd.is_some_and(|h| dwm_set_u32(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0 as u32))
+}
+
+/// The theme of the page reaches the frame: the Mica material and the caption follow it (dark only for Тёмная), and the window colour behind the page
+/// (what a resize gap shows) is the theme's base, so a light theme never flashes the dark first-frame colour. Window layer only: the web layer stays
+/// transparent, which Mica needs.
+#[tauri::command]
+fn window_theme(app: AppHandle, theme: String) {
+    use windows::Win32::Graphics::Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE;
+    let Some(wv) = app.get_webview_window("main") else { return };
+    let w = wv.as_ref().window();
+    if let Ok(h) = w.hwnd() {
+        dwm_set_u32(h.0 as isize, DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(theme == "dark"));
+    }
+    let (r, g, b) = match theme.as_str() {
+        "dark" => (0x21, 0x1E, 0x1D),
+        "glass" => (0xFF, 0xF3, 0xEA),
+        _ => (0xFF, 0xFD, 0xFB),
+    };
+    let _ = w.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+}
+
+/// The smallest and the current window size never exceed the monitor's work area (a 1366x768 screen at 125 % has about 1093x582 logical pixels): the
+/// minimum shrinks to fit, so the whole window stays reachable. Done once at start for the monitor the window opens on.
+// shortcut: clamped once at start, not again when the window moves to another monitor, upgrade: re-clamp on a ScaleFactorChanged or move event.
+fn clamp_to_work_area(w: &tauri::WebviewWindow) {
+    let Ok(Some(m)) = w.current_monitor() else { return };
+    let (area, scale) = (m.work_area().size, m.scale_factor());
+    let (aw, ah) = (f64::from(area.width) / scale, f64::from(area.height) / scale);
+    let (min_w, min_h) = (900f64.min(aw), 620f64.min(ah));
+    let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+    if let Ok(size) = w.inner_size() {
+        let (cw, ch) = (f64::from(size.width) / scale, f64::from(size.height) / scale);
+        if cw > aw || ch > ah {
+            let _ = w.set_size(tauri::LogicalSize::new(cw.min(aw), ch.min(ah)));
+        }
+    }
+}
 
 /// The batch confirmation (what `batch_prepare` returned; the UI sends back only the ids), the "stop after this program" flag, and whether
 /// a queue runs (an update install is refused meanwhile).
@@ -1817,16 +1880,17 @@ fn main() {
             } else {
                 lab_log("setup: no peer, no server");
             }
-            // Mica needs Windows 11 (build 22621); anywhere else `set_effects` fails and the window stays solid. The page makes its own colour
-            // transparent only after this succeeded (`appInfo.backdrop`), so a failure never leaves a see-through window.
+            // The Mica backdrop of Прозрачная; the page makes its window colour transparent only when this reports success (`appInfo.backdrop`).
             if let Some(w) = app.get_webview_window("main") {
-                let ok = w.set_effects(tauri::window::EffectsBuilder::new().effect(tauri::utils::WindowEffect::Mica).build()).is_ok();
+                let ok = apply_backdrop(w.hwnd().ok().map(|h| h.0 as isize));
                 app.state::<Backdrop>().0.store(ok, Ordering::Relaxed);
+                clamp_to_work_area(&w);
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            window_theme,
             list_apps,
             app_icon,
             package_sizes,

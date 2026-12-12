@@ -191,9 +191,13 @@ fn golden(f: &Fixture, p: &Path) -> serde_json::Value {
                         *s = format!("{}{to}{}", &s[..i], &s[i + from.len()..]);
                     }
                 }
-                // the 8.3 spelling of the sandbox folder (`<temp>\TMPBSS~1`): the temp folder is the machine's
-                if let Some(i) = s.find("\\TMP").filter(|&i| s.get(i + 7..i + 9) == Some("~1")) {
-                    *s = format!("<8.3>{}", &s[i + 9..]);
+                // the 8.3 spelling of the sandbox folder (`<temp>\TMPBSS~1`, or `~2` and up when parallel tests made folders with the same
+                // prefix): the temp folder is the machine's
+                if let Some(i) = s.find("\\TMP") {
+                    let seg = s[i + 1..].split('\\').next().unwrap_or("");
+                    if seg.split_once('~').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+                        *s = format!("<8.3>{}", &s[i + 1 + seg.len()..]);
+                    }
                 }
             }
             serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, subs)),

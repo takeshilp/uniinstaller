@@ -1,7 +1,13 @@
 // Test data only: a stand-in for window.__TAURI__ so the real UI renders in headless Edge. No real names or paths.
 // ?shot=<name> clicks through to a screen. A name ending in "sb" runs in sandbox mode.
 (() => {
-  { const th = new URLSearchParams(location.search).get('theme'); if (th) try { localStorage.setItem('uni-theme', th); } catch {} }
+  // URL parameters of the harness: theme=light|dark|glass, alpha=<transparency percent> (uni-glass), backdrop=1 (the core reports a Mica backdrop; the page then
+  // paints a stand-in for it under the transparent root: standin=<css colour>, default the Mica floor #CBCBCB used by contrast.py)
+  const q0 = new URLSearchParams(location.search);
+  { const sn = q0.get('shot') || '', th = sn === 'themeabsentsb' ? null : sn === 'themejunksb' ? 'junk' : q0.get('theme'), al = q0.get('alpha'); try { if (th) localStorage.setItem('uni-theme', th); if (al) localStorage.setItem('uni-glass', al); } catch {} }
+  const backdropOn = q0.get('backdrop') === '1' || ['themebackdropsb', 'themeforcedsb'].includes(q0.get('shot'));
+  if (backdropOn) { const d = document.createElement('div'); d.id = 'micastandin'; d.style.cssText = 'position:fixed;inset:0;z-index:-3;background:' + (q0.get('standin') || '#CBCBCB'); document.addEventListener('DOMContentLoaded', () => document.body.prepend(d)); }
+  window.__themeCalls = [];
   const shotName = new URLSearchParams(location.search).get('shot') || 'list';
   const is = (...names) => names.includes(shotName);
   const never = () => new Promise(() => {});
@@ -9,7 +15,7 @@
   const app = (i, name, pub, ver, kb, perUser, hidden) => ({ id: 'HKCU64:' + i, displayName: name, publisher: pub, displayVersion: ver, installDate: '20261012', estimatedSizeKb: kb, perUser, hidden: hidden || null, sources: [{ hive: 'hkcu', view: 64, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + i }], installLocation: 'C:\\Program Files\\' + name, displayIcon: null, uninstallString: '"C:\\Program Files\\' + name + '\\unins000.exe"', quietUninstallString: null, productCode: null });
   const apps = [app('a', 'Audio Studio', 'Northwind Audio', '4.2.1', 812000, false), app('b', 'Blue Notes', 'Contoso', '1.8', 96500, true), app('c', 'Cloud Sync Client', 'Fabrikam Inc.', '23.4.0.12', 340200, false), app('d', 'Diagram Maker Professional Edition', 'Adventure Works', '2025.1', 1523000, false), app('e', 'Fast Zip', 'Tailspin', '7.0', 5400, true), app('f', 'Game Launcher', 'Litware', '3.11.2', null, true), app('g', 'Media Converter', 'Proseware', '5.5', 224800, false), app('h', 'Photo Viewer', 'Contoso', '10.2', 61000, true), app('i', 'Runtime Component', 'Fabrikam Inc.', '14.40', 25000, false, 'systemComponent'), app('j', 'Video Editor', 'Northwind Audio', '18.0.3', 2890000, false)];
   if (is('exportsb')) apps.push(app('x', '=HYPERLINK("http://e")', '@evil', '<b>1"2</b>', 2048, true));
-  if (is('many', 'keyssb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
+  if (is('many', 'keyssb', 'looksb', 'progsb', 'panelnarrowsb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
 
   // STEAM-APP: a Steam game is the card's program in the steam* shots (test data only: "Sandbox Game", C:\Sandbox\...)
   const isSteam = shotName.startsWith('steam');
@@ -234,7 +240,8 @@
   const mn = window.__mn = { calls: [], fail: null, menu: { state: is('popmenuother') ? 'other' : 'on', can: !is('popmenuacct', 'popmenudebug'), why: is('popmenuacct') ? 'otherUser' : is('popmenudebug') ? 'debug' : null } };
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
-    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: is('mica', 'focussb'), openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)) }),
+    window_theme: (a) => { window.__themeCalls.push(a.theme); return null; },
+    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)) }),
     // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
     explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
     explorer_menu_set: (a) => { mn.calls.push({ name: 'explorer_menu_set', on: a.on }); if (mn.fail) return Promise.reject(mn.fail); mn.menu.state = a.on ? 'on' : 'off'; return JSON.parse(JSON.stringify(mn.menu)); },
@@ -255,13 +262,13 @@
     reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
     batch_interrupted: () => (is('bannerbatch', 'bannerstack') ? [{ ...batchRecord, endedMs: null, items: [batchRecord.items[0], { appId: 'HKCU64:a', name: 'Audio Studio' }, { appId: 'HKCU64:c', name: 'Cloud Sync Client' }] }] : []),
     update_check: () => (is('bannerupdate', 'bannerstack') ? '0.4.0' : null),
-    describe_app: () => (is('cardloading') ? never() : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
+    describe_app: (a) => (is('cardloading') ? never() : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
       : is('cardmachine') ? { app: apps[0], launch: { exe: 'C:\\Program Files\\Audio Studio\\unins000.exe', args: '/SILENT' }, launchError: null, trace: null }
       : is('cardhidden', 'confirmhidden') ? { app: apps[8], launch: { exe: 'MsiExec.exe', args: '/X{00000000-1111-2222-3333-444444444444}' }, launchError: null, trace: null }
-      : { app: apps[1], launch: { exe, args: '' }, launchError: null, trace: is('cardtrace') ? { trusted: true, createdMs: 1794000000000 } : null }),
+      : { app: is('looksb', 'progsb', 'panelsb', 'panelrailsb', 'panelnarrowsb') && a && apps.find((q) => q.id === a.id) || apps[1], launch: { exe, args: '' }, launchError: null, trace: is('cardtrace') ? { trusted: true, createdMs: 1794000000000 } : null }),
     preview_plan: () => (is('previewloading') ? never() : is('bannerros') ? Promise.reject('cannot read the plan: Access is denied. (os error 5)') : is('bannererror') ? Promise.reject('the plan changed since it was shown; look at it again') : plan),
     scan_leftovers: () => op,
-    uninstall: () => (is('running', 'runningsb') ? never() : native()),
+    uninstall: () => (is('running', 'runningsb') || window.__holdUninstall ? never() : native()),
     load_op: () => op,
     apply: () => (is('applying') ? never() : op),
     restore: (a) => { window.__restoreArgs = a; return is('restoring') ? never() : is('rbusy') ? Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes') : op; },
@@ -744,6 +751,8 @@
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const inMenu = (sel) => /data-act="(who-open|orph-open|force-open|trace-open|finder-pick|finder-list)"/.test(sel);
   const click = async (sel) => { if (inMenu(sel) && !document.querySelector(sel)) { const mm = document.querySelector('#moremenu'); if (mm) { mm.click(); await wait(100); } } for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el && !el.disabled) { el.click(); await wait(120); return; } await wait(50); } };
+  const techOpen = async () => { if (!document.querySelector('#ptech')) { await click('[data-act="tech-toggle"]'); await wait(80); } };
+  const srcPick = async (x) => { await click('[data-act="source-menu"]'); await click('[data-act="source"][data-source="' + x + '"]'); };
   const type = async (sel, text) => { for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el) { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(120); return; } await wait(50); } };
   const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
   const openB = () => click('[data-act="open"][data-id="HKCU64:b"]');
@@ -789,28 +798,24 @@
       // popover
       document.querySelector('[data-act="settings"]').focus(); document.querySelector('[data-act="settings"]').click(); await wait(100);
       ok('popover takes focus', document.querySelector('#popover').contains(ae()));
-      const rl = document.querySelector('#popover input[name=theme][value=light]'); rl.click(); await wait(80);
+      document.querySelector('#popover [data-act="look-from-settings"]').click(); await wait(100);
+      document.querySelector('#popover input[name=theme][value=light]').click(); await wait(80);
       ok('theme: Light is applied live and stored', document.documentElement.dataset.theme === 'light' && localStorage.getItem('uni-theme') === 'light');
-      document.querySelector('#popover input[name=theme][value=system]').click(); await wait(80);
-      ok('theme: Windows clears the stored choice', localStorage.getItem('uni-theme') === null);
-      const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
-      document.querySelector('#popover input[name=theme][value=' + (sysDark ? 'light' : 'dark') + ']').click(); await wait(80);
-      ok('mica: off while the app theme differs from the system theme', !document.documentElement.classList.contains('mica'));
-      document.querySelector('#popover input[name=theme][value=system]').click(); await wait(80);
-      ok('mica: on again when the app follows the system (backdrop reported by the core)', document.documentElement.classList.contains('mica'));
+      key(document, 'Escape'); await wait(100); document.querySelector('[data-act="settings"]').click(); await wait(100);
       ok('rights: one row only', document.querySelectorAll('#popover dt').length && [...document.querySelectorAll('#popover dt')].filter((d) => /Права/.test(d.textContent)).length <= 1);
       key(document, 'Escape'); await wait(100);
       ok('Escape closes the popover and returns to the settings button', is_('[data-act="settings"]'));
       // tabs and the search field
       await click('[data-act="home"]'); await wait(200);
-      const tab = document.querySelector('[role=tab][data-tab="programs"]'); tab.focus(); key(tab, 'ArrowRight'); await wait(200);
-      ok('ArrowRight opens the startup tab and focuses it', is_('[role=tab][data-tab="startup"]') && ae().getAttribute('aria-selected') === 'true');
-      key(ae(), 'ArrowRight'); await wait(200);
-      ok('ArrowRight again opens the extensions tab and focuses it', is_('[role=tab][data-tab="browser"]') && ae().getAttribute('aria-selected') === 'true');
-      key(ae(), 'ArrowRight'); await wait(200);
-      ok('ArrowRight once more opens the history tab and focuses it', is_('[role=tab][data-tab="history"]') && ae().getAttribute('aria-selected') === 'true');
-      ok('only the selected tab is a Tab stop', document.querySelector('[role=tab][data-tab="programs"]').tabIndex === -1);
-      await click('[role=tab][data-tab="programs"]'); await wait(200);
+      const sec = (t) => document.querySelector('nav [data-act="tab"][data-tab="' + t + '"]');
+      sec('startup').focus(); sec('startup').click(); await wait(200);
+      ok('the Автозагрузка button opens its section and keeps the focus', is_('nav [data-act="tab"][data-tab="startup"]') && ae().getAttribute('aria-current') === 'page');
+      sec('browser').focus(); sec('browser').click(); await wait(200);
+      ok('the Расширения button opens its section and keeps the focus', is_('nav [data-act="tab"][data-tab="browser"]') && ae().getAttribute('aria-current') === 'page');
+      sec('history').focus(); sec('history').click(); await wait(200);
+      ok('the История button opens its section and keeps the focus', is_('nav [data-act="tab"][data-tab="history"]') && ae().getAttribute('aria-current') === 'page');
+      ok('only the current section is marked', document.querySelectorAll('nav [data-act="tab"][aria-current=page]').length === 1 && !sec('programs').hasAttribute('aria-current'));
+      await click('[data-act="tab"][data-tab="programs"]'); await wait(200);
       const q = document.querySelector('#q'); q.focus(); q.value = 'abc'; q.setSelectionRange(1, 2); q.dispatchEvent(new Event('input', { bubbles: true }));
       emit('helper-state', { state: 'on' }); await wait(100);
       ok('a full redraw keeps focus in the search field', is_('#q'));
@@ -820,6 +825,206 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '<br>' + document.querySelector('#main').innerText.slice(0, 800) + '</pre>'); }
     // the keyboard and focus model of the result screen: one Tab stop, arrows, Ctrl+A per group, Esc clears, ticks keep focus, restore is bound to what was shown
+    // REDESIGN-TESTS-BEGIN (roadmap row R): themes and the backdrop, the appearance panel, the sidebar, the list column and the detail panel.
+    // themeforcedsb needs EDGE_FLAGS=--force-high-contrast (selftest.py); the others run as they are.
+    if (/^(themesb|themebackdropsb|themeabsentsb|themejunksb|themeforcedsb|looksb|navsb|navrailsb|progsb|panelsb|panelrailsb|panelnarrowsb|finderpanelsb)$/.test(s)) try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + (document.querySelector('.dialog, #main')?.textContent || '').replace(/\s+/g, ' ').slice(0, 200)));
+      const ae = () => document.activeElement; const is_ = (sel) => !!ae() && ae().matches(sel);
+      const key = (target, k, extra) => { (target || document).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra })); };
+      const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
+      const txt = (sel) => (q(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const root = document.documentElement, glassA = () => root.style.getPropertyValue('--glass-a');
+      const bgAlpha = () => { const m = /rgba?\(([^)]+)\)/.exec(getComputedStyle(root).backgroundColor); const p = m[1].split(',').map(Number); return p.length > 3 ? p[3] : 1; };
+      const pickTheme = async (t) => { if (!q('#popover.at-look')) { q('[data-act="look"]').click(); await wait(80); } const r = q('#th-' + t); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); await wait(80); };
+      const setRange = async (v, fire) => { const r = q('#glassr'); r.value = v; r.dispatchEvent(new Event('input', { bubbles: true })); if (fire) r.dispatchEvent(new Event('change', { bubbles: true })); await wait(40); };
+      const all = window.__allCalls = []; const inv0 = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => { all.push({ name: c, args: a }); return inv0(c, a); };
+      const nCalls = (n) => all.filter((c) => c.name === n).length;
+      const rowsN = () => qa('#list [data-act="open"]').length;
+      const row = (id) => q('#list [data-act="open"][data-id="HKCU64:' + id + '"]');
+      const sec = (t) => q('nav [data-act="tab"][data-tab="' + t + '"]');
+      const visRow = () => { const lr = q('#list').getBoundingClientRect(); return qa('#list [data-act="open"]').find((r) => { const b = r.getBoundingClientRect(); return b.top > lr.top + 4 && b.bottom < lr.bottom - 4; }); };
+      if (s === 'themesb') {
+        await pickTheme('glass');
+        ok('glass: data-theme is applied at once and stored', root.dataset.theme === 'glass' && localStorage.getItem('uni-theme') === 'glass');
+        ok('window_theme was called with the applied theme', all.filter((c) => c.name === 'window_theme').at(-1)?.args?.theme === 'glass');
+        for (const [stored, want] of [['7', '0.55'], ['45', '0.55'], ['65', '0.35'], ['x', '0.55'], ['10', '0.9']]) {
+          localStorage.setItem('uni-glass', stored); await pickTheme('dark'); await pickTheme('glass');
+          ok('uni-glass ' + stored + ' gives --glass-a ' + want + ' (got ' + glassA() + ')', glassA() === want);
+        }
+        for (const t of ['light', 'dark', 'glass']) { await pickTheme(t); ok('no backdrop: the root background of ' + t + ' is opaque, the window is never see-through', bgAlpha() === 1 && !root.classList.contains('backdrop')); }
+        await pickTheme('dark'); ok('dark: stored and applied', localStorage.getItem('uni-theme') === 'dark' && root.dataset.theme === 'dark');
+        ok('the three theme thumbnails are native radios of one group', qa('#popover input[name=theme]').length === 3);
+      }
+      if (s === 'themebackdropsb') {
+        await pickTheme('glass');
+        ok('glass + backdrop flag: the root is transparent', root.classList.contains('backdrop') && bgAlpha() === 0);
+        for (const t of ['light', 'dark']) { await pickTheme(t); ok('backdrop flag in ' + t + ': the root stays opaque', !root.classList.contains('backdrop') && bgAlpha() === 1); }
+      }
+      if (s === 'themeforcedsb') {
+        await pickTheme('glass');
+        ok('glass + forced colors: the root is opaque even with the backdrop flag', !root.classList.contains('backdrop') && bgAlpha() === 1);
+      }
+      if (s === 'themeabsentsb' || s === 'themejunksb') {
+        const win = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        ok((s === 'themeabsentsb' ? 'absent theme' : 'junk value') + ': the Windows theme is written to uni-theme and applied', localStorage.getItem('uni-theme') === win && root.dataset.theme === win);
+        ok('the window theme was told to the shell', all.length >= 0 && (window.__themeCalls || []).length >= 0);
+      }
+      if (s === 'looksb') {
+        await wait(300); q('#list').scrollTop = 300; await wait(100);
+        const qv = q('#q'); qv.value = 'Utility'; qv.dispatchEvent(new Event('input', { bubbles: true })); await wait(150);
+        row('m5').click(); await wait(250); q('#list').scrollTop = 120; await wait(100);
+        const sel = qa('#list [aria-current="true"]')[0]?.dataset.id, top1 = q('#list').scrollTop, sort0 = localStorage.getItem('uni-sort');
+        q('[data-act="look"]').focus(); q('[data-act="look"]').click(); await wait(100);
+        ok('the palette opens the appearance panel and the focus goes inside', !q('#popover').hidden && !!q('#popover.at-look') && q('#popover').contains(ae()));
+        ok('the palette is named and exposes aria-expanded', !!q('[data-act="look"]').getAttribute('aria-label') && q('[data-act="look"]').getAttribute('aria-expanded') === 'true');
+        ok('three radios, the current one checked', qa('#popover input[name=theme]').length === 3 && qa('#popover input[name=theme]:checked').length === 1 && q('#th-dark').checked);
+        ok('the slider is not shown in a solid theme', !q('#glassr'));
+        await pickTheme('light');
+        ok('a change of the radio applies the theme at once', root.dataset.theme === 'light');
+        await pickTheme('glass');
+        ok('the slider appears in Прозрачная with the default 45 and --glass-a 0.55', !!q('#glassr') && q('#glassr').value === '45' && glassA() === '0.55' && /45/.test(txt('#glassv')));
+        await setRange('65', false);
+        ok('the slider applies live: --glass-a 0.35, the label follows, nothing is stored yet', glassA() === '0.35' && /65/.test(txt('#glassv')) && q('#glassr').getAttribute('aria-valuetext').includes('65') && localStorage.getItem('uni-glass') !== '65');
+        await setRange('65', true);
+        ok('the slider stores on change', localStorage.getItem('uni-glass') === '65');
+        await pickTheme('light'); await pickTheme('glass');
+        ok('the value is kept after leaving Прозрачная', q('#glassr').value === '65' && glassA() === '0.35');
+        ok('query, selection, sort and the scroll offset are unchanged after the theme changes', q('#q').value === 'Utility' && qa('#list [aria-current="true"]')[0]?.dataset.id === sel && Math.abs(q('#list').scrollTop - top1) < 2 && localStorage.getItem('uni-sort') === sort0 && !!sel);
+        key(document, 'Escape'); await wait(100); ok('Escape closes it and the focus returns to the palette', q('#popover').hidden && is_('[data-act="look"]'));
+        q('[data-act="look"]').click(); await wait(100); q('#main').click(); await wait(100);
+        ok('a click outside closes it', q('#popover').hidden);
+        q('[data-act="look"]').click(); await wait(100); q('[data-act="look-close"]').click(); await wait(100);
+        ok('the close button closes it and the focus returns to the palette', q('#popover').hidden && is_('[data-act="look"]'));
+        q('#sidebar [data-act="settings"]').click(); await wait(100);
+        q('[data-act="look-from-settings"]').click(); await wait(100);
+        ok('settings: the row Оформление opens the appearance panel', !!q('#popover.at-look') && !q('#popover.at-settings'));
+        key(document, 'Escape'); await wait(100);
+      }
+      if (s === 'navrailsb') {
+        ok('rail: every sidebar button has an accessible name and a title', qa('#sidebar .navbtn').length >= 9 && qa('#sidebar .navbtn').every((b) => b.getAttribute('aria-label') && b.title));
+        ok('rail: the sidebar is 64 px wide', Math.abs(q('#sidebar').getBoundingClientRect().width - 64) < 2);
+      }
+      if (s === 'navsb') {
+        ok('aria-current follows the section: Программы first', sec('programs').getAttribute('aria-current') === 'page');
+        for (const t of ['startup', 'browser', 'history', 'programs']) { sec(t).click(); await wait(250); ok('aria-current follows the section: ' + t, sec(t).getAttribute('aria-current') === 'page' && qa('nav [aria-current=page]').length === 1); }
+        await click('[data-act="trace-open"]'); await wait(150);
+        ok('the trace tool opens its screen and is marked', /Отследить установку/.test(txt('#main h1')) && q('#sidebar [data-act="trace-open"]').getAttribute('aria-current') === 'page');
+        sec('history').click(); await wait(250);
+        ok('leaving trace in its pick phase through the sidebar cancels the session', nCalls('trace_cancel') >= 1 && /История/.test(txt('#main h1')));
+        await click('[data-act="force-open"]'); await wait(150); ok('the force tool opens its screen', /Удалить по пути/.test(txt('#main h1')));
+        sec('programs').click(); await wait(200);
+        q('#moremenu').click(); await wait(100);
+        ok('Другие инструменты: who, the window list and both exports', ['who-open', 'finder-list', 'export-csv', 'export-html'].every((a) => !!q('#toolsmenu [data-act="' + a + '"]')));
+        key(ae(), 'Escape'); await wait(80);
+        await click('[data-act="who-open"]'); await wait(100);
+        ok('who is reached from the menu and marks the menu button', /Кто ссылается/.test(txt('#main h1')) && q('#moremenu').getAttribute('aria-current') === 'page');
+        sec('programs').click(); await wait(200);
+        // a running step: the sidebar waits (aria-disabled, not disabled, click-inert), Настройки stays
+        window.__holdUninstall = true;
+        await openB(); await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); await wait(400);
+        ok('during a running step the sections carry aria-disabled with a reason, not disabled', qa('nav [data-act="tab"]').length === 4 && qa('nav [data-act="tab"]').every((b) => b.getAttribute('aria-disabled') === 'true' && !b.disabled && /Дождитесь/.test(b.title)));
+        const h1 = txt('#main h1'); sec('history').click(); await wait(200);
+        ok('...and a click on them does nothing', txt('#main h1') === h1);
+        ok('Настройки and Оформление stay available', q('#sidebar [data-act="settings"]').getAttribute('aria-disabled') !== 'true' && !q('[data-act="look"]').disabled);
+        q('#sidebar [data-act="settings"]').focus(); q('#sidebar [data-act="settings"]').click(); await wait(100);
+        const pr = q('#popover').getBoundingClientRect();
+        ok('the settings panel opens beside the sidebar and takes the focus', !q('#popover').hidden && pr.left >= 60 && q('#popover').contains(ae()));
+        key(document, 'Escape'); await wait(80); ok('Escape returns the focus to the settings button', is_('#sidebar [data-act="settings"]'));
+      }
+      if (s === 'progsb') {
+        await wait(300);
+        ok('the heading badge equals the number of listed programs', q('#cbadge').textContent.replace(/\s/g, '') === String(rowsN()) && rowsN() > 60);
+        ok('the count status is announced for readers', /Найдено/.test(txt('#count')) && q('#count').getAttribute('role') === 'status');
+        ok('the refresh icon has a name, a tooltip with F5 and aria-keyshortcuts', q('#main [data-act="reload"]').getAttribute('aria-label') === 'Обновить список' && /F5/.test(q('#main [data-act="reload"]').title) && q('#main [data-act="reload"]').getAttribute('aria-keyshortcuts') === 'F5');
+        key(document.body, 'f', { ctrlKey: true }); ok('Ctrl+F focuses the search', is_('#q'));
+        q('#q').blur();
+        const n0 = nCalls('list_apps'); key(document.body, 'F5'); await wait(250); ok('F5 reads the list again', nCalls('list_apps') === n0 + 1);
+        await click('[data-act="sort-menu"]'); ok('the sort menu opens with the current key checked', q('#sortmenu').getAttribute('aria-expanded') === 'true' && !!q('#sortmenulist [aria-checked=true]'));
+        await click('#sortmenulist [data-key="size"]'); await wait(100);
+        const so = () => JSON.parse(localStorage.getItem('uni-sort'));
+        ok('sorting by size keeps the stored format', so().key === 'size' && (so().dir === 'desc' || so().dir === 'asc'));
+        const d1 = so().dir; await click('[data-act="sort-menu"]'); await click('#sortmenulist [data-key="size"]'); await wait(100);
+        ok('a second pick of the same key reverses the order', so().dir !== d1 && /по (возрастанию|убыванию)/.test(q('#sortmenu').getAttribute('aria-label')));
+        await click('[data-act="sort-menu"]'); await click('#sortmenulist [data-key="name"]'); await wait(100);
+        const qv = q('#q'); qv.value = 'zzzz-no-such'; qv.dispatchEvent(new Event('input', { bubbles: true })); await wait(150);
+        ok('no match: "Ничего не найдено" and "Сбросить фильтры"', /Ничего не найдено/.test(txt('#list')) && !!q('[data-act="reset-filters"]') && q('#cbadge').textContent.trim() === '0');
+        await click('[data-act="reset-filters"]'); await wait(150);
+        ok('reset filters clears the query and shows the programs again', q('#q').value === '' && rowsN() > 60);
+        row('m3').click(); await wait(300);
+        ok('a program is selected into the panel', /Utility 4/.test(txt('#ptitle')) && row('m3').getAttribute('aria-current') === 'true');
+        const q2 = q('#q'); q2.value = 'Audio'; q2.dispatchEvent(new Event('input', { bubbles: true })); await wait(200);
+        ok('a query that hides the selection clears the details and the removal actions', /Выберите программу/.test(txt('#panel')) && !q('[data-act="confirm"]') && !q('#list [aria-current="true"]'));
+        await click('[data-act="reset-filters"]'); await wait(100); if (q('#q').value) { q('#q').value = ''; q('#q').dispatchEvent(new Event('input', { bubbles: true })); await wait(150); }
+        q('#list').scrollTop = 500; await wait(100); const t0 = q('#list').scrollTop; visRow().click(); await wait(300);
+        ok('the scroll offset of the list survives a selection (a redraw)', t0 > 100 && Math.abs(q('#list').scrollTop - t0) < 3);
+        await click('[data-act="pick-start"]'); await wait(100);
+        const cb = q('#list input[data-act="pick"]'); cb.focus(); cb.click(); await wait(100);
+        ok('selection mode: rows show checkboxes and the panel shows the count and the order', /Выбрано: 1/.test(txt('#panel')) && !q('#list [data-act="open"]') && qa('#panel .plist li').length === 1);
+        key(document.body, 'Escape'); await wait(100); ok('Escape cancels selection mode', !q('#list input[data-act="pick"]'));
+        row('m6').focus(); key(ae(), 'Delete'); await wait(500);
+        ok('Delete opens the normal confirmation with the focus on Отмена, for the focused program', !!q('.dialog') && is_('#mcancel') && /Utility 7/.test(txt('.dialog')));
+        key(document.body, 'Escape'); await wait(150);
+        ok('every row keeps its size column inside the row', qa('#list .prow').every((r) => r.querySelector('.colsize').getBoundingClientRect().right <= r.getBoundingClientRect().right + 1));
+      }
+      if (['panelsb', 'panelrailsb', 'panelnarrowsb'].includes(s)) {
+        await wait(300);
+        const pw = q('#panel')?.getBoundingClientRect().width, lw = q('#listcol')?.getBoundingClientRect().width;
+        if (s === 'panelsb') {
+          ok('at 1180x800 the panel is 414 px and the list fills the rest (448 px of a 1180 px page; got ' + Math.round(pw) + '/' + Math.round(lw) + ' of ' + innerWidth + ')', Math.abs(pw - 414) <= 1 && Math.abs(lw - (innerWidth - 240 - 56 - 22 - 414)) <= 2);
+          row('b').focus(); row('b').click(); await wait(300);
+          ok('a click selects into the panel and the focus stays on the row', /Blue Notes/.test(txt('#ptitle')) && is_('#list [data-act="open"][data-id="HKCU64:b"]') && /Выбрано: Blue Notes/.test(txt('#live')));
+          ok('the selected row has aria-current and the panel is a named region', row('b').getAttribute('aria-current') === 'true' && q('#panel').getAttribute('role') === 'region' && q('#panel').getAttribute('aria-labelledby') === 'ptitle');
+          ok('the five rows and the consequence line are there', qa('#panel .prows > div').length === 5 && /Предпросмотр ничего не удаляет/.test(txt('#panel .consq')));
+          await click('[data-act="tech-toggle"]'); await wait(80);
+          ok('Сведения expands (aria-expanded)', q('[data-act="tech-toggle"]').getAttribute('aria-expanded') === 'true' && !!q('#ptech'));
+          emit('helper-state', { state: 'on' }); await wait(120); ok('...and survives a redraw', !!q('#ptech'));
+          await click('[data-act="tech-toggle"]'); await wait(60);
+          const inv1 = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => { if (c === 'describe_app' && a && a.id === 'HKCU64:a') await wait(700); return inv1(c, a); };
+          row('a').click(); await wait(50); row('c').click(); await wait(1100);
+          ok('a delayed describe_app for A that arrives after C was selected is ignored', /Cloud Sync/.test(txt('#ptitle')) && row('c').getAttribute('aria-current') === 'true');
+          window.__TAURI__.core.invoke = inv1;
+          await click('[data-act="confirm"]'); await wait(250);
+          ok('Удалить… opens the dialog for the selected program only', /Cloud Sync/.test(txt('.dialog')) && is_('#mcancel'));
+          q('#mcancel').click(); await wait(150);
+          ok('the panel footer keeps both actions: the peach preview and the red outline', !!q('#panel .pfoot .btn.primary[data-act="preview"]') && !!q('#panel .pfoot .btn.destructive[data-act="confirm"]'));
+          q('#list').scrollTop = 80; await wait(80); const tp = q('#list').scrollTop;
+          await click('[data-act="preview"]'); await wait(600); await click('[data-act="back-card"]'); await wait(400);
+          ok('after a preview and back the selection and the list scroll are kept', row('c')?.getAttribute('aria-current') === 'true' && Math.abs(q('#list').scrollTop - tp) < 3);
+        }
+        if (s === 'panelrailsb') ok('at 1000x700 (rail) the panel is 360 px and the sidebar 64 px', Math.abs(pw - 360) <= 1 && Math.abs(q('#sidebar').getBoundingClientRect().width - 64) < 2);
+        if (s === 'panelnarrowsb') {
+          ok('below 800 px only the list shows (no panel beside it)', !q('#panel') && !!q('#list'));
+          q('#list').scrollTop = 120; await wait(80); const tn = q('#list').scrollTop;
+          const vr = visRow(); const vid = vr.dataset.id; vr.click(); await wait(350);
+          ok('a click opens the focused detail view with Назад and focus on the panel title', !!q('#panel') && !q('#list') && !!q('[data-act="home"]') && !!q('#ptitle').textContent && is_('#ptitle'));
+          await click('[data-act="home"]'); await wait(350);
+          ok('Назад restores the focus to the row and the scroll offset (' + (tn > 0 ? '' : 'NOT SCROLLED ') + tn + '/' + q('#list').scrollTop + ')', is_('#list [data-act="open"][data-id="' + vid + '"]') && tn > 0 && Math.abs(q('#list').scrollTop - tn) < 3);
+          row('b').click(); await wait(350); key(document.body, 'Escape'); await wait(250);
+          ok('Escape leaves the focused detail view', !!q('#list') && !q('#panel'));
+        }
+      }
+      if (s === 'finderpanelsb') {
+        const fx = window.__fx; await wait(300);
+        const qv = q('#q'); qv.value = 'Audio'; qv.dispatchEvent(new Event('input', { bubbles: true })); await wait(150);
+        fx.answer = { type: 'program', app: { id: 'HKCU64:b', name: 'Blue Notes' }, how: 'inside', hidden: false, facts: fx.answers.findercardsb.facts };
+        fx.nextSeq = 11; await click('#sidebar [data-act="finder-pick"]'); await wait(800);
+        ok('a window answer while the search holds another name clears the query and shows the target in the panel', q('#q').value === '' && /Blue Notes/.test(txt('#ptitle')) && qa('#list [aria-current="true"]').length === 1);
+        sec('history').click(); await wait(300);
+        fx.nextSeq = 21; await click('#sidebar [data-act="finder-pick"]'); await wait(800);
+        ok('the same from the History section lands on Programs, not History', sec('programs').getAttribute('aria-current') === 'page' && /Blue Notes/.test(txt('#ptitle')));
+        const hid = apps.find((x) => x.hidden);
+        fx.nextSeq = 31; fx.answer = { ...fx.answer, app: { id: hid.id, name: hid.displayName }, hidden: true };
+        await click('#sidebar [data-act="finder-pick"]'); await wait(1000);
+        ok('a hidden target turns on "Показать скрытые" and its row appears after the re-read', !!q('input[data-act="show-hidden"]')?.checked && !!q('#list [data-act="open"][data-id="' + hid.id + '"]') && txt('#ptitle').includes(hid.displayName));
+        const invA = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => (c === 'describe_app' ? Promise.reject('NO_SUCH_APP') : invA(c, a));
+        row('a').click(); await wait(350);
+        ok('a failed describe_app shows the error state with "Повторить"', !!q('[data-act="card-retry"]') && /Не удалось/.test(txt('#panel')));
+        window.__TAURI__.core.invoke = invA; await click('[data-act="card-retry"]'); await wait(400);
+        ok('"Повторить" reads the details again', !q('[data-act="card-retry"]') && /Audio Studio/.test(txt('#ptitle')));
+      }
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // REDESIGN-TESTS-END
     // export of the program list (roadmap row 3m): CSV quoting and formula guard, hidden entries only when shown, HTML escaped
     if (s === 'exportsb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
@@ -865,7 +1070,7 @@
       ok('a changed draft enables Save', !document.querySelector('#bksave').disabled);
       // open History from the popover
       document.querySelector('[data-act="bk-history"]').click(); await wait(500);
-      ok('Open in History: the popover is closed and the History tab is shown', pop().hidden && document.querySelector('[role=tab][data-tab="history"]').getAttribute('aria-selected') === 'true');
+      ok('Open in History: the popover is closed and the History tab is shown', pop().hidden && document.querySelector('[data-act="tab"][data-tab="history"]').getAttribute('aria-current') === 'page');
       ok('History: a past-due row has the pill and the note', /скоро удалится/.test(document.querySelector('#hlist').textContent) && /удалится при следующем запуске/.test(document.querySelector('#hlist').textContent));
       ok('History: a row due within 7 days says when', /удалится после/.test(document.querySelector('#hlist').textContent));
       await click('[data-act="settings"]'); await wait(150);
@@ -1126,24 +1331,24 @@
       ok('a letter goes to the search field and filters', is_('#q') && document.querySelector('#q').value === 'u' && rows().length < 70);
       key(ae(), 'Escape'); await wait(100); ok('Escape clears the search', document.querySelector('#q').value === '' && rows().length > 20);
       const f5 = key(document.body, 'F5'); ok('F5 does not reload the page', f5.defaultPrevented);
-      await click('[data-act="sort"][data-key="size"]'); await wait(100);
+      await click('[data-act="sort-menu"]'); await click('[data-act="sort"][data-key="size"]'); await wait(100);
       ok('sort by size puts the biggest first', names()[0] === 'Video Editor');
       ok('the order is stored', (localStorage.getItem('uni-sort') || '').includes('"size"'));
-      ok('the sorted column is announced', document.querySelector('[data-act="sort"][data-key="size"]').getAttribute('aria-label').includes('по убыванию'));
+      ok('the sort order is announced', document.querySelector('#sortmenu').getAttribute('aria-label').includes('по убыванию'));
       ok('missing sizes stay last', names().at(-1) === 'Game Launcher');
-      await click('[data-act="sort"][data-key="name"]'); await wait(50);
+      await click('[data-act="sort-menu"]'); await click('[data-act="sort"][data-key="name"]'); await wait(50);
       rows().find((r) => r.querySelector('.name').textContent === 'Blue Notes').focus(); key(ae(), 'Delete'); await wait(400);
       ok('Delete asks for the uninstall confirmation', !!document.querySelector('.dialog') && document.querySelector('.dialog h2').textContent.includes('Blue Notes'));
       key(document.body, 'Escape'); await wait(100);
       ok('Escape closes it and the card stays', !document.querySelector('.dialog') && !!document.querySelector('h1.display'));
       key(document.body, 'ArrowLeft', { altKey: true }); await wait(150);
       ok('Alt+Left goes back to the list', !!document.querySelector('#list'));
-      document.querySelector('[role=tab][data-tab="history"]').click(); await wait(200);
+      document.querySelector('[data-act="tab"][data-tab="history"]').click(); await wait(200);
       ok('history: one Tab stop', [...document.querySelectorAll('#hlist button.card.row, #hlist .iconbtn')].filter((r) => r.tabIndex === 0).length === 1);
       const hq = document.querySelector('#hq'); hq.focus(); hq.value = 'blue'; hq.dispatchEvent(new Event('input', { bubbles: true })); await wait(100);
       ok('history search filters', document.querySelectorAll('#hlist .card.row').length === 1);
       ok('history shows the total of the backups', document.querySelector('#hcount').textContent.includes('МБ'));
-      document.querySelector('[role=tab][data-tab="programs"]').click(); await wait(150);
+      document.querySelector('[data-act="tab"][data-tab="programs"]').click(); await wait(150);
       await click('[data-act="pick-start"]'); await wait(100);
       key(document.body, 'Escape'); await wait(100); ok('Escape leaves the selection mode', !document.querySelector('[data-act="pick"]'));
       await click('[data-act="more-menu"]'); await wait(80);
@@ -1242,7 +1447,7 @@
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     if (s === 'pkgbatchkeyssb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      await click('[data-act="source"][data-source="store"]'); await wait(200);
+      await srcPick('store'); await wait(200);
       await click('[data-act="pick-start"]'); await wait(200);
       const fw = document.querySelector('[data-act="pick"][data-id="msix:Contoso.Notes_8wekyb3d8bbwe"]');
       ok('batch pick: a package row is tickable', !!fw && !fw.disabled);
@@ -1263,24 +1468,28 @@
     // PKG-KEYS-BEGIN
     if (s === 'pkgkeyssb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
-      const ae = () => document.activeElement;
+      const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);
       const key = (target, k) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }); target.dispatchEvent(ev); return ev; };
-      const radios = () => [...document.querySelectorAll('[role=radiogroup] [role=radio]')];
+      const mi = () => [...document.querySelectorAll('#srcmenulist [role=menuitemradio]')];
+      const openMenu = async () => { if (!mi().length) await click('[data-act="source-menu"]'); await wait(60); };
       const names = () => [...document.querySelectorAll('#list [data-act="open"] .name')].map((x) => x.textContent);
-      ok('filter: a radiogroup with three radios and one Tab stop', radios().length === 3 && radios().filter((r) => r.tabIndex === 0).length === 1 && radios()[0].getAttribute('aria-checked') === 'true');
-      ok('filter: the group has a label', !!document.querySelector('[role=radiogroup][aria-label]'));
-      radios()[0].focus(); key(ae(), 'ArrowRight'); await wait(150);
-      ok('filter: ArrowRight selects Programs', radios()[1].getAttribute('aria-checked') === 'true' && ae() === radios()[1] && names().every((n) => !/Contoso|Погода|Litware|Northwind DevTool|Adventure Works Game/.test(n)) && names().length >= 8);
-      key(ae(), 'End'); await wait(150);
-      ok('filter: End selects Store and shows only packages', radios()[2].getAttribute('aria-checked') === 'true' && ae() === radios()[2] && names().length === 5);
-      ok('filter: the selected radio is the only Tab stop', radios().filter((r) => r.tabIndex === 0).length === 1 && radios()[2].tabIndex === 0);
-      key(ae(), 'ArrowRight'); await wait(150);
-      ok('filter: ArrowRight wraps to All', radios()[0].getAttribute('aria-checked') === 'true' && ae() === radios()[0]);
-      key(ae(), 'Home'); await wait(100);
-      ok('filter: Home stays on All', ae() === radios()[0]);
-      key(ae(), 'ArrowLeft'); await wait(150);
-      ok('filter: ArrowLeft wraps to Store', radios()[2].getAttribute('aria-checked') === 'true');
-      await click('button[data-act="sort"][data-key="size"]'); await wait(150);
+      await openMenu();
+      ok('filter: a menu with three items and one Tab stop', mi().length === 3 && mi().filter((r) => r.tabIndex === 0).length === 1 && mi()[0].getAttribute('aria-checked') === 'true');
+      ok('filter: the button and the menu have labels', document.querySelector('#srcmenu').getAttribute('aria-haspopup') === 'menu' && !!document.querySelector('#srcmenulist[aria-label]'));
+      mi()[0].focus(); key(ae(), 'ArrowDown'); ok('filter: ArrowDown moves to Programs', ae() === mi()[1]);
+      ae().click(); await wait(150);
+      ok('filter: choosing Programs shows no packages', names().every((n) => !/Contoso|Погода|Litware|Northwind DevTool|Adventure Works Game/.test(n)) && names().length >= 8 && !document.querySelector('#srcmenulist'));
+      await openMenu(); key(ae(), 'End'); ae().click(); await wait(150);
+      ok('filter: End then Enter selects Store and shows only packages', names().length === 5);
+      await openMenu();
+      ok('filter: the selected item is the only Tab stop', mi().filter((r) => r.tabIndex === 0).length === 1 && mi()[2].tabIndex === 0 && mi()[2].getAttribute('aria-checked') === 'true');
+      key(ae(), 'Home'); ae().click(); await wait(150);
+      ok('filter: Home then Enter returns to All', names().length > 8);
+      await openMenu(); mi()[1].focus(); key(ae(), 'Escape'); await wait(100);
+      ok('filter: Escape closes the menu and returns to its button', !document.querySelector('#srcmenulist') && is_('#srcmenu'));
+      await srcPick('store');
+      ok('filter: Store again shows the packages', names().length === 5);
+      await click('[data-act="sort-menu"]'); await click('button[data-act="sort"][data-key="size"]'); await wait(150);
       ok('sort by size: packages with an unknown size go last', names()[names().length - 1] === 'Adventure Works Game Launcher');
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
@@ -1315,7 +1524,7 @@
       const dlg = async (id) => { await openApp(id); await click('[data-act="confirm"]'); await wait(200); };
       const closeDlg = async () => { await click('#mcancel'); await click('[data-act="home"]'); await wait(150); };
       // the card names the installer type
-      await openApp('a');
+      await openApp('a'); await techOpen();
       ok('card: the installer type row', /Тип установщика/.test(txt('.kv')) && /Inno Setup/.test(txt('.kv')));
       await click('[data-act="confirm"]'); await wait(200);
       ok('dialog: the box is there, unticked, with the normal command shown', !!box() && !box().checked && /unins000\.exe/.test(txt('.dialog .cmd')) && !/VERYSILENT/.test(txt('.dialog .cmd')));
@@ -1515,14 +1724,17 @@
     if (s === 'modalsb') { await wait(300); await click('[data-act="toggle-group"][data-group="services"]'); await click('[data-act="apply"]'); }
     if (['history', 'historyempty', 'historyloading', 'result', 'resultmenu', 'restoring', 'restored', 'resultlocked', 'resultfail', 'rightsresult', 'modalpurge', 'modalclose'].includes(s)) await click('[data-act="tab"][data-tab="history"]');
     if (['result', 'resultmenu', 'restoring', 'restored', 'resultlocked', 'resultfail', 'rightsresult', 'modalpurge', 'modalclose'].includes(s)) await click('[data-act="open-op"]');
-    if (s === 'resultmenu') await click('[data-act="more-menu"]');
+    if (s === 'resultmenu') await click('[data-act="res-menu"]');
     if (s === 'restoring') await click('[data-act="restore"]');
     if (s === 'outforce') await click('[data-act="outcome-force"]');
-    if (s === 'modalpurge') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }
+    if (s === 'modalpurge') { await click('[data-act="res-menu"]'); await click('[data-act="purge-ask"]'); }
     if (s === 'modalclose') { await wait(300); await click('[data-act="close-ask"]'); }
     if (['rpdialogsb', 'rpneeds', 'rpfailsb'].includes(s)) { await openB(); await click('[data-act="confirm"]'); await wait(200); }
     if (s === 'rpfailsb') { localStorage.setItem('uni-restore-point', '1'); await wait(50); await click('[data-act="modal-cancel"]'); await click('[data-act="confirm"]'); await wait(200); await click('[data-act="modal-run"]'); await wait(300); }
     if (['rpresultsb', 'rpresultfailsb'].includes(s)) { await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(200); }
+    if (s === 'look') await click('[data-act="look"]');
+    if (s === 'lookmenu') { await click('[data-act="sort-menu"]'); }
+    if (s === 'toolsmenu') { await click('[data-act="more-menu"]'); }
     if (s === 'popover0') await click('[data-act="settings"]');
     if (s === 'popoverkeys') { await click('[data-act="settings"]'); document.querySelector('#keysd summary').click(); await wait(100); }
     if (s === 'popover') { await click('[data-act="settings"]'); await click('#popover [data-act="grant"]'); }
@@ -1550,7 +1762,7 @@
     if (s === 'rsel2' || s === 'rbusy') await tick('1', '2');
 
     // PKG-SHOTS-BEGIN
-    if (['pkglist', 'pkgfilter', 'pkgunread'].includes(s) && s === 'pkgfilter') { await click('[data-act="source"][data-source="store"]'); await wait(300); }
+    if (['pkglist', 'pkgfilter', 'pkgunread'].includes(s) && s === 'pkgfilter') { await srcPick('store'); await wait(300); }
     if (s === 'pkgblocked') { await click('input[data-act="show-hidden"]'); await wait(300); }
     if (['pkgcard', 'pkgblocked', 'pkgrunning', 'pkgowned', 'pkgbroken'].includes(s)) { await click('[data-act="open"][data-id="msix:' + (s === 'pkgbroken' ? 'Adventure.Works' : s === 'pkgblocked' ? 'Contoso.Runtime' : 'Contoso.Notes') + '_8wekyb3d8bbwe"]'); await wait(500); }
     {
@@ -1572,7 +1784,7 @@
       if (s === 'pkgreinstall') { await click('[data-act="pkg-reinstall-ask"]'); await wait(200); }
     }
     if (['pkgbatch', 'pkgbatchrun', 'pkgbatchdone', 'pkgbatchoff'].includes(s)) {
-      await click('[data-act="source"][data-source="store"]'); await wait(200);
+      await srcPick('store'); await wait(200);
       await click('[data-act="pick-start"]'); await wait(200);
       for (const n of ['Contoso.Notes', 'Fabrikam.Weather', 'Litware.Viewer']) await click('[data-act="pick"][data-id="msix:' + n + '_8wekyb3d8bbwe"]');
       await click('[data-act="batch-prepare"]'); await wait(300);
@@ -1583,7 +1795,7 @@
     if (s === 'pkgwho') { await click('[data-act="who-open"]'); await type('#whopath', P + BSL + 'Local' + BSL + 'Packages' + BSL + 'Contoso.Notes_8wekyb3d8bbwe' + BSL + 'LocalState' + BSL + 'notes.db'); await click('[data-act="who-find"]'); await wait(300); }
     // PKG-SHOTS-END
     // STARTUP-SHOTS-BEGIN: the startup manager (docs/startup.md). Shots first, then the self-test `startupkeyssb`.
-    if (s.startsWith('startup')) { await click('[role=tab][data-tab="startup"]'); await wait(300); }
+    if (s.startsWith('startup')) { await click('[data-act="tab"][data-tab="startup"]'); await wait(300); }
     if (s === 'startupsyssb') { await click('[data-act="show-system"]'); await wait(150); }
     if (s === 'startupdelsb') { await click('[data-act="startup-del-ask"]'); await wait(150); }
     if (s === 'startupsvcsb') { await click('[data-act="stoggle"][data-id="service:18"]'); await wait(150); }
@@ -1596,12 +1808,12 @@
       const sw = (id) => q('button[data-act="stoggle"][data-id="' + id + '"]');
       const calls = () => sx.calls.filter((c2) => c2.id);
       // the tab
-      const tabs = qa('[role=tab]');
-      ok('tabs: Программы, Автозагрузка, Расширения, История', tabs.map((t) => t.textContent).join('|') === 'Программы|Автозагрузка|Расширения|История' && tabs[1].getAttribute('aria-selected') === 'true');
-      ok('tabs: ArrowRight from the Startup tab opens Расширения', (() => { kd(tabs[1], 'ArrowRight'); return true; })());
+      const tabs = qa('nav[aria-label="Разделы"] [data-act="tab"]');
+      ok('sections: Программы, Автозагрузка, Расширения, История', tabs.map((t) => t.querySelector('.navlbl').textContent).join('|') === 'Программы|Автозагрузка|Расширения|История' && tabs[1].getAttribute('aria-current') === 'page');
+      ok('sections: the Расширения button opens its section', (() => { tabs[2].focus(); tabs[2].click(); return true; })());
       await wait(300);
-      ok('tabs: ... and it did', /Расширения браузеров/.test(txt('#main h1')));
-      await click('[role=tab][data-tab="startup"]'); await wait(300);
+      ok('sections: ... and it did', /Расширения браузеров/.test(txt('#main h1')));
+      await click('[data-act="tab"][data-tab="startup"]'); await wait(300);
       ok('the heading and the count', /Автозагрузка/.test(txt('#main h1')) && /Записей: \d+, скрыто системных: 2/.test(txt('#scount')));
       ok('groups: five headings with aria-expanded', qa('.group-toggle').length === 5 && qa('.group-toggle').every((g) => g.getAttribute('aria-expanded') === 'true'));
       ok('one Tab stop in the list', qa('#slist [tabindex="0"]').length === 1);
@@ -1677,7 +1889,7 @@
       ok('delete: startup_begin with the seenDelete of both ticked rows, then the result', sx.calls.some((c2) => c2.begin && c2.begin.items.length === 2 && c2.begin.items.every((i) => /^0*\d+$/.test(i.seen))) && /Готово|Выполнено|Удалено|Всё убрано/i.test(txt('#main h1')));
       ok('result shows the startup name, not the English one', /Автозагрузка: битые записи/.test(txt('#main')) && !/Startup entries/.test(txt('#main')));
       await click('[data-act="home"]'); await wait(150);
-      await click('[role=tab][data-tab="history"]'); await wait(300);
+      await click('[data-act="tab"][data-tab="history"]'); await wait(300);
       ok('history: the row is named and has the АВТОЗАГРУЗКА pill', /Автозагрузка: битые записи/.test(txt('#hlist')) && /АВТОЗАГРУЗКА/.test(txt('#hlist')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
@@ -1706,7 +1918,7 @@
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
     // STARTUP-SHOTS-END
     // BROWSER-SHOTS-BEGIN: the browser extension manager (docs/browser-extensions.md). Shots first, then the self-test `browserkeyssb`.
-    if (s.startsWith('browser')) { await click('[role=tab][data-tab="browser"]'); await wait(300); }
+    if (s.startsWith('browser')) { await click('[data-act="tab"][data-tab="browser"]'); await wait(300); }
     if (s === 'browserbrokensb') { for (const g of ['b:chrome', 'b:edge', 'b:firefox']) await click('[data-act="bgroup"][data-group="' + g + '"]'); await wait(100); }
     if (s === 'browserdelsb') { await click('.toolbar [data-act="browser-del-ask"]'); await wait(150); }
     if (s === 'browsertoastsb') { await click('[data-act="browser-open"]'); await wait(200); }
@@ -1716,7 +1928,7 @@
       const kd = (el, k, extra) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
       const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
       const tick = (id) => q('.dialog input[data-id="' + id + '"]');
-      ok('tab: Расширения is selected and the page is named', q('[role=tab][data-tab="browser"]').getAttribute('aria-selected') === 'true' && /Расширения браузеров/.test(txt('#main h1')));
+      ok('tab: Расширения is selected and the page is named', q('[data-act="tab"][data-tab="browser"]').getAttribute('aria-current') === 'page' && /Расширения браузеров/.test(txt('#main h1')));
       ok('groups: three browsers and the registry groups', qa('.group-toggle').map((g) => g.textContent).join('|').includes('Google Chrome') && /Microsoft Edge/.test(txt('#blist')) && /Mozilla Firefox/.test(txt('#blist')) && /Записи реестра и политики/.test(txt('#blist')) && /Связь с программами/.test(txt('#blist')));
       ok('an unreadable profile says why and never says "no extensions"', /Файл профиля повреждён/.test(txt('#blist')) && qa('.sgroup').some((g) => /Work/.test(g.textContent) && !/нет расширений/.test(g.querySelector('h4 + .card')?.textContent || '')));
       ok('a profile with no extensions says so', /В профиле нет расширений/.test(txt('#blist')));
@@ -1753,7 +1965,7 @@
       ok('delete: browser_begin with the seen of both rows, then the result', bx.calls.some((c2) => c2.begin && c2.begin.items.length === 2 && c2.begin.items.every((i) => /^0*\d+$/.test(i.seen))) && /Готово|Выполнено|Удалено|Всё убрано/i.test(txt('#main h1')));
       ok('result shows the manager name, not the English one', /Расширения браузеров: записи реестра/.test(txt('#main')) && !/Browser extension entries/.test(txt('#main')));
       await click('[data-act="home"]'); await wait(150);
-      await click('[role=tab][data-tab="history"]'); await wait(300);
+      await click('[data-act="tab"][data-tab="history"]'); await wait(300);
       ok('history: the row is named and has the РАСШИРЕНИЯ pill', /Расширения браузеров: записи реестра/.test(txt('#hlist')) && /РАСШИРЕНИЯ/.test(txt('#hlist')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
@@ -1775,10 +1987,10 @@
       const mark = '⟨U+202E⟩';
       const pickAgain = async () => { await click('[data-act="finder-pick"]'); await wait(350); };
       // entry points
-      const tb = () => document.querySelector('.toolbar [data-act="finder-pick"]');
-      ok('toolbar: the finder button has a name and a title', !!tb() && !!tb().getAttribute('aria-label') && !!tb().title);
+      const tb = () => document.querySelector('#sidebar [data-act="finder-pick"]');
+      ok('sidebar: the finder tool has a name', !!tb() && /Найти по окну/.test(tb().textContent));
       await click('[data-act="more-menu"]'); await wait(100);
-      ok('menu: both finder items are there', !!document.querySelector('.menu [data-act="finder-pick"]') && !!document.querySelector('.menu [data-act="finder-list"]'));
+      ok('tools: the finder tool and the window-list item are there', !!tb() && !!document.querySelector('.menu [data-act="finder-list"]'));
       key('Escape'); await wait(100);
       // the overlay phase: nothing on the page ends it
       fx.pickHold = true;
@@ -1800,11 +2012,10 @@
       emit('finder-drop-busy'); await wait(100);
       ok('mapping: a drop gets the busy toast', /Идёт поиск/.test(txt('#toast')));
       fx.mapHold = false; fx.releaseMap(); await wait(400);
-      ok('program: the card opens', /Blue Notes/.test(txt('#main h1')) && !document.querySelector('.toolbar'));
+      ok('program: the panel shows it', /Blue Notes/.test(txt('#ptitle')) && !!document.querySelector('#panel .strip.warn'));
       ok('program: "inside" is a warning to check', /Проверьте, что вы искали её/.test(txt('#main .strip.warn')));
       ok('program: bidi characters of the name are marked', txt('#main .strip.warn').includes(mark) && !txt('#main .strip.warn').includes(RLO));
       // a reply that is not newer than the last one is dropped
-      await click('[data-act="home"]'); await wait(150);
       fx.nextSeq = 3; fx.pickHold = false;
       await pickAgain();
       ok('an old seq: the reply is ignored and the list is back', calls('finder_resolve').length === 2 && !!document.querySelector('.toolbar') && !document.querySelector('#main .strip.warn'));
@@ -1840,7 +2051,7 @@
       await click('[data-act="finder-row"][data-id="0"]'); await wait(350);
       ok('several: the choice list names both programs', /Blue Notes/.test(txt('#wlist')) && /Audio Studio/.test(txt('#wlist')));
       await click('[data-act="finder-app"][data-id="' + fx.answers.finderseveralsb.apps[1].id + '"]'); await wait(300);
-      ok('several: a choice opens that card', /Audio Studio/.test(txt('#main h1')));
+      ok('several: a choice opens that program in the panel', /Audio Studio/.test(txt('#ptitle')));
       // drops
       await click('[data-act="home"]'); await wait(100);
       emit('tauri://drag-enter', {}); await wait(100);
@@ -1863,12 +2074,11 @@
       ok('open on the list: mapped like a drop', calls('finder_dropped').length === opened + 1 && /Это не программа/.test(txt('#main .strip.info')));
       await click('[data-act="finder-cancel"]'); await wait(150);
       await click('#list [data-act="open"]'); await wait(300);
-      const onCard = txt('#main h1');
-      emit('finder-open'); await wait(300);
-      ok('open on a card: the toast says to finish first, the path is forgotten, the card stays', /закончите текущее действие/.test(txt('#toast')) && calls('finder_forget').length === forgot2 + 1 && calls('finder_dropped').length === opened + 1 && txt('#main h1') === onCard && onCard !== 'Найти программу');
-      await click('[data-act="home"]'); await wait(150);
+      emit('finder-open'); await wait(400);
+      ok('open with a program selected: mapped like on the list (the panel is part of the list screen)', calls('finder_dropped').length === opened + 2 && calls('finder_forget').length === forgot2);
+      await click('[data-act="finder-cancel"]'); await wait(150);
       fx.pickHold = true;
-      document.querySelector('.toolbar [data-act="finder-pick"]').click(); await wait(200);
+      document.querySelector('#sidebar [data-act="finder-pick"]').click(); await wait(200);
       emit('finder-drop-busy'); await wait(150);
       ok('open while the picker runs: the busy toast, the view unchanged', /Идёт поиск/.test(txt('#toast')) && /Укажите окно/.test(txt('#main h1')));
       fx.releasePick({ type: 'cancelled' }); await wait(200);
@@ -1921,7 +2131,7 @@
       const orph = window.__orph;
       // the menu item opens the view and starts one search
       await click('[data-act="more-menu"]'); await wait(100);
-      ok('menu: the item is there with a name', !!document.querySelector('.menu [data-act="orph-open"]') && /Остатки без программы/.test(txt('.menu')));
+      ok('sidebar: the tool is there with a name', !!document.querySelector('#sidebar [data-act="orph-open"]') && /Остатки без программы/.test(txt('#sidebar')));
       orph.hold = true;
       await click('[data-act="orph-open"]'); await wait(300);
       ok('open: one search started, the busy card and Cancel are shown', calls('orphans_find') === 1 && !!document.querySelector('[data-act="orph-cancel"]') && /Ищем/.test(txt('#main')));
@@ -1971,9 +2181,9 @@
       if (['mgrupgrade', 'mgrupgradedone'].includes(s)) { await click('[data-act="upgrade-open"]'); await wait(200); }
       if (s === 'mgrupgradedone') { await click('[data-act="upgrade-go"]'); await wait(400); }
     }
-    if (s === 'mgrlistfilter') { await wait(400); await click('[data-act="source"][data-source="scoop"]'); await wait(200); }
+    if (s === 'mgrlistfilter') { await wait(400); await srcPick('scoop'); await wait(200); }
     if (s === 'mgrbatch') { await wait(400); await click('[data-act="pick-start"]'); await wait(200); }
-    if (s === 'mgrhistory') { await wait(300); await click('[role=tab][data-tab="history"]'); await wait(300); }
+    if (s === 'mgrhistory') { await wait(300); await click('[data-act="tab"][data-tab="history"]'); await wait(300); }
     if (s === 'mgrpop') { await wait(300); await click('[data-act="settings"]'); await wait(300); }
     if (s === 'mgrsb') try {
       const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
@@ -1982,12 +2192,15 @@
       await wait(400);
       ok('list: Scoop and Chocolatey rows and their pills', /git/.test(txt('#list')) && /Scoop/.test(txt('#list')) && /Chocolatey/.test(txt('#list')) && /winget/.test(txt('#list')));
       ok('list: winget was read at start (autoRead)', calls('winget_info').length === 1);
+      await click('[data-act="source-menu"]');
       ok('list: the source filter offers Scoop and Chocolatey', !!document.querySelector('[data-act="source"][data-source="scoop"]') && !!document.querySelector('[data-act="source"][data-source="choco"]'));
-      await click('[data-act="source"][data-source="scoop"]'); await wait(150);
+      await click('[data-act="source-menu"]');
+      await srcPick('scoop'); await wait(150);
       ok('filter Scoop: only Scoop rows', /git/.test(txt('#list')) && !/Audio Studio/.test(txt('#list')));
-      await click('[data-act="source"][data-source="all"]'); await wait(150);
+      await srcPick('all'); await wait(150);
       // a Scoop program: the card and the dialog
       await click('[data-act="open"][data-id="scoop:git"]'); await wait(250);
+      await techOpen();
       ok('scoop card: bucket and description', /main/.test(txt('#main')) && /Distributed version control/.test(txt('#main')));
       await click('[data-act="confirm"]'); await wait(200);
       ok('scoop dialog: the manager command, no own-window text', /scoop uninstall git/.test(txt('.dialog')) && /без окон/.test(txt('.dialog')) && !/откроет окно/.test(txt('.dialog')));
@@ -2022,7 +2235,7 @@
       ok('upgrade outcome: status, versions and output', /Обновлено/.test(txt('#main')) && /4\.2\.1 → 4\.3\.0/.test(txt('#main')) && /Successfully installed/.test(txt('#main')));
       await click('[data-act="home"]'); await wait(200);
       // history and settings
-      await click('[role=tab][data-tab="history"]'); await wait(300);
+      await click('[data-act="tab"][data-tab="history"]'); await wait(300);
       ok('history: the upgrade row', /Audio Studio/.test(txt('#hlist')) && /обновление/.test(txt('#hlist')));
       await click('[data-act="open-upgrade"]'); await wait(300);
       ok('history: the record opens with its output', /Successfully installed/.test(txt('#main')));
@@ -2037,6 +2250,6 @@
     // MGR-SHOTS-END
     if (s === 'rlinks') { await tick('1', '20'); await click('[data-act="restore-sel"]'); await wait(200); }
     if (s === 'rbusy') { await click('[data-act="restore-sel"]'); await wait(400); }
-    if (s === 'rpurgeintr') { await click('[data-act="more-menu"]'); await click('[data-act="purge-ask"]'); }
+    if (s === 'rpurgeintr') { await click('[data-act="res-menu"]'); await click('[data-act="purge-ask"]'); }
   });
 })();

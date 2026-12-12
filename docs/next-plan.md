@@ -323,7 +323,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - The research said the gain was small; with the no-compromise rule it comes back, and its weight stays the measured one.
   - **Lab:** an Inno scenario.
   - **Status 2026-12-12:** built on `claude/inno-logs` (docs/inno.md), registry records left out (follow-up: `browser.rs` shape for `HKCU\Software\Mozilla\NativeMessagingHosts\<name>`; name variants without spaces, `NoHesi` for "No Hesi"); lab `inno-keep`, `inno-user` and `batch-quiet` PASS 2026-12-12.
-- **R Redesign (L; owner, 2026-12-12).** The owner's specification is docs/redesign.md. Done right after 6/5c and 7, before the rest of 0.8,
+- **R Redesign (L; owner, 2026-12-12).** Status: built on `claude/redesign` (docs/ui.md "Redesign (roadmap row R)"); the owner's real-window checks are open (docs/manual-checks.md). The owner's specification is docs/redesign.md. Done right after 6/5c and 7, before the rest of 0.8,
   so every later item is built in the new interface.
   - Layout: a 240 px sidebar (sections, "Инструменты", "Настройки"), the program list and the detail panel side by side at 1180x800;
     a focused detail view with "Назад" at the 900x620 minimum.

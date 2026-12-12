@@ -8,66 +8,51 @@ const appWindow = T.window.getCurrentWindow();
 const $ = (s) => document.querySelector(s);
 
 // ---------- theme ----------
-// The choice ('light' | 'dark') is stored in localStorage; without one the system theme is followed. data-theme on <html> always holds the effective
-// theme (the tokens are in styles.css). The accent is the Windows accent colour (CSS system colour AccentColor) when it keeps its contrast against
-// both surfaces and one of two text colours reaches 4.5:1 on it; otherwise the green of the stylesheet stays.
-const THEME_KEY = 'uni-theme';
+// Three stored choices: 'light', 'dark' and 'glass' (Прозрачная), in localStorage `uni-theme`; the transparency of the glass layer is `uni-glass` (percent,
+// 10..65 in steps of 5, default 45). A user who never chose gets the current Windows light or dark written on the first launch; from then on it is a
+// normal stored choice and the app no longer follows Windows. data-theme on <html> holds the theme (the tokens are in styles.css).
+// Прозрачная is transparent only where Windows draws a backdrop (`appInfo.backdrop`, class `backdrop`), never under a contrast theme or with reduced
+// transparency; everywhere else its base is an opaque cream, so the window is never see-through.
+const THEME_KEY = 'uni-theme', GLASS_KEY = 'uni-glass';
+const THEMES = ['light', 'dark', 'glass'];
 const darkMq = matchMedia('(prefers-color-scheme: dark)');
 const forcedMq = matchMedia('(forced-colors: active)');
-const themePref = () => { try { const v = localStorage.getItem(THEME_KEY); return v === 'light' || v === 'dark' ? v : 'system'; } catch { return 'system'; } };
-const relLum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-const contrastOf = (a, b) => { const [x, y] = [relLum(a), relLum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-const mixRgb = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
-function applyAccent() {
-  const st = document.documentElement.style;
-  ['--accent', '--accent-hover', '--on-accent', '--check-img', '--dash-img'].forEach((k) => st.removeProperty(k));
-  if (forcedMq.matches || !CSS.supports('color', 'AccentColor')) return;
-  const probe = document.createElement('i');
-  probe.style.color = 'AccentColor';
-  document.body.append(probe);
-  const acc = (getComputedStyle(probe).color.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number);
-  probe.remove();
-  if (acc.length < 3) return;
-  const cs = getComputedStyle(document.documentElement);
-  const token = (n) => [1, 3, 5].map((i) => parseInt(cs.getPropertyValue(n).trim().slice(i, i + 2), 16));
-  const dark = document.documentElement.dataset.theme === 'dark';
-  if (contrastOf(acc, token('--bg-base')) < 3 || contrastOf(acc, token('--surface')) < 3) return;
-  const ink = [11, 11, 12], white = [255, 255, 255];
-  // white text as on Windows accent buttons; dark text only when white is too faint on this accent
-  const inkOk = contrastOf(acc, white) < 4.5;
-  if (contrastOf(acc, inkOk ? ink : white) < 4.5) return;
-  const rgb = (c) => `rgb(${c.join(',')})`;
-  st.setProperty('--accent', rgb(acc));
-  st.setProperty('--accent-hover', rgb(mixRgb(acc, dark ? white : [0, 0, 0], 0.12)));
-  st.setProperty('--on-accent', rgb(inkOk ? ink : white));
-  st.setProperty('--check-img', inkOk ? 'var(--check-dark)' : 'var(--check-light)');
-  st.setProperty('--dash-img', inkOk ? 'var(--dash-dark)' : 'var(--dash-light)');
-}
-// Mica: the window has a backdrop (the core applied it, `appInfo.backdrop`), so the window colour may be transparent (class `mica`, see styles.css).
-// Only when Windows' own transparency is on and no contrast theme is active, and only while the app theme equals the system theme, because the
-// Mica material follows the system theme: a light app on a dark Mica would be unreadable.
-// shortcut: the text contrast over the Mica material is not measured (it depends on the wallpaper; the material is close to --bg-base), upgrade: sample the window colour under the text, or draw a solid strip behind long text.
 const transMq = matchMedia('(prefers-reduced-transparency: reduce)');
-let backdropOn = false;
-function applyBackdrop() {
-  const p = themePref();
-  const same = p === 'system' || p === (darkMq.matches ? 'dark' : 'light');
-  document.documentElement.classList.toggle('mica', backdropOn && same && !transMq.matches && !forcedMq.matches);
+function themePref() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    if (THEMES.includes(v)) return v;
+    const w = darkMq.matches ? 'dark' : 'light';
+    localStorage.setItem(THEME_KEY, w);
+    return w;
+  } catch { return darkMq.matches ? 'dark' : 'light'; }
 }
-function applyTheme() {
-  const p = themePref();
-  document.documentElement.dataset.theme = p === 'system' ? (darkMq.matches ? 'dark' : 'light') : p;
-  applyAccent();
-  applyBackdrop();
+function glassPct() {
+  try { const n = Number(localStorage.getItem(GLASS_KEY)); if (Number.isInteger(n) && n >= 10 && n <= 65 && n % 5 === 0) return n; } catch { /* the default */ }
+  return 45;
+}
+let backdropOn = false;
+function applyTheme(notify = true) {
+  const t = themePref(), root = document.documentElement;
+  root.dataset.theme = t;
+  root.style.setProperty('--glass-a', String(Math.round((100 - glassPct())) / 100));
+  root.classList.toggle('backdrop', t === 'glass' && backdropOn && !transMq.matches && !forcedMq.matches);
+  // the native frame and the Mica material follow the theme, and a resize gap shows the theme's own colour (docs/ui.md)
+  if (notify) invoke('window_theme', { theme: t }).catch(() => {});
 }
 function setThemePref(v) {
-  try { if (v === 'light' || v === 'dark') localStorage.setItem(THEME_KEY, v); else localStorage.removeItem(THEME_KEY); } catch { /* storage unavailable: the choice lasts until the window closes */ }
+  if (!THEMES.includes(v)) return;
+  try { localStorage.setItem(THEME_KEY, v); } catch { /* storage unavailable: the choice lasts until the window closes */ }
   applyTheme();
 }
-darkMq.addEventListener('change', applyTheme);
-forcedMq.addEventListener('change', applyTheme);
-transMq.addEventListener('change', applyBackdrop);
-applyTheme();
+function setGlassPct(v, store) {
+  const n = Math.min(65, Math.max(10, Math.round(Number(v) / 5) * 5));
+  document.documentElement.style.setProperty('--glass-a', String(Math.round(100 - n) / 100));
+  if (store) { try { localStorage.setItem(GLASS_KEY, String(n)); } catch { /* the value lasts until the window closes */ } }
+}
+forcedMq.addEventListener('change', () => applyTheme(false));
+transMq.addEventListener('change', () => applyTheme(false));
+applyTheme(false);
 
 // Registry and file system strings are untrusted (the WebView may run elevated): every dynamic string goes through esc().
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -145,7 +130,7 @@ const state = {
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
   selected: new Set(), expanded: new Set(),
-  busy: false, menu: false, keysOpen: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
+  busy: false, menu: false, techOpen: false, keysOpen: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
   update: null, updating: false,
   trace: null,
@@ -435,59 +420,59 @@ const dis = () => (state.busy ? 'disabled' : '');
 
 views.list = () => (state.tab === 'history' ? viewHistory() : state.tab === 'startup' ? viewStartup() : state.tab === 'browser' ? viewBrowser() : viewPrograms());
 
+// The programs workspace (docs/redesign.md): the heading with its count, the toolbar, the list and, when the window is wide enough, the detail panel
+// beside it. A window below 800 px shows the panel as a focused view (view 'card') with "Назад".
 function viewPrograms() {
-  const tabs = tabsHtml();
-  const item = (act, glyph, label) => `<button role="menuitem" class="menuitem" data-act="${act}">${ic(glyph)} ${label}</button>`;
-  const moreBtn = `<div class="menuwrap"><button class="btn secondary" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
-    ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('who-open', '\uE721', S.whoStart)}${item('orph-open', '\uE74C', S.orphStart)}${item('finder-pick', '\uE81D', S.finderMenuPick)}${item('finder-list', '\uE8A1', S.finderMenuList)}${item('force-open', '\uE74D', S.forceStart)}${item('trace-open', '\uE8E5', S.traceStart)}${item('export-csv', '\uE74E', S.exportCsv)}${item('export-html', '\uE74E', S.exportHtml)}</div>` : ''}</div>`;
+  const focused = state.view === 'card';
+  const side = wide() && !focused;
+  const ready = state.apps && !state.appsError;
+  if (focused) return { html: `<div class="pws"><div class="stripbox"><button class="link back" data-act="home">${ic('\uE76B')} ${S.back}</button></div><div class="pbody solo">${panelHtml()}</div></div>`, bar: '', cls: 'fixed' };
+  const refresh = `<button class="iconbtn edge" data-act="reload" aria-label="${S.refresh}" title="${S.refreshTip}" aria-keyshortcuts="F5" ${dis()}>${ic('\uE72C')}</button>`;
+  const head = `<div class="phead"><div class="ttl"><h1 class="display">${S.homeTitle}</h1><span class="cbadge num" id="cbadge" aria-hidden="true"></span></div><div class="acts">${pickBtn()}${refresh}</div></div>
+    <p class="subtitle hideshort">${S.homeSub}</p><p class="sr" id="count" role="status"></p>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
-  const searchHtml = state.apps && !state.appsError ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"></div>` : '';
-  const head = `<div class="head"><div><h1 class="display">${S.homeTitle}</h1><p class="subtitle hideshort">${S.homeSub}</p></div>${tabs}</div><div class="toolbar">${searchHtml}${sourceFilter()}${hiddenToggle}${pickBtn()}<button class="iconbtn" data-act="finder-pick" aria-label="${S.finderPick}" title="${S.finderPick}" ${dis()}>${ic('')}</button>${moreBtn}</div>${packagesErrorLine()}`;
+  const searchHtml = ready ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('\uE721')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"><span class="kbdhint" aria-hidden="true">${S.searchHint}</span></div>` : '';
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
   } else if (!state.apps) {
     body = loadingBlock(S.loadingRegistry);
   } else {
-    body = `<p class="count" id="count" role="status"></p>${sortHead()}<div id="list" data-rove="button[data-act=open], input[data-act=pick]" data-before="#q"></div>`;
+    body = `<div id="list" data-rove="button[data-act=open], input[data-act=pick]" data-before="#q" aria-label="${S.homeTitle}"></div>`;
   }
-  return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${pickHint()}${body}</div>`, bar: pickBar() };
+  return { html: `<div class="pws"><div class="stripbox">${storeStrip()}${helperStrip()}</div>${head}<div class="toolbar">${searchHtml}${sourceMenu()}${hiddenToggle}${sortMenu()}</div>
+    <div class="stripbox">${packagesErrorLine()}${pickHint()}</div><div class="pbody ${side ? '' : 'solo'}"><div id="listcol">${body}</div>${side ? panelHtml() : ''}</div></div>`, bar: side ? '' : pickBar(), cls: 'fixed' };
 }
 
-// The source filter: one radio group, one Tab stop (Left, Right, Home and End move and select), shown when the list has packages.
+// The source filter and the sort order are menus (role=menu, arrows, Escape returns to the button); the source one is shown when the list has packages.
 const SOURCES = ['all', 'programs', 'store', 'scoop', 'choco'];
 const mgrKind = (a) => a.manager?.kind || null;
-const sourceFilter = () => {
+const menuBtn = (id, act, label, open, extra = '') => `<button class="btn secondary" id="${id}" data-act="${act}" aria-haspopup="menu" aria-expanded="${open}" ${extra} ${dis()}>${label} ${ic('\uE70D')}</button>`;
+const menuItem = (act, attrs, label, checked) => `<button role="menuitemradio" class="menuitem" aria-checked="${checked}" data-act="${act}" ${attrs}>${esc(label)}${checked ? `<span class="tick ic" aria-hidden="true">\uE73E</span>` : ''}</button>`;
+const sourceMenu = () => {
   if (!state.apps || state.appsError) return '';
   const has = { all: true, programs: true, store: state.apps.some((a) => a.package), scoop: state.apps.some((a) => mgrKind(a) === 'scoop'), choco: state.apps.some((a) => mgrKind(a) === 'chocolatey') };
   const ids = SOURCES.filter((id) => has[id]);
   if (ids.length < 3) return '';
-  const label = { all: S.filterAll, programs: S.filterPrograms, store: S.filterPackages, scoop: S.filterScoop, choco: S.filterChoco };
-  const radio = (id) => `<button role="radio" class="${state.source === id ? 'on' : ''}" aria-checked="${state.source === id}" tabindex="${state.source === id ? 0 : -1}" data-act="source" data-source="${id}" ${dis()}>${label[id]}</button>`;
-  return `<div class="seg" role="radiogroup" aria-label="${S.filterLabel}">${ids.map(radio).join('')}</div>`;
+  const label = { all: S.allSources, programs: S.filterPrograms, store: S.filterPackages, scoop: S.filterScoop, choco: S.filterChoco };
+  const open = state.menu === 'source';
+  return `<div class="menuwrap">${menuBtn('srcmenu', 'source-menu', esc(label[state.source] || S.allSources), open, `aria-label="${esc(S.filterLabel)}: ${esc(label[state.source] || S.allSources)}"`)}${open
+    ? `<div class="menu left" id="srcmenulist" role="menu" aria-label="${S.filterLabel}" data-rove="button[role=menuitemradio]">${ids.map((id) => menuItem('source', `data-source="${id}" data-id="${id}"`, label[id], state.source === id)).join('')}</div>` : ''}</div>`;
+};
+const sortLabels = () => ({ name: S.sortName, size: S.sortSize, date: S.sortDate });
+const sortMenu = () => {
+  if (!state.apps || state.appsError) return '';
+  const open = state.menu === 'sort', L = sortLabels(), cur = L[state.sort.key];
+  return `<div class="menuwrap">${menuBtn('sortmenu', 'sort-menu', `${S.sortChoose}: ${esc(cur)}`, open, `aria-label="${esc(S.sortMenuLabel(cur, state.sort.dir))}"`)}${open
+    ? `<div class="menu left" id="sortmenulist" role="menu" aria-label="${S.sortLabel}" data-rove="button[role=menuitemradio]">${Object.entries(L).map(([k, t]) => menuItem('sort', `data-key="${k}" data-id="${k}"`, t, state.sort.key === k)).join('')}</div>` : ''}</div>`;
 };
 const packagesErrorLine = () => (state.packagesError ? strip('info', S.packagesError(state.packagesError), `<button class="btn secondary" data-act="reload">${S.retry}</button>`) : '') + wingetLine();
 // The winget read of the list (docs/package-managers.md): a note while it runs, the code of why it did not, what it found.
 const wingetLine = () => (state.wingetBusy ? `<p class="muted" role="status">${S.wingetReading}</p>` : state.wingetErr ? strip('info', S.errors[state.wingetErr] || S.wingetFailed, `<button class="btn secondary" data-act="winget-load">${S.retry}</button>`) : '');
 
-// Column heads of the list: the three sortable ones are buttons (a second press reverses the order); the scope column only labels.
-const sortHead = () => {
-  const up = state.sort.dir === 'asc';
-  const btn = (key, label, cls) => {
-    const on = state.sort.key === key;
-    return `<button class="sortbtn ${cls}" data-act="sort" data-key="${key}" aria-label="${esc(S.sortBy(label, on ? state.sort.dir : null))}">${esc(label)}${on ? ic(up ? '\uE70E' : '\uE70D') : ''}</button>`;
-  };
-  return `<div class="sorthead ${state.pick ? 'pick' : ''}" role="group" aria-label="${S.sortLabel}"><span class="grow">${btn('name', S.sortName, '')}</span>${btn('size', S.sortSize, 'colsize')}${btn('date', S.sortDate, 'coldate')}<span class="colscope">${S.scopeHead}</span><span class="chevspace"></span></div>`;
-};
-
-function tabsHtml() {
-  const tab = (id, label) => `<button role="tab" class="${state.tab === id ? 'on' : ''}" aria-selected="${state.tab === id}" tabindex="${state.tab === id ? 0 : -1}" data-act="tab" data-tab="${id}">${label}</button>`;
-  return `<div class="seg" role="tablist" aria-label="${S.tabsLabel}">${tab('programs', S.tabPrograms)}${tab('startup', S.tabStartup)}${tab('browser', S.tabBrowser)}${tab('history', S.tabHistory)}</div>`;
-}
-
 const backupNote = (s) => (s.backupDeleted ? (s.hasBackup ? S.purgeUnfinishedShort : S.backupDeletedShort) : s.backupBytes ? S.backupSize(fmtSize(s.backupBytes)) : '');
 function viewHistory() {
-  const head = `<div class="head"><div><h1 class="display">${S.historyTitle}</h1><p class="subtitle">${S.historySub}</p></div>${tabsHtml()}</div>`;
+  const head = `<div class="head"><div><h1 class="display">${S.historyTitle}</h1><p class="subtitle">${S.historySub}</p></div></div>`;
   let body;
   if (state.historyError) body = `${strip('danger', state.historyError)}`;
   else if (!state.history) body = loadingBlock(S.loadingHistory);
@@ -561,7 +546,7 @@ function startupRow(e) {
   return `<div class="card row srow" data-id="${esc(e.id)}">${head}<button role="switch" class="sw" aria-checked="${on}" ${lack ? 'aria-disabled="true"' : ''} data-act="stoggle" data-id="${esc(e.id)}" aria-label="${esc(S.startupSwitchLabel(e.name))}" ${state.sbusy === e.id ? 'aria-busy="true"' : ''}><span class="knob"></span></button></div>`;
 }
 function viewStartup() {
-  const head = `<div class="head"><div><h1 class="display">${S.startupTitle}</h1><p class="subtitle hideshort">${S.startupSub}</p></div>${tabsHtml()}</div>`;
+  const head = `<div class="head"><div><h1 class="display">${S.startupTitle}</h1><p class="subtitle hideshort">${S.startupSub}</p></div></div>`;
   const st = state.startup, nBroken = st ? st.entries.filter((e) => e.deletable && sVisible(e)).length : 0;
   const tool = st ? `<div class="toolbar"><div class="search"><label class="sr" for="sq">${S.startupSearch}</label>${ic('\uE721')}<input id="sq" type="search" autocomplete="off" placeholder="${S.startupSearch}" title="${S.tipSearch}" value="${esc(state.squery)}"></div>
     <label class="check"><input type="checkbox" data-act="show-system" ${state.sshowSystem ? 'checked' : ''}> ${S.startupShowSystem}</label>
@@ -689,7 +674,7 @@ const bBroken = () => bDeletable().filter((e) => e.state !== 'ok');
 const bDelOpen = (only) => set({ modal: 'browser-del', bdel: new Set(only ? [only] : []) });
 const bMixed = () => new Set(bDeletable().filter((e) => state.bdel?.has(e.id)).map((e) => e.scope)).size > 1;
 function viewBrowser() {
-  const head = `<div class="head"><div><h1 class="display">${S.browserTitle}</h1><p class="subtitle hideshort">${S.browserSub}</p></div>${tabsHtml()}</div>`;
+  const head = `<div class="head"><div><h1 class="display">${S.browserTitle}</h1><p class="subtitle hideshort">${S.browserSub}</p></div></div>`;
   const br = state.browser, nBroken = br ? bBroken().length : 0;
   const tool = br ? `<div class="toolbar"><div class="search"><label class="sr" for="bq">${S.browserSearch}</label>${ic('\uE721')}<input id="bq" type="search" autocomplete="off" placeholder="${S.browserSearch}" title="${S.tipSearch}" value="${esc(state.bquery)}"></div>
     ${nBroken ? `<button class="btn secondary" data-act="browser-del-ask" ${dis()}>${S.browserDelBtn(nBroken)}</button>` : ''}</div>` : '';
@@ -793,7 +778,7 @@ const historyRow = (h) => {
     return `<button class="card row" data-act="open-upgrade" data-id="${esc(u.id)}">
       <span class="tile letter sm">${letter(u.name)}</span>
       <span class="grow"><div class="name">${esc(u.name)}</div><div class="muted">${esc([fmtDate(u.startedMs), S.histUpgrade(u.fromVersion, u.toVersion)].join(' · '))}</div></span>
-      ${pill(['muted', S.upgradePill])}${pill([u.status === 'done' ? 'accent' : u.status === 'failed' ? 'danger' : 'warn', S.upgradeStatus[u.status] || u.status])}${ic('')}</button>`;
+      ${pill(['muted', S.upgradePill])}${pill([u.status === 'done' ? 'accent' : u.status === 'failed' ? 'danger' : 'warn', S.upgradeStatus[u.status] || u.status])}${ic('\uE76C')}</button>`;
   }
   const op = h.op, due = bkDue(op);
   return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
@@ -858,67 +843,105 @@ const sourcePill = (a) => {
 };
 const appLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
+// The scroll offset of the list survives a redraw (a selection, an icon, a theme) and a visit to another screen; a new query starts at the top.
+let listTop = 0;
+// A reset of the offset also moves the shown list: render() reads the offset back from the element, because a scroll event is not seen between two redraws in every host.
+const topList = () => { listTop = 0; const l = document.getElementById('list'); if (l) l.scrollTop = 0; };
+const panelTops = {};
+document.addEventListener('scroll', (e) => {
+  if (e.target.id === 'list') listTop = e.target.scrollTop;
+  else if (e.target.classList?.contains('pscroll') && state.appId) panelTops[state.appId] = e.target.scrollTop;
+}, true);
+const progRow = (a) => `
+    <button class="prow" data-act="open" data-id="${esc(a.id)}" ${a.id === state.appId ? 'aria-current="true"' : ''}>
+      ${appTile(a, 'sm')}
+      <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span>
+        <span class="pub">${esc(a.publisher || S.unknown)}</span></span>
+      <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>${ic('\uE76C')}
+    </button>`;
 function renderList() {
   const list = $('#list');
   if (!list) return;
   const apps = filtered();
-  $('#count').textContent = S.found(apps.length) + (state.showHidden ? S.hiddenCount(apps.filter((a) => a.hidden).length) : '') + (state.source === 'all' && apps.some((a) => a.package) ? S.storeCount(apps.filter((a) => a.package).length) : '');
-  list.innerHTML = state.pick && apps.length ? apps.map(pickRow).join('') : apps.length ? apps.map((a) => `
-    <button class="card row" data-act="open" data-id="${esc(a.id)}">
-      ${appTile(a, 'sm')}
-      <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
-        <div class="muted">${appLine(a)}</div></span>
-      <span class="muted colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>
-      <span class="muted coldate">${fmtYmd(a.installDate)}</span>
-      <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span>${ic('')}
-    </button>`).join('') : `<div class="card muted">${S.nothingFound}</div>`;
+  const text = S.found(apps.length) + (state.showHidden ? S.hiddenCount(apps.filter((a) => a.hidden).length) : '') + (state.source === 'all' && apps.some((a) => a.package) ? S.storeCount(apps.filter((a) => a.package).length) : '');
+  $('#count').textContent = text;
+  const badge = $('#cbadge');
+  if (badge) { badge.textContent = nf.format(apps.length); badge.title = text; }
+  list.innerHTML = state.pick && apps.length ? apps.map(pickRow).join('') : apps.length ? apps.map(progRow).join('')
+    : `<div class="empty">${S.noMatch}${state.query || state.source !== 'all' ? `<br><button class="btn secondary" data-act="reset-filters">${S.resetFilters}</button>` : ''}</div>`;
   roveApply(list);
+  list.scrollTop = listTop;
   loadIcons();
 }
+// A program the filters no longer show is no longer selected: its details and removal actions go (spec: no stale details).
+const staleSelection = () => !!state.appId && ['list', 'card'].includes(state.view) && !state.modal && !!state.apps && !filtered().some((a) => a.id === state.appId);
+function dropStale() {
+  if (!staleSelection()) return false;
+  Object.assign(state, { appId: null, details: null, detailsError: null, pkg: null, cardFinder: null, view: 'list' });
+  return true;
+}
+// Show a program that was opened from elsewhere (a window answer, a trace, a forced removal, history): filters that would hide it are cleared.
+function revealInList() { state.query = ''; state.source = 'all'; topList(); }
 
-views.card = () => {
-  const d = state.details;
-  const back = `<button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>`;
-  if (state.detailsError) return { html: `<div class="col">${back}<div class="strip danger">${esc(state.detailsError)}</div></div>`, bar: '' };
-  if (!d) return { html: `<div class="col">${back}${loadingBlock(S.loadingCard)}</div>`, bar: '' };
-  const a = d.app;
-  const folder = (p) => p ? `<button class="iconbtn" data-act="folder" data-path="${esc(p)}" title="${S.showInFolder}">${ic('')}</button>` : '';
+// ---- the detail panel ----
+const panelRegion = (inner, foot = '', cls = '') => `<aside id="panel" class="${cls}" role="region" aria-labelledby="ptitle"><div class="pscroll">${inner}</div>${foot}</aside>`;
+function panelHtml() {
+  if (state.pick && wide() && state.view !== 'card') return pickPanel();
+  const id = state.appId, d = state.details?.app.id === id ? state.details : null;
+  if (!id) return panelRegion(`<div class="pplace">${ic('\uE71D')}<p id="ptitle" tabindex="-1">${S.panelEmpty}</p></div>`);
+  if (state.detailsError) return panelRegion(`<div class="phd"><span class="tile lg warn">${ic('\uE7BA')}</span><h2 id="ptitle" tabindex="-1">${S.panelErrorTitle}</h2></div>
+    ${strip('danger', state.detailsError, `<button class="btn secondary" data-act="card-retry">${S.retry}</button>`)}`);
+  if (!d) {
+    const a = (state.apps || []).find((x) => x.id === id);
+    return panelRegion(`<div class="phd">${a ? appTile(a, 'lg') : '<span class="tile lg"></span>'}<div><h2 id="ptitle" tabindex="-1">${esc(a?.displayName || S.panelLoadingTitle)}</h2></div></div>${loadingBlock(S.loadingCard)}`);
+  }
+  return cardPanel(d);
+}
+function cardPanel(d) {
+  const a = d.app, pkg = !!a.package;
+  const folder = (p) => p ? `<button class="iconbtn" data-act="folder" data-path="${esc(p)}" title="${S.showInFolder}">${ic('\uE838')}</button>` : '';
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
-  const sub = [a.publisher, a.displayVersion, a.installDate && longYmd(a.installDate)].filter(Boolean).map(esc).join(' · ');
-  const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn()
-    ? strip('warn', S.perMachineWarn, grantBtn()) : '';
+  const path = pkg ? a.package.installedPath : a.installLocation;
+  const sourceName = pkg ? S.srcStoreFull : a.manager ? (S.mgrName[a.manager.kind] || a.manager.kind) : S.srcWindows;
+  const kv = [[S.kVersion, a.displayVersion ? esc(a.displayVersion) : S.unknown], [S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown],
+    [S.kDate, esc(longYmd(a.installDate) || S.unknown)], [S.kAccess, a.perUser ? S.onlyMe : S.forAll], [S.kSource, esc(sourceName)]];
+  const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn() ? strip('warn', S.perMachineWarn, grantBtn()) : '';
   const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
-    ? (d.trace.trusted ? `${strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))}`
-      : `${strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))}`) : '';
-  const hid = a.hidden ? strip('warn', a.package ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
-  const html = `<div class="col">${back}
-    <div class="head" style="justify-content:flex-start;align-items:center;gap:20px;flex-wrap:nowrap">
-      ${appTile(a, 'lg')}
-      <div><h1 class="display">${esc(a.displayName)}</h1><p class="subtitle" style="margin-top:6px">${sub || '—'}</p></div></div>
-    ${finderCardStrips(a)}${hid}${warn}${mgrCardStrips(d)}${pkgStrips(d)}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${err}${tr}
-    <div class="card"><h3 style="margin-bottom:16px">${S.details}</h3><dl class="kv">
-      ${a.package ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
-      ${row(S.kDate, esc(longYmd(a.installDate) || S.unknown))}
-      ${row(S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown)}
+    ? (d.trace.trusted ? strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))
+      : strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))) : '';
+  const hid = a.hidden ? strip('warn', pkg ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
+  const off = d.launchError || (isMgrOnly(d.launch) && d.managerRefused) || (pkg && state.pkg?.id === a.id && state.pkg.running.length);
+  const tech = !state.techOpen ? '' : `<div class="ptech" id="ptech"><dl class="kv">
+      ${pkg ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${mgrRows(a, row)}
-      ${!a.package && d.launch && !d.launch.launcher && !isMgrOnly(d.launch) ? row(S.kInstaller, esc(d.launch.kind ? kindLabel(d.launch) : d.launch.quiet ? S.installerOwnQuiet : S.installerUnknown)) : ''}
-      </dl>
-      <details class="more"><summary>${S.techDetails}</summary><dl class="kv" style="margin-top:8px">
+      ${!pkg && d.launch && !d.launch.launcher && !isMgrOnly(d.launch) ? row(S.kInstaller, esc(d.launch.kind ? kindLabel(d.launch) : d.launch.quiet ? S.installerOwnQuiet : S.installerUnknown)) : ''}
       ${row(S.kId, esc(a.id), true)}
-      ${a.package ? pkgTech(a, row) : `${a.productCode ? row(S.kProduct, esc(a.productCode), true) : ''}
-      ${row(S.kSources, a.sources.map((s) => esc(regDisplay(s))).join('<br>'), true)}
+      ${pkg ? pkgTech(a, row) : `${a.productCode ? row(S.kProduct, esc(a.productCode), true) : ''}
+      ${row(S.kSources, a.sources.map((x) => esc(regDisplay(x))).join('<br>'), true)}
       ${row(S.kIcon, a.displayIcon ? esc(a.displayIcon) : S.unknown, !!a.displayIcon)}
       ${row(S.kUninstall, a.uninstallString ? esc(a.uninstallString) : S.unknown, !!a.uninstallString)}
       ${d.launch ? row(S.kWillRun, esc([d.launch.exe, d.launch.args].filter(Boolean).join(' ')), true) : ''}
       ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${d.launch?.quiet?.from === 'registered' ? S.kQuietUsed : S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}
-      ${d.launch?.quiet ? row(S.kQuietRun, esc(quietCmd(d.launch)), true) : ''}`}
-      </dl></details></div></div>`;
-  const bar = `<div><div class="lbl">${S.sizeEstimate}</div><div class="tot">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : '—'}</div></div>
-    <div class="acts"><button class="btn secondary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
-    <button class="btn primary" data-act="confirm" ${dis()} ${d.launchError || (isMgrOnly(d.launch) && d.managerRefused) || (a.package && state.pkg?.id === a.id && state.pkg.running.length) ? 'disabled' : ''}>${a.package ? S.pkgRun : S.runUninstaller}</button></div>`;
-  return { html, bar };
-};
+      ${d.launch?.quiet ? row(S.kQuietRun, esc(quietCmd(d.launch)), true) : ''}`}</dl></div>`;
+  const consq = d.launch?.launcher ? S.consqLauncher : pkg ? S.consqPackage : isMgrOnly(d.launch) ? S.consqManager : S.consqDesktop;
+  const inner = `<div class="phd">${appTile(a, 'lg')}<div><h2 id="ptitle" tabindex="-1">${esc(a.displayName)}</h2><div class="pubn">${esc(a.publisher || S.unknown)}</div></div></div>
+    <dl class="prows">${kv.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+    <div class="ptools">${path ? `<button class="link" data-act="folder" data-path="${esc(path)}">${ic('\uE838')} ${S.showInFolder}</button>` : '<span></span>'}
+      <button class="link" data-act="tech-toggle" aria-expanded="${!!state.techOpen}" aria-controls="ptech">${S.techToggle} ${ic(state.techOpen ? '\uE70E' : '\uE70D')}</button></div>${tech}
+    <div style="margin-top:16px">${finderCardStrips(a)}${mgrCardStrips(d, 'info')}${pkgStrips(d, 'info')}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${tr}</div>`;
+  const foot = `<div class="pstrips" style="padding-top:12px">${hid}${warn}${mgrCardStrips(d, 'act')}${pkgStrips(d, 'act')}${err}</div><p class="consq">${consq}</p>
+    <div class="pfoot"><button class="btn primary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
+    <button class="btn destructive" data-act="confirm" ${dis()} ${off ? 'disabled' : ''}>${pkg ? S.removePackage : S.removeDesktop}</button></div>`;
+  return panelRegion(inner, foot);
+}
+function pickPanel() {
+  const ids = [...state.pick], n = ids.length, byId = new Map((state.apps || []).map((x) => [x.id, x]));
+  return `<aside id="panel" class="pickpanel" role="region" aria-labelledby="ptitle"><div class="pscroll"><h2 id="ptitle" tabindex="-1" style="margin:0;font:600 var(--fs-l) var(--font-display)">${S.pickPanelTitle(n)}</h2>
+    ${n ? `<ol class="plist">${ids.map((id, i) => `<li><span class="ordbadge">${i + 1}</span><span class="nm">${esc(byId.get(id)?.displayName || id)}</span></li>`).join('')}</ol>` : `<p class="muted">${S.pickPanelHint}</p>`}</div>
+    <div class="pfoot"><button class="btn secondary" data-act="pick-cancel" ${dis()}>${S.cancel}</button><button class="btn primary" data-act="batch-prepare" ${n && !state.busy ? '' : 'disabled'}>${S.batchNext(n)}</button></div></aside>`;
+}
+views.card = viewPrograms;
 
 // ---------- package managers (docs/package-managers.md) ----------
 const isMgrOnly = (l) => !!l?.manager?.only;
@@ -928,17 +951,17 @@ const mgrErr = (d) => (d.launchError === 'MANAGER_GLOBAL' && d.app.manager ? S.s
 const wingetOf = (a) => state.winget?.byApp?.[a.id] || null;
 const upgradeCmd = (w) => `winget upgrade --id ${w.id} -e -s winget --version ${w.upgrade} --disable-interactivity`;
 // Strips of a card: what the manager says about the program, why its command cannot run here, and the upgrade winget offers.
-function mgrCardStrips(d) {
+function mgrCardStrips(d, part) {
   const a = d.app, m = a.manager, w = wingetOf(a);
-  let out = '';
+  let out = '', act = '';
   if (m) {
     if (m.noRoute === 'MANAGER_LABEL_ONLY') out += strip('info', S.chocoLabelOnly);
     if (m.userOverride) out += strip('info', S.chocoOverride);
     if (m.kind === 'chocolatey' && m.deps?.length) out += strip('info', S.chocoDeps(m.deps.join(', ')));
-    if (isMgrOnly(d.launch) && d.managerRefused) out += strip('warn', S.errors[d.managerRefused] || d.managerRefused);
+    if (isMgrOnly(d.launch) && d.managerRefused) act += strip('warn', S.errors[d.managerRefused] || d.managerRefused);
   }
   if (w?.upgrade) out += strip('info', `${S.wingetUpgrade(w.upgrade)}. ${S.upgradeFromTo(w.installed || a.displayVersion || '?', w.upgrade)}`, state.info.elevated && !state.info.sandbox ? '' : `<button class="btn secondary" data-act="upgrade-open" ${dis()}>${S.upgradeBtn}</button>`);
-  return out;
+  return part === 'act' ? act : part === 'info' ? out : out + act;
 }
 function mgrRows(a, row) {
   const m = a.manager, w = wingetOf(a);
@@ -955,10 +978,11 @@ function mgrRows(a, row) {
 }
 
 // The package part of a card (docs/store-apps.md). Strips: what a package is, a launch error code, the programs that run it.
-const pkgStrips = (d) => {
+const pkgStrips = (d, part) => {
   if (!d.app.package) return '';
   const run = state.pkg && state.pkg.id === d.app.id ? state.pkg.running : [];
-  return strip('info', S.pkgCardNote) + (run.length ? strip('warn', S.pkgReasons.PKG_RUNNING(run.join(', ')), `<button class="btn secondary" data-act="pkg-recheck" ${dis()}>${S.recheck}</button>`) : '');
+  const note = strip('info', S.pkgCardNote), act = run.length ? strip('warn', S.pkgReasons.PKG_RUNNING(run.join(', ')), `<button class="btn secondary" data-act="pkg-recheck" ${dis()}>${S.recheck}</button>`) : '';
+  return part === 'act' ? act : part === 'info' ? note : note + act;
 };
 const pkgRows = (a, row) => {
   const p = a.package;
@@ -1463,7 +1487,7 @@ async function finderMap(cmd, name) {
   const a = reply.answer;
   if (a.type === 'program') {
     state.busy = false; state.finder = null; // openCard sets the view in the same tick, so no render sees a finder view without its state
-    await openCard(a.app.id, { id: a.app.id, name: a.app.name, how: a.how, facts: a.facts });
+    await openCard(a.app.id, { id: a.app.id, name: a.app.name, how: a.how, facts: a.facts }, true);
   } else if (a.type === 'unlisted') await finderUnlisted(reply);
   else set({ view: 'finder', finder: { phase: 'answer', reply }, busy: false });
 }
@@ -1688,7 +1712,8 @@ views.review = () => {
   const bigLine = state.preview
     ? `<h1 class="big">${fmtSize(total)}<small>${S.leftovers}</small></h1>`
     : `<h1 class="big">${fmtSize(selNow.reduce((n, c) => n + c.size, 0))}<small>${S.toRemove}</small></h1><p class="count" style="margin:4px 0 0">${esc(S.ofFound(fmtSize(total), selNow.length))}</p>`;
-  const head = `<div class="head"><div><p class="eyebrow">${esc(eyebrow)}</p>
+  const who = state.preview ? state.details?.app : op?.app; // the identity line: the program the preview or the removal is about
+  const head = `<div class="head"><div>${who ? `<div class="ident">${appTile(who, 'sm')}<span>${esc(who.displayName)}</span></div>` : ''}<p class="eyebrow">${esc(eyebrow)}</p>
     ${bigLine}
     <p class="subtitle hideshort">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
@@ -1770,7 +1795,7 @@ views.result = () => {
   // A finished operation can be searched again (docs/restore.md "Rescan"): what the program or Windows left later is found, earlier items stay.
   const rescan = !scanLabel && !op.backupDeleted && !intr.size && !pkgUnsettled(op) && ['completed', 'completedWithWarnings', 'partiallyCompleted', 'restored', 'partiallyRestored'].includes(op.status);
   const item = (act, label, cls = '', off = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()} ${off ? `disabled title="${esc(off)}"` : ''}>${label}</button>`;
-  const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="more-menu" aria-haspopup="menu" aria-expanded="${!!state.menu}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu
+  const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="res-menu" aria-haspopup="menu" aria-expanded="${state.menu === 'result'}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu === 'result'
     ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${restorable(op).length || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger', pkgUnsettled(op) ? S.purgeBlocked : '') : ''}</div>` : ''}</div>`;
   const bar = `<div><div class="lbl">${rsel.size ? S.restoreSelLabel(rsel.size, nRest) : S.canRestore(nRest)}</div></div>
     <div class="acts">${moreMenu}
@@ -1958,35 +1983,55 @@ async function wingetAutoSet(on) {
 }
 
 let popoverShown = false;
+const popoverOpener = (kind) => $(kind === 'look' ? '[data-act="look"]' : '[data-act="settings"]');
+// The appearance panel (title bar, spec "Appearance"): three labelled window thumbnails, and the transparency slider only in Прозрачная.
+function lookHtml() {
+  const t = themePref(), pct = glassPct();
+  const thumb = (v, label) => `<label class="thumb t-${v}"><input type="radio" id="th-${v}" name="theme" value="${v}" ${t === v ? 'checked' : ''}>
+    <span class="pic"><span class="ts"></span><span class="tw"><i class="sel"></i><i></i><i></i><i class="pn"></i></span><span class="tk ic" aria-hidden="true">\uE73E</span></span><span class="lbl">${label}</span></label>`;
+  return `<div class="card" role="dialog" aria-labelledby="lt"><div class="lookhead"><h3 id="lt">${S.look}</h3><button class="iconbtn" data-act="look-close" aria-label="${S.lookClose}" title="${S.lookClose}">${ic('\uE711')}</button></div>
+    <fieldset class="thumbs"><legend class="sr">${S.look}</legend>${thumb('light', S.themeLight)}${thumb('dark', S.themeDark)}${thumb('glass', S.themeGlass)}</fieldset>
+    ${t === 'glass' ? `<div class="alpharow"><label class="lbl" for="glassr"><span>${S.glassAlpha}</span><span id="glassv" class="num">${S.glassPct(pct)}</span></label>
+      <input id="glassr" type="range" min="10" max="65" step="5" value="${pct}" aria-valuetext="${S.glassPct(pct)}"></div>` : ''}</div>`;
+}
 function renderPopover() {
   const p = $('#popover');
   const hadFocus = p.contains(document.activeElement);
-  if (!state.popover) {
+  const kind = state.popover === 'look' ? 'look' : state.popover ? 'settings' : null;
+  const lookBtn = $('[data-act="look"]');
+  if (lookBtn) lookBtn.setAttribute('aria-expanded', String(kind === 'look'));
+  if (!kind) {
     p.hidden = true;
-    if (popoverShown && hadFocus) $('[data-act="settings"]').focus();
+    if (popoverShown && hadFocus) popoverOpener(popoverShown)?.focus();
     popoverShown = false;
     return;
   }
+  if (popoverShown && popoverShown !== kind) { popoverShown = false; p._html = null; } // another panel: it takes the focus like a new one
   p.hidden = false;
+  p.className = `at-${kind}`;
   const fk = hadFocus ? focusKey(document.activeElement) : null;
-  const i = state.info;
-  const theme = themePref();
-  const themeSet = `<fieldset class="themeset"><legend>${S.themeTitle}</legend><div class="seg">${S.themeOpts.map(([v, label]) => `<label class="segopt"><input class="sr" type="radio" name="theme" value="${v}" ${theme === v ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div></fieldset>`;
-  const keys = `<details class="more" id="keysd" ${state.keysOpen ? 'open' : ''}><summary>${S.keysTitle}</summary><div class="keylist">${S.keys.map(([k, t]) => `<div class="keyrow"><span class="keys">${esc(k)}</span><span class="muted">${esc(t)}</span></div>`).join('')}</div></details>`;
-  const html = `<div class="card" role="dialog" aria-labelledby="pt"><h3 id="pt" style="margin-bottom:12px">${S.settings}</h3><dl class="kv">
+  let html;
+  if (kind === 'look') html = lookHtml();
+  else {
+    const i = state.info;
+    const themeName = { light: S.themeLight, dark: S.themeDark, glass: S.themeGlass }[themePref()];
+    const keys = `<details class="more" id="keysd" ${state.keysOpen ? 'open' : ''}><summary>${S.keysTitle}</summary><div class="keylist">${S.keys.map(([k, t]) => `<div class="keyrow"><span class="keys">${esc(k)}</span><span class="muted">${esc(t)}</span></div>`).join('')}</div></details>`;
+    html = `<div class="card" role="dialog" aria-labelledby="pt"><h3 id="pt" style="margin-bottom:12px">${S.settings}</h3><dl class="kv">
     <dt>${S.version}</dt><dd><span>${esc(i.version)}</span></dd>
     ${helperRow()}
     ${i.sandbox ? `<dt>${S.sandboxPath}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span></dd>` : ''}
     ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${pathWbr(i.protectedDir)}</span></dd>` : ''}
-    <dt>${S.dataFolder}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span><button class="btn secondary" data-act="folder" data-path="${esc(i.dataDir)}">${S.openFolder}</button></dd></dl>
-    ${bkMarkup()}${menuMarkup()}${wingetMarkup()}${themeSet}${keys}
+    <dt>${S.dataFolder}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span><button class="btn secondary" data-act="folder" data-path="${esc(i.dataDir)}">${S.openFolder}</button></dd>
+    <dt>${S.appearanceRow}</dt><dd><span>${esc(themeName)}</span><button class="btn secondary" data-act="look-from-settings">${S.appearanceOpen}</button></dd></dl>
+    ${bkMarkup()}${menuMarkup()}${wingetMarkup()}${keys}
     <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
+  }
   const rewritten = setHtml(p, html);
-  if (rewritten) state.bkDraft = null; // the markup is the stored state again
-  if (!popoverShown) { popoverShown = true; (p.querySelector('button, input') || p).focus(); }
-  else if (rewritten && hadFocus && !refocus(fk)) bkFocusFallback();
-  fillBkSlots();
+  if (rewritten && kind === 'settings') state.bkDraft = null; // the markup is the stored state again
+  if (!popoverShown) { popoverShown = kind; p.tabIndex = -1; (p.querySelector('input:checked:not(:disabled), button:not(:disabled), input:not(:disabled)') || p).focus(); } // a running step disables some controls: the first usable one takes the focus
+  else if (rewritten && hadFocus && !refocus(fk)) { if (kind === 'settings') bkFocusFallback(); else (p.querySelector('input:checked') || p).focus(); }
+  if (kind === 'settings') fillBkSlots();
 }
 
 // ---- installed together (3k, docs/installed-with.md): programs the same traced installer run created ----
@@ -2183,7 +2228,7 @@ function renderModal(fk) {
   const inner = !opened && state.modal && m.contains(document.activeElement) ? focusKey(document.activeElement) : null;
   const rewrote = setHtml(m, state.modal ? modalHtml() : '');
   if (rewrote && inner) refocus(inner);
-  for (const sel of ['#titlebar', '#banner', '#main', '#bar', '#popover']) $(sel).inert = !!state.modal;
+  for (const sel of ['#sidebar', '#titlebar', '#banner', '#main', '#bar', '#popover']) $(sel).inert = !!state.modal;
   shownModal = state.modal;
   if (opened) $(['restore-links', 'reinstall'].includes(state.modal) ? '#mgo' : '#mcancel').focus();
   if (closed) { const k = modalReturn; modalReturn = null; return k; }
@@ -2269,15 +2314,12 @@ const pickBar = () => {
 // Why a row cannot be ticked, or '': a program needs an uninstall command; a package is blocked when it is a framework or a part of Windows.
 const pickOff = (a) => (a.package ? (a.hidden === 'framework' ? S.pkgReasons.PKG_FRAMEWORK : a.hidden === 'systemPackage' ? S.pkgReasons.PKG_SYSTEM : '') : a.uninstallString ? '' : S.pickNoCommand);
 const pickRow = (a) => `
-  <label class="card row" ${pickOff(a) ? `title="${esc(pickOff(a))}"` : ''}>
+  <label class="prow" ${pickOff(a) ? `title="${esc(pickOff(a))}"` : ''}>
     <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${pickOff(a) ? 'disabled' : ''}>
     <span class="ordbadge ${state.pick.has(a.id) ? '' : 'off'}">${state.pick.has(a.id) ? `${[...state.pick].indexOf(a.id) + 1}<span class="sr"> ${S.orderOf}</span>` : ''}</span>
     ${appTile(a, 'sm')}
-    <span class="grow"><div class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</div>
-      <div class="muted">${appLine(a)}</div></span>
-    <span class="muted colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>
-    <span class="muted coldate">${fmtYmd(a.installDate)}</span>
-    <span class="muted colscope">${a.perUser ? S.onlyMe : S.forAll}</span></label>`;
+    <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span><span class="pub">${esc(a.publisher || S.unknown)}</span></span>
+    <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span></label>`;
 
 // A package's launch error is a code (see pkgText); other errors are core texts.
 const reasonText = (r) => pkgText(r) || S.errors[r] || detailText(r);
@@ -2443,7 +2485,7 @@ for (const k of ['outcome', 'review', 'result']) { const f = views[k]; views[k] 
 // and found again afterwards; the caret of a text field comes back with it.
 const attrEsc = (v) => String(v).replace(/["\\]/g, '\\$&');
 function focusKey(el) {
-  const root = el?.closest?.('#main, #bar, #popover, #modal, #banner, #toast');
+  const root = el?.closest?.('#main, #bar, #popover, #modal, #banner, #toast, #sidebar');
   if (!root || el === root) return null;
   const ds = Object.entries(el.dataset).filter(([k]) => k !== 'indet'); // data-indet only marks a state, it changes with the redraw
   if (!el.id && !ds.length) return null;
@@ -2460,11 +2502,74 @@ function refocus(k) {
   if (k.range) { try { el.setSelectionRange(...k.range); } catch { /* not a text field */ } }
   return true;
 }
-// After a change of screen the focus goes to its heading (a keyboard user then continues from the top of the new content, a reader says where it is).
-const focusHeading = () => { const h = $('#main h1'); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } };
+// After a change of screen the focus goes to its heading (a keyboard user then continues from the top of the new content, a reader says where it is);
+// the focused detail view (a narrow window) takes the panel title.
+const focusHeading = () => { const h = state.view === 'card' ? $('#ptitle') : $('#main h1'); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } };
 
-let shownScreen;
+// ---- the sidebar: sections, tools, settings (docs/redesign.md). A button leaves the screen through `leave()`, which runs the exits of the current view. ----
+const railMq = matchMedia('(max-width: 1099px)'), wideMq = matchMedia('(min-width: 800px)');
+const wide = () => wideMq.matches;
+const NAV_SECTIONS = [['programs', 'tabPrograms', '\uE71D'], ['startup', 'tabStartup', '\uE7E8'], ['browser', 'tabBrowser', '\uEA86'], ['history', 'tabHistory', '\uE81C']];
+// Screens that wait for something or hold a running step cannot be left (the same rule as the back key); on the review, outcome and result of a
+// batch member "back" means the batch summary, so the sidebar waits there too.
+function canLeave() {
+  const v = state.view;
+  if (state.busy || ['loading', 'running', 'working'].includes(v)) return false;
+  if (v === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return false;
+  if (v === 'force' && state.force?.phase === 'checking') return false;
+  if (v === 'finder' && ['waiting', 'mapping'].includes(state.finder?.phase)) return false;
+  if (v === 'batch' && state.batch?.phase === 'running') return false;
+  return true;
+}
+const canNav = () => canLeave() && !(inBatch() && ['outcome', 'review', 'result'].includes(state.view));
+// The exit side effects of the current view and the state patch that ends it; who and orphans keep their report on purpose.
+function leaveCurrent() {
+  switch (state.view) {
+    case 'trace':
+      if (state.trace?.phase !== 'done') invoke('trace_cancel').catch(() => {});
+      return { trace: null };
+    case 'force': return { force: null };
+    case 'finder': return { finder: null, busy: false };
+    case 'batch': return state.batch?.phase === 'confirm' ? { batch: null } : state.batch?.phase === 'done' ? { batch: null, pick: null } : {};
+    default: return {};
+  }
+}
+// Leave the current screen for a tool or a section: false (nothing done) while it cannot be left; the target sets its own state in the `set` that follows.
+function leave() {
+  if (!canNav()) return false;
+  Object.assign(state, leaveCurrent(), { popover: false, menu: false });
+  return true;
+}
+const navCurrent = () => (['trace', 'force', 'orphans', 'finder'].includes(state.view) ? state.view : state.view === 'who' ? 'more' : state.tab);
+function renderSidebar() {
+  const rail = railMq.matches, off = !canNav(), cur = navCurrent();
+  const btn = (act, glyph, label, key, attrs = '') => {
+    const t = off ? S.navWait : rail ? label : '';
+    return `<button class="navbtn" data-act="${act}" ${attrs} ${key === cur ? 'aria-current="page"' : ''} ${off ? 'aria-disabled="true"' : ''} ${rail ? `aria-label="${esc(label)}"` : ''} ${t ? `title="${esc(t)}"` : ''}>${ic(glyph)}<span class="navlbl">${esc(label)}</span></button>`;
+  };
+  const open = state.menu === 'tools';
+  const mi = (act, glyph, label, off2 = '') => `<button role="menuitem" class="menuitem" data-act="${act}" ${off2}>${ic(glyph)} ${label}</button>`;
+  const noList = state.apps ? '' : 'disabled';
+  const menu = open ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]:not(:disabled)">${mi('who-open', '\uE721', S.whoStart)}${mi('finder-list', '\uE8A1', S.finderMenuList)}${mi('export-csv', '\uE74E', S.exportCsv, noList)}${mi('export-html', '\uE74E', S.exportHtml, noList)}</div>` : '';
+  const more = `<div class="navmenu"><button class="navbtn ${open ? 'menu-open' : ''}" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${open}" ${cur === 'more' ? 'aria-current="page"' : ''} ${off ? 'aria-disabled="true"' : ''} ${rail ? `aria-label="${S.toolMore}"` : ''} ${off ? `title="${S.navWait}"` : rail ? `title="${S.toolMore}"` : ''}>${ic('\uE712')}<span class="navlbl">${S.toolMore}</span></button>${menu}</div>`;
+  const html = `<nav class="snav" aria-label="${S.navSections}">${NAV_SECTIONS.map(([id, k, g]) => btn('tab', g, S[k], id, `data-tab="${id}"`)).join('')}</nav>
+    <div class="navlabel" id="navtools">${S.navTools}</div>
+    <nav class="snav" aria-labelledby="navtools">${btn('finder-pick', '\uE81D', S.finderMenuPick, 'finder')}${btn('orph-open', '\uE74C', S.orphStart, 'orphans')}${btn('trace-open', '\uE8E5', S.traceStart, 'trace')}${btn('force-open', '\uE74D', S.forceStart, 'force')}${more}</nav>
+    <div class="navgap"></div><div class="navdiv"></div>
+    <button class="navbtn" data-act="settings" aria-haspopup="dialog" aria-expanded="${state.popover === 'settings'}" ${rail ? `aria-label="${S.settings}" title="${S.settings}"` : ''}>${ic('\uE713')}<span class="navlbl">${S.settings}</span></button>`;
+  setHtml($('#sidenav'), html);
+  const m = $('#toolsmenu'), b = $('#moremenu');
+  if (m && b) { const r = b.getBoundingClientRect(); m.style.left = `${r.right + 4}px`; m.style.bottom = `${innerHeight - r.bottom}px`; }
+}
+railMq.addEventListener('change', () => renderSidebar());
+wideMq.addEventListener('change', () => render());
+
+let shownScreen, lastView;
 function render() {
+  // one list-and-panel screen: a program that is opened lands on Programs, side by side when the window is wide, as the focused view below 800 px
+  if (state.view === 'card') { state.tab = 'programs'; if (wide()) state.view = 'list'; }
+  const fromCard = lastView === 'card' && state.view === 'list';
+  lastView = state.view;
   const v = views[state.view]();
   const main = $('#main');
   const fk = focusKey(document.activeElement);
@@ -2473,6 +2578,9 @@ function render() {
   const same = screen === shownScreen, first = shownScreen === undefined;
   const top = same ? main.scrollTop : 0;
   shownScreen = screen;
+  const l0 = document.getElementById('list');
+  if (l0) listTop = l0.scrollTop;
+  main.className = v.cls || '';
   main.innerHTML = v.html;
   main.scrollTop = top;
   const bar = $('#bar');
@@ -2482,16 +2590,20 @@ function render() {
   $('#modepill').innerHTML = state.info?.sandbox ? `<span class="pill warn">${S.sandboxPill}</span>`
     : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
-  if (state.view === 'list') { renderList(); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); if (state.tab === 'browser') renderBrowserList(); }
+  if (['list', 'card'].includes(state.view)) { renderList(); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); if (state.tab === 'browser') renderBrowserList(); }
+  const ps = $('#panel .pscroll');
+  if (ps) ps.scrollTop = panelTops[state.appId] || 0;
   roveAll();
-  renderPopover(); renderToast(); renderBanner(); renderDrop();
+  renderSidebar(); renderPopover(); renderToast(); renderBanner(); renderDrop();
   if (state.view === 'result') iwAfterEnsure();
   const back = renderModal(fk);
   loadIcons();
   if (state.modal) return;
-  if (back) { if (!refocus(back)) { if (state.popover) bkFocusFallback(); else focusHeading(); } return; }
+  if (back) { if (!refocus(back)) { if (state.popover === 'settings') bkFocusFallback(); else focusHeading(); } return; }
+  if (fk && fk.root === '#sidebar' && !state.popover) { refocus(fk); return; }
+  if (fromCard) { const row = $(`#list [data-act="open"][data-id="${CSS.escape(state.appId || '')}"]`); if (row) { row.scrollIntoView({ block: 'nearest' }); row.focus({ preventScroll: true }); return; } }
   if (!same && !first) { if (!state.popover) focusHeading(); return; }
-  if (fk && fk.root !== '#modal' && fk.root !== '#popover') refocus(fk);
+  if (fk && fk.root !== '#modal' && fk.root !== '#popover' && !(fk.root === '#sidebar' && state.popover)) refocus(fk);
 }
 
 // ---------- actions ----------
@@ -2572,13 +2684,23 @@ async function loadHistory() {
   try { set({ history: await invoke('history') }); } catch (e) { set({ historyError: String(e) }); }
 }
 
-async function openCard(id, via = null) {
+// Select a program into the panel. `reveal` is for a program found elsewhere (a window answer, a trace, a forced removal): the filters that would
+// hide it are cleared, and a hidden entry turns the hidden toggle on after its details arrive. A slow answer for a program that is no longer the
+// selected one is dropped (side by side with the list the selection changes fast).
+async function openCard(id, via = null, reveal = false) {
+  const name = (state.apps || []).find((x) => x.id === id)?.displayName;
+  if (!via && !reveal && state.appId === id && state.details?.app.id === id && !state.detailsError) { set({ view: 'card' }); return; }
+  if (reveal) revealInList();
+  if (name) announce(S.selectedAnnounce(name));
   set({ view: 'card', appId: id, details: null, detailsError: null, pkg: null, keepFailed: null, cardFinder: via });
   try {
     const details = await invoke('describe_app', { id });
+    if (state.appId !== id) return;
     set({ details });
     if (details.app.package) loadPkgCard(id);
-  } catch (e) { set({ detailsError: String(e) }); }
+    if (reveal && details.app.hidden && !state.showHidden) { state.showHidden = true; await loadApps(); }
+    $('#list [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  } catch (e) { if (state.appId === id) set({ detailsError: String(e) }); }
 }
 
 async function doPreview() {
@@ -2914,15 +3036,18 @@ const actions = {
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
   'win-close': () => appWindow.close(),
-  settings: () => { state.menuError = ''; set({ popover: !state.popover }); if (state.popover) bkOpened(); },
+  settings: () => { state.menuError = ''; set({ popover: state.popover === 'settings' ? false : 'settings', menu: false }); if (state.popover === 'settings') bkOpened(); },
+  look: () => set({ popover: state.popover === 'look' ? false : 'look', menu: false }),
+  'look-close': () => set({ popover: false }),
+  'look-from-settings': () => set({ popover: 'look' }),
   'bk-save': () => { if (state.bk) bkAskOrRun({ autoDelete: bkCurrent().autoDelete, days: bkCurrent().days }, bkTargets(state.bk)); },
   // the other store takes this window's own stored value (the protected file is the one that kept it longer)
   'bk-sync': () => { const v = bkValue(state.bk.own); bkAskOrRun({ autoDelete: v.autoDelete, days: v.days }, ['other']); },
-  'bk-history': () => { set({ popover: false, tab: 'history', view: 'list' }); loadHistory(); },
+  'bk-history': () => { if (!leave()) return; set({ tab: 'history', view: 'list' }); loadHistory(); },
   'menu-fix': () => menuSet(true),
   'bk-confirm-go': () => { const a = state.bkAsk; set({ modal: null, bkAsk: null }); if (a) bkRun(a.want, a.targets, true); },
-  reload: () => loadApps(),
-  source: (el) => set({ source: el.dataset.source }),
+  reload: async () => { await loadApps(); if (dropStale()) render(); },
+  source: (el) => { state.source = el.dataset.source; topList(); dropStale(); set({ menu: false }); $('#srcmenu')?.focus(); },
   'pkg-recheck': () => loadPkgCard(state.appId),
   'pkg-reconcile': async () => {
     set({ busy: true });
@@ -2942,8 +3067,13 @@ const actions = {
     if (!u) return;
     try { await navigator.clipboard.writeText(u); set({ toast: { text: S.copied } }); } catch { set({ toast: { text: S.copyManual } }); }
   },
-  home: () => set({ view: 'list', tab: 'programs', popover: false }),
-  tab: (el) => { set({ tab: el.dataset.tab, view: 'list' }); if (el.dataset.tab === 'history') loadHistory(); if (el.dataset.tab === 'startup') loadStartup(); if (el.dataset.tab === 'browser') loadBrowser(); },
+  home: () => set({ ...leaveCurrent(), view: 'list', tab: 'programs', popover: false }),
+  tab: (el) => {
+    const tab = el.dataset.tab;
+    if (!leave()) return;
+    set({ tab, view: 'list' });
+    if (tab === 'history') loadHistory(); if (tab === 'startup') loadStartup(); if (tab === 'browser') loadBrowser();
+  },
   stoggle: (el) => startupToggle(el.dataset.id),
   sro: () => {},
   bro: () => {},
@@ -2984,24 +3114,25 @@ const actions = {
   },
   drop: () => invoke('helper_stop').then((h) => set({ helper: h })).catch(fail),
   preview: () => doPreview(),
-  'trace-open': () => traceOpen(),
+  'trace-open': () => { if (leave()) traceOpen(); },
   'export-csv': () => exportList('csv'),
   'export-html': () => exportList('html'),
   'trace-pick': () => tracePick(),
   'trace-begin': () => traceBegin(),
   'trace-done': () => traceDone(),
-  'trace-cancel': () => { invoke('trace_cancel').catch(() => {}); set({ view: 'list', tab: 'programs', trace: null }); },
-  'trace-open-app': (el) => openCard(el.dataset.id),
-  'force-open': () => set({ view: 'force', force: { phase: 'pick' }, popover: false }),
-  'finder-pick': () => finderPick(),
-  'finder-list': () => finderList(),
+  'trace-cancel': () => set({ ...leaveCurrent(), view: 'list', tab: 'programs' }),
+  'trace-open-app': (el) => openCard(el.dataset.id, null, true),
+  'force-open': () => { if (leave()) set({ view: 'force', force: { phase: 'pick' } }); },
+  // a new window search ends the note of the previous answer on the selected program
+  'finder-pick': () => { if (leave()) { state.cardFinder = null; finderPick(); } },
+  'finder-list': () => { if (leave()) { state.cardFinder = null; finderList(); } },
   'finder-cancel': () => finderIdle(),
   'finder-row': async (el) => {
     const row = (state.finder?.rows || []).find((r) => String(r.index) === el.dataset.id);
     try { await invoke('finder_window', { index: Number(el.dataset.id) }); } catch (e) { finderError(e); return; }
     await finderMap('finder_resolve', row?.name);
   },
-  'finder-app': (el) => { const a = state.finder.reply.answer; openCard(el.dataset.id, { id: el.dataset.id, name: el.dataset.name, how: 'several', facts: a.facts }); set({ finder: null }); },
+  'finder-app': (el) => { const a = state.finder.reply.answer; openCard(el.dataset.id, { id: el.dataset.id, name: el.dataset.name, how: 'several', facts: a.facts }, true); set({ finder: null }); },
   'finder-who': () => { const exe = state.finder.reply.answer.facts.exe; set({ view: 'who', finder: null, who: { path: exe || '', report: null, error: null, busy: false } }); },
   'finder-search': () => { const stem = finderStem(state.finder.reply.answer.facts); state.query = stem; set({ view: 'list', tab: 'programs', finder: null }); },
   'force-pick-file': () => forcePick(false),
@@ -3009,10 +3140,10 @@ const actions = {
   'force-un': (el) => { state.force.un = Number(el.dataset.i); render(); },
   'force-go': () => forceRun(),
   'force-other': () => set({ force: { phase: 'pick' } }),
-  'force-open-app': (el) => openCard(el.dataset.id),
-  'force-cancel': () => set({ view: 'list', tab: 'programs', force: null }),
-  'who-open': () => set({ view: 'who', who: state.who || { path: '', report: null, error: null, busy: false }, popover: false }),
-  'orph-open': () => { const fresh = !state.orph; set({ view: 'orphans', orph: state.orph || orphIdle(), popover: false }); if (fresh) orphFind(); },
+  'force-open-app': (el) => openCard(el.dataset.id, null, true),
+  'force-cancel': () => set({ ...leaveCurrent(), view: 'list', tab: 'programs' }),
+  'who-open': () => { if (leave()) set({ view: 'who', who: state.who || { path: '', report: null, error: null, busy: false } }); },
+  'orph-open': () => { if (!leave()) return; const fresh = !state.orph; set({ view: 'orphans', orph: state.orph || orphIdle() }); if (fresh) orphFind(); },
   'orph-again': () => { if (!state.orph?.busy) orphFind(); },
   'orph-cancel': () => orphCancel(),
   'orph-export': () => orphExport(),
@@ -3024,11 +3155,14 @@ const actions = {
   'who-export': () => whoExport(),
   'preview-run': () => { set({ view: 'card', preview: false }); openUninstall(); },
   'back-card': () => (state.details?.app.id === state.appId ? set({ view: 'card', preview: false }) : openCard(state.appId)),
+  'card-retry': () => openCard(state.appId, state.cardFinder),
+  'tech-toggle': () => set({ techOpen: !state.techOpen }),
+  'reset-filters': () => { state.query = ''; state.source = 'all'; topList(); dropStale(); render(); },
   'outcome-preview': () => { state.appId = state.op.app.id; doPreview(); },
   // shortcut: the install folder is only shown as a hint on the removal-by-path screen; the core picks the path through its own dialog, so it cannot be prefilled, upgrade: a command that takes a path
   'outcome-force': () => set({ view: 'force', force: { phase: 'pick', hint: state.op.app.installLocation || null }, popover: false }),
   confirm: () => openUninstall(),
-  'show-hidden': (el) => { state.showHidden = el.checked; loadApps(); },
+  'show-hidden': async (el) => { state.showHidden = el.checked; await loadApps(); if (dropStale()) render(); },
   'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = state.details?.app.package ? pkgGoOff(state.details) : runOff(state.details); },
   'quiet-on': (el) => { set({ quietOn: el.checked, quietRun: null }); if (el.checked) quietCheck(); },
   'quiet-recheck': () => quietCheck(),
@@ -3110,7 +3244,9 @@ const actions = {
     const key = el.dataset.key;
     const dir = state.sort.key === key ? (state.sort.dir === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc';
     try { localStorage.setItem(SORT_KEY, JSON.stringify({ key, dir })); } catch { /* the order lasts until the window closes */ }
-    set({ sort: { key, dir } });
+    topList();
+    set({ sort: { key, dir }, menu: false });
+    $('#sortmenu')?.focus();
   },
   'dismiss-error': () => set({ error: null }),
   'toast-close': () => set({ toast: null }),
@@ -3119,12 +3255,15 @@ const actions = {
   'update-later': () => set({ update: null }),
   'update-install': () => installUpdate(),
   'pick-start': () => set({ pick: new Set() }),
-  'more-menu': () => { set({ menu: !state.menu }); (state.menu ? $('.menu .menuitem') : $('[data-act="more-menu"]'))?.focus(); },
+  'more-menu': () => { if (!canNav()) return; set({ menu: state.menu === 'tools' ? false : 'tools' }); (state.menu ? $('#toolsmenu .menuitem:not(:disabled)') : $('#moremenu'))?.focus(); },
+  'res-menu': () => { set({ menu: state.menu === 'result' ? false : 'result' }); (state.menu ? $('#resmenu .menuitem') : $('[data-act="res-menu"]'))?.focus(); },
+  'source-menu': () => { set({ menu: state.menu === 'source' ? false : 'source' }); (state.menu ? $('#srcmenulist [aria-checked=true]') || $('#srcmenulist .menuitem') : $('#srcmenu'))?.focus(); },
+  'sort-menu': () => { set({ menu: state.menu === 'sort' ? false : 'sort' }); (state.menu ? $('#sortmenulist [aria-checked=true]') || $('#sortmenulist .menuitem') : $('#sortmenu'))?.focus(); },
   'pick-cancel': () => set({ pick: null }),
   pick: (el) => { if (el.checked) state.pick.add(el.dataset.id); else state.pick.delete(el.dataset.id); render(); },
   'batch-prepare': () => batchPrepare([...state.pick]),
   'batch-move': (el) => batchMove(el.dataset.id, +el.dataset.dir),
-  'batch-back': () => set({ view: 'list', tab: 'programs', batch: null }),
+  'batch-back': () => set({ ...leaveCurrent(), view: 'list', tab: 'programs' }),
   'batch-hidden-ok': (el) => { state.batch.hiddenOk = el.checked; render(); },
   'batch-quiet': (el) => { state.batch.quiet = el.checked; render(); },
   'batch-mgr': async (el) => {
@@ -3139,7 +3278,7 @@ const actions = {
   'batch-run': () => batchRun(),
   'batch-stop-after': () => { invoke('batch_stop_after').catch(() => {}); state.batch.stopAfter = true; render(); },
   'batch-show': () => { set({ view: 'batch' }); loadHistory(); },
-  'batch-home': () => set({ view: 'list', tab: 'programs', batch: null, pick: null }),
+  'batch-home': () => set({ ...leaveCurrent(), view: 'list', tab: 'programs' }),
   'batch-open': async (el) => {
     const seq = ++openSeq;
     let op;
@@ -3177,23 +3316,25 @@ async function installUpdate() {
   try { await invoke('update_install'); } catch (e) { set({ updating: false, error: errText(e) }); }
 }
 
+const MENU_ACTS = ['more-menu', 'res-menu', 'source-menu', 'sort-menu'];
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
   const fn = actions[el.dataset.act];
-  if (state.menu && el.dataset.act !== 'more-menu') state.menu = false;
+  if (state.menu && !MENU_ACTS.includes(el.dataset.act)) state.menu = false;
   if (fn) fn(el, e);
 });
 document.addEventListener('click', (e) => {
   // the path is taken at dispatch: a button inside the popover may be gone after its own re-render
   // a click inside a dialog that is open over the popover (its buttons are in `#modal`) leaves the popover where it is
-  if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || n.dataset?.act === 'settings' || n.classList?.contains('overlay'))) set({ popover: false });
-  if (state.menu && !e.composedPath().some((n) => n.classList?.contains('menu') || n.dataset?.act === 'more-menu')) set({ menu: false });
+  if (state.popover && !e.composedPath().some((n) => n.id === 'popover' || ['settings', 'look', 'look-from-settings'].includes(n.dataset?.act) || n.classList?.contains('overlay'))) set({ popover: false });
+  if (state.menu && !e.composedPath().some((n) => n.classList?.contains('menu') || MENU_ACTS.includes(n.dataset?.act))) set({ menu: false });
 });
 
 // the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
 document.addEventListener('change', (e) => {
-  if (e.target.name === 'theme') setThemePref(e.target.value);
+  if (e.target.name === 'theme') { setThemePref(e.target.value); renderPopover(); } // the page behind keeps its selection, scroll and work: only the panel is redrawn
+  if (e.target.id === 'glassr') setGlassPct(e.target.value, true);
   if (e.target.id === 'menuon') menuSet(e.target.checked);
   if (e.target.id === 'wingetauto') wingetAutoSet(e.target.checked);
   if (e.target.id === 'bkauto' || e.target.name === 'bkdays') {
@@ -3206,7 +3347,8 @@ document.addEventListener('change', (e) => {
 document.addEventListener('toggle', (e) => { if (e.target.id === 'keysd') state.keysOpen = e.target.open; }, true);
 
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'q') { state.query = e.target.value; renderList(); }
+  if (e.target.id === 'glassr') { setGlassPct(e.target.value, false); const t = S.glassPct(e.target.value); $('#glassv').textContent = t; e.target.setAttribute('aria-valuetext', t); }
+  if (e.target.id === 'q') { state.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
   if (e.target.id === 'hq') { state.hquery = e.target.value; renderHistoryList(); }
   if (e.target.id === 'sq') { state.squery = e.target.value; renderStartupList(); }
   if (e.target.id === 'bq') { state.bquery = e.target.value; renderBrowserList(); }
@@ -3266,11 +3408,7 @@ const setSearch = (box, v) => { box.value = v; box.dispatchEvent(new Event('inpu
 // One step back: what the "back" link of the screen does. Screens that are waiting for something or hold unsaved work do not go back by key.
 function goBack() {
   const v = state.view;
-  if (state.busy || ['list', 'loading', 'running', 'working'].includes(v)) return false;
-  if (v === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return false;
-  if (v === 'force' && state.force?.phase === 'checking') return false;
-  if (v === 'finder' && ['waiting', 'mapping'].includes(state.finder?.phase)) return false;
-  if (v === 'batch' && state.batch?.phase === 'running') return false;
+  if (v === 'list' || !canLeave()) return false;
   if (inBatch() && ['outcome', 'review', 'result'].includes(v)) actions['batch-show']();
   else if (v === 'batch') actions[state.batch.phase === 'confirm' ? 'batch-back' : 'batch-home']();
   else if (v === 'force') actions['force-cancel']();
@@ -3282,7 +3420,7 @@ function goBack() {
 
 function escapeKey(e) {
   if (state.modal) return set({ modal: null });
-  if (state.menu) { set({ menu: false }); return $('[data-act="more-menu"]')?.focus(); }
+  if (state.menu) { const k = state.menu; set({ menu: false }); return $({ tools: '#moremenu', source: '#srcmenu', sort: '#sortmenu', result: '[data-act="res-menu"]' }[k])?.focus(); }
   if (state.popover) return set({ popover: false });
   if (state.view === 'result' && rselOf(state.op).size) return set({ rsel: null });
   const box = searchBox();
@@ -3298,7 +3436,7 @@ const openUninstall = () => { set({ modal: 'uninstall', iw: null, hiddenOk: fals
 async function uninstallFromList(id) {
   await openCard(id);
   const d = state.details;
-  if (state.view === 'card' && state.appId === id && d && !state.detailsError && !d.launchError) openUninstall();
+  if (state.appId === id && d?.app.id === id && !state.detailsError && !d.launchError) openUninstall();
 }
 
 document.addEventListener('keydown', (e) => {
@@ -3321,24 +3459,6 @@ document.addEventListener('keydown', (e) => {
   }
   if (state.modal) return;
   if (e.key === 'Enter' && e.target.id === 'whopath' && state.who && !state.who.busy) { e.preventDefault(); whoFind(); return; }
-  // the tabs of the list: Left and Right move to the other tab and open it (automatic activation)
-  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target.getAttribute?.('role') === 'tab') {
-    const tabs = [...e.target.parentElement.querySelectorAll('[role=tab]')];
-    const to = tabs[(tabs.indexOf(e.target) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
-    e.preventDefault();
-    to.click();
-    $(`[role=tab][data-tab="${to.dataset.tab}"]`)?.focus();
-    return;
-  }
-  // the source filter: Left and Right move to the other radio and select it, Home and End go to the ends
-  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && e.target.getAttribute?.('role') === 'radio') {
-    const radios = [...e.target.parentElement.querySelectorAll('[role=radio]')], i = radios.indexOf(e.target);
-    const to = radios[e.key === 'Home' ? 0 : e.key === 'End' ? radios.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : radios.length - 1)) % radios.length];
-    e.preventDefault();
-    to.click();
-    $(`[role=radio][data-source="${to.dataset.source}"]`)?.focus();
-    return;
-  }
   const box = searchBox();
   if (box && e.target === box && e.key === 'ArrowDown') {
     const list = $({ q: '#list', sq: '#slist' }[box.id] || '#hlist');
@@ -3436,7 +3556,7 @@ appWindow.onResized?.(async () => {
 (async function init() {
   state.info = await invoke('app_info');
   backdropOn = !!state.info.backdrop;
-  applyBackdrop();
+  applyTheme();
   state.helper = await invoke('helper_state').catch(() => state.helper);
   state.bk = await invoke('backup_settings').catch(() => null);
   state.wingetAuto = await invoke('winget_auto').catch(() => false);

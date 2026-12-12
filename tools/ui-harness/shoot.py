@@ -1,8 +1,9 @@
 # usage: shoot.py <out prefix> [width height] [shots...]
 # Renders the real ui/ with mock data (mock.js) in headless Edge, one PNG per shot: <out prefix>-<shot>.png.
 # The page is bundled into one classic script: modules did not finish before the headless screenshot.
-# Env: THEME=dark|light, EDGE_FLAGS (e.g. --force-high-contrast), VT (virtual time budget, ms).
-import os, pathlib, re, shutil, subprocess, sys, tempfile, time
+# Env: THEME=dark|light|glass, DSF (device scale factor, default 1), ALPHA (glass transparency percent, 10..65), BACKDROP=1 (the core reports a Mica backdrop;
+# the page paints a stand-in under the transparent root, STANDIN=<css colour>), EDGE_FLAGS (e.g. --force-high-contrast), VT (virtual time budget, ms).
+import os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
 from common import HERE, UI, WORK, EDGE
 
 out = pathlib.Path(sys.argv[1])
@@ -23,13 +24,13 @@ tag = '<script type="module" src="app.js"></script>'
 html = read(run / 'index.html')
 assert tag in html, 'index.html no longer loads app.js as a module: update shoot.py'
 (run / 'index.html').write_text(html.replace(tag, '<script src="bundle.js"></script>'), encoding='utf-8')
-theme = '&theme=' + os.environ['THEME'] if os.environ.get('THEME') else ''
+theme = ''.join(f'&{q}=' + urllib.parse.quote(os.environ[k]) for k, q in (('THEME', 'theme'), ('ALPHA', 'alpha'), ('BACKDROP', 'backdrop'), ('STANDIN', 'standin')) if os.environ.get(k))
 for shot in shots:
     png = out.parent / f'{out.name}-{shot}.png'
     png.unlink(missing_ok=True)
     prof = tempfile.mkdtemp(prefix='edge-', dir=WORK)
     subprocess.run([EDGE, '--headless=new', '--disable-gpu', '--no-first-run', f'--user-data-dir={prof}', f'--window-size={w},{h}',
-                    '--force-device-scale-factor=1', *os.environ.get('EDGE_FLAGS', '').split(), '--virtual-time-budget=' + os.environ.get('VT', '8000'),
+                    '--force-device-scale-factor=' + os.environ.get('DSF', '1'), *os.environ.get('EDGE_FLAGS', '').split(), '--virtual-time-budget=' + os.environ.get('VT', '8000'),
                     f'--screenshot={png}', (run / 'index.html').as_uri() + '?shot=' + shot + theme], capture_output=True, timeout=60)
     for _ in range(200):
         if png.exists() and png.stat().st_size:

@@ -7,14 +7,20 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header id="titlebar" data-tauri-drag-region>
+  <div id="glow" aria-hidden="true"></div>
+  <div id="wsbg" aria-hidden="true"></div>
+  <aside id="sidebar">
     <div class="brand" data-tauri-drag-region>
       <span class="logo" data-tauri-drag-region>U</span>
       <span class="appname" data-tauri-drag-region>Uniinstaller</span>
-      <span id="modepill" data-tauri-drag-region></span>
     </div>
+    <div id="sidenav"></div>
+  </aside>
+  <header id="titlebar" data-tauri-drag-region>
+    <span id="modepill" data-tauri-drag-region></span>
     <div class="chrome">
-      <button class="cbtn" data-act="settings" aria-label="Настройки" title="Настройки"><span class="ic" aria-hidden="true">&#xE713;</span></button>
+      <button class="cbtn pal" data-act="look" aria-label="Оформление" title="Оформление" aria-haspopup="dialog" aria-expanded="false"><span class="ic" aria-hidden="true">&#xE790;</span></button>
+      <span class="cdiv" aria-hidden="true"></span>
       <button class="cbtn" data-act="win-min" aria-label="Свернуть" title="Свернуть"><span class="ic" aria-hidden="true">&#xE921;</span></button>
       <button class="cbtn" data-act="win-max" aria-label="Развернуть" title="Развернуть"><span class="ic" id="maxglyph" aria-hidden="true">&#xE922;</span></button>
       <button class="cbtn close" data-act="win-close" aria-label="Закрыть" title="Закрыть"><span class="ic" aria-hidden="true">&#xE8BB;</span></button>
