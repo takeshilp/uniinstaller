@@ -56,6 +56,40 @@ fn untouched(b: &Batch, i: usize) {
     assert!(it.op_id.is_none() && it.status.is_none() && it.skipped.is_none(), "{it:?}");
 }
 
+/// `prepare` reads the registry program list once for all its ids; every entry is what the per-id `ops::describe` makes of the same id: registry programs
+/// (with and without a command), a missing id, a package id, a Scoop id and a duplicate.
+#[test]
+fn prepare_with_snapshot_equals_describe() {
+    let f = Fixture::new();
+    let a = program(&f, "SnapA", "Snap A", &cmd(&f));
+    let b = program(&f, "SnapB", "Snap B", &cmd(&f));
+    let k = registry::create(&f.env.uninstall_roots[0].child("SnapNoCommand"), KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "DisplayName", "Snap No Command", false).unwrap();
+    let list = ids(&[&a, NOTES, "HKCU64:NotListed", &a, "HKCU64:SnapNoCommand", "msix:Nobody_8wekyb3d8bbwe", "scoop:nothing", &b, SUITE]);
+    let got = batch::prepare(&f.env, &list, false);
+    let mut want_ids: Vec<&String> = Vec::new();
+    for id in &list {
+        if !want_ids.contains(&id) {
+            want_ids.push(id);
+        }
+    }
+    assert_eq!(got.iter().map(|e| &e.app_id).collect::<Vec<_>>(), want_ids, "the given order, no duplicates");
+    for e in &got {
+        match ops::describe(&f.env, &e.app_id) {
+            Err(_) => assert!(e.app.is_none() && e.excluded.as_deref() == Some(batch::GONE), "{}", e.app_id),
+            Ok(d) => {
+                assert_eq!(serde_json::to_value(&e.app).unwrap(), serde_json::to_value(&d.app).unwrap(), "{}", e.app_id);
+                assert_eq!(serde_json::to_value(&e.launch).unwrap(), serde_json::to_value(&d.launch).unwrap(), "{}", e.app_id);
+                assert_eq!(e.excluded, d.launch_error.filter(|_| d.launch.is_none()), "{}", e.app_id);
+            }
+        }
+    }
+    let by = |id: &str| got.iter().find(|e| e.app_id == id).unwrap();
+    assert!(by(&a).launch.is_some() && by(&b).launch.is_some() && by(NOTES).launch.is_some());
+    assert!(by("HKCU64:NotListed").app.is_none() && by("HKCU64:SnapNoCommand").excluded.is_some() && by("HKCU64:SnapNoCommand").app.is_some());
+    assert!(by("msix:Nobody_8wekyb3d8bbwe").app.is_none() && by("scoop:nothing").app.is_none());
+}
+
 #[test]
 fn prepare_lists_commands_and_exclusions() {
     let f = Fixture::new();

@@ -176,10 +176,20 @@ pub fn find_app(env: &Env, id: &str) -> Result<InstalledApp> {
     if id.starts_with(crate::manager::CHOCO_PREFIX) {
         return crate::manager::choco::find(env, id).ok_or_else(missing);
     }
+    registry_programs(env)?.into_iter().find(|a| a.id == id).ok_or_else(missing)
+}
+
+/// Whether `find_app` finds `id` in the registry program list (`registry_programs`): not a package, a Scoop or a Chocolatey program.
+pub(crate) fn is_registry_id(id: &str) -> bool {
+    !(id.starts_with(crate::msix::ID_PREFIX) || id.starts_with(crate::manager::SCOOP_PREFIX) || id.starts_with(crate::manager::SCOOP_GLOBAL_PREFIX) || id.starts_with(crate::manager::CHOCO_PREFIX))
+}
+
+/// What `find_app` searches for a registry id: every program, hidden ones too, with the Chocolatey package a registry program carries (one read of the packages,
+/// cached; none at all without a Chocolatey folder). `batch::prepare` reads it once for all its ids.
+pub(crate) fn registry_programs(env: &Env) -> Result<Vec<InstalledApp>> {
     let mut all = list_programs(env, true)?;
-    // a registry program Chocolatey installed carries its package (one read of the packages, cached; none at all without a Chocolatey folder)
     crate::manager::choco::attach(env, &mut all, false);
-    all.into_iter().find(|a| a.id == id).ok_or_else(missing)
+    Ok(all)
 }
 
 /// Whether the program's uninstall entry is gone, orphaned (entry kept, program gone) or still present.

@@ -24,14 +24,23 @@ pub(crate) struct Reg {
 }
 
 /// Every text value of every component key of every SID. A missing key is empty, any other read error fails (fail closed).
-// shortcut: reads every component key on each check (25,087 keys, 25,418 values on the owner's machine); cache per session if slow.
+// shortcut: reads every component key on each check (25,087 keys, 25,418 values on the owner's machine), the keys' values on up to 8 threads; cache per
+// session if slow.
 pub(crate) fn registrations(env: &Env) -> Result<Vec<Reg>> {
-    let mut out = Vec::new();
+    registrations_in(env, std::thread::available_parallelism().map_or(1, |n| n.get()).min(8))
+}
+
+/// `registrations` with the component keys' values read on `threads` threads, in contiguous chunks put together in the order of the sequential walk (the SIDs
+/// and component names are listed on the calling thread); the result does not depend on the count (`registrations_threads_equal_sequential`). On errors the
+/// one of the first chunk that failed is returned: the one the sequential walk meets first.
+fn registrations_in(env: &Env, threads: usize) -> Result<Vec<Reg>> {
     let root = match registry::open(&env.installer_data, KEY_READ) {
         Ok(k) => k,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(Error(format!("cannot read the Windows Installer registrations: {e}"))),
     };
+    // (sid, component key name) in order
+    let mut keys: Vec<(String, String)> = Vec::new();
     for sid in root.enum_keys() {
         let sid = sid?;
         let comps = match root.open_subkey_with_flags(format!(r"{sid}\Components"), KEY_READ) {
@@ -40,13 +49,33 @@ pub(crate) fn registrations(env: &Env) -> Result<Vec<Reg>> {
             Err(e) => return Err(Error(format!("cannot read the Windows Installer registrations: {e}"))),
         };
         for c in comps.enum_keys() {
-            let ck = comps.open_subkey_with_flags(c?, KEY_QUERY_VALUE)?;
+            keys.push((sid.clone(), c?));
+        }
+    }
+    // the values of a run of component keys, each opened below this thread's own handle to the root
+    let read = |chunk: &[(String, String)]| -> Result<Vec<Reg>> {
+        let root = registry::open(&env.installer_data, KEY_READ)?;
+        let mut out = Vec::new();
+        for (sid, c) in chunk {
+            let ck = root.open_subkey_with_flags(format!(r"{sid}\Components\{c}"), KEY_QUERY_VALUE)?;
             for v in ck.enum_values() {
                 let (client, value) = v?;
                 let Some(raw) = registry::raw_text(&value) else { continue };
                 out.push(Reg { sid: sid.clone(), client, raw });
             }
         }
+        Ok(out)
+    };
+    if threads <= 1 || keys.len() < 2 {
+        return read(&keys);
+    }
+    let parts: Vec<Result<Vec<Reg>>> = std::thread::scope(|s| {
+        let workers: Vec<_> = keys.chunks(keys.len().div_ceil(threads)).map(|chunk| s.spawn(|| read(chunk))).collect();
+        workers.into_iter().map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
+    let mut out = Vec::new();
+    for p in parts {
+        out.extend(p?);
     }
     Ok(out)
 }
@@ -194,8 +223,8 @@ pub struct Live {
 
 impl Live {
     /// Reads every registration (all SIDs) and both SharedDLLs views. Any read error other than a missing key fails (fail closed).
-    // shortcut: every scan and apply of an MSI operation reads all registrations (about 1.8 s in release); cache per session together with
-    // force.rs if it gets slow.
+    // shortcut: every scan and apply of an MSI operation reads all registrations (about 0.18 s on 8 threads, 0.5 s on one, release; a scan starts the read
+    // early, `scan::prefetch`); cache per session together with force.rs if it gets slow.
     pub fn read(env: &Env, m: &MsiManifest) -> Result<Live> {
         Ok(Live::build(&registrations(env)?, &m.product, &own_sids(), shared_dlls(env)?))
     }
@@ -273,6 +302,58 @@ pub(crate) fn shared_dlls(env: &Env) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chunked reader returns the sequential reader's registrations in the same order: 3 SIDs and 300 component keys with text, expandable text, numbers
+    /// and several values each.
+    #[test]
+    fn registrations_threads_equal_sequential() {
+        use winreg::RegValue;
+        use winreg::enums::{KEY_ALL_ACCESS, RegType};
+        let dir = tempfile::tempdir().unwrap();
+        let tag = format!("msir{}", std::process::id());
+        let env = crate::sandbox::seed(dir.path(), &tag).unwrap();
+        for (n, sid) in ["S-1-5-18", "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"].into_iter().enumerate() {
+            let comps = env.installer_data.child(sid).child("Components");
+            for i in 0..100 {
+                let k = registry::create(&comps.child(&format!("{i:03}comp{n}")), KEY_ALL_ACCESS).unwrap();
+                k.set_value("11111111111111111111111111111111", &format!(r"C:\PF\App{n}\{i}.dll")).unwrap();
+                if i % 3 == 0 {
+                    let text: Vec<u8> = format!(r"%ProgramFiles%\x{i}").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+                    k.set_raw_value("22222222222222222222222222222222", &RegValue { bytes: std::borrow::Cow::Owned(text), vtype: RegType::REG_EXPAND_SZ }).unwrap();
+                }
+                if i % 4 == 0 {
+                    k.set_value("33333333333333333333333333333333", &(i as u32)).unwrap();
+                }
+            }
+        }
+        // a SID without a Components key is skipped
+        registry::create(&env.installer_data.child("S-1-5-21-9-9-9-1"), KEY_ALL_ACCESS).unwrap();
+        let show = |r: Vec<Reg>| r.into_iter().map(|r| format!("{}|{}|{}", r.sid, r.client, r.raw)).collect::<Vec<_>>();
+        let one = show(registrations_in(&env, 1).unwrap());
+        let (four, seven) = (show(registrations_in(&env, 4).unwrap()), show(registrations_in(&env, 7).unwrap()));
+        let _ = crate::sandbox::clean(dir.path(), &tag);
+        assert_eq!(one.len(), 300 + 3 * 34, "text values only: one per key and 34 expandable ones per SID (the numbers are skipped)");
+        assert_eq!(one, four);
+        assert_eq!(one, seven);
+    }
+
+    /// Read-only, real machine: both readers return the same registrations; prints the milliseconds of each.
+    #[test]
+    #[ignore = "reads the real Windows Installer registrations"]
+    fn registrations_real_system() {
+        let env = Env::system().unwrap();
+        let time = |n: usize| {
+            let t = std::time::Instant::now();
+            let r = registrations_in(&env, n).unwrap();
+            (t.elapsed().as_millis(), r.into_iter().map(|r| format!("{}|{}|{}", r.sid, r.client, r.raw)).collect::<Vec<_>>())
+        };
+        for _ in 0..3 {
+            let (a, one) = time(1);
+            let (b, eight) = time(8);
+            println!("registrations: {} values, 1 thread {a} ms, 8 threads {b} ms", one.len());
+            assert_eq!(one, eight);
+        }
+    }
 
     #[test]
     fn unsquish_product_codes() {

@@ -43,12 +43,24 @@ fn path(env: &Env, id: &str) -> PathBuf {
 pub fn prepare(env: &Env, ids: &[String], managers: bool) -> Vec<BatchEntry> {
     let mut seen: Vec<&String> = Vec::new();
     let mut out = Vec::new();
+    // One read of the registry program list for every registry id of this call (the confirmation screen calls it again on every reorder; the list was read once
+    // per id: 18 ms each, 2.4 s for 135 ids). Never kept across calls, and `run` reads each program live again before it starts it. A failed read makes
+    // every registry id unreadable, as a failed read does for `describe` (fail closed).
+    let mut programs: Option<Result<Vec<InstalledApp>>> = None;
     for id in ids {
         if seen.contains(&id) {
             continue;
         }
         seen.push(id);
-        out.push(match ops::describe(env, id) {
+        let described = if crate::inventory::is_registry_id(id) {
+            match programs.get_or_insert_with(|| crate::inventory::registry_programs(env)) {
+                Ok(all) => ops::describe_with(env, id, Some(all)),
+                Err(e) => Err(e.clone()),
+            }
+        } else {
+            ops::describe(env, id)
+        };
+        out.push(match described {
             // Fail closed: a program that cannot be read is never started.
             Err(_) => BatchEntry { app_id: id.clone(), app: None, launch: None, excluded: Some(GONE.into()), via_manager: false },
             Ok(d) => {

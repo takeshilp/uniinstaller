@@ -56,7 +56,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   3. A folder inside a listed program's folder is refused (`ListedHow::Inside`): plugins and mods dropped into a host cannot be forced.
   4. Unlisted Uninstall keys whose uninstaller is gone are ignored; adopt them as the target's own entry if they show up as leftovers.
   5. Services (including svchost `ServiceDll` services and drivers) refuse the pick; scheduled tasks are not checked, the scan offers them instead (never Safe, never preselected).
-  6. The MSI component scan reads every component key on each check; cache it per session if it gets slow.
+  6. The MSI component scan reads every component key on each check, the values on up to 8 threads since roadmap 12 (514 ms with one thread, 175 ms with eight); cache it per session if it gets slow.
   7. Version info uses the first translation only; the main exe is the single exe in the folder or the one whose stem equals the folder's name.
   8. The identity check runs at begin; a program installed later around the folder is seen only by the usual scan and apply blocks.
   9. File-only identity has no neighbouring files; references are matched to the exact file only.
@@ -86,10 +86,12 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   13. Backups made with rights live in the protected store (docs/elevation.md): an elevated process restores only from there, so a tampered user-store manifest cannot make it create a LocalSystem service or a SYSTEM task; a 0.3.x operation in the user store is read-only when elevated.
   14. A per-user `%VAR%` in a task of a principal that is not the current user is not expanded, so that task is not found; machine-wide text is expanded in the system environment and a task by its principal (closed 2026-12-04, `sysobj.rs`, `expand.rs`); report records still use the process environment (`references.rs`).
   15. A recreated service or task that differs from its backup ends Conflict although it exists again.
-  16. Each scan enumerates all services and tasks once; cache per session if previews get slow (111 s for 282 programs in a debug build).
+  16. Each scan enumerates all services and tasks once, the tasks with 4 workers started before the other programs are read when the folder is guessed (roadmap 12); cache per session if previews get slow (111 s for 282 programs in a debug build, 90 s for 135 rows in a release build before roadmap 12).
   17. Lab: a running service, a custom security descriptor and password tasks are not exercised (the payload is not a service binary).
   18. The "outside the program's folder" rule checks Program Files roots only and fails closed: the program's own second folder (its x86 half, the vendor's Common Files) blocks too; widen `own` to the program's other registered folders if users report blocked services of their own program.
   19. An existing program whose owner cannot be read blocks the service (fail closed); measure on real data before relaxing.
+  20. The task reader (`sysobj.rs`, roadmap 12): the folders are listed on one connection and read by 4 workers with their own connections; a task moved to another folder, or a folder deleted, while the workers run can be missed or read twice (the one-connection walk has the same window, narrower). Upgrade: dedupe by path if a lab or real run shows a duplicate.
+  21. The scan prefetch (`scan.rs`, `ops.rs`, roadmap 12): the tasks, shortcuts and references are read for the folder guessed before the gates run (a package's root, else the InstallLocation or the uninstaller's folder; none for a launcher game or a forced target's references); a rejected folder is read for nothing and a wrong guess is read again by the scan. It costs time only. Upgrade: none.
 - Store and MSIX apps (`msix.rs`, `inventory.rs`, one comment per item in the code, details in docs/store-apps.md):
   - `NonRemovable` is not in WinRT: such packages are listed and their removal fails with Windows' text. Upgrade: if users meet it often.
   - Only the current user's packages are listed. Upgrade: with other users' packages (roadmap 11).
@@ -97,7 +99,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   - The package read runs after the registry read, then the list is sorted again (190 ms warm, release). Upgrade: two threads if the list gets slower.
   - Package logos are PNG files inside the package only (the plain or the first scale-qualified file); another format or a missing file keeps the letter tile. Upgrade: render other formats.
   - Package sizes are lazy (one call after each load of the list): a sort by size puts packages with an unknown size last until it arrives. Upgrade: none needed unless the call gets slow.
-  - Every scan (preview, search for leftovers) reads the whole package list again, about 180 ms warm in a release build; nothing is cached across scans. Upgrade: cache it for the length of a batch or an apply.
+  - Every scan (preview, search for leftovers) reads the whole package list again, about 175 ms warm in a release build (more while the prefetch threads compete with it, docs/research.md section 12); it is now the largest single cost of a preview; nothing is cached across scans (the owner's question 2: no). Upgrade: cache it for the length of a batch or an apply, or read only the fields `others` needs.
   - Not scanned (Windows owns them and removes them with the package): Start and taskbar pins, execution aliases, AppX ProgIDs and protocols, AppContainer firewall rules, packaged services and tasks. A package's shortcut is found by the family name only. Upgrade: read the Start layout if users report leftover pins.
   - The data folder is the only package place offered; `MutablePath` (ModifiableWindowsApps) is report only. Upgrade: if a lab run shows Windows leaving it.
   - A package removal this process did not record is treated as possibly still running for 15 minutes after `removal_started`, so its kept data is not rolled back sooner (`package.rs`). Upgrade: drop the floor if lab rule 26g shows `Servicing` alone tells.

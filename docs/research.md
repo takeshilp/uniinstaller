@@ -222,6 +222,7 @@ base run after it all three digests were equal.
   all services for `dependents`) because apply shares it and must read live; `ops::preview` lists the programs twice (15 ms).
 - **Possible next.** Start the tasks read before `anchors_of` (about 90 ms more overlap, but it needs a guess whether section H will run);
   run `anchors_of` per program on threads and concatenate in order (identical results; its 13% share is untouched).
+  Both were done, with more, in section 12.
 
 ## 10. Stage 2 done: handle-based moves, restore and folder removal (2026-11-26)
 - **Apply** (`paths::move_checked`): the item is opened with DELETE as itself (a link as the link), its file id must equal the one the revalidation
@@ -263,6 +264,64 @@ for about one folder. Revisit only if reports show leftovers that only these log
 profile only, no preselection.
 
 Revived 2026-12-04 (no-compromise rule) and built 2026-12-12 with trust tiers by who can write the log: docs/inno.md.
+
+## 12. Stage 1b done: speed after the scan features (2026-12-12, roadmap 12)
+Branch `claude/speed-12`, from `3a93b33`. Since section 9 the scan grew (references, usage traces, firewall, Windows Installer and Inno evidence, Store packages,
+launchers), and a preview of a listed program had gone from a median 486 ms to about 800 ms. Same rule as section 9: the results must not change.
+
+**Oracle.** `real_system_preview_dump` (102 registry programs, 2,680 lines) and, new, the same dump with `UNI_PREVIEW_REVIEW=1`: for every program with a
+launch it adds the lines of `ops::review_probe` (the scan a review runs, with the captures of `begin`: Windows Installer manifest, shortcuts, application IDs,
+Inno log; 2,755 more lines, prefixed `R<tab>`; it covers the Windows Installer blocks, sections J and N, the shortcut and AUMID traces that a preview never
+reaches). Every slice was built on its own and its dumps were compared with the previous build's: the base preview dump was taken three times over the session
+(start, middle, end) and is byte-identical in all three and in the preview part of every later build; the review dump of the S0 build was taken at the start and at the end
+(equal), and the review dumps of S1, S2, S3, S4, S5 and of the final tree equal it byte for byte (5,435 lines, no `ERROR` line); with the hidden entries (`UNI_PREVIEW_HIDDEN=1`: 318 programs, 8,158 lines, 1,548 of them with a Windows Installer block) the final tree's dump, taken twice, equals the S0 build's. The walk digest of
+`real_system_preview_timing` is equal in every pair taken within a few minutes (it changed once, between two runs, in all builds alike: a folder under Program Files changed).
+
+**Where the time went** (base `ef8cd7e`, laps in a copy with a lap accumulator, 135 previews, ms per call, median 766 ms): the scheduled-tasks read waited for
+283 (37% of a folder program: the read takes 340-400 ms and was started after `anchors_of`), the package read in `others()` 175, `anchors_of` 102, `evaluate`
+61, shortcuts (`links_into`) 54, the services read 29, `describe` 19. A review adds `msi::Live::read` (543 ms on each of the 26 Windows Installer programs). Outside
+the scan: `batch::prepare` 18 ms per id, the registry search 1.47 s.
+
+**Slices** (release builds, this machine: 16 logical CPUs, Windows 11 build 26300; paired runs back to back):
+
+| Slice | What | Result | Equal |
+|---|---|---|---|
+| S0 | `ops::review_probe`, `ops::captures` (the read-only part of `begin`, moved), the review dump, `real_system_review_timing` | the oracle | preview dump equal to base |
+| S1 | `sysobj::tasks`: folders listed on one connection, tasks read by 4 workers with their own connections (`sysobj::tasks_sequential` keeps the old walk) | 199 tasks: 384-440 ms -> 143-164 ms, same 199 tasks (`real_system_tasks_parallel`, 4 runs); preview median 798 -> 739 ms | yes |
+| S2 | `scan::anchors_of` on contiguous chunks of the other programs on up to 8 threads, joined in order (lists under 32 programs stay sequential) | preview median 739 -> 672 ms, review 1069 -> 962 ms | yes (unit test: 1, 4 and 7 threads on 40 programs) |
+| S3 | `scan::prefetch`: tasks, shortcuts with their canonical targets, references into the guessed folder and the Windows Installer registrations start before `others()` (`ops::preview`, `ops::scan_leftovers` after its live-entry check, `ops::review_probe`; `scan_links` at its own entry) | preview median 672 -> 489 ms, review 962 -> 660 ms | yes (unit test: plan with the prefetch equals plan without it, for every seeded program and for a program whose folder is rejected) |
+| S4 | `msi::registrations`: values of the component keys read on up to 8 threads in contiguous chunks, joined in order | 32,534 values: 514-533 ms -> 175-188 ms (2.9x, gate was 2x) on the real machine; Windows Installer reviews, median 1202 -> 561 ms | yes (unit test: 1, 4 and 7 threads on 3 SIDs and 300 keys; the real data: equal) |
+| S5 | `batch::prepare` reads the registry program list once per call (`ops::describe_with`, `inventory::registry_programs`) | 135 ids: 2,542 ms -> 970 ms, entries equal to the per-id `describe` (`real_system_prepare`, the sandbox test); the rest is the Store ids' package reads | yes |
+| S6 | `mentions::Limits::default().threads` 4 -> 8 | the registry search of 58 programs, mean 1,605 / 1,783 ms -> 1,388 / 1,407 ms (-13% / -21%; worst 1,946 / 2,396 -> 1,884 / 1,580 ms); 58 reports equal in every count (`real_system_mentions`, two runs each) | yes (rows are sorted after the walk; no cap fired) |
+
+**Result** (135 listed rows, the second pair taken when the machine was quieter; the first pair is in brackets):
+
+| | before | after |
+|---|---|---|
+| preview median / p90 / max | 769 / 912 / 2,274 ms (798 / 963 / 2,340); second base run 812 / 972 / 2,630 | 458 / 597 / 1,796 ms (516 / 683 / 2,060); second new run 532 / 729 / 2,500 |
+| 135 previews in total | 91.7 s and 99.1 s (97.6 and 105.6 s) | 59.7 s and 70.9 s (67.2 and 73.3 s) |
+| review scan median / p90 (100 programs, `review_probe`) | 1,084 / 1,621 ms and 978 / 1,461 ms (1,152 and 1,055 ms) | 629 / 865 ms and 618 / 874 ms (635 and 628 ms) |
+| review of a Windows Installer program, median (26) | 1,565 and 1,443 ms (1,864 and 1,462 ms) | 548 and 541 ms (561 and 554 ms) |
+| `batch::prepare`, 135 ids | 2,542 ms | 970 ms |
+| registry search (mentions), mean per program | 1,605 / 1,783 ms | 1,388 / 1,407 ms |
+
+The plan's ship condition was a preview median of at most 550 ms (met: 458 and 532 ms) and a review median of at most 600 ms (not met in absolute terms: 618-635 ms).
+Its base figure was 800 ms for the scan alone; `review_probe` also reads the captures of `begin` (median 141 ms), so the base here is 980-1,150 ms and the review is
+40% faster. **Every number above was taken while a full Windows Sandbox lab run, a cargo build or other work was running** (the machine was noticeably quieter for the
+second pair): to be taken again on a quiet machine, which is also the only way to know whether the review median reaches 600 ms.
+
+**Task workers 2, 4, 8** (three builds, preview medians in two rounds, same quiet stretch): 476 and 451 ms, 453 and 454 ms, 462 and 457 ms: no difference beyond the noise,
+4 kept (half the load on the Task Scheduler service, the plan's choice).
+
+**What is now the biggest cost: the package read in `others()`** (175 ms warm alone; the prefetch threads compete with its 8 workers, so it takes longer in a
+preview): 35-40% of a 450-520 ms preview. Not changed: a cache across requests breaks the snapshot rule (a package installed or removed in between would be missed,
+and a missing anchor fails open; owner question 2, answer: no), a lighter reader of the few fields `others` uses must match `msix::read` exactly (two readers to keep
+equal). Also not changed: `list_apps` (186-219 ms, 170-190 of them the packages), `evaluate` (shared with apply, reads live by design), `describe` + `others` reading
+`list_programs` twice per preview (15 ms). No request previews many programs (the GUI previews one per request, `uni plan` takes one id), so a multi-scan snapshot has
+nothing to serve; `batch::prepare` was the only multi-program request and S5 is its snapshot.
+
+**Cold cache is still not measured** (all runs here are warm; the first pass in a fresh process equals the warm one). The owner's protocol, once before 1.0: after a reboot,
+before opening anything, `Measure-Command { uni list }`, then `uni plan <id>` for three programs twice (the first call of each is the cold one).
 
 ## Not checked
 Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; whether the Inno record numbers hold for versions before 1048;

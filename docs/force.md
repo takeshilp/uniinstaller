@@ -35,7 +35,7 @@ treating a path as a program that something else owns. The GUI entry is "Уда�
 - GUI. The confirm screen has no uninstaller preselected and keeps the run button disabled until one (or "do not run") is chosen; after a found uninstaller exits with a
   code other than 0, times out or is stopped, the flow does not go on to the leftovers by itself (spec 3.2). The review, result and history show a "ПРИНУДИТЕЛЬНО" pill.
 - Cost. The component scan reads every `Installer\UserData\*\Components` key on each check: 25,087 keys and 25,418 values on the owner's machine, 1.8 s in a release build and
-  9 to 11 s in a debug build (about 2.3 s for a whole check in release). A cache per session is the upgrade if it gets slow.
+  9 to 11 s in a debug build (about 2.3 s for a whole check in release; since roadmap 12 the values are read on up to 8 threads, 175 ms instead of 514 ms for the read, docs/msi.md). A cache per session is the upgrade if it gets slow.
 - Measured on the owner's machine (read-only probe `real_system_force_probe`, 2026-11-19): `C:\Program Files`, the profile and `C:\Users\Default` NotAllowed; Windows Mail and Internet
   Explorer NotAllowed (TrustedInstaller); `C:\Program Files\MSBuild` Ok (a residual, see shortcuts); 7-Zip Listed folder; nodejs and GitHub CLI Listed installer; dotnet and Python's
   `Scripts\f2py.exe` OtherPrograms (several MSI products); Perplexity Service; Razer and `Razer\RazerAppEngine` Listed shortcut (Razer Synapse); ASUS `AIOFanSDK` Listed inside; Steam

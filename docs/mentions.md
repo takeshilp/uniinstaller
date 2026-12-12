@@ -78,7 +78,7 @@ denied, deniedKeys (20 at most), vanished, tooLong, tooDeep, dropped, links, key
 `package` or `noFolder`: no walk was made (Store and MSIX packages and programs without a confirmed folder get none). `complete()` is true only when nothing
 was cut, denied, dropped or failed.
 
-Caps (`Limits`): 20 s deadline, 1,500,000 keys, depth 64, 64 KiB data per value, 3,000 rows per worker and in all, 4 threads over depth-2 work items (the
+Caps (`Limits`): 20 s deadline, 1,500,000 keys, depth 64, 64 KiB data per value, 3,000 rows per worker and in all, 8 threads over depth-2 work items (4 until roadmap 12: median 1472 ms on 4 threads, 1230 ms on 8, 1205 and 1226 ms on 12 and 16 for six folders; see docs/research.md section 12) (the
 coordinator reads the root and depth-1 values). A key that vanishes during the walk is `vanished`, not `denied`.
 
 ### Another administrator

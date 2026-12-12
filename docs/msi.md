@@ -84,6 +84,9 @@ operations.
 - The registrations and SharedDLLs are read once per scan and once per apply call (`apply`, `apply_seen`, `close_and_retry`); every item
   of that call is checked against that snapshot right before it is acted on.
 - Reading shares `msi::registrations` with the forced-removal component check (`force::msi_products`, docs/force.md).
+- Speed (roadmap 12, docs/research.md section 12): `registrations` lists the SIDs and component keys on the calling thread and reads the values on up to 8 threads in contiguous chunks put together in the
+  sequential order (`block` takes the first match, so the order matters; the unit test `registrations_threads_equal_sequential` and the ignored `registrations_real_system` compare 1 thread with 8, 32,534 values on
+  the owner's machine: 514-533 ms with one thread, 175-188 ms with eight). A scan with a manifest starts `Live::read` on its own thread before `others` (`scan::prefetch`), so it overlaps the package read.
 
 ## Trust
 - The `UserData` keys give Administrators and SYSTEM full control and Users read access. That protects the keys, not their content.

@@ -370,11 +370,9 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   other accounts' leftover files". The report-only other-users card stays as it is.
 
 ## Release 1.0: polish and the rest
-- **12 Speed (M).**
-  - Start the scheduled-tasks read before `anchors_of`.
-  - `anchors_of` per program on threads.
-  - A per-request snapshot for batch previews.
-  - Measure cold and warm on the real machine before and after (docs/research.md section 9 numbers).
+- **12 Speed (M).** Built 2026-12-12 on branch `claude/speed-12` (docs/research.md section 12 has the numbers and what was left):
+  - Done: the scheduled-tasks read on 4 workers and started before the other programs are read (`scan::prefetch`); `anchors_of` on threads; the Windows Installer registrations on 8 threads; `batch::prepare` reads the list once (the only request that handles many programs: no batch preview exists, so no multi-scan snapshot was built); the registry search on 8 threads.
+  - Left: the package read in `others()` (175 ms) is now the largest cost; the lab scenarios `nsis-machine-svc` and `msi-keep` after the sandbox is free; the timings again on a quiet machine; the cold-cache protocol (row 15) before 1.0.
 - **13 Rejected ideas re-evaluated (M each, report only first):**
   - **Everything SDK.** Optional; used only if Everything runs.
   - **Usage traces.** UserAssist, MuiCache, BAM as an opt-in clean-up.

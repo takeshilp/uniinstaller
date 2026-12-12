@@ -16,6 +16,11 @@ present, reboot done) builds the plan; `apply` revalidates every item right befo
 successes and refusals ride on the next save, which `recover_in_progress` makes safe after a crash; every outcome once after the loop and once at the end; a
 quarantine slot named by any record is never reused), moves files into quarantine by handle (checked by file id) or
 deletes registry items after a structured backup; `restore` puts everything back without overwriting.
+Speed (roadmap 12, docs/research.md section 12): the reads of a scan that do not depend on the other programs (scheduled tasks, references into the folder, shortcuts and their targets, the Windows Installer
+registrations of an operation with a manifest) start on their own threads as soon as the request knows its program (`scan::prefetch`, called by `ops::preview` and `ops::scan_leftovers` before `others`, and at the entry
+of `scan_links` for every other caller) and are joined where the scan needs them; the package read, `anchors_of` (chunks on threads, joined in order), the task reader (4 workers) and the Windows Installer registrations
+(8 threads, joined in order) are faster; `batch::prepare` reads the program list once per call. The snapshot rule is unchanged: everything is read inside one request, nothing is kept across requests,
+`scan_leftovers` starts its prefetch only after the live-entry check (the uninstaller has finished), and `apply` reads live.
 Per-item restore (`ops::restore_items(op_id, [{id, atMs}])`): the GUI sends the ids as it showed them with each record's `at_ms`, and the call is refused whole (`RESTORE_CHANGED`) when any stored `at_ms` differs
 (`apply` makes `at_ms` strictly grow when it replaces a record, so a changed record cannot keep its stamp). Before anything is touched: every chosen item must be in the operation and have a backup (`RESTORE_UNKNOWN`; one already `Restored` is skipped), and each
 chosen item whose container (a folder for a path, a key for a key, a value or a revert) is an open item of the operation that is absent now must be chosen too, transitively (`RESTORE_NEEDS`, the ids follow the text);

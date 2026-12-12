@@ -52,25 +52,35 @@ fn real_system_preview_dump() {
     let t = std::time::Instant::now();
     // registry programs only: the dump must stay comparable across the package work (docs/store-apps.md); packages have `real_system_packages`
     let apps = uni_core::inventory::list_programs(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
+    // `UNI_PREVIEW_REVIEW=1` adds, for every program with a launch, the plan of a review (`ops::review_probe`) as lines prefixed `R\t`; without it the output is
+    // exactly what it was before the review dump existed (the prefix keeps the two apart in one file).
+    let review = std::env::var_os("UNI_PREVIEW_REVIEW").is_some();
     let mut lines = Vec::new();
     for a in &apps {
-        match ops::preview(&env, &a.id) {
-            Err(e) => lines.push(format!("{}\tERROR\t{e}", a.id)),
-            Ok(p) => {
-                lines.push(format!("{}\tDIR\t{:?}", a.id, p.install_dir_status));
-                for c in &p.candidates {
-                    let mut b: Vec<String> = c.blocks.iter().map(|b| format!("{:?}: {}", b.code, b.detail)).collect();
-                    b.sort();
-                    lines.push(format!("{}\t{}\t{:?}\t{}\t{}\t{}", a.id, c.id, c.tier, c.score, c.selected, b.join(" | ")));
-                }
-                // counts only, and only when other users' profiles were reported (docs/profiles.md): a single-user machine adds no line
-                if !p.other_users.is_empty() {
-                    lines.push(format!("{}\tOTHER\t{}\t{}", a.id, p.other_users.len(), p.other_users.iter().map(|u| u.found.len()).sum::<usize>()));
-                }
-                // counts only (docs/references.md): records, files not on disk, keys not checked, records and keys over the caps, a failed read
-                if let Some(r) = &p.references {
-                    let missing = r.found.iter().filter(|x| x.missing).count();
-                    lines.push(format!("{}\tREFS\t{}\t{missing}\t{}\t{}\t{}\t{}", a.id, r.found.len(), r.unchecked.len(), r.dropped, r.dropped_keys, u8::from(r.error.is_some())));
+        let mut runs = vec![("", ops::preview(&env, &a.id))];
+        if review && ops::describe(&env, &a.id).is_ok_and(|d| d.launch.is_some()) {
+            runs.push(("R\t", ops::review_probe(&env, &a.id)));
+        }
+        for (prefix, plan) in runs {
+            let id = format!("{prefix}{}", a.id);
+            match plan {
+                Err(e) => lines.push(format!("{id}\tERROR\t{e}")),
+                Ok(p) => {
+                    lines.push(format!("{id}\tDIR\t{:?}", p.install_dir_status));
+                    for c in &p.candidates {
+                        let mut b: Vec<String> = c.blocks.iter().map(|b| format!("{:?}: {}", b.code, b.detail)).collect();
+                        b.sort();
+                        lines.push(format!("{id}\t{}\t{:?}\t{}\t{}\t{}", c.id, c.tier, c.score, c.selected, b.join(" | ")));
+                    }
+                    // counts only, and only when other users' profiles were reported (docs/profiles.md): a single-user machine adds no line
+                    if !p.other_users.is_empty() {
+                        lines.push(format!("{id}\tOTHER\t{}\t{}", p.other_users.len(), p.other_users.iter().map(|u| u.found.len()).sum::<usize>()));
+                    }
+                    // counts only (docs/references.md): records, files not on disk, keys not checked, records and keys over the caps, a failed read
+                    if let Some(r) = &p.references {
+                        let missing = r.found.iter().filter(|x| x.missing).count();
+                        lines.push(format!("{id}\tREFS\t{}\t{missing}\t{}\t{}\t{}\t{}", r.found.len(), r.unchecked.len(), r.dropped, r.dropped_keys, u8::from(r.error.is_some())));
+                    }
                 }
             }
         }
@@ -115,6 +125,92 @@ fn real_system_preview_timing() {
         }
     }
     println!("walks: {dirs} folders, {entries} entries, {} ms, digest {:016x}", t.elapsed().as_millis(), digest.finish());
+}
+
+/// Read-only: times `ops::review_probe` (the scan a review runs, with the captures of `begin`) for every registry program that has a launch
+/// (`UNI_PREVIEW_HIDDEN=1` adds the hidden entries), and for the Windows Installer subset (`Live::read` runs in every one of those). Prints counts and
+/// milliseconds, no names. Compare runs taken back to back with the same build profile:
+/// `cargo test --release -p uni-core --test real_system real_system_review_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_review_timing() {
+    let env = Env::system().unwrap();
+    let apps = uni_core::inventory::list_programs(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
+    let (mut all, mut msi, mut errors) = (Vec::new(), Vec::new(), 0);
+    let t = Instant::now();
+    for a in &apps {
+        let Ok(d) = ops::describe(&env, &a.id) else { continue };
+        let Some(l) = d.launch else { continue };
+        let one = Instant::now();
+        errors += usize::from(ops::review_probe(&env, &a.id).is_err());
+        let ms = one.elapsed().as_millis();
+        all.push(ms);
+        if l.msi_product.is_some() {
+            msi.push(ms);
+        }
+    }
+    let total = t.elapsed().as_millis();
+    let stats = |name: &str, mut v: Vec<u128>| {
+        v.sort_unstable();
+        let at = |pct: usize| v.get((v.len().max(1) - 1) * pct / 100).copied().unwrap_or(0);
+        println!("{name}: {} programs, median {} ms, p90 {} ms, max {} ms", v.len(), at(50), at(90), at(100));
+    };
+    println!("reviews: {errors} errors, {total} ms in total");
+    stats("reviews", all);
+    stats("reviews of Windows Installer programs", msi);
+}
+
+/// Read-only: the scheduled-tasks reader with workers (`sysobj::tasks`) returns exactly what the one-connection walk returns (`sysobj::tasks_sequential`),
+/// and times both (docs/research.md, section 12). A task may run between the two reads and change its last run time: on a difference both are read once more
+/// and only a second difference fails.
+/// `cargo test --release -p uni-core --test real_system real_system_tasks_parallel -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real task scheduler"]
+fn real_system_tasks_parallel() {
+    let env = Env::system().unwrap();
+    let read = || {
+        let t = Instant::now();
+        let seq = uni_core::sysobj::tasks_sequential(&env).unwrap();
+        let (a, b) = (t.elapsed().as_millis(), Instant::now());
+        let par = uni_core::sysobj::tasks_counted(&env).unwrap();
+        (seq, par, a, b.elapsed().as_millis())
+    };
+    let (mut seq, mut par, mut a, mut b) = read();
+    println!("tasks: {} sequential in {a} ms (skipped {}), {} with workers in {b} ms (skipped {})", seq.0.len(), seq.1, par.0.len(), par.1);
+    if seq != par {
+        (seq, par, a, b) = read();
+        println!("again: {} sequential in {a} ms, {} with workers in {b} ms", seq.0.len(), par.0.len());
+    }
+    assert!(!seq.0.is_empty());
+    assert_eq!(seq, par, "the readers differ");
+}
+
+/// Read-only: `batch::prepare` of every listed row (the confirmation screen's read, repeated on every reorder) with its one program-list read, timed, and every
+/// entry equal to what the per-id `ops::describe` makes of the same id (serde JSON). Prints counts and milliseconds, no names.
+/// `cargo test --release -p uni-core --test real_system real_system_prepare -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry, file system and packages"]
+fn real_system_prepare() {
+    let env = Env::system().unwrap();
+    let ids: Vec<String> = list_apps(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap().into_iter().map(|a| a.id).collect();
+    assert!(!ids.is_empty());
+    let t = Instant::now();
+    let got = uni_core::batch::prepare(&env, &ids, false);
+    let prepare_ms = t.elapsed().as_millis();
+    let t = Instant::now();
+    let per_id: Vec<_> = ids.iter().map(|id| ops::describe(&env, id)).collect();
+    println!("prepare of {} ids: {prepare_ms} ms; the same ids described one by one: {} ms", ids.len(), t.elapsed().as_millis());
+    assert_eq!(got.len(), ids.len());
+    let mut differ = 0;
+    for (e, d) in got.iter().zip(&per_id) {
+        let same = match d {
+            Err(_) => e.app.is_none(),
+            // an excluded entry carries no launch; the others carry the launch `describe` made
+            Ok(d) => serde_json::to_value(&e.app).unwrap() == serde_json::to_value(&d.app).unwrap() && (e.excluded.is_some() || serde_json::to_value(&e.launch).unwrap() == serde_json::to_value(&d.launch).unwrap()),
+        };
+        differ += usize::from(!same);
+    }
+    assert_eq!(differ, 0, "entries that differ from the per-id describe");
 }
 
 /// Read-only: other users' profiles as the report sees them (docs/profiles.md). Prints counts only (no names, paths or SIDs): the elevation, the

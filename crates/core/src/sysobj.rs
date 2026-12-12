@@ -338,9 +338,19 @@ pub fn tasks(env: &Env) -> io::Result<Vec<Task>> {
 /// `tasks` and how many tasks and folders the real reader skipped (a failed `GetTasks`, `get_Item` or `GetFolders`, a definition it could not read);
 /// stand-ins skip none. `who` says "not all tasks were looked at" with it.
 pub fn tasks_counted(env: &Env) -> io::Result<(Vec<Task>, u32)> {
+    tasks_read(env, |profile| real::tasks(profile, None))
+}
+
+/// `tasks_counted` read as the scheduler was read before the workers: one connection, one walk. For measurements only (`tests/real_system.rs` checks that
+/// both readers return the same tasks).
+pub fn tasks_sequential(env: &Env) -> io::Result<(Vec<Task>, u32)> {
+    tasks_read(env, |profile| real::tasks_walk(profile, None))
+}
+
+fn tasks_read(env: &Env, real_read: impl FnOnce(Option<&Path>) -> windows::core::Result<(Vec<Task>, u32)>) -> io::Result<(Vec<Task>, u32)> {
     let (mut out, skipped) = match &env.tasks {
         Some(root) => (stand_in_tasks(root, own_profile(env).as_deref())?, 0),
-        None => real::tasks(own_profile(env).as_deref(), None).map_err(io_err)?,
+        None => real_read(own_profile(env).as_deref()).map_err(io_err)?,
     };
     out.sort_by_key(|t| t.path.to_lowercase());
     Ok((out, skipped))
@@ -839,7 +849,105 @@ mod real {
         info
     }
 
-    pub fn tasks(profile: Option<&Path>, mut sink: Option<&mut Vec<(String, Principal)>>) -> windows::core::Result<(Vec<Task>, u32)> {
+    /// How many workers read tasks, each with its own Task Scheduler connection (measured on 199 tasks: 381-406 ms sequential, 237 ms with 2 workers, 149-150 ms with 4,
+    /// 125-131 ms with 8; 4 keeps most of the gain and half of the load on the Task Scheduler service).
+    const TASK_THREADS: usize = 4;
+
+    /// Every task, in no particular order (the caller sorts): one connection lists the folders, `TASK_THREADS` workers read the tasks of the folders, each on its
+    /// own connection and apartment (no interface crosses a thread, only folder paths do). A `sink` (measurements) reads sequentially.
+    // shortcut: tasks are read by workers after one folder listing; a task moved to another folder, or a folder deleted, while the workers run can be missed or
+    // read twice (the sequential walk has the same window, narrower); upgrade: dedupe by path if a lab or real run shows a duplicate.
+    pub fn tasks(profile: Option<&Path>, sink: Option<&mut Vec<(String, Principal)>>) -> windows::core::Result<(Vec<Task>, u32)> {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        if sink.is_some() {
+            return tasks_walk(profile, sink);
+        }
+        let (folders, mut skipped) = {
+            let _com = ComGuard::new();
+            let svc = scheduler()?;
+            let (mut paths, mut skipped) = (Vec::new(), 0u32);
+            // SAFETY: COM calls on live interfaces owned by this thread's apartment.
+            unsafe {
+                let mut stack = vec![svc.GetFolder(&BSTR::from("\\"))?];
+                while let Some(f) = stack.pop() {
+                    match f.Path() {
+                        Ok(p) => paths.push(p.to_string()),
+                        Err(_) => skipped += 1,
+                    }
+                    match f.GetFolders(0) {
+                        Ok(subs) => {
+                            let n = subs.Count().unwrap_or(0);
+                            for i in 1..=n {
+                                match subs.get_Item(&VARIANT::from(i)) {
+                                    Ok(s) => stack.push(s),
+                                    Err(_) => skipped += 1,
+                                }
+                            }
+                        }
+                        Err(_) => skipped += 1,
+                    }
+                }
+            }
+            (paths, skipped)
+        };
+        let next = AtomicUsize::new(0);
+        let results: Vec<windows::core::Result<(Vec<Task>, u32)>> = std::thread::scope(|sc| {
+            let workers: Vec<_> = (0..TASK_THREADS.min(folders.len())).map(|_| sc.spawn(|| read_folders(&folders, &next, profile))).collect();
+            workers.into_iter().map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+        });
+        let (mut out, mut first_err) = (Vec::new(), None);
+        for r in results {
+            match r {
+                Ok((t, n)) => {
+                    out.extend(t);
+                    skipped += n;
+                }
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        // a worker whose connection failed took no folder; when every worker failed the folders were never read: the outcome of today's `scheduler()?`
+        match first_err {
+            Some(e) if next.load(SeqCst) < folders.len() => Err(e),
+            _ => Ok((out, skipped)),
+        }
+    }
+
+    /// One worker of `tasks`: takes folder paths from the shared queue until it is empty. Fails only when its own connection cannot be made.
+    fn read_folders(folders: &[String], next: &std::sync::atomic::AtomicUsize, profile: Option<&Path>) -> windows::core::Result<(Vec<Task>, u32)> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _com = ComGuard::new();
+        let svc = scheduler()?;
+        let (mut out, mut skipped) = (Vec::new(), 0u32);
+        loop {
+            let i = next.fetch_add(1, SeqCst);
+            let Some(path) = folders.get(i) else { break };
+            // SAFETY: COM calls on live interfaces owned by this thread's apartment.
+            unsafe {
+                let Ok(f) = svc.GetFolder(&BSTR::from(path.as_str())) else {
+                    skipped += 1;
+                    continue;
+                };
+                match f.GetTasks(TASK_ENUM_HIDDEN.0) {
+                    Ok(ts) => {
+                        let n = ts.Count().unwrap_or(0);
+                        for i in 1..=n {
+                            match ts.get_Item(&VARIANT::from(i)).ok().and_then(|t| describe(&t, profile, None)) {
+                                Some(t) => out.push(t),
+                                None => skipped += 1,
+                            }
+                        }
+                    }
+                    Err(_) => skipped += 1,
+                }
+            }
+        }
+        Ok((out, skipped))
+    }
+
+    /// The whole walk on the calling thread: what the reader did before the workers (kept for the `sink` and for `tasks_sequential`).
+    pub fn tasks_walk(profile: Option<&Path>, mut sink: Option<&mut Vec<(String, Principal)>>) -> windows::core::Result<(Vec<Task>, u32)> {
         let _com = ComGuard::new();
         let svc = scheduler()?;
         let (mut out, mut skipped) = (Vec::new(), 0u32);

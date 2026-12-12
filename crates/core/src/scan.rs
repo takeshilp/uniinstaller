@@ -153,6 +153,33 @@ pub(crate) fn ms_entry_of(app: &InstalledApp) -> Option<&'static MsProduct> {
 /// folders and Software keys under the same name rule as sections E/F, including the version-free variant.
 // shortcut: a stale entry of an older version of the same product also blocks the target's version-free settings (fail closed).
 pub fn anchors_of(env: &Env, others: &[InstalledApp]) -> Anchors {
+    // Every push below depends only on the one program and the environment: contiguous chunks on scoped threads, joined in chunk order, give the vectors the
+    // sequential loop gives (measured: 102 ms per scan on 300 other rows, 43-51 ms with the threads). A short list is not worth a thread.
+    let threads = if others.len() < 32 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) };
+    anchors_in(env, others, threads)
+}
+
+/// `anchors_of` on `threads` threads; the result does not depend on the count (`anchors_threads_equal_sequential`).
+fn anchors_in(env: &Env, others: &[InstalledApp], threads: usize) -> Anchors {
+    if threads <= 1 || others.len() < 2 {
+        return anchors_seq(env, others);
+    }
+    let parts: Vec<Anchors> = std::thread::scope(|s| {
+        let workers: Vec<_> = others.chunks(others.len().div_ceil(threads)).map(|chunk| s.spawn(move || anchors_seq(env, chunk))).collect();
+        workers.into_iter().map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
+    let mut a = Anchors::default();
+    for p in parts {
+        a.dirs.extend(p.dirs);
+        a.files.extend(p.files);
+        a.data_dirs.extend(p.data_dirs);
+        a.keys.extend(p.keys);
+        a.derived_dirs.extend(p.derived_dirs);
+    }
+    a
+}
+
+fn anchors_seq(env: &Env, others: &[InstalledApp]) -> Anchors {
     let mut a = Anchors::default();
     for o in others {
         if let Some(d) = o.install_location.as_deref().filter(|d| is_local_abs(d)) {
@@ -294,6 +321,16 @@ fn steam_anchor(env: &Env, app: &InstalledApp, l: &Launch, id: &str, anchors: &A
     Anchor { dir: Some(d.to_path_buf()), status: DirStatus::Confirmed {}, corroborated: false }
 }
 
+/// The folder `find_anchor` puts through its gates for a program that is not a launcher game: its InstallLocation, else the uninstaller's folder when the icon
+/// sits beside it (outside the Windows folder). `prefetch` guesses the confirmed folder with it, so the guess and the choice cannot drift apart.
+fn anchor_candidate(env: &Env, app: &InstalledApp, launch: Option<&Launch>) -> Option<PathBuf> {
+    if let Some(d) = app.install_location.as_deref().filter(|d| !d.as_os_str().is_empty()) {
+        return Some(d.to_path_buf());
+    }
+    let icon = icon_path(app);
+    launch.and_then(|l| l.exe.parent()).filter(|p| icon.as_deref().and_then(Path::parent).is_some_and(|ip| norm(ip) == norm(p)) && !is_inside(p, &env.folders.windows_dir)).map(Path::to_path_buf)
+}
+
 fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: &Anchors) -> Anchor {
     if let Some(l) = launch
         && let Some(id) = crate::launcher::steam_id(l)
@@ -301,16 +338,7 @@ fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: 
         return steam_anchor(env, app, l, &id, anchors);
     }
     let icon = icon_path(app);
-    let dir = match app.install_location.as_deref().filter(|d| !d.as_os_str().is_empty()) {
-        Some(d) => d.to_path_buf(),
-        None => {
-            let candidate = launch.and_then(|l| l.exe.parent()).filter(|p| icon.as_deref().and_then(Path::parent).is_some_and(|ip| norm(ip) == norm(p)) && !is_inside(p, &env.folders.windows_dir));
-            match candidate {
-                Some(p) => p.to_path_buf(),
-                None => return Anchor { dir: None, status: DirStatus::NotSet {}, corroborated: false },
-            }
-        }
-    };
+    let Some(dir) = anchor_candidate(env, app, launch) else { return Anchor { dir: None, status: DirStatus::NotSet {}, corroborated: false } };
     let d = dir.as_path();
     if let Some(why) = dir_problem(env, d, anchors) {
         return rejected(d, why);
@@ -326,23 +354,61 @@ pub(crate) fn target_in(target: &Path, d: &Path) -> bool {
 
 /// Shortcuts (Start Menu to depth 4, desktops to depth 1) whose target is, or lies inside, `d`: (the `.lnk`, its target).
 pub(crate) fn links_into(env: &Env, d: &Path) -> Vec<(PathBuf, PathBuf)> {
+    link_targets(env).into_iter().filter(|(_, target)| target_in(target, d)).collect()
+}
+
+/// Every shortcut (Start Menu to depth 4, desktops to depth 1) whose path is UTF-8 and whose target resolves: (the `.lnk`, its target).
+fn link_targets(env: &Env) -> Vec<(PathBuf, PathBuf)> {
     let mut links = shortcuts::list_links(&env.folders.start_menu, 4);
     links.extend(shortcuts::list_links(&env.folders.desktops, 1));
     // One COM apartment for the whole loop: `resolve`'s own guard then only counts up and down instead of starting and stopping COM for every
     // link (measured: 155 links in 414-502 ms before, 60-63 ms with this guard, the same targets).
     let _com = shortcuts::ComGuard::new();
-    let mut out = Vec::new();
-    for lnk in links {
-        if lnk.to_str().is_none() {
-            continue;
-        }
-        let Some(target) = shortcuts::resolve(&lnk) else { continue };
-        if !target_in(&target, d) {
-            continue;
-        }
-        out.push((lnk, target));
+    links.into_iter().filter(|lnk| lnk.to_str().is_some()).filter_map(|lnk| shortcuts::resolve(&lnk).map(|target| (lnk, target))).collect()
+}
+
+/// The reads of a scan that do not depend on the other programs, started as soon as the request knows its program, so they run while `others` and
+/// `anchors_of` run (docs/research.md, section 12). Each is the call the scan would make itself; a read the scan does not need or whose input differs
+/// from the guess is dropped (its thread only reads and ends on its own) and the scan reads again, so a wrong guess costs time only. One per request:
+/// nothing is kept across requests and nothing is read before the uninstaller has finished (`scan_leftovers` starts it after its live-entry check).
+#[derive(Default)]
+pub(crate) struct Prefetch {
+    tasks: Option<std::thread::JoinHandle<std::io::Result<Vec<sysobj::Task>>>>,
+    /// The folder the references were started for, and the read.
+    refs: Option<(PathBuf, std::thread::JoinHandle<References>)>,
+    /// Every shortcut with its target and the target's canonical form (what `target_in` compares).
+    links: Option<std::thread::JoinHandle<Vec<(PathBuf, PathBuf, PathBuf)>>>,
+    live: Option<std::thread::JoinHandle<Result<crate::msi::Live>>>,
+}
+
+/// Starts the prefetch for a scan of `app`: the tasks and shortcuts when the scan can have a folder to look into (the guess below, or a forced target), the
+/// references for the guessed folder, the Windows Installer registrations when the operation has a manifest.
+// shortcut: the folder is guessed before the gates run (a package's root, else `anchor_candidate`, never for a launcher game or a forced target), so a
+// rejected folder is read for nothing; upgrade: none, it costs time only and the scan reads again when the guess is not its folder.
+pub(crate) fn prefetch(env: &Env, app: &InstalledApp, launch: Option<&Launch>, forced: Option<&Forced>, msi: Option<&MsiManifest>) -> Prefetch {
+    fn start<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<std::thread::JoinHandle<T>> {
+        std::thread::Builder::new().spawn(f).ok()
     }
-    out
+    let steam = launch.is_some_and(|l| crate::launcher::steam_id(l).is_some());
+    let guess = package_root(app).or_else(|| if forced.is_none() && !steam { anchor_candidate(env, app, launch).filter(|d| is_local_abs(d) && !is_drive_root(d)) } else { None });
+    let folder = guess.is_some() || forced.is_some();
+    let mut pre = Prefetch::default();
+    if folder {
+        let e = env.clone();
+        pre.tasks = start(move || sysobj::tasks(&e));
+        let e = env.clone();
+        pre.links = start(move || link_targets(&e).into_iter().map(|(l, t)| { let c = canon_if_exists(&t); (l, t, c) }).collect());
+    }
+    if let Some(g) = guess {
+        let e = env.clone();
+        let t = g.clone();
+        pre.refs = start(move || crate::references::find(&e, &t, true)).map(|job| (g, job));
+    }
+    if let Some(m) = msi {
+        let (e, m) = (env.clone(), m.clone());
+        pre.live = start(move || crate::msi::Live::read(&e, &m));
+    }
+    pre
 }
 
 /// Evaluation context shared by scan and apply, so both apply identical rules.
@@ -908,6 +974,13 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
 /// `Operation.links`, `Operation.ext_ids`, `Operation.aumids`); usage traces and browser extension keys may be tied by the last three.
 #[allow(clippy::too_many_arguments)]
 pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid]) -> Result<Plan> {
+    let pre = prefetch(env, app, launch, forced, msi);
+    scan_pre(env, app, launch, others, dry_run, trace, forced, msi, inno, links, ext_ids, aumids, pre)
+}
+
+/// `scan_links` with reads that were started earlier (`prefetch`); a caller that read its programs list after starting them overlaps the two.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid], mut pre: Prefetch) -> Result<Plan> {
     let mut anchors = anchors_of(env, others);
     anchors.links = links.to_vec();
     anchors.ext_ids = ext_ids.to_vec();
@@ -921,12 +994,14 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
     let pkg_root = package_root(app);
     let ref_dir: Option<PathBuf> = confirmed.clone().or_else(|| pkg_root.clone());
     let refs: Option<PathBuf> = ref_dir.clone().or_else(|| forced.filter(|f| f.folder.is_none()).map(|f| f.picked.clone()));
-    // Section H reads every scheduled task (about 305 ms on the owner's machine): start that read now, on a second thread, so it runs while
-    // sections A to D and the services read run here. Its result is used exactly as before (an error offers no task, a panic is raised again
-    // at the join); the thread has its own COM apartment (`sysobj::tasks` holds a ComGuard).
+    // Section H reads every scheduled task (about 150 ms with its workers on the owner's machine): it runs on another thread, started by `prefetch` when
+    // the request knew its program, else here, so it runs while sections A to D and the services read run on this one. Its result is used exactly as
+    // before (an error offers no task, a panic is raised again at the join); the thread has its own COM apartment (`sysobj::tasks` holds a ComGuard).
     let tasks_job = if refs.is_some() {
-        let env = env.clone();
-        std::thread::Builder::new().spawn(move || sysobj::tasks(&env)).ok()
+        pre.tasks.take().or_else(|| {
+            let env = env.clone();
+            std::thread::Builder::new().spawn(move || sysobj::tasks(&env)).ok()
+        })
     } else {
         None
     };
@@ -934,10 +1009,15 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
     // mostly the 13,000 COM class keys, so it runs on a second thread like the tasks (measured: preview median +57 to +64 ms). An early
     // return before the join (only `msi::Live::read` failing in a scan with a Windows Installer manifest) leaves it to finish on its own: it only
     // reads and holds an Env clone.
-    // shortcut: every scan reads every reference place again on its own thread; nothing is cached across scans.
-    let refs_job = refs.clone().map(|t| {
-        let (env, folder) = (env.clone(), ref_dir.is_some());
-        std::thread::Builder::new().spawn(move || crate::references::find(&env, &t, folder)).ok()
+    // shortcut: every scan reads every reference place again on its own thread (started by `prefetch` before `others` when the folder was guessed
+    // right); nothing is cached across scans.
+    let refs_job = refs.clone().map(|t| match pre.refs.take() {
+        // the prefetch read the folder as a folder: it is the read this scan needs only when this scan's folder is that one
+        Some((g, job)) if ref_dir.is_some() && g == t => Some(job),
+        _ => {
+            let (env, folder) = (env.clone(), ref_dir.is_some());
+            std::thread::Builder::new().spawn(move || crate::references::find(&env, &t, folder)).ok()
+        }
     });
     let names = name_variants(&app.display_name);
     let pubs = app.publisher.as_deref().map(publisher_variants).unwrap_or_default();
@@ -993,7 +1073,11 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
 
     // C. Shortcuts that point into the install dir (or at the picked file of a file-only forced target).
     if let Some(d) = &refs {
-        for (lnk, target) in links_into(env, d) {
+        let found = match pre.links.take() {
+            Some(job) => job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)).into_iter().filter(|(_, target, canon)| same_or_inside(target, d) || same_or_inside(canon, d)).map(|(lnk, target, _)| (lnk, target)).collect(),
+            None => links_into(env, d),
+        };
+        for (lnk, target) in found {
             let mut evidence = refers(format!("shortcut points to {}", target.display()), paths::absent(&target));
             let stem = lnk.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             if eq_any(&stem, &names) {
@@ -1388,7 +1472,11 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
     raw.sort_by_key(|r| (r.group, display_key(&r.target)));
     raw.dedup_by(|a, b| target_key(&a.target) == target_key(&b.target));
 
-    let live = msi.map(|m| crate::msi::Live::read(env, m)).transpose()?;
+    let live = match (msi, pre.live.take()) {
+        (Some(_), Some(job)) => Some(job.join().unwrap_or_else(|p| std::panic::resume_unwind(p))?),
+        (Some(m), None) => Some(crate::msi::Live::read(env, m)?),
+        (None, _) => None,
+    };
     let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), ref_dir: pkg_root.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
     let make = |r: Raw| -> Candidate {
         let mut e = evaluate(&ctx, r.group, &r.target);
@@ -1616,6 +1704,93 @@ mod tests {
         assert_eq!(both(&[(TraceCreated, 100), (InnoLog, 50)]), (0, 0));
         assert_eq!(both(&[(MsiComponent, 50), (InnoLog, 50)]), (50, 0), "never 80 or more together");
         assert_eq!(both(&[(ExactName, 20), (MsiComponent, 35), (InnoLog, 50)]), (30, 0));
+    }
+
+    /// The chunked reader returns the sequential reader's vectors in the same order: 40 programs with existing and missing folders, uninstallers, icons,
+    /// settings folders and Software keys.
+    #[test]
+    fn anchors_threads_equal_sequential() {
+        use crate::model::{Hive, View};
+        let dir = tempfile::tempdir().unwrap();
+        let tag = format!("anch{}", std::process::id());
+        let env = crate::sandbox::seed(dir.path(), &tag).unwrap();
+        let pf = env.folders.program_files[0].clone();
+        let mut apps = Vec::new();
+        for i in 0..40 {
+            let folder = pf.join(format!("Anchor App {i}"));
+            let exe = folder.join("unins000.exe");
+            if i % 2 == 0 {
+                fs::create_dir_all(&folder).unwrap();
+            }
+            if i % 6 == 0 {
+                fs::write(&exe, b"MZ").unwrap();
+            }
+            let name = format!("Anchor Program {i}");
+            if i % 4 == 0 {
+                fs::create_dir_all(env.folders.app_data[0].join("Acme").join(&name)).unwrap();
+            }
+            if i % 5 == 0 {
+                crate::registry::create(&env.software_roots[0].child("Acme").child(&name), winreg::enums::KEY_ALL_ACCESS).unwrap();
+            }
+            apps.push(InstalledApp {
+                id: format!("HKCU64:anchor{i}"),
+                key_name: format!("anchor{i}"),
+                sources: vec![RegPath::new(Hive::Hkcu, View::V64, format!("Software\\anchor-test\\{i}"))],
+                display_name: name,
+                display_version: None,
+                publisher: Some("Acme".into()),
+                install_location: (i % 3 != 0).then(|| folder.clone()),
+                display_icon: Some(exe.display().to_string()),
+                uninstall_string: Some(format!("\"{}\" /S", exe.display())),
+                quiet_uninstall_string: None,
+                modify_path: None,
+                install_date: None,
+                estimated_size_kb: None,
+                windows_installer: false,
+                product_code: None,
+                per_user: true,
+                hidden: None,
+                package: None,
+                manager: None,
+            });
+        }
+        let one = anchors_in(&env, &apps, 1);
+        let four = anchors_in(&env, &apps, 4);
+        let seven = anchors_in(&env, &apps, 7);
+        let show = |a: &Anchors| format!("{:?}|{:?}|{:?}|{:?}|{:?}", a.dirs, a.files, a.data_dirs, a.keys, a.derived_dirs);
+        let _ = crate::sandbox::clean(dir.path(), &tag);
+        assert!(!one.dirs.is_empty() && !one.files.is_empty() && !one.data_dirs.is_empty() && !one.keys.is_empty() && !one.derived_dirs.is_empty(), "the fixture reaches every vector");
+        assert_eq!(show(&one), show(&four));
+        assert_eq!(show(&one), show(&seven));
+    }
+
+    /// A scan with the prefetch makes the plan a scan without it makes, for every seeded program and for a program whose folder is another program's (the
+    /// guess is wrong: the folder is rejected, the prefetched references and tasks are not used and the scan reads again).
+    #[test]
+    fn prefetch_equals_scan_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let tag = format!("pref{}", std::process::id());
+        let env = crate::sandbox::seed(dir.path(), &tag).unwrap();
+        let mut apps = crate::inventory::list_programs(&env, true).unwrap();
+        let notes = apps.iter().find(|a| a.display_name == "Sandbox Notes").cloned().expect("the seeded program");
+        apps.push(InstalledApp { id: "HKCU64:same-folder".into(), key_name: "same-folder".into(), sources: vec![], display_name: "Same Folder".into(), ..notes });
+        let plan_of = |a: &InstalledApp, empty: bool| {
+            let d = crate::ops::describe(&env, &a.id).unwrap_or_else(|_| crate::model::AppDetails { app: a.clone(), launch: None, launch_error: None, trace: None, manager_refused: None });
+            let others = crate::ops::others(&env, &d.app).unwrap().0;
+            let pre = if empty { Prefetch::default() } else { prefetch(&env, &d.app, d.launch.as_ref(), None, None) };
+            let mut p = scan_pre(&env, &d.app, d.launch.as_ref(), &others, true, None, None, None, None, &[], &[], &[], pre).unwrap();
+            p.created_ms = 0;
+            serde_json::to_string(&p).unwrap()
+        };
+        let mut checked = 0;
+        for a in &apps {
+            assert_eq!(plan_of(a, false), plan_of(a, true), "{}", a.display_name);
+            checked += 1;
+        }
+        let folder_rejected = plan_of(apps.last().unwrap(), false);
+        let _ = crate::sandbox::clean(dir.path(), &tag);
+        assert!(checked >= 3, "the seed lists programs");
+        assert!(folder_rejected.contains("rejected"), "the copy's folder is another program's: {folder_rejected}");
     }
 
     #[test]

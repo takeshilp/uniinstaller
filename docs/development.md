@@ -33,7 +33,17 @@ UNI_PREVIEW_DUMP=<absolute file> cargo test -p uni-core --test real_system real_
 UNI_PREVIEW_DUMP=<absolute file> UNI_TEST_GUARD=enforce cargo test -p uni-core --test real_system real_system_preview_dump -- --ignored --exact --nocapture
 # timing of every dry run and of the walks of the Program Files child folders (counts, ms and a walk digest only; compare runs taken back to back):
 cargo test --release -p uni-core --test real_system real_system_preview_timing -- --ignored --nocapture
+# roadmap 12 (docs/research.md section 12): the dump also for the scan a review runs (`ops::review_probe`; its lines start with `R<tab>`), timings of the review scan,
+# the scheduled-tasks reader against the one-connection walk (equal result), and `batch::prepare` against the per-id `describe` (equal entries):
+UNI_PREVIEW_REVIEW=1 UNI_PREVIEW_DUMP=<absolute file> cargo test --release -p uni-core --test real_system real_system_preview_dump -- --ignored --exact --nocapture
+cargo test --release -p uni-core --test real_system real_system_review_timing -- --ignored --nocapture
+cargo test --release -p uni-core --test real_system real_system_tasks_parallel -- --ignored --nocapture
+cargo test --release -p uni-core --test real_system real_system_prepare -- --ignored --nocapture
+cargo test --release -p uni-core --lib registrations_real_system -- --ignored --nocapture   # Windows Installer registrations: 1 thread against 8, equal result
 ```
+Speed work is proved by equality first: build the previous commit and the new one (a `git archive` of the previous commit in a scratch folder with its own `CARGO_TARGET_DIR`), run both dumps (preview and review) back to back
+(base, new, base): the new dump must equal at least one of the two base dumps (the machine can change in between: a running app's own references, new Steam folders). A difference the base build does not reproduce is a bug.
+Timings are taken the same way, paired (base, new, base, new), release builds, on a quiet machine: no cargo build, no dev app, no lab and no other work running; say in the doc which numbers were taken under load.
 RedirectionGuard rules for code (docs/redirection-guard.md): `Path::{exists, is_file, is_dir, try_exists, metadata, symlink_metadata, canonicalize}` and `fs::{canonicalize, exists}` are banned in every crate by `clippy.toml` (use `paths::look`, `look_link`, `present`, `absent`, `free`, `read_dir_opt`; tests allow them per file), and the source scan `paths::tests::no_metadata_existence_idioms` refuses `metadata(..).is_ok()` shapes. `tests/guard.rs` and `tests/guard_diff.rs` run guarded processes: one binary, one guarded process, never add an unguarded test there.
 
 `uni show <id>` prints the parsed uninstall command, `uni plan <id>` a dry-run plan, `uni history` the History summaries and `uni history <op>` one operation in full. None changes anything

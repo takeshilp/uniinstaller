@@ -187,7 +187,16 @@ fn refused(env: &Env, launch: Option<&Launch>) -> Option<String> {
 }
 
 pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
-    let app = find_app(env, app_id)?;
+    describe_with(env, app_id, None)
+}
+
+/// `describe` for a request that describes many programs: `programs` is the one read of `inventory::registry_programs` they share, taken instead of reading
+/// the list again for each registry id (15 ms of its 18 ms are that read); any other id is found as `describe` finds it. The snapshot lives for one request.
+pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[InstalledApp]>) -> Result<AppDetails> {
+    let app = match programs.filter(|_| crate::inventory::is_registry_id(app_id)) {
+        Some(all) => all.iter().find(|a| a.id == app_id).cloned().ok_or_else(|| Error(format!("program not found: {app_id}")))?,
+        None => find_app(env, app_id)?,
+    };
     // A family only provisioned has no package of the current user: nothing to remove, only to stop installing for new users (docs/provisioned.md).
     if app.hidden == Some(HiddenReason::ProvisionedOnly) {
         return Ok(AppDetails { app, launch: None, launch_error: Some(provision::PROV_ONLY.into()), trace: None, manager_refused: None });
@@ -251,8 +260,9 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
 /// own settings). A package read that fails does not stop the scan: the registry list is returned with the error, which the plan records
 /// (`Plan.packages_unread`) and which preselects nothing.
 pub(crate) fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Unread)> {
-    // shortcut: every scan reads the whole package list again (about 180 ms warm, release; 293 previews took 137 s instead of 85 s); nothing is cached
-    // across scans; upgrade: cache the read for the length of a batch or an apply if scans get slow.
+    // shortcut: every scan reads the whole package list again (about 175 ms warm, release; more while the prefetch threads run beside it, docs/research.md section 12;
+    // 293 previews took 137 s instead of 85 s); nothing is cached across scans, and it is now the largest single cost of a preview (35-40%); upgrade: cache the read for
+    // the length of a batch or an apply, or read only the fields this function and `anchors_of` use.
     let mut v: Vec<InstalledApp> = list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect();
     let own = crate::scan::own_folder(env, app);
     let unread = match crate::msix::packages(env) {
@@ -317,9 +327,11 @@ pub fn is_provision_op(op: &Operation) -> bool {
 /// Dry run, read-only.
 pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let d = describe(env, app_id)?;
+    // the reads that do not depend on the other programs start now and run while `others` reads the package list (docs/research.md, section 12)
+    let pre = crate::scan::prefetch(env, &d.app, d.launch.as_ref(), None, None);
     let (others, unread) = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);
-    let mut plan = crate::scan::scan(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None)?;
+    let mut plan = crate::scan::scan_pre(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None, None, &[], &[], &[], pre)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     Ok(plan)
@@ -458,6 +470,31 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     if is_self(&d.app) {
         return Err(Error(SELF.into()));
     }
+    let c = captures(env, &d.app, &launch);
+    let mut op = create(env, d.app, launch, None, c.msi)?;
+    let ext_ids = c.ext_ids.unwrap_or_default();
+    if c.links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || !c.aumids.is_empty() || c.inno.is_some() || c.path_forms.is_some() {
+        op.links = c.links.unwrap_or_default();
+        op.ext_ids = ext_ids;
+        op.aumids = c.aumids;
+        op.path_forms = c.path_forms;
+        op.inno = c.inno;
+        save(env, &op)?;
+    }
+    Ok(op)
+}
+
+/// What `begin` records about a program before its uninstaller runs (all reads, nothing written).
+struct Captures {
+    msi: Option<MsiManifest>,
+    links: Option<Vec<String>>,
+    aumids: Vec<LinkAumid>,
+    path_forms: Option<PathForms>,
+    ext_ids: Option<Vec<ExtId>>,
+    inno: Option<InnoManifest>,
+}
+
+fn captures(env: &Env, app: &InstalledApp, launch: &Launch) -> Captures {
     // What Windows Installer registered, read before the uninstaller can remove it (docs/msi.md).
     // shortcut: only products msiexec removes (`launch.msi_product`) are captured; Burn bundles and setup.exe wrappers that remove MSI
     // packages are not; capture their packages if the lab or users show such leftovers.
@@ -467,7 +504,7 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     // they carry tie the Start tile, notification and FeatureUsage traces (docs/usage-traces.md). The folder is the one `scan::own_folder_raw` knows (the
     // InstallLocation, else the uninstaller's and icon's folder), as for `ext_ids`.
     // shortcut: only the Start Menu and desktop shortcuts into a confirmed folder, at most 50, no COM failure ever stops `begin`; upgrade: more link places when measured.
-    let own = crate::scan::own_folder_raw(env, &d.app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none());
+    let own = crate::scan::own_folder_raw(env, app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none());
     let links = own.as_deref().map(|dir| {
         let mut v: Vec<String> = crate::scan::links_into(env, dir).into_iter().filter_map(|(l, _)| l.to_str().map(str::to_string)).collect();
         v.sort();
@@ -482,21 +519,28 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     // The extension ids the program's own host manifests and extension keys name, read before the uninstaller removes them (docs/browser-extensions.md).
     // shortcut: only the folder `scan::own_folder` knows is read, and an elevated process or the protected store reads machine-wide keys only (HKCU keys
     // are user-writable and could tie a foreign extension); a failed read means no ids, exactly as before 3d.
-    let ext_ids = crate::scan::own_folder_raw(env, &d.app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none()).map(|raw| crate::browser::capture_ids(env, &crate::paths::canonical(&raw).unwrap_or(raw), env.protected || crate::elevation::is_elevated()));
+    let ext_ids = crate::scan::own_folder_raw(env, app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none()).map(|raw| crate::browser::capture_ids(env, &crate::paths::canonical(&raw).unwrap_or(raw), env.protected || crate::elevation::is_elevated()));
     // What an Inno Setup uninstaller's own log lists outside the program's folder, read before the uninstaller deletes the log (docs/inno.md).
     // shortcut: a failed read or a failed check leaves the operation without a manifest, exactly as before roadmap 7 (no evidence); upgrade: show the reason on the card.
-    let inno = crate::inno::capture(env, &d.app, &launch).ok().filter(|m| !m.paths.is_empty());
-    let mut op = create(env, d.app, launch, None, msi)?;
-    let ext_ids = ext_ids.unwrap_or_default();
-    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || !aumids.is_empty() || inno.is_some() || path_forms.is_some() {
-        op.links = links.unwrap_or_default();
-        op.ext_ids = ext_ids;
-        op.aumids = aumids;
-        op.path_forms = path_forms;
-        op.inno = inno;
-        save(env, &op)?;
-    }
-    Ok(op)
+    let inno = crate::inno::capture(env, app, launch).ok().filter(|m| !m.paths.is_empty());
+    Captures { msi, links, aumids, path_forms, ext_ids, inno }
+}
+
+/// Read only, for measurements and the review dump (`tests/real_system.rs`): the plan a review of an installed program would show, made as
+/// `scan_leftovers` makes it (the captures of `begin` as the operation would hold them, then `others` and the scan) without creating an operation or
+/// taking a lock. Fails for a program without a usable uninstall command.
+pub fn review_probe(env: &Env, app_id: &str) -> Result<Plan> {
+    let d = describe(env, app_id)?;
+    let launch = d.launch.ok_or_else(|| Error(d.launch_error.unwrap_or_else(|| "no usable uninstall command".into())))?;
+    let c = captures(env, &d.app, &launch);
+    let pre = crate::scan::prefetch(env, &d.app, Some(&launch), None, c.msi.as_ref());
+    let (others, unread) = others(env, &d.app)?;
+    let tr = trace::find_for(env, &d.app, false);
+    let ext_ids = c.ext_ids.unwrap_or_default();
+    let mut plan = crate::scan::scan_pre(env, &d.app, Some(&launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, c.msi.as_ref(), c.inno.as_ref(), &c.links.unwrap_or_default(), &ext_ids, &c.aumids, pre)?;
+    plan.trace = tr.map(|(_, u)| u);
+    note_unread(&mut plan, unread);
+    Ok(plan)
 }
 
 /// Where a program stands after its removal: a Scoop or Chocolatey program (no Uninstall entry) from the manager's own folders only, every other program
@@ -819,10 +863,12 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
         return Err(Error("the program is still installed".into()));
     }
     op.entry_after = Some(live);
+    // Started only now: the uninstaller has finished and the entry is gone, so nothing was read before the program left.
+    let pre = crate::scan::prefetch(env, &op.app, Some(&op.launch), op.forced.as_ref(), op.msi.as_ref());
     let (others, unread) = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
-    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids, &op.aumids)?;
+    let mut plan = crate::scan::scan_pre(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids, &op.aumids, pre)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();

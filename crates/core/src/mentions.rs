@@ -60,7 +60,8 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+        // 8: the walk of one review took a median 1472 ms on 4 threads and 1230 ms on 8 (12 and 16 threads: 1205 and 1226 ms; a few huge subtrees at depth 2 set the pace)
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
         Limits { deadline: Duration::from_secs(20), max_keys: 1_500_000, max_depth: 64, rows_per_worker: 3000, rows_total: 3000, threads, before_walk: None }
     }
 }
