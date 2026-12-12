@@ -42,6 +42,7 @@ fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<Installe
         return None;
     }
     let s = |n: &str| read_string(k, n, false).map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+    let shared_component = crate::installed_with::component_name(&name, key_name);
     Some(InstalledApp {
         id: app_id(&src, key_name),
         key_name: key_name.to_string(),
@@ -62,6 +63,7 @@ fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<Installe
         hidden: (read_dword(k, "SystemComponent") == Some(1)).then_some(HiddenReason::SystemComponent),
         package: None,
         manager: None,
+        shared_component,
     })
 }
 
@@ -239,6 +241,7 @@ mod tests {
         assert!(is_guid("{8B1E2B3A-0000-4C4C-9999-ABCDEF012345}"));
         assert!(!is_guid("SandboxNotes"));
         let mut a = InstalledApp {
+            shared_component: false,
             id: "x".into(), key_name: "x".into(), sources: vec![], display_name: "n".into(), display_version: None, publisher: None,
             install_location: None, display_icon: Some(r#""C:\A B\app.exe",0"#.into()), uninstall_string: None, quiet_uninstall_string: None,
             modify_path: None, install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,

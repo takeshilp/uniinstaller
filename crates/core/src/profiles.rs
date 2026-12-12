@@ -275,6 +275,7 @@ mod tests {
 
     fn app(sources: &[Hive]) -> InstalledApp {
         InstalledApp {
+            shared_component: false,
             id: "x".into(),
             key_name: "x".into(),
             sources: sources.iter().map(|h| RegPath::new(*h, View::V64, "x")).collect(),

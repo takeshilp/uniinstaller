@@ -37,6 +37,7 @@ pub fn search_names(name: &str, picked: &Path, folder: Option<&Path>, product: O
 /// pick names the file as the icon so scan section B offers it.
 pub fn app_for(f: &Forced, name: &str, publisher: Option<&str>, version: Option<&str>) -> InstalledApp {
     InstalledApp {
+        shared_component: false,
         id: format!("{ID_PREFIX}{}", norm(&f.picked)),
         key_name: String::new(),
         sources: vec![],

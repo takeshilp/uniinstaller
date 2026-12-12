@@ -229,6 +229,7 @@ pub fn deprovision(env: &Env, app_id: &str, seen_full_name: &str, hidden_ok: boo
         ..Default::default()
     };
     let app = InstalledApp {
+        shared_component: false,
         manager: None,
         id: format!("{PROV_ID}{family}"),
         key_name: family.clone(),

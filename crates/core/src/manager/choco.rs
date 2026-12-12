@@ -475,6 +475,7 @@ pub fn attach(env: &Env, apps: &mut Vec<InstalledApp>, rows: bool) -> Option<Str
             let lower = p.id.to_lowercase();
             let part = lower.ends_with(".extension") || lower.ends_with(".template") || pk.iter().enumerate().any(|(oi, o)| oi != pi && o.deps.iter().any(|d| d.eq_ignore_ascii_case(&p.id)));
             apps.push(InstalledApp {
+                shared_component: false,
                 id: format!("{CHOCO_PREFIX}{}", p.id),
                 key_name: p.id.clone(),
                 sources: vec![],

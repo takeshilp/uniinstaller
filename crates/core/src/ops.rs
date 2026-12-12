@@ -487,8 +487,11 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
         return package::begin_package(env, app_id, hidden_ok);
     }
     let d = describe(env, app_id)?;
-    // shortcut: every hidden entry gets the same single confirmation; there is no publisher or bundle check (Visual C++ and .NET runtimes,
-    // WiX Burn packages, the WebView2 Runtime), add per-kind warnings if users remove runtimes by mistake.
+    // shortcut: every hidden entry gets the same single confirmation; there is no publisher, bundle or dependent check. A visible entry whose name has
+    // a `component_name` word gets only a hedged warning (`InstalledApp.shared_component`), never a block. Known false positives: SDKs (".NET SDK",
+    // "Windows SDK AddOn"), standalone words ("Minecraft: Java Edition", "Driver Booster"); known misses: "Microsoft ASP.NET Core ... Shared Framework",
+    // ".NET Host", "UE4 Prerequisites", .NET Framework, codec packs, Npcap, vendor services, packages and manager rows (Chocolatey `vcredist140`, Scoop
+    // `openjdk`); upgrade: a separate word list for the warning or MSI UpgradeCode families, if users report misses.
     if d.app.hidden.is_some() && !hidden_ok {
         return Err(Error("a hidden component is uninstalled only after an explicit confirmation".into()));
     }
@@ -2355,6 +2358,7 @@ mod tests {
 
     fn app() -> InstalledApp {
         InstalledApp {
+            shared_component: false,
             id: "HKCU64:X".into(), key_name: "X".into(), sources: vec![], display_name: "X".into(), display_version: None, publisher: None,
             install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
             install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,

@@ -297,6 +297,7 @@ mod tests {
             id: "op-1".into(),
             created_ms: 1,
             app: InstalledApp {
+                shared_component: false,
                 id: "HKCU64:X".into(), key_name: "X".into(), sources: vec![], display_name: "X".into(), display_version: None, publisher: None,
                 install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None,
                 install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,

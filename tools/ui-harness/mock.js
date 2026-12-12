@@ -19,6 +19,7 @@
 
   // STEAM-APP: a Steam game is the card's program in the steam* shots (test data only: "Sandbox Game", C:\Sandbox\...)
   const isSteam = shotName.startsWith('steam');
+  if (is('confirmcomponent', 'batchcomponent')) apps[1].sharedComponent = true;
   if (isSteam) Object.assign(apps[1], { displayName: 'Sandbox Game', publisher: 'Sandbox Studio', uninstallString: '"C:\\Sandbox\\Steam\\steam.exe" steam://uninstall/4242' });
 
   // PKG-MOCK-BEGIN
@@ -2042,8 +2043,8 @@
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await openB();
-    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="confirm"]');
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await openB();
+    if (['confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="confirm"]');
     if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
     if (['previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
@@ -2120,7 +2121,7 @@
     if (s === 'histdue') { await click('[data-act="tab"][data-tab="history"]'); await wait(300); }
     if (s === 'batchmoved') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'c']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(250); await click('[data-act="batch-move"][data-dir="1"][data-id="HKCU64:b"]'); await wait(250); }
     if (s === 'pickorder') { await click('[data-act="pick-start"]'); for (const id of ['c', 'a', 'b']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (s === 'batchconfirm' || s === 'batchrunning' || s === 'batchdone') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(200); }
+    if (s === 'batchconfirm' || s === 'batchcomponent' || s === 'batchrunning' || s === 'batchdone') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); await click('[data-act="batch-prepare"]'); await wait(200); }
     if (s === 'batchrunning' || s === 'batchdone') await click('[data-act="batch-run"]');
     if (s.startsWith('force')) await click('[data-act="force-open"]');
     if (['forcechecking', 'forcerefused', 'forcelisted', 'forceconfirm', 'forceready'].includes(s)) await click('[data-act="force-pick-folder"]');

@@ -107,6 +107,10 @@ pub struct InstalledApp {
     /// byte-identical. An older build drops it at its next save: `ops::is_manager_op` derives the kind from the id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<ManagerInfo>,
+    /// The name looks like a driver or a runtime other programs may use (`installed_with::component_name`); a hint for a warning, never a block.
+    /// Only for registry programs; absent when false, so manifests of other programs stay byte-identical (an older build ignores it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_component: bool,
 }
 
 /// Which package manager.

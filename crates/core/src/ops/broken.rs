@@ -12,6 +12,7 @@ pub const MAX_ENTRIES: usize = 200;
 /// The synthetic app: no folder, no sources, no uninstaller.
 fn app_for(ms: u64) -> InstalledApp {
     InstalledApp {
+        shared_component: false,
         id: format!("{STARTUP_ID}{ms}"),
         key_name: String::new(),
         sources: vec![],

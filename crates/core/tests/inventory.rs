@@ -112,6 +112,31 @@ fn hidden_entries_listed_on_request() {
     assert_eq!(inventory::find_app(&f.env, "HKCU64:SandboxSystemComponent").unwrap().hidden, Some(HiddenReason::SystemComponent));
 }
 
+/// A name with a driver or runtime word marks the program as a possible shared component (a warning hint, docs/safety.md); the flag is absent from the
+/// JSON of every other program, so manifests of plain programs stay byte-identical.
+#[test]
+fn shared_component_by_name() {
+    let f = Fixture::new();
+    let u = &f.env.uninstall_roots;
+    let rt = u[0].child("SandboxRuntime");
+    set(&rt, "DisplayName", "Sandbox Runtime Redistributable");
+    let hidden = u[0].child("SandboxHiddenDriver");
+    set(&hidden, "DisplayName", "Sandbox Hidden Driver");
+    set_dword(&hidden, "SystemComponent", 1);
+    let all = list_apps(&f.env, true).unwrap();
+    let get = |n: &str| all.iter().find(|a| a.display_name == n).unwrap();
+    assert!(get("Sandbox Runtime Redistributable").shared_component);
+    assert!(get("Sandbox Hidden Driver").shared_component && get("Sandbox Hidden Driver").hidden.is_some());
+    assert!(!get("Sandbox Notes").shared_component);
+    let json = |n: &str| serde_json::to_value(get(n)).unwrap();
+    assert_eq!(json("Sandbox Runtime Redistributable")["sharedComponent"], true);
+    assert!(json("Sandbox Notes").get("sharedComponent").is_none(), "skipped when false");
+    // a record written before the field existed reads as false
+    let mut old = json("Sandbox Notes");
+    old.as_object_mut().unwrap().remove("sharedComponent");
+    assert!(!serde_json::from_value::<InstalledApp>(old).unwrap().shared_component);
+}
+
 /// The sandbox programs point at fake files and system tools, so no icon comes out and the GUI keeps the letter tile without an error.
 #[test]
 fn sandbox_programs_keep_the_letter() {

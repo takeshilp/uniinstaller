@@ -273,6 +273,7 @@ pub(crate) fn to_app(env: &Env, p: &Provisioned, block: Option<String>, warn: Op
     let fnm = parse_full_name(&full)?;
     let family = p.family.clone();
     Some(InstalledApp {
+        shared_component: false,
         manager: None,
         id: app_id(&family),
         key_name: family.clone(),

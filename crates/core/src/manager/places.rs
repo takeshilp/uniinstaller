@@ -130,6 +130,7 @@ mod tests {
 
     fn choco_app(root: &Path, meta: Option<&str>) -> InstalledApp {
         let mut a = InstalledApp {
+            shared_component: false,
             id: "HKCU64:Foo".into(), key_name: "Foo".into(), sources: vec![RegPath::new(Hive::Hkcu, View::V64, r"Software\x\Uninstall\Foo".to_string())], display_name: "Foo".into(), display_version: None,
             publisher: None, install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None, install_date: None,
             estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,

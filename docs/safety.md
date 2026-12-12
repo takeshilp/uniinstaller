@@ -144,6 +144,12 @@ Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected on
   confirmation for every hidden entry; no publisher rule (publisher text can be spoofed and is localized) and no bundle rule.
 - GUI. The programs screen has a per-session "Показать скрытые" toggle; hidden rows carry a warning pill, the card a warning strip, and the uninstall
   dialog a checkbox that keeps "Запустить деинсталлятор" disabled until ticked.
+- Looks like a shared component (roadmap 14, U3). `InstalledApp.shared_component` is set by `inventory.rs` from `installed_with::component_name` (name words such as
+  runtime, redistributable, sdk, driver, java, directx; the same rule `installed_with::why_not` uses), for visible and hidden registry programs alike. It is a hedged
+  warning only, never a block and never a new checkbox: the single confirmation and the batch confirmation (a pill per row, one strip) say "похоже на общий
+  компонент" and name no kind, because the rule also matches SDK rows and standalone words. When the dependents strip (`dependsOn`) already shows, the component
+  strip is not added to the single confirmation. `uni prepare` marks the entry line. Packages, manager rows and forced targets keep `false`. Misses and false
+  positives are in docs/shortcuts.md "Hidden confirmation".
 - Bundles. A hidden MSI of a WiX Burn bundle leaves the bundle installed and visible, so the bundle's anchors block shared leftovers; the MSI's own folder
   children are offered at Review and never preselected. A hidden target that is itself a `ParentKeyName` parent: its children are not other apps and only
   `app.sources` are offered.

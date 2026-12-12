@@ -281,7 +281,8 @@ fn entry_line(e: &BatchEntry) -> String {
         (None, None) => "excluded".into(),
     };
     let hidden = app.hidden.map(|h| format!("  [hidden: {h:?}, needs --hidden-ok]")).unwrap_or_default();
-    format!("{}\t{}\t{how}{hidden}", e.app_id, app.display_name)
+    let shared = if app.shared_component { "  [looks like a shared component: other programs may need it]" } else { "" };
+    format!("{}\t{}\t{how}{hidden}{shared}", e.app_id, app.display_name)
 }
 
 fn package_lines(ctx: &Ctx, entries: &[BatchEntry]) -> Vec<String> {

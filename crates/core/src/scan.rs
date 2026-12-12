@@ -1802,6 +1802,7 @@ mod tests {
                 crate::registry::create(&env.software_roots[0].child("Acme").child(&name), winreg::enums::KEY_ALL_ACCESS).unwrap();
             }
             apps.push(InstalledApp {
+                shared_component: false,
                 id: format!("HKCU64:anchor{i}"),
                 key_name: format!("anchor{i}"),
                 sources: vec![RegPath::new(Hive::Hkcu, View::V64, format!("Software\\anchor-test\\{i}"))],

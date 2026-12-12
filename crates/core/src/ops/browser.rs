@@ -15,6 +15,7 @@ pub const MAX_ENTRIES: usize = 200;
 /// The synthetic app: no folder, no sources, no uninstaller.
 pub(crate) fn app_for(ms: u64) -> InstalledApp {
     InstalledApp {
+        shared_component: false,
         id: format!("{}{ms}", bx::MANAGER_ID),
         key_name: String::new(),
         sources: vec![],

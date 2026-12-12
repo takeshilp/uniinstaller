@@ -74,6 +74,7 @@ pub fn read_root(root: &Root, global: bool, ambiguous: bool) -> Vec<InstalledApp
             None
         };
         out.push(InstalledApp {
+            shared_component: false,
             id: format!("{}{name}", if global { SCOOP_GLOBAL_PREFIX } else { SCOOP_PREFIX }),
             key_name: name.clone(),
             sources: vec![],

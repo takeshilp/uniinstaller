@@ -118,6 +118,7 @@ fn suite_blocks_shared_and_foreign_uninstaller_children() {
 
 fn bogus_app(loc: &Path) -> InstalledApp {
     InstalledApp {
+        shared_component: false,
         id: "HKCU64:Bogus".into(),
         key_name: "Bogus".into(),
         sources: vec![],

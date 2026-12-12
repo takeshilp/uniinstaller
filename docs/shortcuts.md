@@ -50,7 +50,12 @@ Shortcuts of the scan side (scan, safety, references, handlers, services, tracin
 - Hidden twins (`inventory.rs`): a hidden twin of a listed program is dropped, not merged as a source; once the program is gone a leftover twin counts as
   another app and rejects the shared folder (fail closed). Merge it if such twins show up as leftovers.
 - Hidden confirmation (`ops.rs`): every hidden entry gets the same single confirmation, no publisher or bundle check (runtimes, Burn packages, the WebView2
-  Runtime); add per-kind warnings if users remove runtimes by mistake.
+  Runtime); add per-kind warnings if users remove runtimes by mistake. Since roadmap 14 (U3) a visible or hidden registry program whose name has a
+  `component_name` word also gets a hedged warning (`InstalledApp.shared_component`, never a block). False positives: SDKs (".NET SDK", "Windows SDK AddOn",
+  "NVIDIA FrameView SDK"), standalone words ("Minecraft: Java Edition", "Eclipse IDE for Java Developers", "Driver Booster", "Display Driver Uninstaller").
+  Misses: "Microsoft ASP.NET Core 8.0.x Shared Framework", ".NET Host", "UE4 Prerequisites", "vcpp_crt.redist.clickonce", .NET Framework, codec packs, Npcap,
+  vendor services, packages and manager rows (Chocolatey `vcredist140`, `dotnet-runtime`, Scoop `openjdk`). Upgrade: a separate word list for the warning (not
+  `COMPONENT_WORDS`, which also decides `installed_with::why_not`), or MSI UpgradeCode families, if users report misses.
 - Locked files and restarts (`rm.rs`, `ops.rs`, `sysobj.rs`, `main.rs`, `app.js`, `lab/`, one comment per item in the code, details in docs/locked.md):
   1. `rm::held`: the probe opens for DELETE (with no sharing inside a folder item). For that instant another program's open can fail with 32 and an oplock can break; a handle opened only for attributes is not seen. Upgrade: per-file attribution in the stage-2 helper.
   2. `rm::holders`: folders are never registered (`RmGetList` fails with 5). A folder held as a current folder or by a watcher is reported only as "a folder is open", without a name. Upgrade: handle enumeration in the helper.

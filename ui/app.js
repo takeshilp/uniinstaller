@@ -2434,7 +2434,7 @@ function modalHtml() {
   return dialogHtml({
     title: esc(S.confirmTitle(d.app.displayName)),
     body: `<div class="muted">${mgr ? S.mgrWill : S.willRun}</div><div class="cmd">${esc(cmd)}</div>${mgr ? '' : `<div class="muted">${S.confirmNote}</div>`}
-    ${frozen(mgr ? mgrBlock(d) : `${mgrVia(d)}${quietBlock(d)}`)}${dependsOn([d]).length ? strip('warn', S.dependsWarn(d.app.displayName)) : ''}
+    ${frozen(mgr ? mgrBlock(d) : `${mgrVia(d)}${quietBlock(d)}`)}${dependsOn([d]).length ? strip('warn', S.dependsWarn(d.app.displayName)) : d.app.sharedComponent ? strip('warn', S.componentWarn) : ''}
     ${frozen(`${rpBox('rp-want', state.rpWant)}
     ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`)}${iwBlock(iwKeyApp(), false)}`,
     goAct: iwOn ? 'iw-go' : 'modal-run', goLabel: iwOn ? S.iwGo(iwN() + 1) : S.run, goId: 'mrun', goOff: iwOn ? false : runOff(d),
@@ -2720,7 +2720,7 @@ function batchConfirm(b) {
     return `<div class="card row" tabindex="-1" data-act="brow" data-id="${esc(e.appId)}" aria-label="${esc(S.batchRowLabel(e.app.displayName, n, ready.length))}"><span class="sizeval muted" style="min-width:28px;text-align:center">${n}</span>${appTile(e.app, 'sm')}
       <span class="grow"><div class="name">${esc(e.app.displayName)}</div><div class="muted">${subLine(e.app)}</div>
         <div class="mono muted" style="word-break:break-all">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : e.viaManager ? e.launch.manager.display : qOn && e.launch.quiet ? quietCmd(e.launch) : cmdText(e.launch))}</div></span>
-      ${e.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[e.launch.manager.kind] || '')]) : ''}${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}
+      ${e.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[e.launch.manager.kind] || '')]) : ''}${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}${e.app.sharedComponent ? pill(['warn', S.componentPill]) : ''}
       <span class="rowend">${mv(-1, S.moveUp, '\uE70E', n === 1)}${mv(1, S.moveDown, '\uE70D', n === ready.length)}</span></div>`;
   }).join('');
   const hiddenBox = hidden.length
@@ -2740,7 +2740,7 @@ function batchConfirm(b) {
     <button class="btn primary" data-act="batch-run" ${ok ? '' : 'disabled'}>${S.batchRun(ready.length)}</button></div>`;
   const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
     <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
-    ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${deps.length ? strip('warn', S.dependsWarn(deps.map((e) => e.app.displayName).join(', '))) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
+    ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${deps.length ? strip('warn', S.dependsWarn(deps.map((e) => e.app.displayName).join(', '))) : ''}${ready.some((e) => e.app.sharedComponent && !deps.includes(e)) ? strip('warn', S.componentWarn) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
     <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${mgrBox}${mgrStrips}${quietBox}${quietStrips}${keepBox}${rpBoxHtml}${hiddenBox}</div>`;
   return { html, bar };
 }

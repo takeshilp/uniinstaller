@@ -113,6 +113,7 @@ mod tests {
 
     fn app(icon: Option<String>, un: Option<String>) -> InstalledApp {
         InstalledApp {
+            shared_component: false,
             id: "x".into(), key_name: "x".into(), sources: vec![], display_name: "n".into(), display_version: None, publisher: None,
             install_location: None, display_icon: icon, uninstall_string: un, quiet_uninstall_string: None,
             modify_path: None, install_date: None, estimated_size_kb: None, windows_installer: false, product_code: None, per_user: true, hidden: None, package: None, manager: None,

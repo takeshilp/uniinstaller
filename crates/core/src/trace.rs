@@ -960,6 +960,7 @@ mod tests {
 
     fn listed(key: &str, name: &str, version: &str) -> InstalledApp {
         InstalledApp {
+            shared_component: false,
             id: format!("HKCU64:{key}"),
             key_name: key.into(),
             sources: vec![key_path(key)],

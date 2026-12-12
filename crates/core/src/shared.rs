@@ -947,6 +947,7 @@ mod tests {
     #[test]
     fn matching_is_exact() {
         let app = InstalledApp {
+            shared_component: false,
             id: "HKLM64:{1B2C}".into(),
             key_name: "{1B2C}".into(),
             sources: vec![RegPath::new(Hive::Hklm, View::V64, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{1b2c}")],

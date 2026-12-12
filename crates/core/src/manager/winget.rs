@@ -545,6 +545,7 @@ mod tests {
 
     fn app(id: &str, hive: Hive, view: View, key: &str) -> InstalledApp {
         InstalledApp {
+            shared_component: false,
             id: id.into(), key_name: key.into(), sources: vec![RegPath::new(hive, view, format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}"))], display_name: key.into(), display_version: None,
             publisher: None, install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, modify_path: None, install_date: None,
             estimated_size_kb: None, windows_installer: false, product_code: None, per_user: false, hidden: None, package: None, manager: None,

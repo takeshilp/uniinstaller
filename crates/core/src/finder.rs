@@ -857,6 +857,7 @@ mod tests {
     #[test]
     fn product_code_picks_the_listed_program() {
         let mk = |id: &str, code: Option<&str>| InstalledApp {
+            shared_component: false,
             id: id.into(),
             key_name: String::new(),
             sources: vec![],
