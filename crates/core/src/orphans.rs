@@ -600,9 +600,13 @@ fn read_runs(env: &Env) -> (Vec<Run>, bool) {
         }
         let pe = disk::probe(&low);
         let pp = parent_of(&low).map(disk::probe);
+        let gone = pe == disk::Probe::NotFound && pp == Some(disk::Probe::NotFound) && disk::fixed_drive(&low);
+        // only a gone record needs the version check; the folder above the version folder counts as there unless it is surely not found
+        let updated = if gone { rules::version_home(&low).filter(|h| disk::probe(h) != disk::Probe::NotFound).map(str::to_string) } else { None };
         out.push(Run {
             exists: pe != disk::Probe::NotFound,
-            gone: pe == disk::Probe::NotFound && pp == Some(disk::Probe::NotFound) && disk::fixed_drive(&low),
+            gone,
+            updated,
             parts: rules::run_parts(&low, &user),
             base: rules::run_base(&low),
             shown: r.path.to_string_lossy().into_owned(),

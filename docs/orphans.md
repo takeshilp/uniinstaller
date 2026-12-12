@@ -55,6 +55,8 @@ Debug and ignored real-machine test: `cargo test -p uni-core --test real_system 
   basename of any existing run record (the program moved) or whose path has another component equal to a listed program's name or install leaf is
   demoted to C with a note (`generic_exe` skips `unins*`, `setup`, `update`, `helper`, `launcher` and similar names for this test, and `stem` mirrors
   .NET, so `.claude` has an empty stem).
+  A gone record whose path has a version folder (`1.2.3`, `v1.2`, `app-1.2.3`, at least three components deep) is demoted too when the
+  folder above it is not surely gone: the program updated itself into a new version folder (OneDrive on M2, 2026-12-12).
 - **C `hint`**, "Похоже, относятся к установленным программам": strong (squashed equality of at least 4 characters with a program or publisher,
   or equality with the basename of a top-level exe of a listed program, from 3 characters) or weak (token subset, the same first word of at least
   4 letters, a prefix of at least 4; shown as «возможно»).
@@ -98,6 +100,19 @@ index 353, programs 252, judge 1,421, ran 39, walk 209). Complete. Facts: 28 roo
 profiles. Against the script's CSV on the same machine: group A 11 of 11 (the same set); the differences are the allow-list additions, the `Zed` and
 `music-transfer` fixes (see docs/bugs-scan.md), the protected `Package Cache`, `Local\Programs` not being a candidate itself and weak hints.
 Labelled truth on M1 (my labels): A 11 of 11 true; B 4 of 13 true (31%), 4 of 8 on the seed list (50%).
+
+## Measured on M2, M3 and M4 (2026-12-12, the owner's runs of release `uni orphans --csv`, labels mine)
+| Machine | Time | A gone | C hint | D empty | B2 binaries | B none | A true | B and B2 true (P) |
+|---|---|---|---|---|---|---|---|---|
+| M2 (a 2-month-old profile) | 1.4 s | 8 | 6 | 2 | 2 | 21 | 8 of 8 | 5 of 23 (22%) |
+| M3 (about 10 months) | 2.5 s | 6 | 11 | 3 | 3 | 28 | 5 of 6 | 9 of 31 (29%) |
+| M4 (fresh: every folder changed within 30 days) | 1.7 s | 0 | 0 | 0 | 0 | 0 | - | - |
+- Group A: the one wrong row was `Local\onedrive` on M3: OneDrive updated itself and its old version folder was gone; fixed by the version-folder
+  demotion above. Pooled labelled A rows: M1 11, M2 8, M3 5 true and 1 fixed = 25, short of the 30 that would drop «Похоже».
+- Groups B and B2 fail the ship condition by far (22% and 29% against 75%): the wrong rows are caches and shared runtimes (NuGet 533 MB, Electron,
+  EasyAntiCheat, BattlEye, Java adapters, AMD installer logs), portable programs (Ghidra, Rufus) and unknown studio folders; the true ones are mostly
+  game saves in LocalLow. B and B2 stay a count (`SHOW_NONE_GROUP = false`).
+- Labels are by folder and path names only; which games and programs are really installed there was not checked.
 
 ## Ship condition and the measuring protocol
 P = (O + S) / (O + S + L + W + U); unknown counts as wrong. Labels: O gone and not needed, S gone but holds saves or settings, L belongs to an
