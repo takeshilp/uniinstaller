@@ -134,5 +134,8 @@ Read (`startup::list`) and switch (`startup::set`, journal `<store>\startup\sc-<
 ## Leftovers with no program
 `orphans.rs` with `orphans/index.rs`, `disk.rs` and `rules.rs` (read only, transient types, nothing stored; the JSON export is the only write, on the user's click). One pass reads every place once (`who::feed`, `references::collect_all`, `msi`, the vendor keys, the Uninstall keys, other profiles' loaded hives), indexes the texts that name a root by the first component after it, then judges each depth-1 folder with ordered exclusions and sorts what is left into groups. The GUI keeps one report, a cancel flag and a single-flight slot (`OrphanSlot` in `src-tauri`). See docs/orphans.md.
 
+## Registry mentions
+`mentions.rs` (read only, transient report types in the module, nothing stored): after an uninstall the review walks HKCU, the user's classes, HKLM\SOFTWARE and two single machine keys on four threads for the program's folder spellings, drops what the plan or the reference records already offer and what a targeted section reads, and groups the rest (`program`, `installer`, `windows`, `other`). Roots come from `Env.mention_roots` (`RootKind`); links are never followed. `Operation.path_forms` (`PathForms { of, forms, cut }`, additive, `skip_serializing_if` none, no schema bump; older builds ignore and drop it) keeps the long/8.3 spellings of the folder recorded at `begin`. The GUI card is fed by `mentions_find`/`mentions_cancel` (a keyed single-flight slot in `src-tauri/src/mention_slot.rs`); `uni mentions <op>|--app <id> [--json|--csv]` prints the same report. See docs/mentions.md.
+
 ## Known shortcuts
 The list is in docs/shortcuts.md.

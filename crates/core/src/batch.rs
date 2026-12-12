@@ -292,6 +292,7 @@ mod tests {
             browser: None,
             ext_ids: vec![],
             aumids: vec![],
+            path_forms: None,
         }
     }
 

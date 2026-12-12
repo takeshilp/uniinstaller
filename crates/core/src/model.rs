@@ -1098,6 +1098,22 @@ pub struct Operation {
     /// drops it at its next save and blocks the candidates it ties at apply (fewer ties: fails closed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aumids: Vec<LinkAumid>,
+    /// The spellings of the program's folder (the long form and the mixes of long and 8.3 names) recorded by `begin` and `begin_forced` while the
+    /// folder exists, for the registry search (docs/mentions.md). Absent when the folder has no 8.3 name, so other manifests stay byte-identical;
+    /// an older build ignores it and drops it at its next save (the search then uses the long form only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_forms: Option<PathForms>,
+}
+
+/// The spellings of a folder or file path (`of` is the path as given) the registry search looks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathForms {
+    pub of: String,
+    pub forms: Vec<String>,
+    /// More than four components had a distinct 8.3 name: only the all-long and the all-short spellings are kept.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
 }
 
 /// An application ID a shortcut of the removed program carried (`id`) and the exe that shortcut opened (`exe`).

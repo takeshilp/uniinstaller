@@ -9,7 +9,7 @@
   if (backdropOn) { const d = document.createElement('div'); d.id = 'micastandin'; d.style.cssText = 'position:fixed;inset:0;z-index:-3;background:' + (q0.get('standin') || '#CBCBCB'); document.addEventListener('DOMContentLoaded', () => document.body.prepend(d)); }
   window.__themeCalls = [];
   const shotName = new URLSearchParams(location.search).get('shot') || 'list';
-  const is = (...names) => names.includes(shotName);
+  const is = (...names) => names.includes(shotName) || (shotName.startsWith('mentions') && names.includes('reviewop'));
   const never = () => new Promise(() => {});
   const P = 'C:\\Users\\user\\AppData';
   const app = (i, name, pub, ver, kb, perUser, hidden) => ({ id: 'HKCU64:' + i, displayName: name, publisher: pub, displayVersion: ver, installDate: '20261012', estimatedSizeKb: kb, perUser, hidden: hidden || null, sources: [{ hive: 'hkcu', view: 64, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + i }], installLocation: 'C:\\Program Files\\' + name, displayIcon: null, uninstallString: '"C:\\Program Files\\' + name + '\\unins000.exe"', quietUninstallString: null, productCode: null });
@@ -755,6 +755,43 @@
     });
   }
   // ORPH-MOCK-END
+  // MENTIONS-MOCK-BEGIN: "Mentions in the registry" (docs/mentions.md), the card of the review. Shots (all open the review like reviewop, then open the card): mentions, mentionsbusy,
+  // mentionsnone, mentionspartial, mentionsfail, mentionsbidi, mentionsadmin, mentionsnotrun; self-test `mentionsself`.
+  if (shotName.startsWith('mentions')) {
+    const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
+    const hk = (p, hive, view) => ({ hive: hive || 'hkcu', view: view || 64, path: p });
+    const BSLM = String.fromCharCode(92), F = 'C:' + BSLM + 'Program Files' + BSLM + 'Blue Notes';
+    const m = (k, value, at, group, text, extra) => ({ key: k, value, where: at, group, owner: null, list: false, binary: false, text, ...(extra || {}) });
+    const found = [
+      m(hk('Software\\Contoso\\Blue Notes\\Settings'), 'InstallPath', 'data', 'program', F),
+      m(hk('Software\\Contoso\\Blue Notes\\Settings'), 'Updater', 'data', 'program', '"' + F + '\\update.exe" /check'),
+      m(hk('Software\\Contoso\\Blue Notes\\Recent'), 'Paths', 'data', 'program', 'D:\\Notes;' + F + '\\templates;E:\\Backup', { list: true }),
+      m(hk('Software\\Contoso\\Blue Notes\\Cache'), F + '\\cache.db', 'valueName', 'program', F + '\\cache.db'),
+      m(hk('Software\\Contoso\\Blue Notes\\Blob'), 'Header', 'data', 'program', F, { binary: true }),
+      m(hk('Software\\Classes\\CLSID\\{1F2E3D4C-0000-4000-8000-000000000001}\\TypeLib', 'hkcu'), '', 'data', 'program', F + '\\bluenotes.tlb'),
+      m(hk('Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Components\\0A1B2C3D4E5F', 'hklm'), '9F8E7D6C5B4A', 'data', 'installer', F + '\\shared.dll', { owner: 'Contoso Suite' }),
+      m(hk('Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged\\C:#Program Files#Blue Notes#bluenotes.exe'), null, 'keyName', 'windows', 'C:#Program Files#Blue Notes#bluenotes.exe'),
+      m(hk('Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers\\Extra'), F + '\\bluenotes.exe', 'valueName', 'windows', F + '\\bluenotes.exe'),
+      m(hk('Software\\Fabrikam\\Cloud Sync\\Plugins', 'hklm'), 'BlueNotes', 'data', 'other', F + '\\plugin.dll', { owner: 'Fabrikam Inc.' }),
+      m(hk('Software\\Fabrikam\\Cloud Sync\\Plugins', 'hklm', 32), 'BlueNotes', 'data', 'other', F + '\\plugin32.dll', { owner: 'Fabrikam Inc.' }),
+    ];
+    const rep = (x) => ({ opId: 'op-1', planMs: 1795000000000, why: null, folder: F, spellings: [F], formsDropped: [], formsCut: false, found, skipped: { offered: 14, references: 3, targeted: 22, installer: 11, nested: 0 },
+      notWalked: [], userSkipped: false, denied: 0, deniedKeys: [], vanished: 0, tooLong: 0, tooDeep: 0, dropped: 0, links: 4, keys: 612345, values: 2480110, ms: 8130, cut: null, error: null, ...(x || {}) });
+    const make = () => {
+      if (is('mentionsnone')) return rep({ found: [] });
+      if (is('mentionspartial')) return rep({ cut: 'deadline', denied: 108, deniedKeys: [hk('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication', 'hklm'), hk('SAM', 'hklm')], vanished: 2, spellings: [F, 'C:\\Program Files\\BLUENO~1'], formsDropped: ['C:\\PROGRA~1\\BLUENO~1'], notWalked: [hk('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\SideBySide', 'hklm')], keys: 1500000, ms: 20000 });
+      if (is('mentionsbidi')) return rep({ found: [m(hk('Software\\Contoso\\Evil\u202Etxt.exe\\Key'), 'Val\u202Eue', 'data', 'program', F + '\\a\u202Eb.exe'), m(hk('Software\\Contoso\\=HYPERLINK("http://e")'), null, 'keyName', 'program', 'C:#Program Files#Blue Notes')] });
+      if (is('mentionsadmin')) return rep({ userSkipped: true, found: found.filter((x) => x.key.hive === 'hklm') });
+      if (is('mentionsnotrun')) return rep({ why: 'noFolder', folder: null, spellings: [], found: [], links: 0, keys: 0, ms: 0 });
+      return rep();
+    };
+    const ment = window.__ment = { hold: is('mentionsself'), resolvers: [], fails: 0 };
+    Object.assign(handlers, {
+      mentions_find: (a) => { log('mentions_find', a); if (is('mentionsbusy')) return never(); if (is('mentionsfail')) return Promise.reject('walk failed: Access is denied. (os error 5)'); if (ment.hold) return new Promise((r) => ment.resolvers.push(() => r(make()))); return make(); },
+      mentions_cancel: (a) => { log('mentions_cancel', a); return null; },
+    });
+  }
+  // MENTIONS-MOCK-END
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -770,7 +807,7 @@
   const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
   const openB = () => click('[data-act="open"][data-id="HKCU64:b"]');
   const expandAll = async () => { for (const g of ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'traces', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
-  const s = shotName;
+  const s = shotName.startsWith('mentions') ? 'reviewop' : shotName; // the mentions shots click through like reviewop (their own steps use shotName)
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {
     await wait(250);
@@ -2183,6 +2220,43 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // ORPH-SHOTS-END
+    // MENT-SHOTS-BEGIN: the mentions card. Shots: mentions* open the review (reviewop path), then the card; `mentionsself` is the self-test.
+    if (shotName.startsWith('mentions') && shotName !== 'mentionsself') {
+      await wait(500); await click('[data-act="expand"][data-group="mentions"]'); await wait(300);
+      if (shotName === 'mentions') { for (const g of ['installer', 'windows', 'other']) await click('[data-act="mention-group"][data-id="g:' + g + '"]'); await click('.mrow'); await wait(200); }
+      document.querySelector('[data-group="mentions"]')?.scrollIntoView({ block: 'start' }); await wait(150);
+    }
+    if (shotName === 'mentionsself') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 400)));
+      const callsOf = (n) => (window.__calls || []).filter((c) => c.name === n);
+      const ment = window.__ment;
+      await wait(500);
+      ok('one search per review: asked once, with the op and the plan', callsOf('mentions_find').length === 1 && callsOf('mentions_find')[0].args.opId === 'op-1' && callsOf('mentions_find')[0].args.planMs === 1795000000000 && callsOf('mentions_find')[0].args.fresh === false);
+      ok('busy: a spinner and the busy text in the header, nothing cancelled', !!document.querySelector('.spinner.sm') && /Ищем/.test(txt('[data-group="mentions"]')) && callsOf('mentions_cancel').length === 0);
+      const before = [txt('h1.big'), txt('p.count')].join('|');
+      await click('[data-act="expand"][data-group="mentions"]'); await wait(200);
+      ok('opening the card changes no selection or total', [txt('h1.big'), txt('p.count')].join('|') === before);
+      const toggle = document.querySelector('[data-act="expand"][data-group="mentions"]');
+      toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })); await wait(150);
+      ok('Ctrl+A in the card ticks nothing', [txt('h1.big'), txt('p.count')].join('|') === before);
+      ment.resolvers.shift()(); await wait(300);
+      ok('the answer fills the card: a summary, groups, and the first group open', /упоминан/.test(txt('[data-group="mentions"]')) && !!document.querySelector('.mgroup[data-group="mentions-program"] .mrow') && !document.querySelector('.mgroup[data-group="mentions-other"] .mrow'));
+      ok('no checkbox and no folder button anywhere in the card', !document.querySelector('#grp-mentions input') && !document.querySelector('#grp-mentions [data-act="folder"]'));
+      ok('the card names no candidate group (data-group never matches a plan group)', [...document.querySelectorAll('#grp-mentions [data-group]')].every((e) => /^mentions-/.test(e.dataset.group)));
+      const row = document.querySelector('.mrow'); const was = row.getAttribute('aria-expanded');
+      row.click(); await wait(100);
+      ok('a row opens and closes by click (aria-expanded flips)', document.querySelector('.mrow').getAttribute('aria-expanded') !== was);
+      ok('the rows are in the roving list of the review', /\.mrow/.test(document.querySelector('#revlist').dataset.rove));
+      await click('[data-act="mention-again"]'); await wait(200);
+      ok('Search again asks once more with fresh, and shows busy again', callsOf('mentions_find').length === 2 && callsOf('mentions_find')[1].args.fresh === true && !!document.querySelector('.spinner.sm'));
+      document.querySelector('[data-act="home"]')?.click(); await wait(300);
+      ok('leaving the review while it runs cancels once for this op and plan', callsOf('mentions_cancel').length === 1 && callsOf('mentions_cancel')[0].args.opId === 'op-1' && callsOf('mentions_cancel')[0].args.planMs === 1795000000000);
+      ment.resolvers.shift()(); await wait(300);
+      ok('a late answer after leaving shows nothing and breaks nothing', !document.querySelector('#grp-mentions') && !document.querySelector('[data-group="mentions"]') && !/ошибк/i.test(txt('#main')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // MENT-SHOTS-END
     // MGR-SHOTS-BEGIN: package managers. Shots: mgrlist, mgrlistfilter, mgrcard, mgrcardglobal, mgrcardchoco, mgrcardwinget, mgrconfirm, mgrconfirmchoco, mgrconfirmchocoadmin, mgrupgrade,
     // mgrupgradedone, mgrout, mgrbatch, mgrhistory, mgrpop; self-test `mgrsb`.
     if (['mgrcard', 'mgrcardglobal', 'mgrcardchoco', 'mgrcardwinget', 'mgrconfirm', 'mgrconfirmchoco', 'mgrconfirmchocoadmin', 'mgrupgrade', 'mgrupgradedone', 'mgrout'].includes(s)) {

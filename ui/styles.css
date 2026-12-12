@@ -365,6 +365,13 @@ input[type=checkbox]:disabled { opacity: .4; }
 .child .bl { color: var(--danger); font-size: var(--fs-s); }
 .child.weakrow .t { color: var(--muted); }
 /* result: a restorable row has a checkbox, the others keep its place; the group head of a result is a plain title with its tick */
+/* mentions in the registry (docs/mentions.md): a report, one button per key opens its entries */
+.spinner.sm { display: inline-block; width: 14px; height: 14px; border-width: 2px; vertical-align: -2px; }
+.mgroup { padding-top: 4px; }
+.mgtoggle { padding: 8px 0; }
+.mrowbox { border-top: 1px solid var(--stroke); }
+.mrow { width: 100%; text-align: left; border-radius: var(--r-sm); }
+.mentries { padding: 0 0 8px 24px; display: flex; flex-direction: column; gap: 4px; }
 .chkgap { width: 20px; height: 20px; flex: none; }
 .rhead { margin-bottom: 6px; }
 .rhead .group-title { font-weight: 600; }

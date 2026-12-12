@@ -205,3 +205,19 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `ops.rs` (`restart_allowed`): programs closed for a retry are not restarted in a guarded or elevated process (the Restart Manager starts them with the caller's token and policy); upgrade: let the GUI reopen them unelevated.
 - The "cannot list" sites that only offer less keep their old answer (`force.rs` `top_exes` and `uninstallers_in`, `shortcuts::list_links`, `rm` blockers, the `scan.rs` folder reads, `trace::journal_ids`, `startup::read_changes`, the manager places): a refused listing gives fewer offers, never a removal; upgrade: show "cannot read" next to the card when a list was refused (the table in docs/redirection-guard.md names each site).
 - `paths.rs` (`Look`): the lab and the tests may use the plain existence checks (a per-file `allow` of `clippy::disallowed_methods`); the production code may not (`clippy.toml`, the source scan `no_metadata_existence_idioms`), and only the table's `allow`ed sites keep one.
+
+## Registry mentions (docs/mentions.md)
+- `mentions.rs`: report only; nothing is selectable or removable; removal waits for the measuring protocol (docs/mentions.md) and the owner's word.
+- `mentions.rs` (`Env.mention_roots`): the roots are HKCU, the user's classes, HKLM\SOFTWARE and two single SYSTEM keys (machine environment, AppCertDlls); not the rest of HKLM\SYSTEM (services, firewall, event sources have their own sections), not other users' hives, not `HKU\.DEFAULT`; links are never followed.
+- `mentions.rs` (skip list): `Classes\Interface` (both views), SideBySide, Component Based Servicing and `AppModel\StateRepository` are not walked; in `Installer\UserData` only `Components` values count.
+- `mentions.rs` (`Limits`): 20 s, 1,500,000 keys, depth 64, 64 KiB of data per value (the name is still matched), 3,000 rows per worker and in all, 20 unreadable keys listed, key paths at 1,000 characters.
+- `mentions.rs`: matching is lexical (`who::names`): URL-encoding, escapes, relative paths, ASCII or compressed binary data and a folder followed by a space are missed.
+- `mentions.rs` and `ops.rs` (`begin`): the path forms come from `begin`; an operation of an older build gets them only while the folder exists, a volume without 8.3 names has only the long form, a short form now taken by another folder is dropped and reported.
+- `mentions.rs`: `%VAR%` expands with our own environment (32-bit keys through `references::wow32`); another user's variables are not known.
+- `mentions.rs` (`for_op`): Store and MSIX packages and programs without a confirmed folder get no search.
+- `mentions.rs`: the `windows` place list and the `other` vendor-name rule were seeded from one machine.
+- `mentions.rs`: candidates and places are resolved to physical keys by `NtQueryKey` names before the walk; a key already gone falls back to the logical comparison with the HKCU views folded.
+- `mentions.rs` and `main.rs` (`mentions_find`): the walk runs in the GUI process with its own token even when the scan ran in the helper (108 HKLM keys unreadable without rights on the measured machine); when that token is another administrator's the user roots are skipped and the report says so.
+- `main.rs` (`MentionSlot`): every review walks again; only the last report per operation and plan is kept for the session.
+- `main.rs` (`mentions_find`): a cancel that arrives before its find is a no-op; that walk runs until the next find for another key or the deadline and its answer is dropped by the page.
+- `app.js` (`mentionsCard`): shown in the review only, not in the result and history views; no export in the GUI (the measuring protocol uses `uni mentions --csv`).

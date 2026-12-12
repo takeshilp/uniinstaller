@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Thin Tauri commands over `uni-core`. All logic lives in the core crate.
 mod finder;
+mod mention_slot;
 mod picker;
 mod watchdog;
 
@@ -495,6 +496,10 @@ struct OrphanState {
     running: bool,
     last: Option<uni_core::orphans::OrphanReport>,
 }
+
+/// The registry search of the review (docs/mentions.md): one walk at a time, keyed by (operation, plan time); see `mention_slot`.
+#[derive(Clone, Default)]
+struct MentionSlot(Arc<mention_slot::Slot<uni_core::mentions::Mentions>>);
 
 /// The last answer of `lock_holders`: the operation id and the holders shown for it. A close needs the PIDs the modal showed to equal it.
 struct HolderSlot(Mutex<Option<(String, Vec<ItemHolders>)>>);
@@ -1491,6 +1496,39 @@ async fn orphans_export(env: State<'_, Env>, slot: State<'_, OrphanSlot>) -> Res
     blocking(move || s(ops::export_orphans(&env, &report))).await
 }
 
+/// Searches the registry for what still names the removed program's folder (`mentions::for_op`, read only). In this process, never through the helper, with
+/// this process's own rights. The call is bound to the plan the page shows (`plan_ms`, as `apply` is); a cancelled walk is an error the view ignores.
+// shortcut: a cancel that arrives before its find is a no-op, so that walk runs until the next find for another key or the deadline and its answer is
+// dropped by the page; upgrade: one command that carries both if it ever matters.
+#[tauri::command]
+async fn mentions_find(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, MentionSlot>, op_id: String, plan_ms: u64, fresh: bool) -> Res<uni_core::mentions::Mentions> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    let slot = slot.0.clone();
+    blocking(move || {
+        let (op, _) = read_op(&env, &other, &op_id)?;
+        if op.plan.as_ref().map(|p| p.created_ms) != Some(plan_ms) {
+            return Err(ops::PLAN_CHANGED.to_string());
+        }
+        let key = (op_id, plan_ms);
+        match slot.begin(&key, fresh)? {
+            mention_slot::Turn::Cached(r) => Ok(r),
+            mention_slot::Turn::Run => {
+                let r = uni_core::mentions::for_op(&env, &op, &slot.cancel);
+                let complete = r.cut != Some(uni_core::mentions::Cut::Cancel);
+                slot.end(&key, complete.then(|| r.clone()));
+                if complete { Ok(r) } else { Err("cancelled".to_string()) }
+            }
+        }
+    })
+    .await
+}
+
+/// Stops the running walk when it is the one for this operation and plan.
+#[tauri::command]
+fn mentions_cancel(slot: State<MentionSlot>, op_id: String, plan_ms: u64) {
+    slot.0.cancel_key(&(op_id, plan_ms));
+}
+
 /// begin_forced, then the uninstaller the user chose (if any); progress goes out as `native-progress` events.
 // Tauri injects each piece of state as its own argument.
 #[allow(clippy::too_many_arguments)]
@@ -1876,6 +1914,7 @@ fn main() {
         .manage(WhoSlot(Mutex::new(None)))
         .manage(SigSlot::default())
         .manage(OrphanSlot::default())
+        .manage(MentionSlot::default())
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
         .manage(Backdrop(AtomicBool::new(false)))
@@ -1984,6 +2023,8 @@ fn main() {
             orphans_find,
             orphans_cancel,
             orphans_export,
+            mentions_find,
+            mentions_cancel,
             trace_begin,
             trace_install,
             trace_finish,

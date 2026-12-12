@@ -281,6 +281,28 @@ pub struct OrphanPlaces {
     pub current_version: RegPath,
 }
 
+/// How the registry search (`mentions.rs`) maps a physical key to the logical (view, path) the rest of the crate uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootKind {
+    /// HKCU: shared between the views, never mapped.
+    User,
+    /// The user's classes: `Wow6432Node\<redirected name>` is the 32-bit view of that name.
+    UserClasses,
+    /// HKLM `SOFTWARE`: `WOW6432Node\X` is the 32-bit view of `X`, and the redirected names under `Classes\WOW6432Node` are 32-bit.
+    MachineSoftware,
+    /// One machine key whose values are read (never its subkeys).
+    Machine,
+}
+
+/// One root of the registry search. `skip` lists physical key paths (lower case, relative to the hive) that another root owns.
+#[derive(Clone, Debug)]
+pub struct MentionRoot {
+    pub key: RegPath,
+    pub kind: RootKind,
+    pub recurse: bool,
+    pub skip: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Env {
     pub folders: Folders,
@@ -352,6 +374,8 @@ pub struct Env {
     pub managers: crate::manager::Inputs,
     /// The orphans report's own places.
     pub orphans: OrphanPlaces,
+    /// Where the registry search walks (docs/mentions.md).
+    pub mention_roots: Vec<MentionRoot>,
     pub data_dir: PathBuf,
     pub sandbox: bool,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
@@ -421,6 +445,14 @@ impl Env {
                 installer_deps: vec![RegPath::new(Hklm, V64, INSTALLER_DEPS), RegPath::new(Hkcu, V64, r"Software\Classes\Installer\Dependencies")],
                 current_version: RegPath::new(Hklm, V64, CURRENT_VERSION),
             },
+            mention_roots: vec![
+                // HKCU\Software\Classes is a registry link: the user's classes are their own root
+                MentionRoot { key: RegPath::new(Hkcu, V64, ""), kind: RootKind::User, recurse: true, skip: vec![TEST_KEY_PREFIX.to_lowercase()] },
+                MentionRoot { key: RegPath::new(Hkcu, V64, r"Software\Classes"), kind: RootKind::UserClasses, recurse: true, skip: vec![] },
+                MentionRoot { key: RegPath::new(Hklm, V64, "SOFTWARE"), kind: RootKind::MachineSoftware, recurse: true, skip: vec![] },
+                MentionRoot { key: RegPath::new(Hklm, V64, SYSTEM_ENV), kind: RootKind::Machine, recurse: false, skip: vec![] },
+                MentionRoot { key: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls"), kind: RootKind::Machine, recurse: false, skip: vec![] },
+            ],
             data_dir,
             sandbox: false,
             protected: false,
@@ -522,6 +554,17 @@ impl Env {
                 installer_folders: k("InstallerFolders", View::V64),
                 installer_deps: vec![k("InstallerDeps", View::V64)],
                 current_version: k("CurrentVersion", View::V64),
+            },
+            mention_roots: {
+                let own = |n: &str| format!(r"{base}\{n}").to_lowercase();
+                let root = |n: &str, kind, recurse| MentionRoot { key: k(n, View::V64), kind, recurse, skip: vec![] };
+                vec![
+                    // the stand-ins of the other roots lie below the base key: the user root leaves them to their own roots, and other users' hives (`Users`) are never walked
+                    MentionRoot { key: RegPath::new(Hive::Hkcu, View::V64, base.clone()), kind: RootKind::User, recurse: true, skip: vec![own("MachineSoft"), own("UserClasses"), own("EnvMachine"), own("Users")] },
+                    root("UserClasses", RootKind::UserClasses, true),
+                    root("MachineSoft", RootKind::MachineSoftware, true),
+                    root("EnvMachine", RootKind::Machine, false),
+                ]
             },
             data_dir,
             sandbox: true,

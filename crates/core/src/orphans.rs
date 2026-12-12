@@ -8,7 +8,7 @@
 // with the scan of other drives (roadmap).
 // shortcut: no cache: each search reads every place again (a few seconds), one pass at a time; upgrade with a session cache shared with the scan (7b).
 // shortcut: the deadline is 60 s per pass, fixed (the owner's answer to Q10); upgrade to a setting if a slow disk needs more.
-mod disk;
+pub(crate) mod disk;
 mod index;
 mod rules;
 

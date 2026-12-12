@@ -137,6 +137,7 @@ const state = {
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
   source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null,
+  mentions: null, mopen: new Set(['g:program']),
   force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
@@ -1700,6 +1701,114 @@ function referencesCard(plan) {
   return `<div class="card">${head}<div class="children" id="grp-references">${groups.map(row).join('')}${notes.join('')}</div></div>`;
 }
 
+// Mentions in the registry (docs/mentions.md): a report only, so no checkbox and no folder button anywhere in the card. Started once per review (`startMentions`) and
+// cancelled from one place (`mentionsGuard`, the first thing `render` does). Its data-group names are `mentions` and `mentions-<group>`, never a candidate group
+// (Ctrl+A in a card ticks `groupOf(data-group)`).
+// shortcut: shown in the review only, not in the result and history views; no export here (the measuring protocol uses `uni mentions --csv`).
+const MENT_GROUPS = ['program', 'installer', 'windows', 'other'];
+const MENT_ENTRIES_MAX = 50;
+let mseq = 0;
+function mentionsGuard() {
+  const m = state.mentions;
+  if (!m || m.status !== 'busy') return;
+  if (state.view === 'review' && !state.preview && state.op?.id === m.opId && state.plan?.createdMs === m.planMs) return;
+  state.mentions = null;
+  invoke('mentions_cancel', { opId: m.opId, planMs: m.planMs }).catch(() => { /* the walk ends by itself at its deadline */ });
+}
+function startMentions(op, fresh = false) {
+  const planMs = op.plan.createdMs, seq = ++mseq;
+  state.mentions = { opId: op.id, planMs, seq, status: 'busy', report: null };
+  state.mopen = new Set(['g:program']);
+  render();
+  // an answer counts only for the review it was asked for
+  const here = () => state.mentions?.seq === seq && state.view === 'review' && !state.preview && state.op?.id === op.id && state.plan?.createdMs === planMs;
+  invoke('mentions_find', { opId: op.id, planMs, fresh })
+    .then((report) => { if (here()) set({ mentions: { ...state.mentions, status: 'done', report } }); })
+    .catch(() => { if (here()) set({ mentions: { ...state.mentions, status: 'failed' } }); });
+}
+// the key path up to its third component (the sandbox's own base key is not counted)
+const mentTop = (k) => {
+  const p = state.info?.sandbox ? String(k.path).replace(/^Software\\uniinstaller-tests\\[^\\]+\\/i, '') : String(k.path);
+  return p.split('\\').slice(0, 3).join('\\');
+};
+const mentPartial = (r) => !!(r.cut || r.denied || r.dropped || r.error || r.userSkipped);
+function mentionsCard(plan) {
+  const m = state.mentions;
+  if (state.preview || !m || m.opId !== state.op?.id || m.planMs !== plan.createdMs) return '';
+  const r = m.report;
+  const open = state.expanded.has('mentions');
+  const rowsOf = (g) => {
+    const rows = new Map();
+    for (const x of r.found.filter((y) => y.group === g)) {
+      const top = mentTop(x.key), k = `${x.key.view}|${top.toLowerCase()}`;
+      if (!rows.has(k)) rows.set(k, { id: `r:${g}|${k}`, key: { hive: x.key.hive, view: x.key.view, path: top }, items: [] });
+      rows.get(k).items.push(x);
+    }
+    return [...rows.values()];
+  };
+  const nrows = r ? MENT_GROUPS.reduce((n, g) => n + rowsOf(g).length, 0) : 0;
+  const summary = m.status === 'busy' ? S.mentBusy : m.status === 'failed' ? S.mentFailed
+    : r.why ? S.mentNotRun : r.found.length ? S.mentSummary(r.found.length, nrows, mentPartial(r)) : S.mentNone + (mentPartial(r) ? S.mentPartial : '');
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="mentions" aria-expanded="${open}"${open ? ' aria-controls="grp-mentions"' : ''} aria-labelledby="gt-mentions">
+    <span class="tile warn">${ic(S.mentIcon)}</span>
+    <span class="grow"><span class="gname" id="gt-mentions">${esc(S.mentTitle)}</span><span class="desc">${esc(S.mentDesc)}</span></span>
+    <span class="sizeval" role="status">${m.status === 'busy' ? '<span class="spinner sm" aria-hidden="true"></span> ' : ''}${esc(summary)}</span>
+    <span class="badge call">${S.mentBadge}</span>
+    <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
+  if (!open) return `<div class="card">${head}</div>`;
+  const note = (t) => `<div class="child"><span class="grow"><div class="s">${esc(t)}</div></span></div>`;
+  if (m.status !== 'done') {
+    const failed = m.status === 'failed';
+    return `<div class="card">${head}<div class="children" id="grp-mentions">${note(failed ? S.mentErrorNote : S.mentBusy)}${failed ? `<div class="child"><button class="btn secondary" data-act="mention-again" ${dis()}>${S.mentAgain}</button></div>` : ''}</div></div>`;
+  }
+  const entry = (x) => {
+    const where = x.value == null ? ` ${S.mentKeyName.toLowerCase()}` : ` → ${x.value || S.mentDefault}`;
+    return `<div class="s mono">${vis(regDisplay(x.key))}${vis(where)}: ${vis(x.text)}</div>`;
+  };
+  const row = (g) => {
+    const open = state.mopen.has(g.id);
+    const names = [...new Set(g.items.map((x) => x.value).filter((v) => v != null).map((v) => v || S.mentDefault))];
+    const owners = [...new Set(g.items.map((x) => x.owner).filter(Boolean))];
+    const pills = [g.items.some((x) => x.list) ? S.mentList : '', g.items.some((x) => x.binary) ? S.mentBinary : '', g.items.some((x) => x.where === 'keyName') ? S.mentKeyName : ''].filter(Boolean).map((t) => `<span class="pill muted">${esc(t)}</span>`).join(' ');
+    const shown = g.items.slice(0, MENT_ENTRIES_MAX);
+    return `<div class="mrowbox"><button class="child mrow" data-act="mention-row" data-id="${esc(g.id)}" aria-expanded="${open}" title="${esc(S.mentRowOpen)}"><span class="grow"><div class="t mono">${vis(regDisplay(g.key))}</div>
+      <div class="s">${esc(S.mentRowCount(g.items.length))}${names.length ? ' · ' : ''}${vis(names.slice(0, 3).join(', '))}${names.length > 3 ? esc(` ${S.mentMoreValues(names.length - 3)}`) : ''}</div>
+      ${owners.length ? `<div class="s">${esc(S.mentOwner(owners.join(', ')))}</div>` : ''}${pills ? `<div class="s">${pills}</div>` : ''}</span><span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button>
+      ${open ? `<div class="mentries">${shown.map(entry).join('')}${g.items.length > shown.length ? `<div class="s">${esc(S.mentEntriesMore(g.items.length - shown.length))}</div>` : ''}</div>` : ''}</div>`;
+  };
+  const groups = MENT_GROUPS.map((g) => {
+    const rows = rowsOf(g);
+    if (!rows.length) return '';
+    const gopen = state.mopen.has(`g:${g}`), [title, desc] = S.mentGroups[g];
+    return `<div class="mgroup" data-group="mentions-${g}"><button class="group-toggle mgtoggle" data-act="mention-group" data-id="g:${g}" aria-expanded="${gopen}"><span class="grow"><span class="gname">${esc(title)}</span><span class="desc">${esc(desc)}</span></span>
+      <span class="sizeval">${esc(S.mentRowCount(rows.reduce((n, x) => n + x.items.length, 0)))}</span><span class="ic chev" aria-hidden="true">${gopen ? '' : ''}</span></button>${gopen ? rows.map(row).join('') : ''}</div>`;
+  }).join('');
+  const sk = r.skipped, offered = sk.offered + sk.references + sk.targeted;
+  const notes = [
+    ...(r.why ? [S.mentWhy[r.why] || r.why] : []),
+    ...(r.error ? [S.mentErrorNote] : []),
+    ...(!r.why && !r.found.length && !r.error ? [S.mentNone] : []),
+    ...(r.spellings.length > 1 ? [S.mentSpellings(r.spellings.map(visRaw).join('; '))] : []),
+    ...(r.formsDropped.length ? [S.mentFormsDropped(r.formsDropped.map(visRaw).join('; '))] : []),
+    ...(r.formsCut ? [S.mentFormsCut] : []),
+    ...(offered ? [S.mentOffered(offered)] : []),
+    ...(sk.installer ? [S.mentInstallerRecords(sk.installer)] : []),
+    ...(sk.nested ? [S.mentNested(sk.nested)] : []),
+    ...(r.notWalked.length ? [S.mentNotWalked(r.notWalked.map((k) => visRaw(regDisplay(k))).join('; '))] : []),
+    ...(r.denied ? [S.mentDenied(r.denied), ...r.deniedKeys.map((k) => S.mentDeniedKey(visRaw(regDisplay(k))))] : []),
+    ...(r.vanished ? [S.mentVanished(r.vanished)] : []),
+    ...(r.tooLong ? [S.mentTooLong(r.tooLong)] : []),
+    ...(r.tooDeep ? [S.mentTooDeep(r.tooDeep)] : []),
+    ...(r.dropped ? [S.mentDropped(r.dropped)] : []),
+    ...(r.links ? [S.mentLinks(r.links)] : []),
+    ...(r.cut ? [S.mentCut[r.cut] || r.cut] : []),
+    ...(r.userSkipped ? [S.mentUserSkipped] : []),
+    ...(r.why ? [] : [S.mentNotSearched, S.mentStats(r.keys, r.ms)]),
+  ].map(note);
+  const again = r.why ? '' : `<div class="child"><button class="btn secondary" data-act="mention-again" ${dis()}>${S.mentAgain}</button></div>`;
+  return `<div class="card">${head}<div class="children" id="grp-mentions">${groups}${notes.join('')}${again}</div></div>`;
+}
+
 // The uninstaller of the program that was previewed can be started from the preview (its card is loaded, the command is usable).
 const canRunFromPreview = () => !!state.details && state.details.app.id === state.appId && !state.details.launchError;
 views.review = () => {
@@ -1737,8 +1846,8 @@ views.review = () => {
     <p class="subtitle hideshort">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
-  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row]">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + savesCard(plan)}</div>`;
+  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .mrow">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
+    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + savesCard(plan)}</div>`;
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;
@@ -2585,6 +2694,7 @@ wideMq.addEventListener('change', () => render());
 
 let shownScreen, lastView;
 function render() {
+  mentionsGuard();
   // one list-and-panel screen: a program that is opened lands on Programs, side by side when the window is wide, as the focused view below 800 px
   if (state.view === 'card') { state.tab = 'programs'; if (wide()) state.view = 'list'; }
   const fromCard = lastView === 'card' && state.view === 'list';
@@ -2834,6 +2944,7 @@ async function scanOp(opId, stay = false) {
     const op = await invoke('scan_leftovers', { opId });
     set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan, op), expanded: new Set(), busage: [] });
     loadBrowserUsage(op.plan);
+    startMentions(op);
   } catch (e) {
     const still = stay && /^(the program is still installed|the uninstaller has not run yet)$/.test(String(e));
     set({ view: stay ? 'outcome' : state.op ? 'result' : 'list', busy: false, loading: null, error: still ? S.steamStillListed : errText(e) });
@@ -3209,6 +3320,9 @@ const actions = {
     if (state.expanded.has(g)) state.expanded.delete(g); else state.expanded.add(g);
     render();
   },
+  'mention-group': (el) => { const id = el.dataset.id; if (state.mopen.has(id)) state.mopen.delete(id); else state.mopen.add(id); render(); },
+  'mention-row': (el) => { const id = el.dataset.id; if (state.mopen.has(id)) state.mopen.delete(id); else state.mopen.add(id); render(); },
+  'mention-again': () => startMentions(state.op, true),
   toggle: (el) => {
     const c = (state.plan?.candidates || []).find((x) => x.id === el.dataset.id);
     for (const x of c ? togetherOf(c) : [{ id: el.dataset.id }]) { if (el.checked) state.selected.add(x.id); else state.selected.delete(x.id); }

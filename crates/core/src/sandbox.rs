@@ -988,6 +988,76 @@ fn write_traced_scripts(env: &Env) -> Result<()> {
     write(&traced_setup(env), format!("{}\r\n", setup.join("\r\n")).as_bytes())
 }
 
+/// Another Windows Installer product and Sandbox Notes' own (docs/mentions.md): the packed forms Windows Installer uses as value names under `UserData`.
+pub const MENTIONS_OTHER_PRODUCT: &str = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
+pub const MENTIONS_OTHER_PACKED: &str = "AAAAAAAABBBBCCCCDDDDEEEEEEEEEEEE";
+pub const MENTIONS_OWN_PRODUCT: &str = "{11111111-2222-3333-4444-555555555555}";
+pub const MENTIONS_OWN_PACKED: &str = "11111111222233334444555555555555";
+/// The vendor key name nothing owns: the `program` group's rows lie under it.
+pub const MENTIONS_VENDOR: &str = "Unrelated Vendor";
+
+/// Stand-ins for the registry search (docs/mentions.md): one place per rule, all naming Sandbox Notes' folder (and one Shared Tool's), under the
+/// sandbox roots of the search (`Env.mention_roots`): the user root, `MachineSoft` (with its `WOW6432Node` and `Classes\WOW6432Node` branches),
+/// `UserClasses` and `EnvMachine`. See `crates/core/tests/mentions.rs` for what each must come out as. Needs `seed`. Refuses a real environment.
+pub fn seed_mentions(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("registry-search stand-ins exist only in a sandbox".into()));
+    }
+    let nd = notes_dir(env);
+    let nds = nd.to_string_lossy().into_owned();
+    let tool = suite_dir(env).join(r"Shared Tool\tool.exe").to_string_lossy().into_owned();
+    let hash = nds.replace('\\', "#");
+    let soft = &env.software_roots[0];
+    let base = soft.path.rsplit_once('\\').map(|x| x.0).unwrap_or("").to_string();
+    let at = |name: &str| RegPath::new(soft.hive, soft.view, format!(r"{base}\{name}"));
+    let put = |key: &RegPath, name: &str, value: &str| -> Result<()> {
+        set_string(&registry::create(key, KEY_ALL_ACCESS)?, name, value, false)?;
+        Ok(())
+    };
+    let v = soft.child(MENTIONS_VENDOR);
+    // the program's own records the targeted sections do not reach: value data, a quoted command, a value name, a `#` key name
+    put(&v.child("Product"), "Path", &format!(r"{nds}\bin"))?;
+    put(&v.child("Quoted"), "Command", &format!("\"{nds}\\Sandbox Notes.exe\" --x"))?;
+    put(&v.child("Names"), &format!(r"{nds}\plugin.dll"), "x")?;
+    put(&v.child("KeyNames").child(&format!("{hash}#Sandbox Notes.exe")), "Flag", "1")?;
+    // names that look alike and are not the folder
+    put(&v.child("Decoy"), "Space", &format!(r"{nds} Extra\x"))?;
+    put(&v.child("Decoy"), "Digit", &format!(r"{nds}2\x"))?;
+    // a value over 64 KiB: its name is still matched
+    put_binary(&v.child("Big"), &format!(r"{nds}\big.dat"), &vec![7u8; 70_000])?;
+    // a binary value that holds the folder as UTF-16
+    let mut blob = vec![1u8, 2, 3];
+    blob.extend(format!(r"{nds}\x.dll").encode_utf16().flat_map(u16::to_le_bytes));
+    blob.extend([0, 0]);
+    put_binary(&v.child("Blob"), "Data", &blob)?;
+    // another program's history naming the folder: `other`, owned by Sandbox Orphan
+    put(&soft.child("Orphan Inc.").child("Settings"), "Dir", &nds)?;
+    // a program inside the folder of another (Shared Tool inside Sandbox Suite): `nested` for the suite
+    put(&v.child("ToolPath"), "Path", &tool)?;
+    // Windows' own record about the program: a privacy consent key named by the program's path
+    put(&soft.child(r"Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged").child(&format!("{hash}#Sandbox Notes.exe")), "Value", "Allow")?;
+    // usage records a targeted section reads: MuiCache
+    put(&env.mui_cache, &format!(r"{nds}\Sandbox Notes.exe.FriendlyAppName"), "Sandbox Notes")?;
+    // Windows Installer's own records: the Folders list, another product's component in the folder, our own product's, a product property
+    put(&env.orphans.installer_folders, &format!(r"{nds}\"), "")?;
+    let comps = env.installer_data.child("S-1-5-18").child("Components");
+    put(&comps.child("AAAA0000AAAA0000AAAA0000AAAA0000"), MENTIONS_OTHER_PACKED, &format!(r"{nds}\other-product.dll"))?;
+    put(&comps.child("BBBB0000BBBB0000BBBB0000BBBB0000"), MENTIONS_OWN_PACKED, &format!(r"{nds}\Sandbox Notes.exe"))?;
+    put(&env.installer_data.child("S-1-5-18").child(r"Products\11111111222233334444555555555555\InstallProperties"), "InstallLocation", &format!(r"{nds}\"))?;
+    // a machine variable that lists the folder among others
+    let envm = &env.orphans.env_vars[1];
+    put(envm, "MentionsPath", &format!(r"C:\Windows;{nds};D:\other"))?;
+    // HKLM\SOFTWARE stand-in: a 32-bit branch, a redirected Classes name, a literal child of `Classes\WOW6432Node`, a skipped tree, a literal `Wow6432Node` in HKCU
+    let ms = at("MachineSoft");
+    put(&ms.child(r"WOW6432Node\Vendor32\App"), "Dir", &nds)?;
+    put(&ms.child(r"Classes\WOW6432Node\CLSID\{5A4D1B2C-0000-4000-8000-00000000A0F1}"), "Path", &nds)?;
+    put(&ms.child(r"Classes\WOW6432Node\Other.X"), "Path", &nds)?;
+    put(&ms.child(r"Classes\Interface\{5A4D1B2C-0000-4000-8000-00000000A0F2}"), "Path", &nds)?;
+    put(&at("UserClasses").child(r"WOW6432Node\CLSID\{5A4D1B2C-0000-4000-8000-00000000A0F3}"), "Path", &nds)?;
+    put(&soft.child(r"Wow6432Node\Lit"), "Dir", &nds)?;
+    Ok(())
+}
+
 /// Removes the sandbox registry subtree and the root folder. Refuses unless the root carries the marker.
 pub fn clean(root: &Path, tag: &str) -> Result<()> {
     if !valid_tag(tag) {

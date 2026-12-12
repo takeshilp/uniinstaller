@@ -1190,3 +1190,64 @@ fn real_system_aumids() {
     }
     assert!(ms < 1000, "{ms} ms");
 }
+
+/// Roadmap 13b, read only (docs/mentions.md): the registry search on the real machine for every program with a confirmed install folder, as the preview
+/// plan sees it (the program is still installed, so its live registrations are all there). Prints counts and milliseconds, never a name. The walk must
+/// not follow registry links (about 460,000 HKLM keys when it does), must hold no mappable `WOW6432Node` in a shown HKLM path, and must repeat no row.
+/// `cargo test --release -p uni-core --test real_system real_system_mentions -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_mentions() {
+    use std::collections::HashSet;
+    use uni_core::mentions::{self, MentionGroup as G};
+    use uni_core::model::{DirStatus, Hive, View};
+    let env = Env::system().unwrap();
+    let no = std::sync::atomic::AtomicBool::new(false);
+    let apps = list_apps(&env, false).unwrap();
+    let (mut programs, mut total_ms, mut worst_ms, mut hits) = (0u32, 0u128, 0u128, [0usize; 4]);
+    let (mut keys, mut links, mut denied) = (0u64, 0u32, 0u32);
+    for a in &apps {
+        let Ok(plan) = ops::preview(&env, &a.id) else { continue };
+        if !matches!(plan.install_dir_status, DirStatus::Confirmed {}) {
+            continue;
+        }
+        let m = mentions::for_app(&env, &a.id, &no).unwrap();
+        let n = |g: G| m.found.iter().filter(|r| r.group == g).count();
+        let s = &m.skipped;
+        println!(
+            "{} MENTIONS {} {} {} {} {} {} {} {} {} {} {:?} {}",
+            programs,
+            n(G::Program),
+            n(G::Installer),
+            n(G::Windows),
+            n(G::Other),
+            s.offered,
+            s.targeted,
+            s.installer,
+            s.nested,
+            m.denied,
+            m.vanished,
+            m.cut,
+            m.ms
+        );
+        let unique: HashSet<_> = m.found.iter().map(|r| (r.key.hive == Hive::Hklm, r.key.view == View::V32, r.key.path.to_lowercase(), r.value.clone(), format!("{:?}", r.at))).collect();
+        assert_eq!(unique.len(), m.found.len(), "a row is repeated: a key was walked twice");
+        for r in m.found.iter().filter(|r| r.key.hive == Hive::Hklm) {
+            let p = r.key.path.to_lowercase();
+            assert!(!p.starts_with(r"software\wow6432node\") && !REDIRECTED.iter().any(|x| p.starts_with(&format!(r"software\classes\wow6432node\{x}\"))), "an unmapped WOW6432Node path: {p}");
+        }
+        programs += 1;
+        total_ms += m.ms as u128;
+        worst_ms = worst_ms.max(m.ms as u128);
+        (keys, links, denied) = (m.keys.max(keys), m.links.max(links), m.denied.max(denied));
+        for (i, g) in [G::Program, G::Installer, G::Windows, G::Other].into_iter().enumerate() {
+            hits[i] += n(g);
+        }
+        assert_eq!(m.cut, None, "the deadline or a cap fired");
+    }
+    println!("TOTAL {programs} programs; program {} installer {} windows {} other {}; mean {} ms, worst {worst_ms} ms; keys {keys}, links {links}, denied keys {denied}", hits[0], hits[1], hits[2], hits[3], total_ms / programs.max(1) as u128);
+    assert!(links >= 1 || programs == 0, "HKLM has registry links, and they are counted, not walked");
+    assert!(keys < 300_000, "{keys} keys: a link was followed");
+}
+
+const REDIRECTED: [&str; 5] = ["clsid", "directshow", "interface", "media type", "mediafoundation"];

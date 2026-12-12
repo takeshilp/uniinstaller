@@ -190,6 +190,7 @@ Why it is more than the planner's +29 ms is not verified. His figure is over the
 100, and the read alone (about 0.33 s) is close to a whole preview, so a short preview probably waits for the second thread at the join.
 
 ## Next
+- Registry mentions (docs/mentions.md, roadmap 13b) read what this scanner does not (TypeLib, `DefaultIcon`, vendor keys, history lists), report only; what is offered here is dropped from its report.
 - Stage 5b is built: docs/who-references.md. It reuses this scanner through `references::find_no_disk(env, target, folder)` (the same places, no disk access at all, nothing is `missing`) and resolves its input itself (long, 8.3 and SUBST spellings, bare names of files in Windows folders in its own places).
 - Stage 6 makes one kind removable at a time (docs/research.md section 7, row 6). Done: HKCU handler shells and, 2026-12-04, HKLM handler shells
   (docs/handlers.md; lab run 20261204-140212, `nsis-machine-svc` PASS). Firewall rules followed (docs/firewall.md). Next: TypeLib next to COM if wanted.

@@ -237,7 +237,7 @@ pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
 /// package whose external folder is the target's own install or derived folder (a program's Windows 11 menu identity must not block that program's
 /// own settings). A package read that fails does not stop the scan: the registry list is returned with the error, which the plan records
 /// (`Plan.packages_unread`) and which preselects nothing.
-fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Unread)> {
+pub(crate) fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Unread)> {
     // shortcut: every scan reads the whole package list again (about 180 ms warm, release; 293 previews took 137 s instead of 85 s); nothing is cached
     // across scans; upgrade: cache the read for the length of a batch or an apply if scans get slow.
     let mut v: Vec<InstalledApp> = list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect();
@@ -457,6 +457,9 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
         v
     });
     let aumids = own.as_deref().map(|dir| crate::usage::capture_aumids(env, dir)).unwrap_or_default();
+    // The spellings of the folder (its 8.3 names), recorded while it exists for the registry search (docs/mentions.md): `own` has passed `dir_problem`, so it is the
+    // canonical long path, and a folder that is a drive root or a Program Files root never gets here.
+    let path_forms = own.as_deref().and_then(crate::mentions::forms_of);
     // The extension ids the program's own host manifests and extension keys name, read before the uninstaller removes them (docs/browser-extensions.md).
     // shortcut: only the folder `scan::own_folder` knows is read, and an elevated process or the protected store reads machine-wide keys only (HKCU keys
     // are user-writable and could tie a foreign extension); a failed read means no ids, exactly as before 3d.
@@ -466,10 +469,11 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     let inno = crate::inno::capture(env, &d.app, &launch).ok().filter(|m| !m.paths.is_empty());
     let mut op = create(env, d.app, launch, None, msi)?;
     let ext_ids = ext_ids.unwrap_or_default();
-    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || !aumids.is_empty() || inno.is_some() {
+    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || !aumids.is_empty() || inno.is_some() || path_forms.is_some() {
         op.links = links.unwrap_or_default();
         op.ext_ids = ext_ids;
         op.aumids = aumids;
+        op.path_forms = path_forms;
         op.inno = inno;
         save(env, &op)?;
     }
@@ -531,6 +535,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         browser: None,
         ext_ids: vec![],
         aumids: vec![],
+        path_forms: None,
     };
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
@@ -571,9 +576,12 @@ pub fn begin_forced(env: &Env, picked: &Path, name: &str, publisher: Option<&str
     forced.search_names = crate::force::search_names(&name, &forced.picked, forced.folder.as_deref(), found.product.as_deref());
     let app = crate::force::app_for(&forced, &name, publisher.as_deref(), found.file_version.as_deref());
     let ext_ids = forced.folder.as_deref().map(|dir| crate::browser::capture_ids(env, dir, env.protected || crate::elevation::is_elevated())).unwrap_or_default();
+    // the spellings of the picked folder, or of the picked file when the target is a file (`force::check` has passed)
+    let path_forms = crate::mentions::forms_of(forced.folder.as_deref().unwrap_or(&forced.picked));
     let mut op = create(env, app, launch, Some(forced), None)?;
-    if !ext_ids.is_empty() {
+    if !ext_ids.is_empty() || path_forms.is_some() {
         op.ext_ids = ext_ids;
+        op.path_forms = path_forms;
         save(env, &op)?;
     }
     Ok(op)
@@ -2106,6 +2114,7 @@ mod tests {
             browser: None,
             ext_ids: vec![],
             aumids: vec![],
+            path_forms: None,
         }
     }
 

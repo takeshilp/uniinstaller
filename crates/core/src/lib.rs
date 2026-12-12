@@ -17,6 +17,7 @@ pub mod inventory;
 pub mod kv;
 pub mod launcher;
 pub mod manager;
+pub mod mentions;
 pub mod model;
 pub mod msi;
 pub mod msix;

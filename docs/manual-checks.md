@@ -106,3 +106,9 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   2. Decline the UAC prompt of that upgrade: the record ends `failed` with winget's exit code and the program keeps its version.
   3. Settings: untick "Читать данные winget при запуске", restart: no winget read starts, the card offers "Проверить winget" and the button reads it on demand.
   4. With Scoop or Chocolatey installed on your machine: the rows appear with their pills and the filter; open one and look at the dialog's command, do not run it unless the program is expendable.
+- Registry mentions (owner, docs/mentions.md; sandbox only, nothing here is run on the real registry with a removal): `uni sandbox-clean`, `uni sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set (the title bar shows ПЕСОЧНИЦА).
+  1. Sandbox Notes, "Запустить деинсталлятор": in the review the "Упоминания в реестре" card shows a spinner, then the seeded counts; the header total of the review is the same as `uni plan`'s unblocked total.
+  2. Open the card: the first group is open; open a row with the keyboard (arrows in the review, Enter); no checkbox and no folder button anywhere in the card; Ctrl+A inside it ticks nothing.
+  3. "Удалить выбранное" and "Все программы" while it still runs: the walk is cancelled (no spinner on return, no error).
+  4. `uni mentions <op-id> --csv` lists the same rows as the card.
+  5. On your own machine after a real uninstall (never an agent): leave the card open, then run the measuring protocol of docs/mentions.md.

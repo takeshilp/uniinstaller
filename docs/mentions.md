@@ -1,0 +1,153 @@
+# Registry mentions (roadmap 13b)
+
+After an uninstall the review shows a card "Упоминания в реестре": every place in the registry that still names the removed program's folder and that no
+other section of the review already offers or reads. It is **report only**: the card has no checkbox, no folder button and no removal path. Removal is a
+later decision, after the measuring protocol below. Code: `crates/core/src/mentions.rs` (the walk and the report), `crates/core/src/env.rs`
+(`MentionRoot`, `RootKind`), `crates/core/src/sandbox.rs` (`seed_mentions`), `src-tauri/src/mention_slot.rs` and `main.rs` (`mentions_find`,
+`mentions_cancel`), `ui/app.js` (`mentionsCard`), `crates/cli` (`uni mentions`).
+
+## What is walked
+One read-only pass (`KEY_READ`, never a write) over these roots, from `Env.mention_roots`:
+- HKCU without `Software\Classes` (`RootKind::User`; the sandbox stand-in tests key `Software\uniinstaller-tests` is skipped);
+- the user's classes, `HKCU\Software\Classes`, as its own root (`UserClasses`): it is a registry link to `HKU\<SID>_Classes`;
+- `HKLM\SOFTWARE` in the 64-bit physical view (`MachineSoftware`): the `WOW6432Node` subtree is the 32-bit view, so one walk covers both;
+- two single machine keys (`Machine`, not recursive): `SYSTEM\...\Session Manager\Environment` and `AppCertDlls`.
+
+Not read: the rest of HKLM\SYSTEM (services, firewall rules and event sources have their own sections), other users' hives (never loaded), `HKU\.DEFAULT`.
+In the sandbox the roots are the stand-in keys (`Env::from_sandbox_var`): base key, `UserClasses`, `MachineSoft`, `EnvMachine`; the stand-in hives of other users
+(`Users`) are never walked.
+
+**Registry links are never followed** (`REG_OPTION_OPEN_LINK`). A key is a link candidate when it has exactly one value (`SymbolicLinkValue`, REG_LINK), no
+subkeys and a name length of at most 17; the candidate is confirmed by comparing the `NtQueryKey` name of the key opened with and without the link flag.
+Measured: following the 78 links in HKLM\SOFTWARE walked 91,786 extra keys (the 85k-key 32-bit Classes tree twice).
+
+## The WOW64 mapping
+Paths in this crate never contain `Wow6432Node` (`registry.rs`). `mentions::logical(kind, rel)` maps a physical path to (view, logical path):
+- `User` is never mapped (HKCU\Software is shared by both views; a literal `HKCU\Software\Wow6432Node` stays literal);
+- `MachineSoftware`: `WOW6432Node\...` becomes view 32; `Classes\WOW6432Node\<X>` becomes view 32 `Classes\<X>` only for the five names Windows redirects
+  (CLSID, DirectShow, Interface, Media Type, MediaFoundation); every other child of `Classes\WOW6432Node` is a literal key and stays view 64;
+- `UserClasses`: the same five names under `WOW6432Node`.
+
+## The skip list
+Not walked: `Classes\Interface` (both views), SideBySide, Component Based Servicing, `AppModel\StateRepository` (no program paths; about 200k keys).
+`Installer\UserData` is walked (33k keys); only its `Components` values count, other UserData values are `installer` records and dropped.
+
+## Needles and matching
+The needles are the folder's spellings: the plan's confirmed folder (`DirStatus::Confirmed`) plus the forms recorded at `begin`. Matching is `who::names` with
+the `references::squash` normalisation and its boundary rule: the match must start at the beginning of the text or after a quote, a `\`, a `~` or a binary
+separator, and end at the end, a `\`, a quote or a separator. What is matched: value data (REG_SZ, EXPAND_SZ with `%VAR%` expanded, MULTI_SZ items), value
+names, key names (`#` read as `\`, `/` as `\`), and REG_BINARY/REG_NONE up to 64 KiB decoded as UTF-16 at both byte alignments. A value over 64 KiB is not
+read but its name is still matched (`ERROR_MORE_DATA` re-enumeration).
+
+### Path forms (`Operation.path_forms`)
+At `begin` and `begin_forced` the folder's long form and the long/8.3 component mixes (at most 16) are recorded, only when some component has a distinct 8.3
+name: `PathForms { of, forms, cut }` (additive field, no schema bump, byte-identical manifest when absent). At review the forms are used only if the recorded
+folder is the plan's folder (`norm(of) == norm(plan folder)`); a short form that now resolves (`GetLongPathNameW`) to another folder is dropped and reported
+("Короткое имя папки теперь занято другой папкой"). `begin` records from `own_folder_raw`, which already passed `dir_problem` (it refuses 8.3 and junction
+aliases). Measured: 22 of 43 folders on the owner's machine have a distinct 8.3 form; 2 hits were 8.3-only (`AppInit_DLLs`).
+
+## What is dropped, in this order (counted, shown as numbers)
+1. `offered`: the keys and values that are candidates of the plan (identified by physical key via `NtQueryKey` names; a key already gone falls back to the
+   logical comparison with HKCU views folded).
+2. `references`: the places the reference records already show (firewall, COM, event sources, handlers).
+3. `targeted`: the subtrees and places the targeted sections read: Uninstall, App Paths, UserAssist and FeatureUsage subtrees (13a usage places);
+   the exact keys Run, autoruns, AppCompat Layers, MuiCache; the default value of `shell\*\command` and `CLSID\*\InprocServer32|LocalServer32`;
+   our own MSI product's components.
+4. `installer`: Installer\Folders, SharedDLLs, `Classes\Installer`, `Software\Microsoft\Installer`, UserData outside Components.
+5. `nested`: records that belong to another listed program whose folder is inside this one.
+
+Overlap with 13a (AUMID usage traces): an AUMID key (`TileProperties`, `Notifications\Settings`, `Classes\AppUserModelId`) is not dropped as a place. When its
+ID was recorded it is a plan candidate and is dropped as `offered`; an untied one is shown in the `windows` group.
+
+## The groups
+- `program`: the program's own records the targeted sections do not reach (vendor keys, TypeLib, `DefaultIcon`, OpenXR runtimes, Active Setup, ...).
+- `installer`: another Windows Installer product registered a component inside the folder (`Installer\UserData\...\Components`); the owner product is named.
+  Never removable.
+- `windows`: a fixed list of Windows' own records (FeatureUsage, NotifyIconSettings, ConsentStore, GPU preferences, GameConfigStore, JumpList, WER, CloudStore,
+  UFH, AppListBackup, TypedPaths, RunMRU, RecentDocs, ComDlg32, Shell bags, StartPage, Taskband, NGenService, AppModel, the 13a AUMID places, UserAssist,
+  MuiCache), matched anywhere in the logical path.
+- `other`: under another listed program's vendor key (`Software\<Vendor>` in HKCU, the first component under HKLM\SOFTWARE); the owner is named. A vendor is
+  recognised by the vendor name of another installed program (names as written, trimmed, because `usable_name` rejects names ending in a dot).
+
+Each hit is a `Mention { key, value (None = a key name matched), where (data|valueName|keyName), group, owner, list, binary, text }`. `list` marks a value
+with items outside the folder (never removable whole); `binary` marks a blob match.
+
+## The report
+`Mentions { opId, planMs, why, folder, spellings, formsDropped, formsCut, found, skipped{offered,references,targeted,installer,nested}, notWalked, userSkipped,
+denied, deniedKeys (20 at most), vanished, tooLong, tooDeep, dropped, links, keys, values, ms, cut (deadline|keys|cancel), error }`. `why` is `noPlan`,
+`package` or `noFolder`: no walk was made (Store and MSIX packages and programs without a confirmed folder get none). `complete()` is true only when nothing
+was cut, denied, dropped or failed.
+
+Caps (`Limits`): 20 s deadline, 1,500,000 keys, depth 64, 64 KiB data per value, 3,000 rows per worker and in all, 4 threads over depth-2 work items (the
+coordinator reads the root and depth-1 values). A key that vanishes during the walk is `vanished`, not `denied`.
+
+### Another administrator
+`user_roots_allowed(elevated, own_sid, shell_sid)`: when the window runs elevated as another account than the signed-in user, the user roots would be that
+administrator's registry; they are skipped and the report says so (`userSkipped`). The sandbox is always allowed.
+
+## GUI
+The card sits after the references card in the review (not in the preview, not in the result or history). It starts by itself (Q1) once per review in
+`scanOp` (`startMentions`) and is collapsed; the header shows a spinner and the summary ("11 упоминаний в 7 разделах", "проверено не всё" when partial).
+Groups are collapsible, rows are the key up to its third component with entries listed (50 at most) and pills "Список", "Двоичные данные", "Имя раздела".
+Notes under the groups say what was not shown: spellings searched, short forms dropped, offered elsewhere, installer records, not walked, denied keys, vanished,
+dropped, links, the cut reason, "Не ищется: ..." and the key and time counts. "Проверить снова" walks again with `fresh`.
+
+The data-group names are `mentions` and `mentions-<group>`, never a plan group name: Ctrl+A in a card ticks `groupOf(data-group)`. A single cancel point is the
+start of `render()` (`mentionsGuard`): leaving the review while the walk runs calls `mentions_cancel` once; an answer counts only for the (opId, planMs, seq)
+it was asked for.
+
+### The Tauri contract
+`mentions_find(opId, planMs, fresh)` reads the operation, refuses a plan other than the one shown (`PLAN_CHANGED`), then takes the keyed single-flight slot
+(`mention_slot::Slot`, key `(opId, planMs)`): the same key waits for the running walk and shares its report, another key cancels the running walk and waits,
+a waiter of a cancelled walk gets "cancelled", `fresh` forgets the kept report. Only a non-cancelled report is kept. `mentions_cancel(opId, planMs)` is a
+no-op for a key that is not running. The walk runs in the GUI process with its own token, never in the helper.
+
+## CLI
+`uni mentions <op-id>` reads a stored operation (its plan); `uni mentions --app <id>` previews the plan of a program that is still installed (a note says so,
+the result is only a rehearsal); `--json` prints the report, `--csv` one row per mention (columns: group, view, key, value, where, owner, list, binary, text;
+cells starting with `=`, `+`, `-`, `@` are guarded). A summary line goes to stderr.
+
+## Measurements (owner's machine, 16 logical CPUs, read only, not elevated, 2026-12-12)
+Plan phase (one-thread probe): HKCU 8,950 keys 129 ms, the user's classes 9,234 keys 121 ms, HKLM\SOFTWARE 368,913 keys about 5.1 s; with the skip list and 4
+threads 761-768 ms; with `Installer\UserData` walked again 177,118 keys and 1,187-1,189 ms. 108 HKLM keys are unreadable without rights, 0 in HKCU.
+Pre-uninstall hits for 43 programs: 2,349 after the skip list, 0 false matches (the boundary rule); 144 rows in 16 programs were the program's own
+registration the targeted scan misses (vendor keys, OpenXR, Google Update, TypeLib, `Clients\StartMenuInternet`, ...).
+
+Product phase, `real_system_mentions` (release build, `cargo test --release -p uni-core --test real_system real_system_mentions -- --ignored --nocapture`, 58
+programs with a confirmed folder): **mean 1,325 ms, worst 1,417 ms per program**, 176,247 keys walked, 79 links skipped, 108 denied keys, `cut` none for all.
+Mentions in all: program 636, installer 297, windows 2,080, other 27 (pre-uninstall state: the programs are still installed, so the preview does not offer
+their keys and the numbers are an upper bound of what a review shows). Outliers: Visual Studio Build Tools 2022 has 1,850 `windows` mentions, all of them
+`.NETFramework\v2.0.50727\NGenService\Roots\<file>` values (one row, 50 entries listed); Visual Studio Code 286 `program` (145 more are reference records);
+one program has 238 `installer` records. The test prints counts only, never names.
+
+## Measuring protocol before any removal (owner)
+Labels per row: **O** the program's own record, safe to remove as a unit after the uninstall; **S** the program's entry inside a shared value or blob;
+**W** Windows' record about the program; **H** another program's or the user's history naming the folder; **L** belongs to something still installed;
+**F** a false match; **U** unknown (counts as wrong). The counting unit is (program, top key), a unit takes its worst label, no program may supply more
+than 20% of the units of a decision.
+1. Phase 1 (done, read only, pre-uninstall): the measurements above.
+2. Phase 2: on at least two machines, at least 10 real uninstalls of different installer kinds (NSIS, Inno, MSI, Squirrel/Electron, Steam), deliberately
+   including suites and shared parents (an NVIDIA component, Visual Studio Build Tools, an Office-like suite product, a Steam game in a library, a runtime).
+   At the review, before "Удалить выбранное": `uni mentions <op-id> --csv > mentions-<program>.csv`; the owner labels every row (`docs/measure/orphans.ps1`
+   style). Every F, L and U becomes a rule fix and a test before phase 3.
+3. Phase 3 (rules frozen): at least 5 more uninstalls on a held-out machine, labelled the same way, including one suite.
+4. Removal-stage condition (the owner decides): in group `program` the Wilson 95% lower bound of the O share among units is at least 0.90, units from at
+   least 10 programs, 0 F and 0 L units on the held-out machine; `installer`, `other`, `list` and `binary` rows never removable; `windows` rows only through
+   exact usage-trace rules (docs/usage-traces.md), never through this report; removal only as ordinary `RegValue`/`RegKey` candidates with backup and
+   restore, never a new delete path, never preselected. Time: median walk at most 2 s, the 20 s deadline never fires.
+
+## Tests
+- `crates/core/src/mentions.rs` (8 unit tests): the WOW64 mapping table, value decoding (both byte alignments), the `#` key-name form, skip-list prefixes, the
+  user-root rule, places and shapes, name boundaries, the CSV columns and the formula guard.
+- `crates/core/tests/mentions.rs` (16 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
+  mention of the suite; our own product is targeted and another one is shown; the walk writes nothing; the JSON round trip and a manifest without forms
+  staying byte-identical; the CSV; spellings recorded at `begin` find a mixed spelling after the folder is gone; a short name now taken by another folder is
+  dropped; a failing install-location gate records no forms; no walk for a package, without a folder or without a plan; what the scan offers after an
+  uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded.
+- `src-tauri/src/mention_slot.rs` (5 tests): same key shares, another key cancels, a cancelled waiter errors, `fresh`, a cancel of a key that is not running.
+- `real_system_mentions` (ignored, read only): no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
+- UI: the `mentionsself` self-test and the `mentions*` shots (docs/ui.md). Lab: none, by design (docs/lab.md "When to run the lab": a report-only feature, like
+  `who`); a lab scenario becomes necessary with a removal stage.
+
+## Shortcuts
+The list is in docs/shortcuts-scan.md, group "Registry mentions". The orphans pass keeps its own vendor-key walk; 13b did not replace it.

@@ -1,4 +1,4 @@
-//! Read-only CLI: list, show, plan, startup, sig (signatures), browser, orphans (folders no program refers to), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
+//! Read-only CLI: list, show, plan, startup, sig (signatures), browser, orphans (folders no program refers to), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -27,6 +27,7 @@ fn run() -> Result<(), String> {
             sandbox::seed_quiet(&env).map_err(|e| e.0)?;
             sandbox::seed_managers(&env).map_err(|e| e.0)?;
             sandbox::seed_orphans(&env).map_err(|e| e.0)?;
+            sandbox::seed_mentions(&env).map_err(|e| e.0)?;
             println!("sandbox seeded at {}", dir.display());
         }
         "sandbox-clean" => {
@@ -145,6 +146,49 @@ fn run() -> Result<(), String> {
                 if env.sandbox { " (sandbox)" } else { "" }
             );
         }
+        "mentions" => {
+            // read only: what the registry still says about a removed program's folder (docs/mentions.md); --csv is the measuring protocol's format
+            let usage = "usage: uni mentions <op-id> [--json|--csv] | uni mentions --app <id> [--json|--csv]";
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            let no = std::sync::atomic::AtomicBool::new(false);
+            let m = match (args.get(1).map(String::as_str), args.get(2)) {
+                (Some("--app"), Some(id)) => {
+                    eprintln!("note: the program is still installed, so its own registrations are all listed");
+                    uni_core::mentions::for_app(&env, id, &no).map_err(|e| e.0)?
+                }
+                (Some(id), _) if !id.starts_with("--") => uni_core::mentions::for_op(&env, &uni_core::ops::load(&env, id).map_err(|e| e.0)?, &no),
+                _ => return Err(usage.into()),
+            };
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?);
+            } else if args.iter().any(|a| a == "--csv") {
+                print!("{}", uni_core::mentions::csv(&m));
+            } else {
+                for r in &m.found {
+                    println!("{:?}\t{}\t{}\t{}", r.group, r.key.display(), r.value.as_deref().unwrap_or("(key name)"), r.text);
+                }
+            }
+            use uni_core::mentions::MentionGroup as G;
+            let n = |g| m.found.iter().filter(|r| r.group == g).count();
+            eprintln!(
+                "{} mentions: program {}, installer {}, windows {}, other {}; dropped as offered {}, references {}, targeted {}, installer records {}, nested {}; {} keys, {} ms{}{}{}",
+                m.found.len(),
+                n(G::Program),
+                n(G::Installer),
+                n(G::Windows),
+                n(G::Other),
+                m.skipped.offered,
+                m.skipped.references,
+                m.skipped.targeted,
+                m.skipped.installer,
+                m.skipped.nested,
+                m.keys,
+                m.ms,
+                m.why.map(|w| format!("; NOT SEARCHED ({w:?})")).unwrap_or_default(),
+                if m.complete() || m.why.is_some() { String::new() } else { format!("; INCOMPLETE (cut {:?}, denied {}, dropped {})", m.cut, m.denied, m.dropped) },
+                if env.sandbox { " (sandbox)" } else { "" }
+            );
+        }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             let json = match args.get(1) {
@@ -153,7 +197,7 @@ fn run() -> Result<(), String> {
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }

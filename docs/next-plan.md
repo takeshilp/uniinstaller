@@ -353,6 +353,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
     folder or exe path (exact path prefix, normalized; also the 8.3 form). Budget the walk (measure first: key count and time on the owner's machine).
   - Skip what the targeted sections already offer; report the rest on the card as "упоминания в реестре", no checkboxes.
   - Removal is a later decision, after false positives are measured on real uninstalls (like 3j).
+  - Status 2026-12-12: built on branch `claude/registry-search` (docs/mentions.md): the walk, `uni mentions`, the review card; report only. The measuring protocol (docs/mentions.md "Measuring protocol") is the condition for any removal.
 
 ## Release 0.9: all users
 - **3a2 Provisioned packages (L).** As the roadmap row says:
@@ -437,6 +438,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 | 3g | Stage 2 (top-level Windows 11 menu) needs a signed sparse package: do it with a per-machine signed install? | stage 1 only |
 | 3i | winget upgrades ("Обновить") in an uninstaller? | no |
 | 3j | Allow removal after the report-only stage, once false positives are measured? | report only |
+| 13b | Allow removal of registry mentions after the measuring protocol (docs/mentions.md)? Also: the card runs by itself in every review (Q1), not in the preview (Q2), skips the user's registry in a window run as another administrator (Q8). | report only; by itself, review only, skip and say so |
 | 3q | A resident tray process at all? | no |
 | 3r | A write CLI? | no |
 | 4 | Shortest allowed retention period | 7 days |
