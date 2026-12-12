@@ -159,6 +159,18 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `rules.rs`: the group A demotion knows moves by exe basename and renames by listed names only; a program moved and renamed at once and never run again stays A ("Похоже").
 - `orphans.rs`: the deadline is 60 s per pass, fixed (Q10); upgrade when a measured machine nears it.
 
+## Inno Setup logs (docs/inno.md)
+- `ops.rs` (`begin`): a failed read or check of the log leaves the operation without a manifest, exactly as before roadmap 7; upgrade: show the reason on the card.
+- `inno.rs`: versions outside 1048-1055 and the ANSI string forms (marker `0x00..0xFD`, positive `0xFE`) give no evidence; upgrade: add a version or a form when a measured log shows it.
+- `inno.rs`: at most 5,000 paths and 4 MiB of path text, the rest in log order is dropped; upgrade: raise them if `real_system_inno_counts` nears the cap.
+- `inno.rs`: an AppId that is not ASCII or fills its 128-byte field gives no evidence; a path with `~` anywhere is dropped (8.3 spellings, 0 measured).
+- `inno.rs`: a path any of whose records carries a flag outside the whitelist is dropped whole (18,826 such records measured, all inside the install folders).
+- `inno.rs`: registry, INI, run, shared-count and association records are never evidence; upgrade: a `browser.rs` shape for 3-level native-messaging keys (`HKCU\Software\Mozilla\NativeMessagingHosts\ShareX` was missed in the measurement).
+- `inno.rs`: a read blocked inside the kernel (an oplock held by another process) blocks `begin`; only a slow read is cut by the 5 s deadline; upgrade: an overlapped read with cancellation, if a user reports a hang.
+- `inno.rs`: the DACL of the log's folder is not read (a writer who can delete and recreate the file through the folder without a right on the file itself); the third tier keeps only name-bound folders directly in the AppData roots.
+- `scan.rs` (section N): a logged folder of another name that later holds user data is offered at Weak 35, ticked one by one; `.url` files in the Common Start Menu are not offered (protected `ProgramData\Microsoft`).
+- Doc only: forced removal never reads a log; the Inno caps reuse `W_MSI` and `W_MSI_FOLDER`, which are not calibrated.
+
 ## Signatures (docs/signatures.md)
 - `sig.rs`: revocation is never checked; a stolen, later revoked certificate shows valid; upgrade: an online check on an explicit click, after the owner's word.
 - `elevation.rs` (`worker_token`): no restricting SIDs (the catalog lookup fails with 1062 under every set tried), so a compromised worker can read the user's files and use the network; upgrade: the AppContainer worker (roadmap 6b).

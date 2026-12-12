@@ -11,6 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 png = "0.18"
 winreg = "0.56"
+crc32fast = "1"
 # the WinRT async and collection types `windows` does not re-export (already in Cargo.lock as its own dependencies, same versions)
 windows-future = "0.3"
 windows-collections = "0.3"

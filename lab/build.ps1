@@ -57,8 +57,11 @@ foreach ($app in $nsis) {
 # Inno Setup test app (docs/quiet.md): the compiler is a developer tool the lab needs only for the quiet scenarios; without it they cannot run, nothing else changes.
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
     Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-if ($iscc) { Invoke-Native $iscc @("/DPayload=$payload", "/O$build", '/Q', "$PSScriptRoot\apps\labinno.iss") }
-else { Write-Host 'Inno test app not built: ISCC not found (the batch-quiet scenario will fail without labinno.exe)' }
+if ($iscc) {
+    Invoke-Native $iscc @("/DPayload=$payload", "/O$build", '/Q', "$PSScriptRoot\apps\labinno.iss")
+    Invoke-Native $iscc @("/DPayload=$payload", "/O$build", '/Q', "$PSScriptRoot\apps\labinnokeep.iss")   # the log scenario inno-keep (docs/inno.md)
+}
+else { Write-Host 'Inno test apps not built: ISCC not found (the batch-quiet and inno-* scenarios will fail without labinno.exe and labinnokeep.exe)' }
 
 $wix = "$tools\wix\wix.exe"
 if (-not (Test-Path $wix)) { Invoke-Native 'dotnet' @('tool', 'install', 'wix', '--version', '5.0.2', '--tool-path', "$tools\wix") }

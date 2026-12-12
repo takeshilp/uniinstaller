@@ -1,0 +1,37 @@
+{
+ "about": "Inno Setup log evidence, per user (docs/inno.md, roadmap 7): Lab Inno (the batch-quiet app, now with {userappdata}\\Lab Inno\\data\\d.dat) is installed per user with /VERYSILENT; its log lies in %LOCALAPPDATA%\\Programs, so the user and the administrators write it (the user tier: profile paths only). The program writes a runtime file {APPDATA}\\Lab Inno\\data\\run.cfg after the install. Judged by analyzer rule 38: the manifest is bound, holds profile paths only (no Program Files or ProgramData path) and the program-named folder {APPDATA}\\Lab Inno is offered at Review 50 (exactName 20 from section E plus innoLog 30: the log only tops up), never preselected; {LOCALAPPDATA}\\Programs, the folder that holds the install folder, is not in the manifest. Re-run batch-quiet after a change of labinno.iss.",
+ "install": [
+  "labinno.exe"
+ ],
+ "installArgs": {
+  "labinno.exe": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+ },
+ "after_install": [
+  {
+   "file": "{APPDATA}\\Lab Inno\\data\\run.cfg"
+  }
+ ],
+ "target": "Lab Inno",
+ "select": "unblocked",
+ "quiet": true,
+ "quietKind": "inno",
+ "inno": {
+  "present": [
+   "{APPDATA}\\Lab Inno"
+  ],
+  "absent": [
+   "{LOCALAPPDATA}\\Programs"
+  ],
+  "notCandidates": [],
+  "noMachinePaths": true,
+  "scores": {
+   "{APPDATA}\\Lab Inno": 50
+  }
+ },
+ "owned": [
+  "{APPDATA}\\Lab Inno"
+ ],
+ "userdoc": [],
+ "control": [],
+ "gap": []
+}

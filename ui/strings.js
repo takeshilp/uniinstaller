@@ -349,6 +349,7 @@ export const S = {
     traceCreated: 'создано при отслеженной установке',
     traceModified: 'журнал помнит прежнее значение',
     msiComponent: 'зарегистрировано установщиком Windows',
+    innoLog: 'в списке установки Inno Setup',
   },
   blockCode: {
     protectedPath: 'защищённый путь',

@@ -54,7 +54,7 @@
     c('4', 'shortcuts', path('C:\\Users\\user\\Desktop\\Blue Notes.lnk', 'file'), 'safe', 90, 1946, true, [ev('refersToInstallDir', 60), ev('exactName', 20)]),
     c('5', 'registry', { type: 'regValue', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\Run'), name: 'BlueNotes' }, 'safe', 90, 0, true, [ev('refersToInstallDir', 60)]),
     c('6', 'registry', { type: 'regKey', key: key('Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bluenotes.exe') }, 'safe', 80, 0, true, [ev('refersToInstallDir', 60)]),
-    c('7', 'data', path(P + '\\Roaming\\Contoso\\Blue Notes', 'dir'), 'weak', 20, 12582912, false, [ev('exactName', 20)]),
+    c('7', 'data', path(P + '\\Roaming\\Contoso\\Blue Notes', 'dir'), 'review', 50, 12582912, false, [ev('innoLog', 50)]),
   ] };
   // every group, the two report cards and a trace strip
   if (is('reviewall', 'reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewallnarrow', 'focussb', 'keyssb')) {

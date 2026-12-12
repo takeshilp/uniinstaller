@@ -456,11 +456,15 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     // shortcut: only the folder `scan::own_folder` knows is read, and an elevated process or the protected store reads machine-wide keys only (HKCU keys
     // are user-writable and could tie a foreign extension); a failed read means no ids, exactly as before 3d.
     let ext_ids = crate::scan::own_folder_raw(env, &d.app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none()).map(|raw| crate::browser::capture_ids(env, &crate::paths::canonical(&raw).unwrap_or(raw), env.protected || crate::elevation::is_elevated()));
+    // What an Inno Setup uninstaller's own log lists outside the program's folder, read before the uninstaller deletes the log (docs/inno.md).
+    // shortcut: a failed read or a failed check leaves the operation without a manifest, exactly as before roadmap 7 (no evidence); upgrade: show the reason on the card.
+    let inno = crate::inno::capture(env, &d.app, &launch).ok().filter(|m| !m.paths.is_empty());
     let mut op = create(env, d.app, launch, None, msi)?;
     let ext_ids = ext_ids.unwrap_or_default();
-    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() {
+    if links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || inno.is_some() {
         op.links = links.unwrap_or_default();
         op.ext_ids = ext_ids;
+        op.inno = inno;
         save(env, &op)?;
     }
     Ok(op)
@@ -511,6 +515,7 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         continue_after_reboot: None,
         removal_started: None,
         msi,
+        inno: None,
         protected: false,
         backup_deleted: None,
         backup_bytes: 0,
@@ -776,7 +781,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let (others, unread) = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
-    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), &op.links, &op.ext_ids)?;
+    let mut plan = crate::scan::scan_links(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
@@ -2050,6 +2055,7 @@ mod tests {
             native, entry_after: entry, plan: None, items, empty_dirs_removed: vec![], verify: None, status: OpStatus::Running, status_detail: None, forced: None,
             continue_after_reboot: None,
             msi: None,
+            inno: None,
             protected: false,
             backup_deleted: None,
             backup_bytes: 0,

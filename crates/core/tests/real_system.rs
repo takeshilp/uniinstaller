@@ -1103,3 +1103,61 @@ fn real_system_orphans() {
     assert!(r.roots.len() >= 5, "the real roots exist");
     assert!(r.elapsed_ms < 60_000, "the deadline is 60 s");
 }
+
+/// Read-only gate of roadmap 7 (docs/inno.md): every Inno Setup log on this machine parses, and its size, version, `NumRecs`, block count and the
+/// `DeleteFile` (0x82) and `DeleteDirOrFiles` (0x81) counts equal the table below, which an independent Python reader of the published format produced on
+/// 2026-12-12 (counts only, no names). A log whose size is not in the table (a program updated since) is parsed and printed only. Then each program's
+/// `capture_detail`: the tier, the binding, the kept paths and the time.
+/// `cargo test --release -p uni-core --test real_system real_system_inno_counts -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_inno_counts() {
+    use uni_core::inno;
+    // (size, version, NumRecs, blocks, 0x82, 0x81)
+    const TABLE: [(u64, i32, u32, u32, u32, u32); 9] = [
+        (657_474, 1054, 4_290, 162, 4_061, 162),
+        (96_069, 1048, 575, 24, 488, 77),
+        (322_995, 1054, 1_401, 79, 1_026, 371),
+        (1_926_286, 1055, 10_506, 469, 9_541, 910),
+        (19_232, 1054, 133, 5, 89, 8),
+        (34_593, 1054, 151, 9, 130, 15),
+        (9_949, 1048, 39, 3, 9, 26),
+        (19_625_346, 1048, 77_480, 4_788, 58_288, 8_751),
+        (3_253, 1054, 17, 1, 7, 6),
+    ];
+    let env = Env::system().unwrap();
+    let (mut logs, mut checked) = (0, 0);
+    for a in list_apps(&env, true).unwrap() {
+        let Some(launch) = ops::describe(&env, &a.id).ok().and_then(|d| d.launch) else { continue };
+        let name = launch.exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !(name.starts_with("unins") && name.ends_with(".exe")) {
+            continue;
+        }
+        let log = launch.exe.with_extension("dat");
+        let Ok(f) = std::fs::File::open(&log) else { continue };
+        logs += 1;
+        let len = f.metadata().unwrap().len();
+        let (mut n82, mut n81) = (0u32, 0u32);
+        let t = Instant::now();
+        let h = inno::read_log(f, len, Instant::now() + std::time::Duration::from_secs(30), |kind, _, _| match kind {
+            0x82 => n82 += 1,
+            0x81 => n81 += 1,
+            _ => {}
+        })
+        .unwrap_or_else(|e| panic!("{}: {e}", a.display_name));
+        let parse_ms = t.elapsed().as_millis();
+        let row = TABLE.iter().find(|r| r.0 == len);
+        if let Some(r) = row {
+            assert_eq!((h.version, h.num_recs, h.blocks, n82, n81), (r.1, r.2, r.3, r.4, r.5), "{}: counts differ from the Python reader", a.display_name);
+            checked += 1;
+        }
+        let t = Instant::now();
+        let cap = inno::capture_detail(&env, &a, &launch);
+        let cap_ms = t.elapsed().as_millis();
+        match cap {
+            Ok((m, tier, listed)) => println!("{} [{len} bytes, v{}, {} recs, in table {}]: parse {parse_ms} ms, capture {cap_ms} ms, tier {tier:?}, {listed} clean paths outside the folder, {} kept", a.display_name, h.version, h.num_recs, row.is_some(), m.paths.len()),
+            Err(e) => println!("{} [{len} bytes]: parse {parse_ms} ms, no manifest: {e}", a.display_name),
+        }
+    }
+    println!("{logs} logs, {checked} checked against the table");
+}

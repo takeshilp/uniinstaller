@@ -281,6 +281,7 @@ mod tests {
             forced: None,
             continue_after_reboot: None,
             msi: None,
+            inno: None,
             protected: false,
             backup_deleted: None,
             backup_bytes: 0,

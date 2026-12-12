@@ -322,6 +322,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - The logged files, folders and registry entries become evidence (weight like MSI key paths).
   - The research said the gain was small; with the no-compromise rule it comes back, and its weight stays the measured one.
   - **Lab:** an Inno scenario.
+  - **Status 2026-12-12:** built on `claude/inno-logs` (docs/inno.md), registry records left out (follow-up: `browser.rs` shape for `HKCU\Software\Mozilla\NativeMessagingHosts\<name>`; name variants without spaces, `NoHesi` for "No Hesi"); lab `inno-keep`, `inno-user` and `batch-quiet` PASS 2026-12-12.
 - **8 Firewall rules removable (M).**
   - Rules into a removed program's folder (already reported) become removable through `INetFwPolicy2` in the helper.
   - The full rule is serialized for restore; rules from group policy are blocked.

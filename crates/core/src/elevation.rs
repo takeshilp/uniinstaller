@@ -86,6 +86,23 @@ pub fn user_sid() -> Result<String> {
     with_own_token(token_sid).ok_or_else(|| Error("cannot open the process token".into()))?
 }
 
+/// The account name (no domain) of this process's user, from `LookupAccountSidW`: what Inno Setup's `GetUserName` wrote into its log.
+pub fn user_name() -> Option<String> {
+    use windows::Win32::Security::{LookupAccountSidW, SID_NAME_USE};
+    with_own_token(|token| {
+        let buf = token_info(token, TokenUser).ok()?;
+        // SAFETY: the buffer holds a TOKEN_USER written by GetTokenInformation; the SID it points to lives in the same buffer. The name buffer is
+        // passed with its length in characters.
+        unsafe {
+            let sid = (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+            let (mut name, mut domain) = ([0u16; 256], [0u16; 256]);
+            let (mut nl, mut dl, mut kind) = (name.len() as u32, domain.len() as u32, SID_NAME_USE::default());
+            LookupAccountSidW(PCWSTR::null(), sid, Some(PWSTR(name.as_mut_ptr())), &mut nl, Some(PWSTR(domain.as_mut_ptr())), &mut dl, &mut kind).ok()?;
+            String::from_utf16(name.get(..nl as usize)?).ok()
+        }
+    })?
+}
+
 /// The terminal session of a token.
 pub fn token_session(token: HANDLE) -> Result<u32> {
     let buf = token_info(token, TokenSessionId)?;

@@ -40,6 +40,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/installed-with.md`: "installed together" (roadmap 3k): programs the same traced installer run installed, offered as a group; the journal rule, exclusions, GUI, and the time rule measured on three machines and rejected.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
+- `docs/inno.md`: Inno Setup uninstall logs as evidence (roadmap 7): the bounded parser of the untrusted `unins###.dat`, the trust tiers by who can write it, the capture checks, section N and the chain rule, measurements, lab `inno-keep` and `inno-user` (rule 38), shortcuts.
 - `docs/msi.md`: Windows Installer manifest evidence: capture at begin, key path forms, candidates and weight, the shared-component and SharedDLLs rule, measurements, shortcuts.
 - `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, shortcuts.
 - `docs/elevation-checks.md`: elevation measurements, the lab probe and results, the owner's manual checks.

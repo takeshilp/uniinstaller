@@ -94,7 +94,7 @@ pub fn registered(raw: &str, launch: &Launch, system_dir: &Path, exists: &dyn Fn
 }
 
 /// `unins000.exe` to `unins999.exe`.
-fn is_inno_name(exe: &Path) -> bool {
+pub(crate) fn is_inno_name(exe: &Path) -> bool {
     exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
         let n = n.to_ascii_lowercase();
         n.len() == 12 && n.starts_with("unins") && n.ends_with(".exe") && n[5..8].bytes().all(|b| b.is_ascii_digit())
@@ -173,7 +173,7 @@ pub fn is_nsis_uninstaller<R: Read + Seek>(r: &mut R) -> bool {
 
 /// Opens a plain file for reading without following a link or hydrating a cloud placeholder: refuses a reparse point, an offline or recall-on-access
 /// file and anything that is not a regular file (checked on the handle). Shares everything, so an installer that holds it open does not matter.
-fn open_plain(p: &Path) -> Option<fs::File> {
+pub(crate) fn open_plain(p: &Path) -> Option<fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const REFUSED: u32 = 0x400 /* REPARSE_POINT */ | 0x1000 /* OFFLINE */ | 0x4_0000 /* RECALL_ON_OPEN */ | 0x40_0000 /* RECALL_ON_DATA_ACCESS */;

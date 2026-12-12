@@ -489,7 +489,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $qo = if ($sc.force) { $nat } else { Read-Json (& $f 'op-native.json') }
         if (-not $qo.native.quiet) { Add-Reason 'FAIL' 'the native run is not recorded as quiet' }
         if (-not $qo.launch.quiet) { Add-Reason 'FAIL' 'the operation has no stored quiet command' }
-        elseif ($qo.launch.kind -ne 'nsis' -or $qo.launch.quiet.from -ne 'rule') { Add-Reason 'FAIL' "the quiet command is kind '$($qo.launch.kind)' from '$($qo.launch.quiet.from)', expected nsis from rule" }
+        elseif ($qo.launch.kind -ne $(if ($sc.quietKind) { $sc.quietKind } else { 'nsis' }) -or $qo.launch.quiet.from -ne 'rule') { Add-Reason 'FAIL' "the quiet command is kind '$($qo.launch.kind)' from '$($qo.launch.quiet.from)', expected $(if ($sc.quietKind) { $sc.quietKind } else { 'nsis' }) from rule" }
         if ($qo.native.exitCode -ne 0) { Add-Reason 'FAIL' "the quiet run exited $($qo.native.exitCode)" }
         $res['quiet'] = "kind $($qo.launch.kind), from $($qo.launch.quiet.from), args $($qo.launch.quiet.args)"
     }
@@ -758,6 +758,32 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     # Rule 23 (msi scenarios, docs/msi.md): the begin step read a Windows Installer manifest. (The Where-Object drops the one $null that
     # @() makes of a missing property.)
     if ($sc.msi -and (-not @($op.msi.paths | Where-Object { $_ }).Count)) { Add-Reason 'ERROR' 'op-begin.json has no Windows Installer manifest: the scenario did not exercise the capture' }
+
+    # Rule 38 (inno scenarios, docs/inno.md): the begin step read the program's Inno Setup log. The manifest exists and holds the expected paths and none of the excluded
+    # ones (a shared file, a file with an ExistedBeforeInstall record), no machine path for a log the user can write; the offered candidates carry the innoLog evidence
+    # with the expected total score and are never preselected; a vendor folder that holds another logged folder is not a candidate. (Control objects: rule 1 and the owned/control lists.)
+    if ($sc.inno) {
+        $imp = @($op.inno.paths | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLower().TrimEnd('\') })
+        $expand38 = { param($t) foreach ($k in $tok.Keys) { $t = $t.Replace("{$k}", $tok[$k]) }; $t.ToLower().TrimEnd('\') }
+        if (-not $op.inno -or -not $imp.Count) { Add-Reason 'ERROR' 'op-begin.json has no Inno Setup manifest: the scenario did not exercise the capture' }
+        else {
+            foreach ($t in @($sc.inno.present)) { if ($t) { $w = & $expand38 $t; if ($imp -cnotcontains $w) { Add-Reason 'FAIL' "the Inno manifest lacks $w" } } }
+            foreach ($t in @($sc.inno.absent)) { if ($t) { $w = & $expand38 $t; if ($imp -ccontains $w) { Add-Reason 'FAIL' "the Inno manifest holds $w (a shared or ExistedBeforeInstall path)" } } }
+            if ($sc.inno.noMachinePaths) { foreach ($m38 in 'PF', 'PF86', 'PD', 'CF') { $z = $tok[$m38].ToLower().TrimEnd('\'); if ($z -and @($imp | Where-Object { $_ -eq $z -or $_.StartsWith("$z\") }).Count) { Add-Reason 'FAIL' "the user-tier manifest holds a machine path under $z" } } }
+            # `scores`: the candidate's total. The log only tops up (docs/inno.md), so a folder another rule also found (a program-named one: exactName 20) gets
+            # innoLog 30 and the total 50; a folder only the log found gets innoLog 50 or 35 and the same total.
+            foreach ($pp in $sc.inno.scores.PSObject.Properties) {
+                $c38 = @($cands | Where-Object { $_.nid -ceq ('path:' + (& $expand38 $pp.Name)) } | Select-Object -First 1)
+                if (-not $c38.Count) { Add-Reason 'FAIL' "the Inno evidence did not offer $($pp.Name)"; continue }
+                $e38 = @($c38[0].evidence | Where-Object { $_.code -eq 'innoLog' })
+                if (-not $e38.Count) { Add-Reason 'FAIL' "$($pp.Name) has no innoLog evidence" }
+                if ($c38[0].score -ne $pp.Value) { Add-Reason 'FAIL' "$($pp.Name): score $($c38[0].score) (innoLog $(@($e38 | ForEach-Object { $_.points }) -join ',')) expected $($pp.Value)" }
+                if ($c38[0].selected) { Add-Reason 'FAIL' "$($pp.Name) is preselected" }
+            }
+            foreach ($t in @($sc.inno.notCandidates)) { if ($t -and @($cands | Where-Object { $_.nid -ceq ('path:' + (& $expand38 $t)) }).Count) { Add-Reason 'FAIL' "$t is a candidate: a vendor folder swallows its inner folder" } }
+        }
+        $res['inno'] = "manifest $($imp.Count) paths, innoLog on $(@($cands | Where-Object { @($_.evidence | Where-Object { $_.code -eq 'innoLog' }).Count }).Count) candidates"
+    }
 
     # Rule 19 (close scenarios): Restart Manager names the program that holds the file, only that program is closed (a second copy that holds
     # nothing survives), and the retry removes the locked item.
@@ -1029,7 +1055,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

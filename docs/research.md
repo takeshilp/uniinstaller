@@ -262,6 +262,8 @@ Decision: not built. The cost was an own parser of an untrusted, usually user-wr
 for about one folder. Revisit only if reports show leftovers that only these logs name. The smallest design considered: folders only, inside the user's
 profile only, no preselection.
 
+Revived 2026-12-04 (no-compromise rule) and built 2026-12-12 with trust tiers by who can write the log: docs/inno.md.
+
 ## Not checked
 Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; whether the Inno record numbers hold for versions before 1048;
 cold-cache timings (all runs were warm); how many of the 41 programs' references survive the anchor rules; BCU's scanner bodies and its drive

@@ -30,10 +30,10 @@ pub const ROOT: &str = "uniinstaller";
 pub const SANDBOX_DIR: &str = "pstore";
 pub const ENV_OVERRIDDEN: &str = "a system environment variable is overridden";
 pub const DEBUG_NO_STORE: &str = "debug build: the protected store is created only by release builds";
-const SY: &str = "S-1-5-18";
-const BA: &str = "S-1-5-32-544";
+pub(crate) const SY: &str = "S-1-5-18";
+pub(crate) const BA: &str = "S-1-5-32-544";
 const OW: &str = "S-1-3-4";
-const TI: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+pub(crate) const TI: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 const FA: u32 = 0x001F_01FF;
 const RX: u32 = 0x0012_00A9;
 /// DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, GENERIC_ALL: what lets a SID remove or re-permission a folder it is not supposed to own.
@@ -84,6 +84,23 @@ pub fn sd_report(path: &Path) -> Result<SdReport> {
     // SAFETY: `name` is NUL-terminated; the descriptor is freed with LocalFree below, and the owner and DACL pointers point into it.
     unsafe {
         GetNamedSecurityInfoW(PCWSTR(name.as_ptr()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Some(&mut owner as *mut _), None, Some(&mut dacl as *mut _), None, &mut psd)
+            .ok()
+            .map_err(|e| Error(format!("cannot read the permissions: {e}")))?;
+        let r = read_report(owner, dacl, psd);
+        let _ = LocalFree(Some(HLOCAL(psd.0)));
+        r
+    }
+}
+
+/// The same for an open file handle (`GetSecurityInfo`): what the file holds now, not what a path names a moment later. The handle needs READ_CONTROL.
+pub fn sd_report_handle(h: &std::fs::File) -> Result<SdReport> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::Authorization::GetSecurityInfo;
+    let (mut owner, mut dacl, mut psd) = (PSID::default(), std::ptr::null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
+    // SAFETY: the handle is open for the whole call; the descriptor is freed with LocalFree below, and the owner and DACL pointers point into it.
+    unsafe {
+        GetSecurityInfo(HANDLE(h.as_raw_handle()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Some(&mut owner as *mut _), None, Some(&mut dacl as *mut _), None, Some(&mut psd))
             .ok()
             .map_err(|e| Error(format!("cannot read the permissions: {e}")))?;
         let r = read_report(owner, dacl, psd);

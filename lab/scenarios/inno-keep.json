@@ -1,0 +1,66 @@
+{
+ "about": "Inno Setup log evidence (docs/inno.md, roadmap 7), per machine: Lab Inno Keep is installed twice with /VERYSILENT. Its log lies in Program Files, so only administrators write it (the administrator tier). It lists a file in the user's AppData chain com.labvendor.innokeep (named like its AppId), a ProgramData runtime folder (LIK Runtime), a vendor folder that is not named like the publisher ({PD}\\LabV\\Keep inside {PD}\\LabV), a shared file ({PD}\\LabV Shared\\shared.dll, installed with sharedfile) and an [UninstallDelete] folder (LIK Cache). After the install the program writes runtime files next to each. The guest copies unins000.dat out first (inno-log.dat: the fixture for tests/fixtures/inno). Measured in the first run: the second install logs only the shared file again (with ExistedBeforeInstall), and the two installs count the shared file twice, so the uninstaller deletes it with its folder, and it deletes the empty vendor folder {PF}\\Lab Vendor it created (neither is a control). Judged by analyzer rule 38: the manifest is bound and holds the folders and a.json, not the shared file, not its folder (a folder that holds a flagged path goes with it) and not the folders that hold the install folder; the AppId folder scores 50, the other folders 35; the outer vendor folder {PD}\\LabV is not offered and its other product {PD}\\LabV\\Other stays.",
+ "install": [
+  "labinnokeep.exe",
+  "labinnokeep.exe"
+ ],
+ "installArgs": {
+  "labinnokeep.exe": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+ },
+ "after_install": [
+  {
+   "file": "{APPDATA}\\com.labvendor.innokeep\\user.cfg"
+  },
+  {
+   "file": "{PD}\\LIK Runtime\\cache.bin"
+  },
+  {
+   "file": "{PD}\\LabV\\Keep\\run.cfg"
+  },
+  {
+   "file": "{PD}\\LabV\\Other\\other.cfg"
+  },
+  {
+   "file": "{LOCALAPPDATA}\\LIK Cache\\c.bin"
+  }
+ ],
+ "innoLog": "{PF}\\Lab Vendor\\Lab Inno Keep\\unins000.dat",
+ "target": "Lab Inno Keep",
+ "select": "unblocked",
+ "quiet": true,
+ "quietKind": "inno",
+ "inno": {
+  "present": [
+   "{APPDATA}\\com.labvendor.innokeep",
+   "{PD}\\LIK Runtime",
+   "{PD}\\LabV\\Keep",
+   "{APPDATA}\\com.labvendor.innokeep\\layouts\\a.json"
+  ],
+  "absent": [
+   "{PD}\\LabV Shared\\shared.dll",
+   "{PD}\\LabV Shared",
+   "{PF}\\Lab Vendor",
+   "{PF}\\Lab Vendor\\Lab Inno Keep"
+  ],
+  "notCandidates": [
+   "{PD}\\LabV"
+  ],
+  "scores": {
+   "{APPDATA}\\com.labvendor.innokeep": 50,
+   "{PD}\\LIK Runtime": 35,
+   "{PD}\\LabV\\Keep": 35
+  }
+ },
+ "owned": [
+  "{APPDATA}\\com.labvendor.innokeep",
+  "{PD}\\LIK Runtime",
+  "{PD}\\LabV\\Keep",
+  "{LOCALAPPDATA}\\LIK Cache"
+ ],
+ "userdoc": [],
+ "control": [
+  "{PD}\\LabV",
+  "{PD}\\LabV\\Other"
+ ],
+ "gap": []
+}

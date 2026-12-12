@@ -582,6 +582,8 @@ pub enum EvidenceCode {
     TraceModified,
     /// Registered by Windows Installer before the uninstaller ran (docs/msi.md).
     MsiComponent,
+    /// Listed by the program's Inno Setup log before its uninstaller ran (docs/inno.md).
+    InnoLog,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1061,6 +1063,11 @@ pub struct Operation {
     /// whose uninstaller is msiexec; absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msi: Option<MsiManifest>,
+    /// What the program's Inno Setup log listed outside its folder, read by `ops::begin` before its uninstaller ran (docs/inno.md). Only on operations
+    /// whose uninstaller is an Inno Setup `unins###.exe` with a log that passed every check; absent otherwise, so other manifests stay byte-identical.
+    /// An older build ignores it, and lists a plan that holds the evidence code `innoLog` as Broken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inno: Option<InnoManifest>,
     /// When the user deleted this operation's backup (`ops::purge`). Saved before anything is deleted: the quarantine payloads, the registry,
     /// service and task backups and the registry data of the plan are then gone or going, and the operation takes no further step, restore
     /// included. Absent otherwise, so other manifests stay byte-identical and older builds ignore it.
@@ -1244,6 +1251,17 @@ pub struct MsiManifest {
     pub product: String,
     /// Local file and folder key paths of its components, sorted by normalised path, at most `msi::MAX_PATHS`.
     pub paths: Vec<MsiPath>,
+}
+
+/// What a program's Inno Setup log listed outside its folder (docs/inno.md). Stored on the operation only. The kind (file or folder) is not
+/// stored: the scan reads the live one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InnoManifest {
+    /// The log's `AppId` (ASCII); the Uninstall key is `<AppId>_is1`.
+    pub app_id: String,
+    /// Sorted by normalised path, at most `inno::MAX_PATHS`.
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

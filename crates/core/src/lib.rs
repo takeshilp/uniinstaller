@@ -10,6 +10,7 @@ pub mod firewall;
 pub mod force;
 pub mod helper;
 pub mod icon;
+pub mod inno;
 pub mod installed_with;
 pub mod inventory;
 pub mod kv;

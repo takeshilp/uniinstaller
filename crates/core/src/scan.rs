@@ -779,13 +779,17 @@ fn msi_place_ok(env: &Env, p: &Path) -> bool {
         && real_folders().as_ref().is_ok_and(|r| protected_reason(r, p, Group::Data).is_none())
 }
 
-/// Windows Installer evidence only tops up: its initial points are its cap (`W_MSI` or `W_MSI_FOLDER`), minus the other positive evidence,
-/// never below 0. So it never makes a candidate Safe or preselected (docs/msi.md).
+/// The evidence of a manifest read before the uninstaller ran (Windows Installer, Inno Setup log) only tops up: the initial points are the caps
+/// (`W_MSI` or `W_MSI_FOLDER`), and together they get the biggest cap minus the other positive evidence, never below 0. So it never makes a candidate
+/// Safe or preselected, and two manifests together do not add up (docs/msi.md, docs/inno.md).
 // shortcut: W_MSI and W_MSI_FOLDER are not calibrated; recalibrate with lab statistics like the other weights.
-fn top_up_msi(evidence: &mut [Evidence]) {
-    let others: i32 = evidence.iter().filter(|x| x.points > 0 && x.code != EvidenceCode::MsiComponent).map(|x| x.points).sum();
-    for x in evidence.iter_mut().filter(|x| x.code == EvidenceCode::MsiComponent) {
-        x.points = (x.points - others).max(0);
+fn top_up_manifest(evidence: &mut [Evidence]) {
+    let from_manifest = |c: EvidenceCode| matches!(c, EvidenceCode::MsiComponent | EvidenceCode::InnoLog);
+    let others: i32 = evidence.iter().filter(|x| x.points > 0 && !from_manifest(x.code)).map(|x| x.points).sum();
+    let mut left = (evidence.iter().filter(|x| from_manifest(x.code)).map(|x| x.points).max().unwrap_or(0) - others).max(0);
+    for x in evidence.iter_mut().filter(|x| from_manifest(x.code)) {
+        x.points = x.points.min(left).max(0);
+        left -= x.points;
     }
 }
 
@@ -889,13 +893,13 @@ impl TraceScan<'_> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>) -> Result<Plan> {
-    scan_links(env, app, launch, others, dry_run, trace, forced, msi, &[], &[])
+    scan_links(env, app, launch, others, dry_run, trace, forced, msi, None, &[], &[])
 }
 
-/// `scan` with the shortcut paths and the extension ids recorded at `begin` (`Operation.links`, `Operation.ext_ids`), which usage traces and browser extension
-/// keys may be tied by.
+/// `scan` with the Inno Setup manifest, the shortcut paths and the extension ids recorded at `begin` (`Operation.inno`, `Operation.links`,
+/// `Operation.ext_ids`); usage traces and browser extension keys may be tied by the last two.
 #[allow(clippy::too_many_arguments)]
-pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, links: &[String], ext_ids: &[ExtId]) -> Result<Plan> {
+pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId]) -> Result<Plan> {
     let mut anchors = anchors_of(env, others);
     anchors.links = links.to_vec();
     anchors.ext_ids = ext_ids.to_vec();
@@ -1318,6 +1322,54 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         }
     }
 
+    // N. What the program's Inno Setup log listed outside its folder (`Operation.inno`, docs/inno.md): only the logged paths themselves, each once and
+    // only when it exists now; unlike J the parent of a logged file is never derived. Skipped: what is, holds or lies inside the confirmed folder, a place
+    // outside the Program Files and AppData zones (a `.lnk` directly on a desktop or inside a Start Menu is the one exception), a `.lnk` whose target still
+    // exists elsewhere (another edition's shortcut), a folder named like the publisher, a folder that holds a candidate of sections A to G, and a folder
+    // that holds another logged folder unless it is named like the program or the AppId (the inner folders are considered instead, so a vendor folder made by
+    // the first product never swallows a second product's data).
+    // shortcut: a logged folder of another name that later holds user data is offered (Weak 35, ticked one by one); a `.url` file in the Common Start Menu
+    // is not offered (it lies in the protected `ProgramData\Microsoft`).
+    if let Some(m) = inno {
+        let before = raw.len();
+        let mut seen: HashSet<String> = HashSet::new();
+        let live: Vec<(&PathBuf, PathKind)> = m.paths.iter().filter_map(|p| path_kind(p).map(|k| (p, k))).collect();
+        let _com = shortcuts::ComGuard::new();
+        for (p, kind) in &live {
+            let is_folder = *kind == PathKind::Dir;
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let program_named = eq_any(&name, &names) || (!m.app_id.starts_with('{') && name.eq_ignore_ascii_case(&m.app_id));
+            let group = path_group(env, confirmed.as_deref(), p);
+            let is_lnk = !is_folder && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+            if near_dir(confirmed.as_deref(), p) || !((is_lnk && group == Group::Shortcuts) || msi_place_ok(env, p)) || p.to_str().is_none() {
+                continue;
+            }
+            if is_folder {
+                let holds_found = raw[..before].iter().any(|r| matches!(&r.target, Target::Path { path, .. } if is_inside(path, p)));
+                let holds_logged = live.iter().any(|(q, k)| *k == PathKind::Dir && is_inside(q, p));
+                if eq_any(&name, &pubs) || holds_found || (holds_logged && !program_named) {
+                    continue;
+                }
+            }
+            if is_lnk && shortcuts::resolve(p).is_some_and(|t| t.exists() && !confirmed.as_deref().is_some_and(|d| same_or_inside(&t, d))) {
+                continue;
+            }
+            if !seen.insert(norm(p)) {
+                continue;
+            }
+            let (cap, detail) = match (is_folder, program_named) {
+                (false, _) => (W_MSI, "the program's Inno Setup log lists this file"),
+                (true, true) => (W_MSI, "the program's Inno Setup log lists this folder, named like the program"),
+                (true, false) => (W_MSI_FOLDER, "the program's Inno Setup log lists this folder"),
+            };
+            let t = Raw { group, target: Target::Path { path: (*p).clone(), kind: *kind }, evidence: vec![ev(EvidenceCode::InnoLog, cap, detail)] };
+            match raw.iter_mut().find(|r| target_key(&r.target) == target_key(&t.target)) {
+                Some(r) => r.evidence.extend(t.evidence),
+                None => raw.push(t),
+            }
+        }
+    }
+
     // Finish: drop nested path candidates (keep the outer one) and duplicates.
     let all_paths: Vec<PathBuf> = raw.iter().filter_map(|r| if let Target::Path { path, .. } = &r.target { Some(path.clone()) } else { None }).collect();
     raw.retain(|r| match &r.target {
@@ -1336,7 +1388,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         if e.user_data {
             evidence.push(ev(EvidenceCode::UserDataLikely, W_USER_DATA, "looks like documents, saves or other user data"));
         }
-        top_up_msi(&mut evidence);
+        top_up_manifest(&mut evidence);
         // Trace-only evidence away from the program's folder is Review, never preselected (a background writer looks the same).
         let heuristic = evidence.iter().any(|x| x.points > 0 && x.code != EvidenceCode::TraceCreated);
         let is_near = matches!(&r.target, Target::Path { path, .. } if near_dir(confirmed.as_deref(), path));
@@ -1531,7 +1583,7 @@ mod tests {
         // (evidence before, the Windows Installer points after)
         let msi = |v: &[(EvidenceCode, i32)]| {
             let mut e: Vec<Evidence> = v.iter().map(|(c, p)| ev(*c, *p, "x")).collect();
-            top_up_msi(&mut e);
+            top_up_manifest(&mut e);
             e.iter().find(|x| x.code == MsiComponent).map(|x| x.points)
         };
         assert_eq!(msi(&[(MsiComponent, 50)]), Some(50));
@@ -1541,6 +1593,18 @@ mod tests {
         assert_eq!(msi(&[(RefersToInstallDir, 30), (InstallDirCorroborated, 35), (ExactName, 20), (MsiComponent, 50)]), Some(0));
         assert_eq!(msi(&[(TraceCreated, 100), (MsiComponent, 50)]), Some(0));
         assert_eq!(msi(&[(UserDataLikely, -50), (MsiComponent, 50)]), Some(50), "negative evidence is not topped up: the total is 0");
+        // Inno Setup log evidence: the same caps, and with Windows Installer evidence on the same path one shared budget
+        let both = |v: &[(EvidenceCode, i32)]| {
+            let mut e: Vec<Evidence> = v.iter().map(|(c, p)| ev(*c, *p, "x")).collect();
+            top_up_manifest(&mut e);
+            (e.iter().filter(|x| x.code == MsiComponent).map(|x| x.points).sum::<i32>(), e.iter().filter(|x| x.code == InnoLog).map(|x| x.points).sum::<i32>())
+        };
+        assert_eq!(both(&[(InnoLog, 50)]), (0, 50));
+        assert_eq!(both(&[(InnoLog, 35)]), (0, 35));
+        assert_eq!(both(&[(ExactName, 20), (PublisherMatch, 10), (InnoLog, 35)]), (0, 5));
+        assert_eq!(both(&[(TraceCreated, 100), (InnoLog, 50)]), (0, 0));
+        assert_eq!(both(&[(MsiComponent, 50), (InnoLog, 50)]), (50, 0), "never 80 or more together");
+        assert_eq!(both(&[(ExactName, 20), (MsiComponent, 35), (InnoLog, 50)]), (30, 0));
     }
 
     #[test]

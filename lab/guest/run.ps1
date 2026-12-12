@@ -167,6 +167,8 @@ try {
         $envj | ConvertTo-Json -Depth 10 | Set-Content "$out\env.json" -Encoding UTF8
     }
     foreach ($act in $sc.after_install) { Invoke-Action $act; Step "after_install $($act | ConvertTo-Json -Compress)" }
+    # The Inno Setup log is deleted by its own uninstaller: keep a copy for the fixture of tests/fixtures/inno (docs/inno.md; only sandbox names inside).
+    if ($sc.innoLog) { Copy-Item -LiteralPath (X $sc.innoLog) "$out\inno-log.dat" -Force; Step 'copied the Inno log' }
     if ($sc.msix) {
         # The shortcut a Store app gets on the desktop, in the hand-made form that the product reads by the app's name.
         $ws = New-Object -ComObject WScript.Shell

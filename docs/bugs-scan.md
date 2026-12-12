@@ -148,3 +148,21 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: the two flags cover different Microsoft roots.
 - Fix: the policy runs twice (0 and `CHECK_APPLICATION_ROOT`); either passing counts.
 - Verified: on 117 valid startup files 79 are Microsoft and no file with a Microsoft name lacks the flag.
+
+## 7: a folder whose only content is a shared file was kept in the Inno manifest (2026-12-12)
+- Symptom: lab `inno-keep`: the manifest held `{PD}\LabV Shared`, the folder of a `sharedfile` whose own record was correctly dropped (`0xC08`, SharedFile); the scan would offer that folder whole, shared file included, at Weak 35.
+- Cause: the flag whitelist judged each path alone; a logged folder (0x81, clean flags) that holds a flagged path passed. A folder that holds a shared file or an ExistedBeforeInstall file is not the program's alone.
+- Fix: `inno::read_paths` drops every logged folder that is an ancestor of a path with a flagged record (ancestor keys are collected once, no quadratic walk). Unit test `capture_filter_table`.
+- Verified: unit test; the 9 real logs keep the same paths (counts unchanged in `real_system_inno_counts`); lab rerun of `inno-keep`.
+
+## 7: the folders that hold the install folder were kept in the Inno manifest (2026-12-12)
+- Symptom: lab `inno-user` manifest held `%LOCALAPPDATA%\Programs` (the parent of the install folder, created by the installer), `inno-keep` held `C:\Program Files\Lab Vendor`. The scan skipped them only because `near_dir` knows the confirmed folder; with an unconfirmed folder `Local\Programs` would have been offered at Weak 35 with other programs inside.
+- Cause: only the install folder and what lies inside it were dropped at capture.
+- Fix: capture also drops the ancestors of the install folder and of the uninstaller's folder (`read_paths`, `skip`). Unit test `capture_filter_table`.
+- Verified: unit test; lab manifests no longer hold them (`absent` in the scenarios).
+
+## 7: lab expectations that guessed Inno's behaviour wrong (2026-12-12)
+- Symptoms: `inno-keep` ERROR "control object missing after the native uninstaller" (`{PF}\Lab Vendor`, the shared file); FAIL "manifest holds a.json"; `inno-user` FAIL "innoLog points 30 expected 50".
+- Cause (the scenarios and the analyzer, not the product), read from the guest's `inno-log.dat` with an independent reader: the second install does not log `a.json` again (only the shared file, `0xC09` with ExistedBeforeInstall), so `a.json` has one clean record and belongs in the manifest; the two installs count the shared file twice, so the uninstaller deletes it and its folder; Inno removes the empty vendor folder it created; the log only tops up (docs/inno.md), so the program-named folder found by name (exactName 20) gets innoLog 30 and the total is the cap 50.
+- Fix: rule 38 checks the candidate's total score (`scores`) and the presence of the evidence; the two objects are no controls; `a.json` is expected in the manifest; the ExistedBeforeInstall drop is proven by the unit flag table and the shared file's records.
+- Verified: raw records of `inno-log.dat` (24 records, two installs) and the s1/s2 snapshots; the scenarios rerun.
