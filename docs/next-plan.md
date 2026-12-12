@@ -403,9 +403,9 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 - **3q Continuous install monitor (L).**
   - A tray watcher: uninstall-key change notifications plus USN journal summaries.
   - It offers to keep a snapshot of new installs.
-  - Privacy and cost are their own design; the owner decides whether a resident process is wanted at all.
+  - Rejected by the owner 2026-12-12: no resident process is wanted.
 - **3r Uninstall from the command line.**
-  - The owner decides first: the CLI is read only by design.
+  - Allowed by the owner 2026-12-12.
   - If yes: `uni uninstall <id> --plan <file>` needs the same plan binding as the GUI (show, then apply the shown plan only).
 
 ## Order and why

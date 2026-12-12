@@ -46,8 +46,8 @@ How each open row is built, grouped into releases 0.5 to 1.0: docs/next-plan.md.
 | 3n | **Windows updates:** list and uninstall the removable ones | docs/competitors.md | planned |
 | 3o | **Windows optional features and capabilities:** off and on | docs/competitors.md | planned |
 | 3p | **Portable mode** | docs/competitors.md | planned |
-| 3q | **Continuous install monitor** for installs started outside Uniinstaller | docs/competitors.md | planned |
-| 3r | **Uninstall from the command line** (owner's decision first: the CLI is read only by design) | docs/competitors.md | planned |
+| 3q | **Continuous install monitor** for installs started outside Uniinstaller | docs/competitors.md | rejected by the owner 2026-12-12: no resident process wanted |
+| 3r | **Uninstall from the command line** (owner's decision first: the CLI is read only by design) | docs/competitors.md | planned; allowed by the owner 2026-12-12 (with the GUI's plan binding) |
 | 4 | **Backups:** an on/off switch and a period for automatic deletion (both stores, written through `store_guard`), the total backup size and old operations shown in History | docs/backups.md "Retention", Skipped | built (docs/backups.md "Settings file") |
 | 5 | **Honest restore:** "restore all" must not show Failed for an item that ended AccessDenied (nothing was removed). Decide whether restoring a value whose key is gone recreates the key or reports a conflict | the HKLM plan; the 2026-12-03 audit | done (2026-12-04: compare first, "was not removed", a missing key is a conflict, docs/architecture.md) |
 | 6 | **5c:** Authenticode signature of the file in "who references this file" and on the Startup tab (no network revocation check; an AppContainer worker since 6b, Low as the fallback) | docs/signatures.md | built 2026-12-12 (branch `claude/authenticode`); lab `sig-offline` PASS with one known gap (the download of a missing Microsoft root not demonstrated), the line is on |
