@@ -154,7 +154,7 @@ it identical except where stated.
 |---|---|---|---|
 | 1 | **Speed, same results:** hold COM in `links_into`; read tasks on a second thread; walk with threads, still opening every file; a per-request snapshot (links, tasks, services, anchors inputs) for many previews | dump identical; a single preview and 100 previews timed before and after; the walk gives equal `Walk` values (including the truncation case: define it for parallel order) | low; the snapshot must never outlive a request |
 | 2 | **Handle-based move, restore and folder removal** (done, section 10) | a folder or link swapped in after the checks redirects nothing; error statuses unchanged; dump identical; full lab passes | high: the core destructive primitives change |
-| 2b | **Not built (owner's decision 2026-12-04):** low value after stage 2 against about 12 read sites to change and a crate-wide ban on `Path::exists`. **RedirectionGuard** in the helper and `uni-lab` only, as defence in depth. Never the elevated window or the window without rights: they start uninstallers, traced installers, the file dialog, icons and WebView2, and under the guard anything behind a user's junction stops working | see the conditions below the table | low value after stage 2; high if a read that fails with 448 weakens a rule |
+| 2b | **Built 2026-12-12 (roadmap 9, docs/redirection-guard.md); the `childRead` condition changed: children DO inherit the guard (measured), so it is an INFO measurement and the design keeps every program the user's out of the guarded processes.** Low value after stage 2 against about 12 read sites to change and a crate-wide ban on `Path::exists` (the real count was 100+ sites, all in the site table). **RedirectionGuard** in the helper and `uni-lab` only, as defence in depth. Never the elevated window or the window without rights: they start uninstallers, traced installers, the file dialog, icons and WebView2, and under the guard anything behind a user's junction stops working | see the conditions below the table | low value after stage 2; high if a read that fails with 448 weakens a rule |
 | 3 | **MSI manifest evidence** (component key paths read before the uninstaller, stored in the operation) (done, docs/msi.md) | fixtures plus a lab MSI that leaves a file outside its folder; shared components stay blocked; count of new findings reported | medium: new evidence, never a new block bypass |
 | 4 | **Inno log evidence: skipped after measuring, see section 11** | parser tests with real logs and hostile ones (truncated, huge, bad lengths, paths outside); lab Inno scenario | medium-high: untrusted input in the elevated path; ask for the critic |
 | 5 | **New reference scanners, report only** (firewall, handlers, AppCompat, COM, event sources) | shown in the review, never candidates; real-machine counts | low (report only) |
@@ -167,12 +167,12 @@ Conditions for 2b, all required:
 - "cannot look" counts as present for every existence check, `is_file` included, or the docs say exactly where it does not;
 - `clippy.toml` `disallowed-methods` for `Path::{exists, is_file, is_dir, try_exists}` and `fs::canonicalize` in `uni-core` (allowed with a reason on
   store, sandbox and `data_volume` paths), and fixtures for App Paths, a service image and a task action reached through a junction;
-- the guarded child test also measures a child started by an elevated guarded process (`guard-probe` field `childRead`, FAIL on 448);
+- the guarded child test also measures a child started by an elevated guarded process (`guard-probe` field `childRead`, FAIL on 448); **built as an INFO measurement: a child inherits the guard (it reads 448 too), so the helper starts no program of the user's and `RmRestart` is skipped (docs/redirection-guard.md)**;
 - the read sites that treat an error as absent, which would weaken a rule: `safety::canon_if_exists`, the data dirs in `scan::anchors_of`, the closure
   in `command::parse_uninstall`, `inventory::entry_state`, the AppStillInstalled check of the scan, `safety::program_protected`,
   `sysobj::service_binary`, two sites in `env::Folders::build`, the TargetMissing evidence in `scan.rs`, `ops::target_exists`, the Missing branch of
   the restore. Restart Manager calls run in-process (paths are canonical there). A guarded preview dump needs `--exact`. That the policy can never be
-  turned off again is unverified.
+  turned off again is unverified (verified 2026-12-12: turning it off gives error 5, `tests/guard.rs`).
 
 Separately and small (both done 2026-12-04): count file bytes only in sizes (the shown size only; the fingerprint keeps folder index sizes, so
 plans made by older builds still compare equal); add `cargo audit` to the release workflow (the first run found `cookie` 0.18.2 and `url` 2.5.8,

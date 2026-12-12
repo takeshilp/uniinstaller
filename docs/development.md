@@ -29,9 +29,13 @@ npm run tauri dev                             # GUI; always through npm, plain `
 cargo run -p uni-cli -- list                  # read-only CLI on the real machine; `list --hidden` adds the SystemComponent entries
 # dry run of every program to a file (diff two dumps to see what a rule change does to real data; UNI_PREVIEW_HIDDEN=1 adds hidden entries):
 UNI_PREVIEW_DUMP=<absolute file> cargo test -p uni-core --test real_system real_system_preview_dump -- --ignored --nocapture
+# the same dump under RedirectionGuard (docs/redirection-guard.md): UNI_TEST_GUARD=audit logs event 31 for what it would refuse, enforce turns it on; run alone with --exact (irreversible for the process)
+UNI_PREVIEW_DUMP=<absolute file> UNI_TEST_GUARD=enforce cargo test -p uni-core --test real_system real_system_preview_dump -- --ignored --exact --nocapture
 # timing of every dry run and of the walks of the Program Files child folders (counts, ms and a walk digest only; compare runs taken back to back):
 cargo test --release -p uni-core --test real_system real_system_preview_timing -- --ignored --nocapture
 ```
+RedirectionGuard rules for code (docs/redirection-guard.md): `Path::{exists, is_file, is_dir, try_exists, metadata, symlink_metadata, canonicalize}` and `fs::{canonicalize, exists}` are banned in every crate by `clippy.toml` (use `paths::look`, `look_link`, `present`, `absent`, `free`, `read_dir_opt`; tests allow them per file), and the source scan `paths::tests::no_metadata_existence_idioms` refuses `metadata(..).is_ok()` shapes. `tests/guard.rs` and `tests/guard_diff.rs` run guarded processes: one binary, one guarded process, never add an unguarded test there.
+
 `uni show <id>` prints the parsed uninstall command, `uni plan <id>` a dry-run plan, `uni history` the History summaries and `uni history <op>` one operation in full. None changes anything
 (`export_plan` and reports only write JSON under `%LOCALAPPDATA%\uniinstaller-data`).
 

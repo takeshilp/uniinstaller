@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Firewall rules as leftovers (docs/firewall.md), on the sandbox store `env.firewall_rules`: the real firewall is never touched. The seed holds
 //! `{SANDBOX-NOTES-IN}` (Sandbox Notes.exe, gone after the uninstall) and `{SANDBOX-NOTES-OLD}` (old\notes.exe, never there).
 mod common;

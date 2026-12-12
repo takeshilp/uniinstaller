@@ -18,7 +18,7 @@ pub struct PageLaunch {
 /// an extension id, the program must exist. A profile folder name never starts with `-`, so it cannot become a switch; the page address follows `--`.
 pub fn page_launch(env: &Env, browser: &str, profile: &str, ext_id: &str) -> Result<PageLaunch> {
     let info = list::browsers(env, false).into_iter().find(|b| b.key == browser).ok_or_else(|| Error(format!("{BROWSER_REFUSED}:browser")))?;
-    let exe = exe_of(env, browser).filter(|e| e.is_file()).ok_or_else(|| Error(format!("{BROWSER_REFUSED}:exe")))?;
+    let exe = exe_of(env, browser).filter(|e| crate::paths::look(e) == crate::paths::Look::File).ok_or_else(|| Error(format!("{BROWSER_REFUSED}:exe")))?;
     if !info.chromium {
         return Ok(PageLaunch { exe, args: vec!["about:addons".into()] });
     }

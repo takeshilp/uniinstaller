@@ -773,7 +773,7 @@ pub fn sizes(apps: &[InstalledApp]) -> Vec<(String, u64)> {
 
 /// The size of the package's data folder, when it exists.
 pub fn data_size(env: &Env, family: &str) -> Option<u64> {
-    folder_size(&data_folder(env, family).filter(|d| d.is_dir())?)
+    folder_size(&data_folder(env, family).filter(|d| crate::paths::look(d) == crate::paths::Look::Dir)?)
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------------
@@ -796,8 +796,9 @@ pub fn block_code(env: &Env, app: &InstalledApp) -> Result<Option<String>> {
         return Ok(Some(PKG_FRAMEWORK.into()));
     }
     // shortcut: NonRemovable is not in WinRT; such packages are listed and their removal fails with Windows' own text, which the result screen shows. Upgrade: if users meet it often.
+    // cannot look: counts as there, so its owner is looked for
     if let Some(ext) = p.external_path.as_deref()
-        && ext.exists()
+        && crate::paths::present(ext)
     {
         let ext = canonical(ext).unwrap_or_else(|_| ext.to_path_buf());
         let owner = crate::inventory::list_programs(env, true)?

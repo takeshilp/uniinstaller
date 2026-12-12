@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Browser extensions as leftovers (docs/browser-extensions.md), on the sandbox stand-ins of `env.browsers`: no real browser key, policy or profile is
 //! ever read or written. The seeded program is Sandbox Notes (`HKCU64:SandboxNotes`); its folder survives the stand-in uninstaller (only the exe goes).
 mod common;

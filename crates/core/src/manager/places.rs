@@ -34,8 +34,9 @@ pub fn place_trusted(env: &Env, info: &ManagerInfo) -> bool {
     env.folders.profile.as_deref().is_some_and(|p| same_or_inside(&info.root, p)) || admin_only_paths(std::slice::from_ref(&info.root))
 }
 
+/// Present or cannot be told: a place that cannot be looked at still counts as there.
 fn exists(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok()
+    crate::paths::present_link(p)
 }
 
 /// The folder names `<id>.<version>` under `.chocolatey` (the rest starts with a digit, so `git.install.2.0` is not a snapshot of `git`).

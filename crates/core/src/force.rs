@@ -231,7 +231,7 @@ fn service_in(env: &Env, folder: Option<&Path>, anchor: &Path) -> Result<Option<
 /// The owner of a file or folder as an SID string (GetNamedSecurityInfoW + ConvertSidToStringSidW, both freed with LocalFree).
 // shortcut: only the pick and its folder are checked; SYSTEM-owned tool folders that other installers manage (C:\Program Files\MSBuild)
 // pass, add their owners or names if users force-remove one by mistake.
-pub(crate) fn owner_sid(p: &Path) -> Option<String> {
+pub fn owner_sid(p: &Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::{HLOCAL, LocalFree, WIN32_ERROR};
     use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT};
@@ -309,7 +309,11 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
     if !in_sandbox(env, &picked) {
         return refuse(OutsideSandbox, picked.display().to_string());
     }
-    let Ok(md) = fs::symlink_metadata(&picked) else { return refuse(BadPath, "does not exist") };
+    let md = match fs::symlink_metadata(&picked) {
+        Ok(m) => m,
+        Err(e) if crate::paths::is_absent_error(&e) => return refuse(BadPath, "does not exist"),
+        Err(_) => return refuse(BadPath, "cannot look at the path"),
+    };
     if md.file_attributes() & REPARSE_ATTR != 0 {
         return refuse(BadPath, "a junction or symbolic link");
     }

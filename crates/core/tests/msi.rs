@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Windows Installer evidence (docs/msi.md): the manifest `ops::begin` reads, the candidates it gives and the shared-component rule, all
 //! on the fixture sandbox. msiexec is never started: `ops::run_native` is not called, the uninstall is faked and reported with
 //! `ops::record_native`.

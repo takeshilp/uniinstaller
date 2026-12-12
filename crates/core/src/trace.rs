@@ -397,7 +397,7 @@ pub fn installer_launch(env: &Env, path: &Path) -> Result<Launch> {
     if !is_local_abs(path) {
         return bad("not a local absolute path");
     }
-    if !path.is_file() {
+    if crate::paths::look(path) != crate::paths::Look::File {
         return bad("not a file");
     }
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
@@ -453,7 +453,7 @@ pub fn finish(env: &Env, s: Session) -> Result<TraceJournal> {
         }
     }
     let mut ms = now_ms();
-    while traces_dir(env).join(format!("tr-{ms}.json")).exists() {
+    while !crate::paths::free(&traces_dir(env).join(format!("tr-{ms}.json")))? {
         ms += 1;
     }
     let j = TraceJournal {

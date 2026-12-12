@@ -15,7 +15,7 @@ use windows::Win32::Security::{
     TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenAppContainerSid, TokenCapabilities, TokenElevation, TokenIsAppContainer, TokenImpersonation, TokenIntegrityLevel, TokenPrimary, TokenPrivileges, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadToken,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy, OpenProcess, ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadToken,
     WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -221,6 +221,53 @@ pub fn admin_enabled() -> bool {
             return false;
         }
         CheckTokenMembership(None, psid, &mut member).is_ok() && member.as_bool()
+    }
+}
+
+/// Whether RedirectionGuard is on for this process (docs/redirection-guard.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    On,
+    /// The policy could not be set or did not read back as enforce; the Win32 error (0 when only the read-back differed).
+    Unavailable(u32),
+}
+
+/// From now on a DLL loaded by name comes from System32 only, never from the exe's own folder. Call it before `redirection_guard`: a guarded helper whose exe was
+/// started through a junction made without rights (`%LOCALAPPDATA%\Uniinstaller` itself a junction, say) would otherwise fail its first lazy load (profapi.dll,
+/// measured in lab `guard-junction`, docs/redirection-guard.md) because the loader's probe of the exe folder fails with 448 instead of "not found". Also closes
+/// DLL planting next to the exe for everything loaded later.
+pub fn system32_dlls_only() {
+    // SAFETY: a process-wide flag with no pointers; the default search order only narrows.
+    let _ = unsafe { windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
+/// Turns on RedirectionGuard (`ProcessRedirectionTrustPolicy`, enforce) for this process: a junction made by a non-administrator can no longer be
+/// traversed (error 448). IRREVERSIBLE for the process, and every child process inherits it: call it only as the first statement of an entry point
+/// that starts no program needing the user's junctions, and never in a shared test process. Calling it again is harmless. The result is read back.
+pub fn redirection_guard() -> Guard {
+    let enforce = 1u32;
+    // SAFETY: the buffer is a u32 of the stated size; the policy applies to this process only.
+    let set = unsafe { SetProcessMitigationPolicy(ProcessRedirectionTrustPolicy, &enforce as *const u32 as *const _, 4) };
+    if let Err(e) = set {
+        return Guard::Unavailable(e.code().0 as u32 & 0xFFFF);
+    }
+    if redirection_flags(None) == Some(1) { Guard::On } else { Guard::Unavailable(0) }
+}
+
+/// The RedirectionGuard flags (bit 0 enforce, bit 1 audit) of this process (`None`) or of process `pid`; `None` when unreadable.
+pub fn redirection_flags(pid: Option<u32>) -> Option<u32> {
+    let mut flags = 0u32;
+    // SAFETY: the process handle is opened, used and closed here; the buffer is a u32 of the stated size.
+    unsafe {
+        let (h, own) = match pid {
+            None => (GetCurrentProcess(), true),
+            Some(pid) => (OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?, false),
+        };
+        let r = GetProcessMitigationPolicy(h, ProcessRedirectionTrustPolicy, &mut flags as *mut u32 as *mut _, 4);
+        if !own {
+            let _ = CloseHandle(h);
+        }
+        r.ok().map(|_| flags)
     }
 }
 

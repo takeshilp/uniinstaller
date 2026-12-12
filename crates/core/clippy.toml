@@ -1,0 +1,14 @@
+# Every existence check goes through `paths::look` (docs/redirection-guard.md): these calls fold "could not look" (access denied, an untrusted
+# junction under RedirectionGuard) into "no".
+disallowed-methods = [
+  { path = "std::path::Path::exists", reason = "use paths::look / paths::present: `false` also means access denied or error 448" },
+  { path = "std::path::Path::is_file", reason = "use paths::look: `false` also means access denied or error 448" },
+  { path = "std::path::Path::is_dir", reason = "use paths::look: `false` also means access denied or error 448" },
+  { path = "std::path::Path::try_exists", reason = "use paths::look" },
+  { path = "std::path::Path::is_symlink", reason = "use paths::look_link and the reparse attribute" },
+  { path = "std::path::Path::metadata", reason = "use paths::look, or fs::metadata with its error handled" },
+  { path = "std::path::Path::symlink_metadata", reason = "use paths::look_link, or fs::symlink_metadata with its error handled" },
+  { path = "std::path::Path::canonicalize", reason = "use paths::canonical (it resolves an untrusted junction under the guard)" },
+  { path = "std::fs::canonicalize", reason = "use paths::canonical (it resolves an untrusted junction under the guard)" },
+  { path = "std::fs::exists", reason = "use paths::look" },
+]

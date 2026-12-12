@@ -21,7 +21,7 @@ const SIZE: u32 = 64;
 // (5 of the 16 such visible entries on the owner's machine, 2026-11-19), read it if users miss those icons.
 pub fn source(app: &InstalledApp, env: &Env) -> Option<(PathBuf, i32)> {
     // Local files only: a UNC DisplayIcon would make the program list connect to a network share.
-    if let Some(p) = icon_path(app).filter(|p| is_local_abs(p) && p.is_file()) {
+    if let Some(p) = icon_path(app).filter(|p| is_local_abs(p) && crate::paths::look(p) == crate::paths::Look::File) {
         return Some((p, index(app.display_icon.as_deref()?)));
     }
     let l = parse_uninstall(app.uninstall_string.as_deref()?, &env.folders.system_dir, app.product_code.as_deref()).ok()?;

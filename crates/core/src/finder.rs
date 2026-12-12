@@ -322,7 +322,12 @@ pub fn from_path(env: &Env, own: (u32, &Path), path: &Path) -> Result<FinderAnsw
     if !is_local_abs(path) || who::on_network_drive(path) {
         return refused("not a local absolute path", facts);
     }
-    let Ok(md) = std::fs::symlink_metadata(path) else { return Ok(FinderAnswer::Gone { facts }) };
+    // "Gone" only for a path that is certainly not there; one that cannot be looked at is refused, never called gone
+    let md = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if crate::paths::is_absent_error(&e) => return Ok(FinderAnswer::Gone { facts }),
+        Err(_) => return refused("cannot look at the path", facts),
+    };
     if is_reparse(path).unwrap_or(true) {
         return refused("a junction or symbolic link", facts);
     }

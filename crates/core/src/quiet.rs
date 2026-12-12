@@ -84,10 +84,10 @@ pub fn nsis_args(tail: &str) -> String {
 }
 
 /// Rule Q: the program's own `QuietUninstallString` counts only when it starts the same exe as `UninstallString`, is not msiexec, and has parameters
-/// that differ from the normal command's (otherwise it is not quiet). Pure: the filesystem is behind `exists`.
+/// that differ from the normal command's (otherwise it is not quiet). Pure: the filesystem is behind `look` (a path that cannot be looked at gives no quiet command).
 // shortcut: a quiet string that names another exe is ignored (0 of 48 measured on the owner's machine); upgrade: accept a vendor table of wrappers.
-pub fn registered(raw: &str, launch: &Launch, system_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<QuietCmd> {
-    let q = parse_with(&expand_env(raw), system_dir, None, exists).ok()?;
+pub fn registered(raw: &str, launch: &Launch, system_dir: &Path, look: &dyn Fn(&Path) -> crate::paths::Look) -> Option<QuietCmd> {
+    let q = parse_with(&expand_env(raw), system_dir, None, look).ok()?;
     let same = q.msi_product.is_none() && launch.msi_product.is_none() && norm(&q.exe) == norm(&launch.exe);
     let differs = !q.args.trim().is_empty() && !q.args.trim().eq_ignore_ascii_case(launch.args.trim());
     (same && differs).then(|| QuietCmd { from: QuietFrom::Registered, args: q.args.trim().to_string(), argv: q.argv })
@@ -229,7 +229,7 @@ pub fn detect(env: &Env, app: &InstalledApp, launch: &Launch) -> (Option<Install
     if launch.package_full_name.is_some() || launch.launcher.is_some() || launch.exe.as_os_str().is_empty() {
         return (None, None);
     }
-    let registered_cmd = || app.quiet_uninstall_string.as_deref().and_then(|q| registered(q, launch, &env.folders.system_dir, &|p| p.is_file()));
+    let registered_cmd = || app.quiet_uninstall_string.as_deref().and_then(|q| registered(q, launch, &env.folders.system_dir, &crate::paths::look));
     // 1. Windows Installer: the command is ours (`parse_with` rewrote it to `/X{GUID}`); the GUID must be exactly one product code.
     if let Some(g) = launch.msi_product.as_deref() {
         let whole = find_guid(g).as_deref() == Some(g);
@@ -261,6 +261,7 @@ pub fn detect(env: &Env, app: &InstalledApp, launch: &Launch) -> (Option<Install
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::Look;
     use std::io::Cursor;
     use std::path::PathBuf;
 
@@ -287,9 +288,9 @@ mod tests {
         assert_eq!(nsis_args("/s"), "/S /s", "/S is case-sensitive in NSIS");
     }
 
-    fn fs(files: &[&str]) -> impl Fn(&Path) -> bool {
+    fn fs(files: &[&str]) -> impl Fn(&Path) -> Look {
         let set: Vec<String> = files.iter().map(|f| f.to_lowercase()).collect();
-        move |p: &Path| set.contains(&p.to_string_lossy().to_lowercase())
+        move |p: &Path| if set.contains(&p.to_string_lossy().to_lowercase()) { Look::File } else { Look::Absent }
     }
 
     #[test]
@@ -304,7 +305,8 @@ mod tests {
         assert!(registered(&format!("\"{un}\" /x"), &launch(un, "/X"), Path::new(SYS), &fs(&files)).is_none(), "the same parameters is not quiet");
         assert!(registered(&format!("msiexec /x{G} /quiet"), &l, Path::new(SYS), &fs(&files)).is_none(), "msiexec");
         assert!(registered(r"C:\missing\un.exe /S", &l, Path::new(SYS), &fs(&files)).is_none(), "does not exist");
-        assert!(registered(&format!("\"{}\" /S", un.to_uppercase()), &l, Path::new(SYS), &|p: &Path| p.to_string_lossy().eq_ignore_ascii_case(un)).is_some(), "case-insensitive exe");
+        assert!(registered(&format!("\"{}\" /S", un.to_uppercase()), &l, Path::new(SYS), &|p: &Path| if p.to_string_lossy().eq_ignore_ascii_case(un) { Look::File } else { Look::Absent }).is_some(), "case-insensitive exe");
+        assert!(registered(&format!("\"{un}\" /S /currentuser"), &l, Path::new(SYS), &|_: &Path| Look::Unknown).is_none(), "cannot look: no quiet command");
     }
 
     #[test]

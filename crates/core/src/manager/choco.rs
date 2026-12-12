@@ -366,7 +366,7 @@ fn read_packages(root: &Path) -> Packages {
         let mut keys = Vec::new();
         for v in cands.into_iter().take(1) {
             let d = reg.join(v);
-            if d.join(".registry.bad").exists() {
+            if crate::paths::present(&d.join(".registry.bad")) {
                 continue;
             }
             match b.read(&d.join(".registry")) {
@@ -380,7 +380,7 @@ fn read_packages(root: &Path) -> Packages {
             let ok = rd.flatten().all(|f| {
                 n += 1;
                 let name = f.file_name().to_string_lossy().to_lowercase();
-                f.path().is_file() && (name.ends_with(".nuspec") || name.ends_with(".nupkg"))
+                crate::paths::look(&f.path()) == crate::paths::Look::File && (name.ends_with(".nuspec") || name.ends_with(".nupkg"))
             });
             ok && n > 0
         });

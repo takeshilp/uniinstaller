@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! References into a program's folder (docs/references.md). The sandbox seeds them for Sandbox Notes, plus rules for Sandbox Suite and for Shared
 //! Tool inside the suite's folder. The records are never candidates; the only thing offered under a reference root is a handler's dangling `shell`
 //! key (docs/handlers.md), and nothing else in the stand-ins is touched by apply and restore.

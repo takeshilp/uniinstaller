@@ -26,10 +26,17 @@ function Lab([string]$file, [string[]]$argv) {
     Step "uni-lab $($argv -join ' ') -> $code"
     return $code
 }
-# One scenario action (before_install and after_install share them): file, delete, delkey or regval.
+# One scenario action (before_install and after_install share them): file, delete, plant, delkey or regval.
 function Invoke-Action($act) {
     if ($act.file) { $path = X $act.file; New-Item (Split-Path $path) -ItemType Directory -Force | Out-Null; Set-Content -LiteralPath $path 'lab' }
     elseif ($act.delete) { Remove-Item -LiteralPath (X $act.delete) -Force }
+    elseif ($act.plant) {
+        # RedirectionGuard (docs/redirection-guard.md): the folder moves to where only an administrator made it, and the standard user's junction takes its place.
+        $link = X $act.plant.link; $target = X $act.plant.target
+        New-Item (Split-Path $target) -ItemType Directory -Force | Out-Null
+        Move-Item -LiteralPath $link -Destination $target
+        ((& "$bin\uni-lab.exe" plant $link $target) -join "`n") | Set-Content "$out\plant.json" -Encoding UTF8
+    }
     elseif ($act.delkey) {
         $m = [regex]::Match($act.delkey, '^(hklm|hkcu)(64|32):(.+)$')
         if (-not $m.Success) { throw "bad delkey $($act.delkey)" }
@@ -93,11 +100,11 @@ function Save-Pkg([string]$Name) {
 }
 # One request to the helper as its own session: a serving process (the elevated guest, the same exe and checks as the GUI's grant) and a
 # medium-integrity, non-administrator client of the same user. The result files land in $out\<Sub> (op-<kind>.json, helper-client.json).
-function Invoke-HelperKind([string]$Kind, [string]$OpId, [string]$Sub) {
+function Invoke-HelperKind([string]$Kind, [string]$OpId, [string]$Sub, [string]$Exe = "$bin\uni-lab.exe") {
     $null = New-Item "$out\$Sub" -ItemType Directory -Force
     $pipe = 'uniinstaller-helper-' + [guid]::NewGuid().ToString('N')
     $nonce = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
-    $srv = Start-Process "$bin\uni-lab.exe" -ArgumentList @('helper-serve', "`"$pipe`"", "`"$nonce`"") -NoNewWindow -PassThru `
+    $srv = Start-Process $Exe -ArgumentList @('helper-serve', "`"$pipe`"", "`"$nonce`"") -NoNewWindow -PassThru `
         -RedirectStandardOutput "$out\$Sub\helper-serve.out" -RedirectStandardError "$out\$Sub\helper-serve.err"
     $null = $srv.Handle
     $code = Lab "$Sub\client.out" @('helper-client', "`"$pipe`"", "`"$nonce`"", "`"$($srv.Id)`"", "`"$OpId`"", "`"$out\$Sub`"", $Kind)
@@ -138,6 +145,7 @@ try {
 
     # State that must exist before the baseline (a trace scenario overwrites it during the install).
     if ($sc.before_install) { foreach ($act in $sc.before_install) { Invoke-Action $act; Step "before_install $($act | ConvertTo-Json -Compress)" } }
+    $t0 = Get-Date   # the start of the scenario: the RedirectionGuard events (docs/redirection-guard.md) are read from here
     Save-Inventory $out 's0' $T; Step 's0'
     $n = 0
     foreach ($inst in $sc.install) {
@@ -307,10 +315,15 @@ try {
         $locker = $null; $bystander = $null
         if ($sc.lock) {
             $lockPath = X $sc.lock; $ready = "$out\lock-ready.txt"; $ready2 = "$out\bystander-ready.txt"
-            # A window program holds the file; a second copy that holds nothing must survive the close (lab/apps/lockholder.cs).
-            $locker = Start-Process "$bin\lockholder.exe" -PassThru -ArgumentList "`"$lockPath`"", "`"$ready`"", '3600'
-            $bystander = Start-Process "$bin\lockholder.exe" -PassThru -ArgumentList '-', "`"$ready2`"", '3600'
-            $null = $locker.Handle; $null = $bystander.Handle   # keeps the handles so HasExited is available in PowerShell 5.1
+            # A window program holds the file; a second copy that holds nothing must survive the close (lab/apps/lockholder.cs). The guest is one elevated
+            # administrator, so both start with a standard user's token (uni-lab spawn-medium): the product refuses to close an elevated program (docs/locked.md).
+            function Start-Medium([string[]]$a) {
+                $o = (& "$bin\uni-lab.exe" spawn-medium "$bin\lockholder.exe" @a) -join "`n" | ConvertFrom-Json
+                $p = Get-Process -Id $o.pid -ErrorAction Stop; $null = $p.Handle   # keeps the handle so HasExited is available in PowerShell 5.1
+                return $p
+            }
+            $locker = Start-Medium @($lockPath, $ready, '3600')
+            $bystander = Start-Medium @('-', $ready2, '3600')
             $waited = 0
             while (-not ((Test-Path $ready) -and (Test-Path $ready2))) { Start-Sleep 1; $waited++; if ($waited -gt 30) { throw 'lock holder did not start' } }
         }
@@ -377,6 +390,29 @@ try {
                 freshGone = -not (Test-Path -LiteralPath "$dataDir\LocalState\fresh.txt") } | ConvertTo-Json | Set-Content "$out\reuse.json" -Encoding UTF8
         }
         Save-Inventory $out 's5' $T; Step 's5'
+        if ($sc.guardJunction) {
+            # RedirectionGuard (docs/redirection-guard.md, rule 39), after the last snapshot (nothing is compared after it). 1: the guard's own contract from a fresh
+            # process (guard-probe.json). 2: a helper started through a junction the standard user made (LabGuardExe -> an administrator's copy of this folder):
+            # the guarded helper must still say Hello (h-junction). 3: the events the guard logged since the start (guard-events.json).
+            $null = Lab 'guard-probe.out' @('guard-probe', "`"$out`"")
+            $copy = 'C:\LabGuardExe'
+            Copy-Item -LiteralPath $bin -Destination $copy -Recurse -Force
+            $exeLink = X '{LOCALAPPDATA}\LabGuardExe'
+            ((& "$bin\uni-lab.exe" plant $exeLink $copy) -join "`n") | Set-Content "$out\plant-exe.json" -Encoding UTF8
+            $jcode = Invoke-HelperKind 'hello' $op 'h-junction' "$exeLink\uni-lab.exe"
+            [ordered]@{ exit = $jcode; serveExit = $done.exitCodes['h-junction\helper-serve'] } | ConvertTo-Json | Set-Content "$out\h-junction\result.json" -Encoding UTF8
+            $chan = [bool](Get-WinEvent -ListLog 'Microsoft-Windows-Security-Mitigations/KernelMode' -ErrorAction SilentlyContinue)
+            $evs = @()
+            if ($chan) {
+                foreach ($id in 31, 32) {
+                    $evs += @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Security-Mitigations/KernelMode'; Id = $id; StartTime = $t0 } -ErrorAction SilentlyContinue | ForEach-Object {
+                        $d = @{}; foreach ($n in ([xml]$_.ToXml()).Event.EventData.Data) { $d[$n.Name] = $n.'#text' }
+                        [ordered]@{ id = $id; pid = [int64]$d['ProcessId']; path = $d['OperationPath']; image = $d['ProcessPath'] }
+                    })
+                }
+            }
+            [ordered]@{ channel = $chan; helperPid = $srv.Id; events = $evs } | ConvertTo-Json -Depth 5 | Set-Content "$out\guard-events.json" -Encoding UTF8
+        }
         if ($sc.msix) {
             $null = Lab 'op-begin3.json' @('begin', ((Read-Json 'apps.json') | Where-Object { $_.displayName -eq $sc.target }).id)
             $op3 = (Read-Json 'op-begin3.json').id

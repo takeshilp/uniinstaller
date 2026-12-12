@@ -340,6 +340,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 - **9 / 2b RedirectionGuard (S to M).**
   - `ProcessRedirectionTrustPolicy` in the helper and `uni-lab`, with the conditions in docs/research.md section 7.
   - **Risks:** security; it must not break the helper's own file moves (lab `crash-resume` and `force-portable`).
+  - Status 2026-12-12: built on branch `claude/redirection-guard-2` (docs/redirection-guard.md): the helper and the guarded `uni-lab` commands turn it on, `Look` replaces the existence checks, the elevated-holder refusal in `rm::block` is fixed, lab rule 39.
 
 - **13a Usage traces by AUMID (M; owner, 2026-12-09).** Closes the "Deferred: the AUMID places" gap above.
   - At `begin`, read each shortcut's `PKEY_AppUserModel_ID` (same read as `Operation.links`), store the AUMIDs (additive field, no schema bump).

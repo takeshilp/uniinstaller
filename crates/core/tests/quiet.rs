@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Quiet uninstall (roadmap 3e, docs/quiet.md): detection by evidence on synthetic installers (nothing here starts a real installer or msiexec),
 //! the stored command, its checks and the run of the sandbox's own "Sandbox Quiet" program.
 mod common;

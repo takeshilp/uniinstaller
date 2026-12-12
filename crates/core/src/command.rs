@@ -1,6 +1,6 @@
 //! UninstallString -> Launch. Longest-first prefix probing over absolute paths only; msiexec is rewritten to /X.
 use crate::model::Launch;
-use crate::paths::is_local_abs;
+use crate::paths::{Look, is_local_abs, look};
 use crate::registry::expand_env;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -9,18 +9,27 @@ use windows::core::PCWSTR;
 
 const EXE_EXT: &[&str] = &["exe", "com", "bat", "cmd"];
 
+/// The text of the refusal when a path cannot be looked at (access denied, an untrusted junction): "present" would grant a launch here, so the
+/// command is not parsed at all and never falls back to a shorter prefix (docs/redirection-guard.md, class B).
+pub const CANNOT_LOOK: &str = "cannot look";
+
 /// A bare name (no `\`) resolves only to `system_dir\<name>`, never through the CWD or PATH.
-fn resolve_bare(token: &str, system_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+fn resolve_bare(token: &str, system_dir: &Path, look: &dyn Fn(&Path) -> Look) -> Result<Option<PathBuf>, String> {
     if token.contains(['\\', '/']) {
-        return None;
+        return Ok(None);
     }
     let name = if Path::new(token).extension().is_some() { token.to_string() } else { format!("{token}.exe") };
     let p = system_dir.join(name);
-    exists(&p).then_some(p)
+    match look(&p) {
+        Look::File => Ok(Some(p)),
+        Look::Unknown => Err(CANNOT_LOOK.into()),
+        _ => Ok(None),
+    }
 }
 
-/// Splits a command line into the executable and the verbatim tail. Pure: the filesystem is behind `exists`.
-pub fn split_command(s: &str, system_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<(PathBuf, String), String> {
+/// Splits a command line into the executable and the verbatim tail. Pure: the filesystem is behind `look`. A probed path that cannot be looked at
+/// (`Look::Unknown`) is `Err(CANNOT_LOOK)` at once, never "try a shorter prefix".
+pub fn split_command(s: &str, system_dir: &Path, look: &dyn Fn(&Path) -> Look) -> Result<(PathBuf, String), String> {
     let s = s.trim();
     if s.is_empty() {
         return Err("empty".into());
@@ -33,7 +42,7 @@ pub fn split_command(s: &str, system_dir: &Path, exists: &dyn Fn(&Path) -> bool)
         if is_local_abs(&p) {
             (p, tail)
         } else {
-            (resolve_bare(first, system_dir, exists).ok_or("executable not found")?, tail)
+            (resolve_bare(first, system_dir, look)?.ok_or("executable not found")?, tail)
         }
     } else {
         // Probe from the longest prefix to the shortest, so `C:\Program Files\x.exe` never resolves to `C:\Program`.
@@ -42,16 +51,23 @@ pub fn split_command(s: &str, system_dir: &Path, exists: &dyn Fn(&Path) -> bool)
         let mut found = None;
         for &c in cuts.iter().rev() {
             let prefix = Path::new(&s[..c]);
-            if is_local_abs(prefix) && exists(prefix) {
-                found = Some((prefix.to_path_buf(), s[c..].trim_start().to_string()));
-                break;
+            if !is_local_abs(prefix) {
+                continue;
+            }
+            match look(prefix) {
+                Look::File => {
+                    found = Some((prefix.to_path_buf(), s[c..].trim_start().to_string()));
+                    break;
+                }
+                Look::Unknown => return Err(CANNOT_LOOK.into()),
+                _ => {}
             }
         }
         match found {
             Some(f) => f,
             None => {
                 let (tok, tail) = s.split_once(' ').unwrap_or((s, ""));
-                (resolve_bare(tok, system_dir, exists).ok_or("executable not found")?, tail.trim_start().to_string())
+                (resolve_bare(tok, system_dir, look)?.ok_or("executable not found")?, tail.trim_start().to_string())
             }
         }
     };
@@ -95,9 +111,9 @@ pub(crate) fn argv_of(tail: &str) -> Vec<String> {
     }
 }
 
-/// `expand_env` is applied by the caller; `exists` decides what counts as an existing file.
-pub fn parse_with(raw: &str, system_dir: &Path, product_code: Option<&str>, exists: &dyn Fn(&Path) -> bool) -> Result<Launch, String> {
-    let (mut exe, mut tail) = split_command(raw, system_dir, exists)?;
+/// `expand_env` is applied by the caller; `look` decides what counts as an existing file.
+pub fn parse_with(raw: &str, system_dir: &Path, product_code: Option<&str>, look: &dyn Fn(&Path) -> Look) -> Result<Launch, String> {
+    let (mut exe, mut tail) = split_command(raw, system_dir, look)?;
     let mut msi_product = None;
     let stem = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     if stem == "msiexec" {
@@ -107,8 +123,10 @@ pub fn parse_with(raw: &str, system_dir: &Path, product_code: Option<&str>, exis
         tail = format!("/X{guid}");
         msi_product = Some(guid);
     }
-    if !exists(&exe) {
-        return Err("executable not found".into());
+    match look(&exe) {
+        Look::File => {}
+        Look::Unknown => return Err(CANNOT_LOOK.into()),
+        _ => return Err("executable not found".into()),
     }
     let argv = argv_of(&tail);
     Ok(Launch { raw: raw.to_string(), exe, args: tail, argv, msi_product, package_full_name: None, launcher: None, ..Default::default() })
@@ -116,7 +134,7 @@ pub fn parse_with(raw: &str, system_dir: &Path, product_code: Option<&str>, exis
 
 /// Real filesystem and environment expansion. `QuietUninstallString` is not read here: `quiet::detect` judges it separately (docs/quiet.md).
 pub fn parse_uninstall(raw: &str, system_dir: &Path, product_code: Option<&str>) -> Result<Launch, String> {
-    let mut l = parse_with(&expand_env(raw), system_dir, product_code, &|p| p.is_file())?;
+    let mut l = parse_with(&expand_env(raw), system_dir, product_code, &look)?;
     l.raw = raw.to_string();
     Ok(l)
 }
@@ -178,12 +196,17 @@ mod tests {
     }
 
     const SYS: &str = r"C:\Windows\System32";
-    fn fs(files: &[&str]) -> impl Fn(&Path) -> bool {
+    fn fs(files: &[&str]) -> impl Fn(&Path) -> Look {
         let set: HashSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
         move |p: &Path| {
-            assert!(is_local_abs(p), "exists() called with a relative path: {}", p.display());
-            set.contains(&p.to_string_lossy().to_lowercase())
+            assert!(is_local_abs(p), "look() called with a relative path: {}", p.display());
+            if set.contains(&p.to_string_lossy().to_lowercase()) { Look::File } else { Look::Absent }
         }
+    }
+    /// `fs`, except that anything at or under `hidden` cannot be looked at.
+    fn fs_hiding(files: &[&str], hidden: &'static str) -> impl Fn(&Path) -> Look {
+        let inner = fs(files);
+        move |p: &Path| if crate::paths::same_or_inside(p, Path::new(hidden)) { Look::Unknown } else { inner(p) }
     }
     fn split(s: &str, files: &[&str]) -> Result<(PathBuf, String), String> {
         split_command(s, Path::new(SYS), &fs(files))
@@ -220,6 +243,24 @@ mod tests {
         assert_eq!(split("nothere /x", &[]).unwrap_err(), "executable not found");
     }
 
+    /// Class B: a probe that cannot be looked at refuses the command, it never falls back to a shorter prefix.
+    #[test]
+    fn unknown_look_refuses_instead_of_trying_a_shorter_prefix() {
+        // `C:\link\app\unins.exe /S` with the folder behind an untrusted junction: the shorter prefix `C:\link\app\unins.exe` never becomes the exe
+        let files = [r"C:\link\app\unins.exe"];
+        let hide = fs_hiding(&files, r"C:\link");
+        assert_eq!(split_command(r"C:\link\app\unins.exe /S", Path::new(SYS), &hide).unwrap_err(), CANNOT_LOOK);
+        assert_eq!(split_command(r"C:\link\app\unins.exe", Path::new(SYS), &hide).unwrap_err(), CANNOT_LOOK);
+        // a path that is not under the hidden folder is unaffected
+        assert!(split_command(r"C:\ok\unins.exe /S", Path::new(SYS), &fs_hiding(&[r"C:\ok\unins.exe"], r"C:\link")).is_ok());
+        // the System folder cannot be looked at: a bare name is refused, not "not found"
+        assert_eq!(split_command("cmd /c exit 0", Path::new(SYS), &fs_hiding(&[], SYS)).unwrap_err(), CANNOT_LOOK);
+        // a quoted absolute path is checked at the end
+        assert_eq!(parse_with(r#""C:\link\un.exe" /S"#, Path::new(SYS), None, &fs_hiding(&[], r"C:\link")).unwrap_err(), CANNOT_LOOK);
+        // a folder where the exe should be is not an exe
+        assert_eq!(parse_with(r#""C:\a\un.exe" /S"#, Path::new(SYS), None, &|_: &Path| Look::Dir).unwrap_err(), "executable not found");
+    }
+
     #[test]
     fn empty_and_unbalanced() {
         assert_eq!(split("  ", &[]).unwrap_err(), "empty");
@@ -234,7 +275,7 @@ mod tests {
 
     #[test]
     fn relative_prefix_never_probed() {
-        // The fake `exists` panics on a relative path; none must be probed.
+        // The fake `look` panics on a relative path; none must be probed.
         assert!(split(r"setup\un.exe /S", &[]).is_err());
         assert!(split(r"..\un.exe", &[]).is_err());
         assert!(split(r"sub dir\un.exe /S", &[]).is_err());

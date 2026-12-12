@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Microsoft products (docs/safety.md, "Microsoft products"): the allow list of `Software\Microsoft\<key>`, judged in the sandbox software root.
 //! Package and forced operations and the per-user HKLM rule are covered by the table test `ms_key_rule_table` (the sandbox has no HKLM root).
 mod common;

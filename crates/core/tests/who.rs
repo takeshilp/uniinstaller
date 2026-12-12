@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Who references this file (docs/who-references.md): report only. The sandbox seeds stand-ins for every place (`sandbox::seed_who`); nothing is
 //! written, removed or run by the search.
 mod common;

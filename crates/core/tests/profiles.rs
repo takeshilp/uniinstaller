@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Other users' profiles (docs/profiles.md): report only. Bob is signed in (his hive stand-in exists), carol is not; neither is ever touched.
 mod common;
 use common::Fixture;

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Launcher games (roadmap 3f, docs/launchers.md): detection, the launcher-aware wait, entry state and leftovers, all against the fake Steam of
 //! `sandbox::seed_steam` (a root and a second library outside every sandbox zone). Nothing here starts a real Steam.
 mod common;

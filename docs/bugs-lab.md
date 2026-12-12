@@ -2,6 +2,9 @@
 
 The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry template: symptom, cause, fix, how it was verified.
 
+## A console program under the lab's Medium primary token does not start (0xC0000142)
+- Symptom: `uni-lab plant` made no junction: `cmd /C mklink /J` started with `CreateProcessAsUserW` and a restricted Medium primary token of the guest's administrator exited 0xC0000142 (`STATUS_DLL_INIT_FAILED`). GUI programs (the lock holders) started the same way work. Cause: a console program under a lower-integrity token cannot attach to or create a console from the elevated parent (with `CREATE_NO_WINDOW` too). Fix: the junction is made in process by a thread that impersonates the user (`paths::make_mount_point`, `FSCTL_SET_REPARSE_POINT`). Verified: lab `guard-junction` 20261212-142506, `an_in_process_junction_is_untrusted_too`.
+
 ## Windows Sandbox `.wsb` `<Command>` breaks on `&` and `<`
 - Symptom: the sandbox refuses the configuration ("Line 12, position 31").
 - Cause: the LogonCommand text is XML, so an inline command line with `&` or `<` is not well-formed.

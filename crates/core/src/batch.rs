@@ -85,7 +85,7 @@ pub fn create(env: &Env, entries: &[BatchEntry], quiet: bool, managers: bool) ->
         return Err(Error(NOTHING.into()));
     }
     let mut ms = now_ms();
-    while path(env, &format!("b-{ms}")).exists() {
+    while !crate::paths::free(&path(env, &format!("b-{ms}")))? {
         ms += 1;
     }
     let b = Batch { id: format!("b-{ms}"), created_ms: ms, items, stopped: None, ended_ms: None, quiet, managers };
@@ -120,7 +120,7 @@ pub fn load(env: &Env, id: &str) -> Result<Batch> {
 // to the first; one window is assumed, as for `OP_LOCK`.
 pub fn interrupted(env: &Env) -> Result<Vec<Batch>> {
     ops::store_guard(env)?;
-    let Ok(rd) = fs::read_dir(dir(env)) else { return Ok(vec![]) };
+    let Some(rd) = crate::paths::read_dir_opt(&dir(env))? else { return Ok(vec![]) };
     let mut all: Vec<Batch> = rd
         .flatten()
         .filter_map(|e| {

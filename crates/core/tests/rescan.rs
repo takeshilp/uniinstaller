@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Rescan of a finished operation (docs/restore.md "Rescan"): items and backups stay, the plan is replaced, new ids can be applied.
 mod common;
 use common::Fixture;

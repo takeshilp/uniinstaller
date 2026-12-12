@@ -978,11 +978,58 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             $res['helperClient'] = "integrity $($hc.integrity), elevated $($hc.elevated), adminEnabled $($hc.adminEnabled), connected $([bool]$hc.hello)"
             if ($hc.elevated -or $hc.adminEnabled -or $null -eq $hc.integrity -or $hc.integrity -ge 12288) { Add-Reason 'ERROR' "the helper client was not a medium, non-administrator client (elevated $($hc.elevated), adminEnabled $($hc.adminEnabled), integrity $($hc.integrity))" }
             if ($hc.error) { Add-Reason 'FAIL' "the helper client reported an error: $($hc.error)" }
+            # RedirectionGuard (docs/redirection-guard.md): the helper turned it on before it read anything; flags 1 = enforce
+            if ($hc.helperGuard -ne 1) { Add-Reason 'FAIL' "the helper's RedirectionGuard flags are '$($hc.helperGuard)', expected 1" }
+            $res['helperGuard'] = $hc.helperGuard
         }
         if (-not (Test-Path (& $f 'op-restore.json'))) { Add-Reason 'FAIL' 'op-restore.json (the restore through the helper) is missing' }
         $hs = $dn.exitCodes.'helper-serve'
         if ($null -eq $hs) { Add-Reason 'ERROR' 'no exit code recorded for helper-serve' }
         elseif ($hs -ne 0) { Add-Reason 'FAIL' "the helper exited with code $hs" }
+    }
+
+    # Rule 39 (guardJunction scenarios, docs/redirection-guard.md): RedirectionGuard against a junction a standard user made. The files: plant.json (the plant of %APPDATA%\Lab Vendor),
+    # guard-probe.json (the guard's own contract from a fresh process, which also plants a user and an administrator junction to the same folder), plant-exe.json and
+    # h-junction (a guarded helper started through a user junction says Hello), guard-events.json (the KernelMode events since the start). ERROR: a file is missing, a plant
+    # was not made by a medium, non-administrator token, the junction could not be read before the guard, or it was trusted under the guard (the measurement proves nothing).
+    # FAIL: the contract does not hold, no blocked traversal (event 32) of the junction was logged, or the junction-started helper failed. INFO: a child of the guarded process.
+    if ($sc.guardJunction) {
+        $rj = { param($n) $p = & $f $n; if (Test-Path $p) { try { Read-Json $p } catch { $null } } else { $null } }
+        $pl = & $rj 'plant.json'; $gp = & $rj 'guard-probe.json'; $pe = & $rj 'plant-exe.json'; $gev = & $rj 'guard-events.json'; $hj = & $rj 'h-junction\result.json'
+        foreach ($m in @(@('plant.json', $pl), @('guard-probe.json', $gp), @('plant-exe.json', $pe), @('guard-events.json', $gev), @('h-junction\result.json', $hj))) { if (-not $m[1]) { Add-Reason 'ERROR' "$($m[0]) is missing or unreadable" } }
+        foreach ($m in @(@('plant', $pl), @('probe plant', $(if ($gp) { $gp.plant } else { $null })), @('exe plant', $pe))) {
+            $x = $m[1]
+            if ($x -and ($x.elevated -or $x.adminEnabled -or $null -eq $x.integrity -or $x.integrity -ge 12288 -or -not $x.created)) {
+                Add-Reason 'ERROR' "the $($m[0]) was not made as a medium, non-administrator user, or no junction exists (elevated $($x.elevated), adminEnabled $($x.adminEnabled), integrity $($x.integrity), created $($x.created))"
+            }
+        }
+        if ($gp) {
+            if ($gp.beforeUser -ne 'ok') { Add-Reason 'ERROR' "the user's junction could not be read before the guard ($($gp.beforeUser)): nothing was measured" }
+            if ($gp.guard -eq 'On' -and $gp.userRead -eq 'ok') { Add-Reason 'ERROR' 'the junction made by the standard user was trusted under the guard: the plant proves nothing' }
+            if ($gp.guard -ne 'On' -or $gp.flags -ne 1) { Add-Reason 'FAIL' "the guard is '$($gp.guard)', flags $($gp.flags)" }
+            elseif ($gp.userRead -ne '448') { Add-Reason 'FAIL' "a read through the user's junction gave '$($gp.userRead)', expected 448" }
+            if ($gp.adminRead -ne 'ok') { Add-Reason 'FAIL' "a read through the administrator's junction gave '$($gp.adminRead)': the guard must trust it" }
+            if ($gp.userPresent -eq 'Absent') { Add-Reason 'FAIL' 'the look at a path behind the user junction says Absent: a refusal read as "not there"' }
+            if (-not $gp.userCanonical) { Add-Reason 'FAIL' 'canonical() did not resolve the path behind the user junction' }
+            if (-not $gp.linkRemovable) { Add-Reason 'FAIL' 'the user junction could not be removed under the guard' }
+            if (-not $gp.offRefused) { Add-Reason 'FAIL' 'the guard could be turned off' }
+            $res['guardProbe'] = "guard $($gp.guard), flags $($gp.flags), user $($gp.beforeUser)->$($gp.userRead), admin $($gp.beforeAdmin)->$($gp.adminRead), look $($gp.userPresent), child $($gp.childRead)"
+        }
+        if ($gev) {
+            if (-not $gev.channel) { Add-Reason 'ERROR' 'the Security-Mitigations KernelMode channel is absent: the guard cannot be observed' }
+            else {
+                $e32 = @($gev.events | Where-Object { $_.id -eq 32 })
+                $hit = @($e32 | Where-Object { $_.path -and $_.path.ToLower().Contains('lab vendor') })
+                if (-not $hit.Count) { Add-Reason 'FAIL' 'no blocked traversal (event 32) of the planted junction was logged: the guard did not fire' }
+                $res['guardEvents'] = "$($e32.Count) blocked, $(@($gev.events | Where-Object { $_.id -eq 31 }).Count) audit, $($hit.Count) at the junction, $(@($e32 | Where-Object { $_.pid -eq $gev.helperPid }).Count) of the helper"
+            }
+        }
+        if ($hj) {
+            $hcj = & $rj 'h-junction\helper-client.json'
+            if ($hj.exit -ne 0 -or $hj.serveExit -ne 0 -or -not $hcj -or -not $hcj.hello -or $hcj.error) { Add-Reason 'FAIL' "the helper started through a user junction did not serve (client exit $($hj.exit), helper exit $($hj.serveExit), error $($hcj.error))" }
+            if ($hcj -and $hcj.helperGuard -ne 1) { Add-Reason 'FAIL' "the helper started through a junction has RedirectionGuard flags '$($hcj.helperGuard)'" }
+            $res['helperViaJunction'] = "client $($hj.exit), helper $($hj.serveExit), hello $([bool]($hcj -and $hcj.hello))"
+        }
     }
 
     # Rule 27 (restorePoint scenarios, docs/restore-point.md): after the last snapshot, in a helper session of its own (helper-point.json; the restores run in

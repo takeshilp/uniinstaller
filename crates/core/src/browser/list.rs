@@ -73,7 +73,7 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
         };
         let state = if e.empty {
             "empty"
-        } else if e.path.as_deref().is_some_and(|p| !p.exists()) {
+        } else if e.path.as_deref().is_some_and(crate::paths::absent) {
             "broken"
         } else {
             "ok"
@@ -81,7 +81,7 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
         raw.push(Raw { kind: if is_key { "ext" } else { "moz" }, name: e.id.clone(), target_text: e.path.as_deref().map(|p| show(&p.display().to_string())), state, probe: e.path.clone(), target, shape, root: e.root });
     }
     for h in host_entries(env, unread) {
-        let state = if !h.live || h.exe.as_deref().is_some_and(|x| !x.exists()) { "broken" } else { "ok" };
+        let state = if !h.live || h.exe.as_deref().is_some_and(crate::paths::absent) { "broken" } else { "ok" };
         let probe = h.exe.clone().or_else(|| h.manifest.clone());
         raw.push(Raw {
             kind: "host",
@@ -198,7 +198,7 @@ fn internet_browsers(env: &Env) -> Vec<(String, String, PathBuf)> {
             let display = registry::read_string(&sub, "", false).unwrap_or_else(|| name.clone());
             let Ok(cmd) = registry::open(&root.child(&name).child(r"shell\open\command"), KEY_READ) else { continue };
             let Some(text) = registry::read_string(&cmd, "", true) else { continue };
-            if let Ok((exe, _)) = crate::command::split_command(&text, &env.folders.system_dir, &|p| p.exists()) {
+            if let Ok((exe, _)) = crate::command::split_command(&text, &env.folders.system_dir, &crate::paths::look) {
                 out.push((name, display, exe));
             }
         }
@@ -433,7 +433,7 @@ fn firefox_profile_list(data: &Path, elevated: bool) -> (Vec<BrowserProfile>, Op
 }
 
 fn data_dir_of(env: &Env, def: &BrowserDef) -> Option<PathBuf> {
-    def.data.iter().find_map(|(known, sub)| env.folders.named.get(known).map(|p| p.join(sub))).filter(|p| p.is_dir())
+    def.data.iter().find_map(|(known, sub)| env.folders.named.get(known).map(|p| p.join(sub))).filter(|p| crate::paths::look(p) == crate::paths::Look::Dir)
 }
 
 /// The program of a table browser among the `StartMenuInternet` commands: the same file name, and for Chromium (which shares `chrome.exe` with Chrome) a path with a `Chromium` folder.
@@ -488,7 +488,7 @@ pub fn browsers(env: &Env, elevated: bool) -> Vec<BrowserInfo> {
         }
         let Some(dir) = exe.parent() else { continue };
         let layouts = [dir.join("User Data"), dir.join(r"..\Data"), dir.join(r"..\profile")];
-        let Some(data) = layouts.iter().find(|l| l.join("Local State").is_file()) else { continue };
+        let Some(data) = layouts.iter().find(|l| crate::paths::look(&l.join("Local State")) == crate::paths::Look::File) else { continue };
         let (profiles, unread) = chromium_profiles(data, elevated);
         out.push(BrowserInfo { key: format!("fork:{}", show(key)), name: show(display), chromium: true, exe: Some(show(&exe.display().to_string())), running: is_running(env, key, &name), verified: false, profiles, unread });
     }

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Inno Setup log evidence (docs/inno.md, roadmap 7): the manifest `ops::begin` reads from `unins000.dat`, the candidates it gives and the rules around
 //! them, on the fixture sandbox. No uninstaller is started: the uninstall is faked and reported with `ops::record_native`. The tier of a log comes from its
 //! DACL, which each test sets with `icacls` on its own temp file (the administrator-only tier cannot be built without administrator rights: the pure table

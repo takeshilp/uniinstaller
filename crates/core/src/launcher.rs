@@ -214,7 +214,7 @@ pub fn place_paths(g: &LauncherGame, root: &Path, account: Option<u32>) -> Vec<P
 // shortcut: saves are found by name and for launcher games only; extend to every program if users ask.
 pub fn saves(env: &crate::env::Env, g: &LauncherGame, display: &str, root: &Path, account: Option<u32>) -> Vec<PathBuf> {
     const SAVES_MAX: usize = 20;
-    let plain = |p: &Path| p.is_dir() && crate::paths::is_canonical(p) && !crate::paths::is_reparse(p).unwrap_or(true) && p.to_str().is_some();
+    let plain = |p: &Path| crate::paths::look(p) == crate::paths::Look::Dir && crate::paths::is_canonical(p) && !crate::paths::is_reparse(p).unwrap_or(true) && p.to_str().is_some();
     let mut names = crate::scan::name_variants(display);
     names.extend(g.install_dir.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()).map(str::to_string));
     let mut out: Vec<PathBuf> = Vec::new();
@@ -295,7 +295,7 @@ fn has_acf(library: &Path, id: &str) -> GameState {
 /// there is the library list read, so a game Steam moved to another library is still `Listed`. A list that cannot be read, or a library folder
 /// that does not exist (a drive unplugged), is `Unknown`.
 pub fn state(root: &Path, id: &str, stored: Option<&Path>) -> GameState {
-    if let Some(lib) = stored.filter(|l| l.is_dir()) {
+    if let Some(lib) = stored.filter(|l| crate::paths::look(l) == crate::paths::Look::Dir) {
         match has_acf(lib, id) {
             GameState::Gone => {}
             other => return other,
@@ -303,7 +303,7 @@ pub fn state(root: &Path, id: &str, stored: Option<&Path>) -> GameState {
     }
     let Ok(libs) = libraries(root) else { return GameState::Unknown };
     for lib in libs {
-        if !lib.is_dir() {
+        if crate::paths::look(&lib) != crate::paths::Look::Dir {
             return GameState::Unknown;
         }
         match has_acf(&lib, id) {

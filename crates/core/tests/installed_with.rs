@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! 3k "installed together" (docs/installed-with.md): mates come from the trace journal of one installer run, nothing else.
 mod common;
 use common::Fixture;

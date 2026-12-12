@@ -192,11 +192,13 @@ pub fn also_ours(pid: u32) {
 }
 
 /// Why this holder is not closed from here, if it is not. Our own process and any WebView2 process come first, then the recorded
-/// uninstaller, then the application type.
+/// uninstaller, then the application type. A window program that runs elevated (`elevated`; the caller counts an unreadable token as
+/// elevated) is refused as well: reason bit 1 of the Restart Manager fires only for a caller without rights, never in the elevated helper.
+/// An other-session holder is refused in every process through reason 2.
 // shortcut: only window programs are closed. Refused: console programs (RM would send Ctrl+C to every program in that console and attach
 // to it from inside our process), services, Explorer, critical, unknown-type, elevated or other-session holders, any WebView2 process and
 // the recorded uninstaller; upgrade to per-kind handling if users ask.
-pub fn block(h: &Holder, own_pid: u32, uninstaller: &[ProcInfo]) -> Option<HolderBlock> {
+pub fn block(h: &Holder, own_pid: u32, uninstaller: &[ProcInfo], elevated: bool) -> Option<HolderBlock> {
     if h.pid == own_pid || (h.pid != 0 && h.pid == ALSO_OURS.load(Ordering::Relaxed)) || h.image.eq_ignore_ascii_case("msedgewebview2.exe") {
         return Some(HolderBlock::Ours);
     }
@@ -209,7 +211,7 @@ pub fn block(h: &Holder, own_pid: u32, uninstaller: &[ProcInfo]) -> Option<Holde
         HolderKind::Explorer => Some(HolderBlock::Explorer),
         HolderKind::Console => Some(HolderBlock::Console),
         HolderKind::Unknown => Some(HolderBlock::NeedsForce),
-        HolderKind::MainWindow | HolderKind::OtherWindow => None,
+        HolderKind::MainWindow | HolderKind::OtherWindow => elevated.then_some(HolderBlock::NeedsForce),
     }
 }
 
@@ -323,12 +325,19 @@ mod tests {
     fn block_table() {
         use HolderKind::*;
         let own = 100;
-        let b = |h: &Holder, un: &[ProcInfo]| block(h, own, un);
+        let b = |h: &Holder, un: &[ProcInfo]| block(h, own, un, false);
         assert_eq!(b(&holder(100, 1, "a.exe", MainWindow), &[]), Some(HolderBlock::Ours));
         assert_eq!(b(&holder(5, 1, "MSEdgeWebView2.EXE", MainWindow), &[]), Some(HolderBlock::Ours));
         let un = [ProcInfo { pid: 7, image: "unins.exe".into(), created: 50, exit_code: None }];
         assert_eq!(b(&holder(7, 50, "unins.exe", MainWindow), &un), Some(HolderBlock::Uninstaller));
         assert_eq!(b(&holder(7, 51, "other.exe", MainWindow), &un), None, "the same pid with another creation time is another process");
+        // an elevated holder: refused as a window program, our own process and the uninstaller keep their own reason
+        let e = |h: &Holder, un: &[ProcInfo]| block(h, own, un, true);
+        assert_eq!(e(&holder(9, 1, "x.exe", MainWindow), &[]), Some(HolderBlock::NeedsForce));
+        assert_eq!(e(&holder(9, 1, "x.exe", OtherWindow), &[]), Some(HolderBlock::NeedsForce));
+        assert_eq!(e(&holder(100, 1, "a.exe", MainWindow), &[]), Some(HolderBlock::Ours));
+        assert_eq!(e(&holder(7, 50, "unins.exe", MainWindow), &un), Some(HolderBlock::Uninstaller));
+        assert_eq!(e(&holder(9, 1, "x.exe", Service), &[]), Some(HolderBlock::Service));
         for (k, want) in [
             (Critical, Some(HolderBlock::Critical)),
             (Service, Some(HolderBlock::Service)),
@@ -346,13 +355,13 @@ mod tests {
     #[test]
     fn client_pid_is_ours() {
         let h = |pid| holder(pid, 1, "gui.exe", HolderKind::MainWindow);
-        assert_eq!(block(&h(777), 100, &[]), None, "before the helper knows its client");
+        assert_eq!(block(&h(777), 100, &[], false), None, "before the helper knows its client");
         also_ours(777);
-        assert_eq!(block(&h(777), 100, &[]), Some(HolderBlock::Ours));
-        assert_eq!(block(&h(778), 100, &[]), None, "only that pid");
+        assert_eq!(block(&h(777), 100, &[], false), Some(HolderBlock::Ours));
+        assert_eq!(block(&h(778), 100, &[], false), None, "only that pid");
         also_ours(0);
-        assert_eq!(block(&h(0), 100, &[]), None, "pid 0 is never ours");
-        assert_eq!(block(&h(777), 100, &[]), None);
+        assert_eq!(block(&h(0), 100, &[], false), None, "pid 0 is never ours");
+        assert_eq!(block(&h(777), 100, &[], false), None);
     }
 
     fn item(id: &str, reasons: u32, holders: Vec<Holder>) -> ItemHolders {

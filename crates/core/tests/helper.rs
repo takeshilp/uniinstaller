@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! The helper's pipe protocol end to end, in this process: a server thread on a fixture protected store (`<root>\pstore`, no DACL), a fresh pipe
 //! name per test. Nothing here elevates or touches the real ProgramData.
 mod common;

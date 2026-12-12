@@ -39,6 +39,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/safety.md`: hard blocks, shared-with-other-app rules, Microsoft products allow list, scoring weights, hidden programs.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/installed-with.md`: "installed together" (roadmap 3k): programs the same traced installer run installed, offered as a group; the journal rule, exclusions, GUI, and the time rule measured on three machines and rejected.
+- `docs/redirection-guard.md`: RedirectionGuard (roadmap 9): the helper refuses junctions made without rights, the tri-state `Look`, the ban on `Path::exists`, the site table by class, the link resolver, the `RmRestart` decision, tests, lab rule 39.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
 - `docs/inno.md`: Inno Setup uninstall logs as evidence (roadmap 7): the bounded parser of the untrusted `unins###.dat`, the trust tiers by who can write it, the capture checks, section N and the chain rule, measurements, lab `inno-keep` and `inno-user` (rule 38), shortcuts.
 - `docs/msi.md`: Windows Installer manifest evidence: capture at begin, key path forms, candidates and weight, the shared-component and SharedDLLs rule, measurements, shortcuts.

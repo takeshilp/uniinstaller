@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! The Explorer menu (roadmap 3g, docs/explorer-menu.md): the verb keys on the fixture sandbox (never the real HKCU) and the hand-off over a pipe, in this
 //! process, with a fresh pipe name per test. Every wait is bounded and timed with a margin; the process's own integrity level is used, never assumed medium.
 mod common;

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Deleting an operation's backup (docs/backups.md): `ops::purge`.
 mod common;
 use common::Fixture;

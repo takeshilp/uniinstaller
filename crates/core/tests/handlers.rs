@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Removable handler shells, docs/handlers.md. Fixtures write HKCU test keys under `classes[0]` of the sandbox; the seeded uninstaller of Sandbox
 //! Notes deletes `Sandbox Notes.exe`, so both seeded handlers (`SandboxNotes.note` and `Applications\Sandbox Notes.exe`) dangle.
 mod common;

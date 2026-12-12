@@ -1,7 +1,7 @@
 //! The environment every operation runs against: folders, registry roots, data dir.
 //! Real system or a sandbox; destructive code never reads real locations except through `Env`.
 use crate::model::{Hive, RegPath, Scope, StartupKind, View};
-use crate::paths::{canonical, is_local_abs, is_real_dir, norm};
+use crate::paths::{canonical, is_local_abs, norm};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -83,7 +83,7 @@ impl Folders {
             }
         }
         let n: HashMap<&'static str, PathBuf> =
-            named.iter().map(|(k, v)| (*k, if v.exists() { canonical(v).unwrap_or_else(|_| v.clone()) } else { v.clone() })).collect();
+            named.iter().map(|(k, v)| (*k, if crate::paths::present(v) { canonical(v).unwrap_or_else(|_| v.clone()) } else { v.clone() })).collect();
         let get = |k: &str| n.get(k).cloned();
         let list = |ks: &[&str]| -> Vec<PathBuf> { ks.iter().filter_map(|k| get(k)).collect() };
         let program_files = list(&["ProgramFiles", "ProgramFilesX86", "UserProgramFiles"]);
@@ -95,18 +95,24 @@ impl Folders {
         let mutable_apps = get("ProgramFiles").map(|p| p.join("ModifiableWindowsApps"));
         let packages_data = get("LocalAppData").map(|p| p.join("Packages")).filter(|p| {
             // A folder that exists is judged by its canonical form (a junction out of the profile gives None); one that does not exist yet keeps its parent's.
-            let c = if p.exists() { canonical(p).unwrap_or_else(|_| p.clone()) } else { p.clone() };
+            let c = if crate::paths::present(p) { canonical(p).unwrap_or_else(|_| p.clone()) } else { p.clone() };
             get("Profile").is_some_and(|prof| crate::paths::is_inside(&c, &prof))
         });
         let mut roots = list(&[
             "UserProfiles", "Profile", "Public", "ProgramFiles", "ProgramFilesX86", "ProgramData", "RoamingAppData", "LocalAppData",
             "LocalAppDataLow", "UserProgramFiles", "Programs", "CommonPrograms", "StartMenu", "CommonStartMenu", "Startup", "CommonStartup",
         ]);
-        if let Some(up) = get("UserProfiles")
-            && let Ok(rd) = std::fs::read_dir(&up)
-        {
-            roots.extend(rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()));
-        }
+        // An unreadable list of profiles would leave them unprotected: refused (a missing folder is an empty list).
+        let profiles = |up: &Path| match std::fs::read_dir(up) {
+            Ok(rd) => Ok(rd.flatten().map(|e| e.path()).collect::<Vec<_>>()),
+            Err(e) if crate::paths::is_absent_error(&e) => Ok(vec![]),
+            Err(e) => Err(Error(format!("cannot list the user profiles in {}: {e}", up.display()))),
+        };
+        let profile_dirs = match get("UserProfiles") {
+            Some(up) => profiles(&up)?,
+            None => vec![],
+        };
+        roots.extend(profile_dirs.iter().filter(|p| crate::paths::look(p) != crate::paths::Look::File).cloned());
         if let Ok(t) = canonical(&std::env::temp_dir()) {
             roots.push(t);
         }
@@ -143,12 +149,9 @@ impl Folders {
         // Other users' profiles and Default: every plain folder in UserProfiles except our own profile and Public is a protected tree (docs/profiles.md).
         // shortcut: a profile folder outside UserProfiles (a moved profile) is not a protected tree (it is outside every zone unless a program's install
         // folder lies in it), and a profile created after the start is not one until the next start; add the ProfileList folders here if one shows up.
-        if let Some(up) = get("UserProfiles")
-            && let Ok(rd) = std::fs::read_dir(&up)
-        {
-            let mine: Vec<String> = [get("Profile"), get("Public")].into_iter().flatten().map(|p| norm(&p)).collect();
-            trees.extend(rd.flatten().map(|e| e.path()).filter(|p| is_real_dir(p) && !mine.contains(&norm(p))));
-        }
+        // A folder that cannot be looked at stays a protected tree.
+        let mine: Vec<String> = [get("Profile"), get("Public")].into_iter().flatten().map(|p| norm(&p)).collect();
+        trees.extend(profile_dirs.iter().filter(|p| crate::paths::real_dir_state(p) != Some(false) && !mine.contains(&norm(p))).cloned());
         Ok(Folders {
             program_files,
             app_data,
@@ -529,10 +532,10 @@ impl Env {
         if !is_local_abs(&p) {
             return bad("not a local absolute path");
         }
-        if !p.is_dir() {
+        if crate::paths::look(&p) != crate::paths::Look::Dir {
             return bad("directory does not exist");
         }
-        if !p.join(SANDBOX_MARKER).is_file() {
+        if crate::paths::look(&p.join(SANDBOX_MARKER)) != crate::paths::Look::File {
             return bad("directory has no sandbox marker (run `uni sandbox-seed` first)");
         }
         Ok(Env::sandbox(&p, "sandbox"))

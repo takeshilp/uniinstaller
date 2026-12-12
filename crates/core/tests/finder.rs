@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! The finder (roadmap 3b, docs/window-pick.md): paths, shortcuts and processes mapped to listed programs, all on the fixture sandbox. Read only:
 //! every test ends with the same snapshot it began with.
 mod common;

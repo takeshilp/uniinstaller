@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Restore points before an uninstall, on the sandbox's fake backend (docs/restore-point.md). Nothing here reaches Windows' System Restore: a test never
 //! calls the real backend, which a debug build refuses in any case.
 mod common;

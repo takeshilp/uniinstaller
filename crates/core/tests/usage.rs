@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Usage traces (docs/usage-traces.md): values of MuiCache, the Compatibility Assistant store, Layers and UserAssist that name a removed file of the
 //! program. Fixtures write the sandbox places of `env`; the uninstaller of Sandbox Notes deletes `Sandbox Notes.exe`.
 mod common;

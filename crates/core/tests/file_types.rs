@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Whole protocol keys and ProgID/extension keys instead of their shells (docs/protocols.md). Fixtures write HKCU test keys under `classes[0]` of the
 //! sandbox; the uninstaller of Sandbox Notes deletes `Sandbox Notes.exe`, so a command that runs it dangles.
 mod common;

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Package managers (roadmap 3i, docs/package-managers.md): the sandbox stand-ins for Scoop, Chocolatey and winget, the rows they make, the commands
 //! that run and the state judged from the manager's own folders. Nothing here starts a real manager.
 mod common;

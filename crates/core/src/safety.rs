@@ -465,7 +465,8 @@ pub fn program_protected(env: &Env, bin: &Path) -> Option<String> {
             return Some(format!("its program is in a protected Windows folder ({why})"));
         }
     }
-    if bin.exists() {
+    // a program that cannot be looked at has an owner that cannot be read: blocked below
+    if crate::paths::present(bin) {
         match crate::force::owner_sid(bin) {
             None => return Some("the owner of its program cannot be read".into()),
             Some(s) if s == crate::force::TRUSTED_INSTALLER => return Some("its program belongs to Windows (owned by TrustedInstaller)".into()),
@@ -518,7 +519,7 @@ pub fn zone_root_of(env: &Env, install_dir: Option<&Path>, path: &Path) -> Optio
 
 /// Canonical form when the path exists, otherwise unchanged.
 pub fn canon_if_exists(p: &Path) -> PathBuf {
-    if p.exists() { canonical(p).unwrap_or_else(|_| p.to_path_buf()) } else { p.to_path_buf() }
+    if crate::paths::present(p) { canonical(p).unwrap_or_else(|_| p.to_path_buf()) } else { p.to_path_buf() }
 }
 
 #[cfg(test)]
@@ -721,6 +722,21 @@ mod tests {
         assert!(program_protected(&env, &f).is_none(), "an existing file of ours");
         assert!(program_protected(&env, &dir.path().join("missing.exe")).is_none(), "a missing path outside every protected tree");
         assert!(program_protected(&env, Path::new(r"relative\x.exe")).unwrap().contains("not a local absolute path"));
+    }
+
+    /// Class A: a program that cannot be looked at is protected (its owner cannot be read), and so is a startup entry's "system" verdict.
+    #[test]
+    fn a_program_that_cannot_be_looked_at_is_protected() {
+        let Some(denied) = crate::paths::denied() else {
+            eprintln!("skipped: no denied path");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(dir.path(), "prot2");
+        assert!(program_protected(&env, &denied).unwrap().contains("owner of its program cannot be read"));
+        assert!(crate::startup::windows_place(&env, &denied), "an entry that cannot be looked at counts as the system's");
+        assert!(!crate::startup::windows_place(&env, &dir.path().join("missing.exe")));
+        assert_eq!(canon_if_exists(&denied).file_name(), denied.file_name());
     }
 
     #[test]

@@ -77,11 +77,11 @@ fn read_reparse(path: &Path) -> Option<Vec<u8>> {
 // WindowsApps target directly from an elevated one is not measured; upgrade: measure it with package identity and allow it if it works.
 pub fn alias(env: &Env) -> Option<PathBuf> {
     if let Some(s) = &env.managers.winget_stand_in {
-        return s.is_file().then(|| s.clone());
+        return (crate::paths::look(s) == crate::paths::Look::File).then(|| s.clone());
     }
     let alias = env.managers.local_app_data.join(r"Microsoft\WindowsApps\winget.exe");
     let strings = parse_appexeclink(&read_reparse(&alias)?)?;
-    (alias_strings_ok(&strings, &env.managers.program_files) && Path::new(&strings[2]).is_file()).then_some(alias)
+    (alias_strings_ok(&strings, &env.managers.program_files) && crate::paths::look(Path::new(&strings[2])) == crate::paths::Look::File).then_some(alias)
 }
 
 /// A winget portable package's Uninstall entry (`UninstallString` = `winget uninstall --product-code <key>`, `WinGetInstallerType` = `portable`, user scope):
@@ -421,7 +421,7 @@ pub fn upgrade(env: &Env, app_id: &str, winget_id: &str, from: &str, to: &str, o
     }
     let cmd = tool_cmd(env, ["upgrade", "--id", winget_id, "-e", "-s", "winget", "--version", to, "--disable-interactivity"].map(String::from).to_vec()).ok_or_else(|| err(MANAGER_MISSING))?;
     let mut ms = crate::now_ms();
-    while dir(env).join(format!("up-{ms}.json")).exists() {
+    while !crate::paths::free(&dir(env).join(format!("up-{ms}.json")))? {
         ms += 1;
     }
     let mut up = Upgrade {

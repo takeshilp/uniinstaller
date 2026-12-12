@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Removing, keeping the data of, restoring and reinstalling a Store or MSIX package (docs/store-apps.md, sections 8 and 9), on the sandbox's
 //! package stand-in. Nothing here reaches a real package manager: `Env.packages` is the stand-in's registry key.
 mod common;

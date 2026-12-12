@@ -119,7 +119,9 @@ Moved to `docs/elevation-checks.md`: "Measured on the owner's machine", "Lab (st
 8. **Sandbox store** (`store.rs`): `<root>\pstore` has no DACL; the DACL is proven on temp dirs and in the lab.
 9. **Quarantine volume** (`scan.rs`): see above.
 10. **Folder creation on restore** (`paths.rs`): moves, restores and empty-folder removal work on checked handles; missing parent folders and removed empty folders are still created by path, so a swap
-    can make a restore create empty folders elsewhere (nothing is moved into them). Upgrade: create each level relative to a checked parent handle.
+    can make a restore create empty folders elsewhere (nothing is moved into them). Upgrade: create each level relative to a checked parent handle. **Closed for junctions made without rights**: the helper
+    runs with RedirectionGuard (docs/redirection-guard.md), so a restore whose parent chain starts behind such a junction fails with `REDIRECTED_DETAIL` and creates nothing (`tests/guard.rs`). It still holds for links an administrator made and
+    for a folder swapped for a plain folder.
 11. **Owner of files**: not checked (covered by the OWNER RIGHTS ACE).
 12. **Another admin account**: elevating with a different account gives that account its own stores and its history looks empty (`env.rs`).
 13. **Helper, same account only** (`helper.rs` `run_main`): exit 3 when the SID differs. Upgrade: map HKCU to `HKEY_USERS\<SID>` and resolve known folders through the client token.
@@ -133,12 +135,17 @@ Moved to `docs/elevation-checks.md`: "Measured on the owner's machine", "Lab (st
 20. **Uninstallers that need admin but do not ask** run unelevated unless the whole GUI runs as administrator ("Запуск от имени администратора"); the per-machine card strip names that fallback.
 21. **Restore point** (docs/restore-point.md, `restore_point.rs`): END right after BEGIN; the rate limit and the in-flight flag are per process; the wait is bounded at 10 minutes but creation cannot be cancelled; the elevated GUI sets no COM security (only the helper does). One `// shortcut:` each.
 
+22. **RedirectionGuard** (docs/redirection-guard.md, one `// shortcut:` each): (1) on a build without the policy the helper runs without it and nothing tells the user; upgrade: report the state in `Hello`. (2) A GUI started "Run as administrator" applies and restores without the guard (its children, the uninstallers, would inherit it); upgrade: route an elevated window's destructive requests through the helper. (3) `close_and_retry` does not restart the programs it closed in a guarded or elevated process; upgrade: let the GUI reopen them unelevated.
+
 ## Package-manager tools (roadmap 3i)
 The helper never runs a tool and gains no request for it: the GUI runs Scoop, Chocolatey and winget itself and reports `Native` with `NativeRun.tool`. winget never runs in an elevated process (its alias folder is user-writable); machine Chocolatey runs only in a GUI started as administrator on a root that passes `admin_only`; global Scoop never runs (docs/package-managers.md).
 
+## RedirectionGuard
+The helper turns on RedirectionGuard as its first statement (roadmap 9, `docs/redirection-guard.md`): junctions made without administrator rights are refused (error 448), so a swapped-in link cannot redirect an elevated read or write. The GUI never does (its children would inherit it).
+
 ## Not done
 No Program Files copy of the helper and no per-machine install (the trust root stays the per-user exe), no install traces in helper operations, no adoption of operations made without rights, no NSIS hook that removes
-the store, no RedirectionGuard (stage 2b in docs/research.md, not built: owner's decision), no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are
+the store, no ETW or job objects in the helper. The UAC prompt, consent, a declined prompt, Admin Approval Mode split tokens, other accounts and sessions and the real `runas` start are
 not exercised by the lab (the guest has UAC off); they are the owner's manual checks above.
 
 - Package requests (docs/store-apps.md, "The operation (S5)"): `RemovePackage`, `Reconcile`, `Reinstall` carry an operation id and a flag only; `Native` refuses a package operation, so the helper never records a result it did not produce.

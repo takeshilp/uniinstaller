@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Leftovers with no program (docs/orphans.md): report only. `sandbox::seed_orphans` makes one folder per rule; the search must put each where the rules
 //! say, and write nothing.
 mod common;

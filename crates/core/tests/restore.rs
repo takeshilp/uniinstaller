@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Per-item restore (`ops::restore_items`, `ops::restore_links`) on the fixture sandbox. Synthetic records are added to a real applied
 //! operation and saved with `ops::save`; nothing here touches the real system.
 mod common;

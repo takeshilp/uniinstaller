@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Read-only checks of the registry recall items against the real machine (docs/protocols.md, docs/usage-traces.md, docs/safety.md). Run with:
 //! `cargo test -p uni-core --test real_system_recall -- --ignored --nocapture`
 //! Nothing is written: `preview` is a dry run and the places are only enumerated.

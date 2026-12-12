@@ -134,15 +134,16 @@ pub fn image_text(raw: &str, windows_dir: &Path) -> String {
 /// The program a service runs: its ServiceDll, else the exe `split_command` finds in its command line (a bare name resolves to System32),
 /// else the command line's first token (quoted, or up to the first space) when no such file exists (a removed program).
 pub fn service_binary(s: &Svc, system_dir: &Path) -> PathBuf {
-    service_binary_in(s, system_dir, &|p| p.is_file())
+    service_binary_in(s, system_dir, &crate::paths::look)
 }
 
-/// `service_binary` with the file test behind `exists` (a restore asks whether the program is still in a quarantined folder).
-pub fn service_binary_in(s: &Svc, system_dir: &Path, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
+/// `service_binary` with the file test behind `look` (a restore asks whether the program is still in a quarantined folder). A command line that
+/// cannot be looked at (`Unknown`) falls back to the first token, as a missing program does.
+pub fn service_binary_in(s: &Svc, system_dir: &Path, look: &dyn Fn(&Path) -> crate::paths::Look) -> PathBuf {
     if let Some(d) = &s.dll {
         return PathBuf::from(d.trim().trim_matches('"'));
     }
-    if let Ok((exe, _)) = split_command(&s.image, system_dir, exists) {
+    if let Ok((exe, _)) = split_command(&s.image, system_dir, look) {
         return exe;
     }
     let t = s.image.trim();

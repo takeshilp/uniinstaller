@@ -1,3 +1,4 @@
+#![cfg_attr(test, allow(clippy::disallowed_methods))] // unit tests may use the plain existence checks (docs/redirection-guard.md)
 //! Uniinstaller core: no UI, shared by the CLI and the GUI.
 pub mod batch;
 pub mod browser;

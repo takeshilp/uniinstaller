@@ -717,7 +717,7 @@ async fn package_data(env: State<'_, Env>, id: String) -> Res<Option<PackageData
     let env = env.inner().clone();
     blocking(move || {
         let family = uni_core::msix::family_of_id(&id).ok_or_else(|| "not a package".to_string())?.to_string();
-        Ok(uni_core::msix::data_folder(&env, &family).filter(|d| d.is_dir()).map(|path| PackageData { size: uni_core::msix::folder_size(&path), path }))
+        Ok(uni_core::msix::data_folder(&env, &family).filter(|d| paths::look(d) == paths::Look::Dir).map(|path| PackageData { size: uni_core::msix::folder_size(&path), path }))
     })
     .await
 }
@@ -928,7 +928,7 @@ async fn reinstall_options(env: State<'_, Env>, other: State<'_, Other>, op_id: 
 #[tauri::command]
 async fn package_left(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Option<PathBuf>> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
-    blocking(move || Ok(read_op(&env, &other, &op_id)?.0.app.package.and_then(|p| p.mutable_path).filter(|p| p.is_dir()))).await
+    blocking(move || Ok(read_op(&env, &other, &op_id)?.0.app.package.and_then(|p| p.mutable_path).filter(|p| paths::look(p) == paths::Look::Dir))).await
 }
 
 /// Opens the Store page of a Store-signed package. The URI is built here from the operation's validated family name, never taken from the page.
@@ -1352,7 +1352,7 @@ fn explorer_arg(path: &str, exists: bool) -> Res<String> {
 
 #[tauri::command]
 fn open_in_explorer(path: String) -> Res<()> {
-    let arg = explorer_arg(&path, Path::new(&path).exists())?;
+    let arg = explorer_arg(&path, paths::present(Path::new(&path)))?;
     std::process::Command::new("explorer.exe").raw_arg(arg).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -1811,6 +1811,16 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "--helper") {
         // A non-Unicode helper argument fails closed, like any bad one.
         let Some(rest) = args[2..].iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<String>>>() else { std::process::exit(helper::exit::REFUSED) };
+        // RedirectionGuard (docs/redirection-guard.md): the elevated helper refuses a junction made without administrator rights from here on, whatever it
+        // reads or moves. The first statement that does anything, so `Env::system()` and the store checks run guarded. The helper starts no program of the
+        // user's, so nothing needs a junction of theirs (the one child path, Restart Manager's restart, is decided in `ops::close_and_retry`). Not
+        // switchable: no environment variable or setting reaches this.
+        // shortcut: on a Windows build without the policy the helper runs without it (the handle-based moves still hold) and nothing tells the user;
+        // upgrade: report the state in the helper's Hello if a support case needs it.
+        // shortcut: the GUI is never guarded, an elevated one included (started "Run as administrator"): every uninstaller and installer it starts would
+        // inherit the guard; upgrade: route an elevated window's destructive requests through the helper.
+        elevation::system32_dlls_only();
+        let _ = elevation::redirection_guard();
         std::process::exit(helper::run_main(&rest, env!("CARGO_PKG_VERSION")));
     }
     let base = match Env::from_process_env() {

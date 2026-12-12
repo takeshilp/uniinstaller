@@ -177,7 +177,8 @@ pub fn entry_state(app: &InstalledApp, launch: &Launch, exit_code: Option<u32>, 
     if is_inside(&launch.exe, windows_dir) {
         return EntryState::Present;
     }
-    if launch.exe.exists() { EntryState::Present } else { EntryState::Orphaned }
+    // cannot look: still present (the entry is never offered as orphaned on a guess)
+    if crate::paths::absent(&launch.exe) { EntryState::Orphaned } else { EntryState::Present }
 }
 
 /// The DisplayIcon file path: expanded, unquoted, without the trailing `,<index>`.

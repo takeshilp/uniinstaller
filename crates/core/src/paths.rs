@@ -77,15 +77,242 @@ pub fn is_drive_root(p: &Path) -> bool {
     is_local_abs(p) && norm(p).len() == 3
 }
 
+/// What a look at a path found. `Unknown` is "could not look": access denied, an untrusted junction (448, RedirectionGuard), a sharing
+/// violation, an unreachable share. `Path::exists` and `is_file` fold it into "no", which is wrong wherever "present" protects something and
+/// wherever "present" grants something; every existence check says which way `Unknown` goes (docs/redirection-guard.md, the site table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Absent,
+    File,
+    Dir,
+    Unknown,
+}
+
+/// An error that means the name cannot be there: "no such file or path", an invalid name, not a directory, too long. Every other error is
+/// "could not look".
+pub fn is_absent_error(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(2 | 3 | 123 | 161 | 206 | 267))
+}
+
+/// The `Look` of a metadata result.
+pub fn look_of(r: &io::Result<fs::Metadata>) -> Look {
+    match r {
+        // a junction is a symlink to Rust's `is_dir`, but its own attributes say folder
+        Ok(m) if m.is_dir() || m.file_attributes() & 0x10 != 0 => Look::Dir,
+        Ok(_) => Look::File,
+        Err(e) if is_absent_error(e) => Look::Absent,
+        Err(_) => Look::Unknown,
+    }
+}
+
+/// Looks at `p`, following a link at the end (a dangling link is Absent).
+pub fn look(p: &Path) -> Look {
+    look_of(&fs::metadata(p))
+}
+
+/// Looks at `p` itself: a link at the end is not followed (a link, even a dangling one, is a File or a Dir by its own attributes).
+pub fn look_link(p: &Path) -> Look {
+    look_of(&fs::symlink_metadata(p))
+}
+
+/// Absent for certain: the one answer that may stand for "gone" (a dangling reference, a missing file). `Unknown` is not absent.
+pub fn absent(p: &Path) -> bool {
+    look(p) == Look::Absent
+}
+
+/// `present` for the object itself: a link at the end is not followed (a dangling link is present).
+pub fn present_link(p: &Path) -> bool {
+    look_link(p) != Look::Absent
+}
+
+/// Class C (an id loop `while exists { n += 1 }`): true when nothing is at `p`, false when something is, an error when it cannot be looked at (the
+/// loop would never end on a path it cannot see).
+pub fn free(p: &Path) -> io::Result<bool> {
+    match look_link(p) {
+        Look::Absent => Ok(true),
+        Look::File | Look::Dir => Ok(false),
+        Look::Unknown => Err(io::Error::other(format!("cannot look at {}", p.display()))),
+    }
+}
+
+/// Not Absent: present, or cannot be told. For checks where presence protects.
+pub fn present(p: &Path) -> bool {
+    look(p) != Look::Absent
+}
+
 /// Any reparse tag counts (junction, symlink, cloud placeholder, mount point).
 pub fn is_reparse(p: &Path) -> io::Result<bool> {
     Ok(fs::symlink_metadata(p)?.file_attributes() & REPARSE_ATTR != 0)
 }
 
-/// `fs::canonicalize` of the deepest existing ancestor, remaining components appended verbatim, `\\?\` stripped.
+/// What one link read found (`resolve_links`).
+#[derive(Debug)]
+pub enum Read {
+    /// There, and not a mount point.
+    NotLink,
+    /// The name is not there.
+    NotFound,
+    /// A mount point (junction) with this substitute name, as stored (`\??\X:\...`).
+    Mount(String),
+    Err(io::Error),
+}
+
+/// `ERROR_UNTRUSTED_MOUNT_POINT`: RedirectionGuard refused a junction made without administrator rights (docs/redirection-guard.md).
+pub const UNTRUSTED_MOUNT_POINT: i32 = 448;
+/// `ERROR_CANT_RESOLVE_FILENAME`: too many links, or a loop.
+const CANT_RESOLVE: i32 = 1921;
+/// Substitutions `resolve_links` makes before it gives up (Windows itself allows 63 reparse points in one path).
+const MAX_LINKS: u32 = 63;
+
+fn untrusted() -> io::Error {
+    io::Error::from_raw_os_error(UNTRUSTED_MOUNT_POINT)
+}
+
+/// `X:` and the components of a local absolute path; `.` and `..` components and components ending in `.` or a space are refused (448): Windows would
+/// read them differently from the text.
+fn drive_and_components(s: &str) -> io::Result<(String, Vec<String>)> {
+    let s = strip_verbatim(&s.replace('/', "\\"));
+    let b = s.as_bytes();
+    if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+        return Err(untrusted());
+    }
+    let comps: Vec<String> = s[3..].split('\\').filter(|c| !c.is_empty()).map(str::to_string).collect();
+    if comps.iter().any(|c| c == "." || c == ".." || c.ends_with('.') || c.ends_with(' ')) {
+        return Err(untrusted());
+    }
+    Ok((s[..2].to_string(), comps))
+}
+
+/// The one accepted form of a mount point's target: the substitute name `\??\X:\...`. Every other form (UNC, `GLOBALROOT`, `Volume{..}`, `RPC Control`,
+/// a relative name) is 448.
+fn target_of(sub: &str) -> io::Result<(String, Vec<String>)> {
+    let rest = sub.strip_prefix(r"\??\").ok_or_else(untrusted)?;
+    drive_and_components(rest)
+}
+
+// shortcut: each link is read and the result used later with no handle held, so a link swapped in between is not noticed here; every destructive step
+// still acts through checked handles (`move_checked`, `restore_path`) and `is_canonical` refuses a path with a link in it, so this is analysis only; no upgrade needed.
+// shortcut: only mount points (junctions) are resolved; a symbolic link is not refused by the guard, so it never gets here, and its behaviour under the guard is not measured.
+/// Walks `p` (a local absolute path) from the drive root and replaces every mount point on the way by its target, until none is left. `read` says what
+/// each prefix is. Pure: nothing is opened here. A missing component ends the walk (the rest is appended as written, like `canonical`). At most
+/// 63 substitutions, else 1921; a target of any other form than `\??\X:\...` and every other reparse tag is 448.
+pub fn resolve_links(p: &Path, read: &dyn Fn(&Path) -> Read) -> io::Result<PathBuf> {
+    let (mut drive, mut comps) = drive_and_components(&p.to_string_lossy())?;
+    let mut substitutions = 0u32;
+    'restart: loop {
+        let mut cur = PathBuf::from(format!("{drive}\\"));
+        for i in 0..comps.len() {
+            cur.push(&comps[i]);
+            match read(&cur) {
+                Read::NotLink => {}
+                Read::NotFound => break,
+                Read::Mount(t) => {
+                    substitutions += 1;
+                    if substitutions > MAX_LINKS {
+                        return Err(io::Error::from_raw_os_error(CANT_RESOLVE));
+                    }
+                    let (d, mut c) = target_of(&t)?;
+                    c.extend_from_slice(&comps[i + 1..]);
+                    (drive, comps) = (d, c);
+                    continue 'restart;
+                }
+                Read::Err(e) => return Err(e),
+            }
+        }
+        let mut out = PathBuf::from(format!("{drive}\\"));
+        out.extend(&comps);
+        return Ok(out);
+    }
+}
+
+/// The oracle of `resolve_links`: opens `p` itself (no link is followed; attributes only) and reads its reparse data. Not a reparse point (4390) is
+/// `NotLink`, a missing name `NotFound`; any tag but a mount point is 448.
+pub fn read_mount_point(p: &Path) -> Read {
+    use windows::Win32::System::IO::DeviceIoControl;
+    const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
+    const MAX: usize = 16 * 1024;
+    let f = match fs::OpenOptions::new().access_mode(READ_ATTRIBUTES).share_mode(7).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(p) {
+        Ok(f) => f,
+        Err(e) if matches!(e.raw_os_error(), Some(2 | 3)) => return Read::NotFound,
+        Err(e) => return Read::Err(e),
+    };
+    let mut buf = vec![0u8; MAX];
+    let mut n = 0u32;
+    // SAFETY: the buffer has MAX bytes and is passed with that size; the handle is valid for the call.
+    let r = unsafe { DeviceIoControl(HANDLE(f.as_raw_handle()), FSCTL_GET_REPARSE_POINT, None, 0, Some(buf.as_mut_ptr().cast()), MAX as u32, Some(&mut n), None) };
+    if let Err(e) = r {
+        return if e.code().0 as u32 & 0xFFFF == 4390 { Read::NotLink } else { Read::Err(io::Error::from_raw_os_error((e.code().0 as u32 & 0xFFFF) as i32)) };
+    }
+    buf.truncate(n as usize);
+    parse_mount_point(&buf).map_or_else(|| Read::Err(untrusted()), Read::Mount)
+}
+
+/// The reparse data of a mount point whose substitute name is `\??\<target>` and print name `<target>` (the layout `parse_mount_point` reads).
+fn mount_point_data(target: &str) -> Vec<u8> {
+    let enc = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let (sub, print) = (enc(&format!(r"\??\{target}")), enc(target));
+    let mut b = Vec::new();
+    b.extend_from_slice(&TAG_MOUNT_POINT.to_le_bytes());
+    b.extend_from_slice(&((8 + sub.len() + 2 + print.len() + 2) as u16).to_le_bytes()); // data length: the four offsets and lengths plus both names and their NULs
+    b.extend_from_slice(&[0, 0]);
+    for v in [0u16, sub.len() as u16, (sub.len() + 2) as u16, print.len() as u16] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&sub);
+    b.extend_from_slice(&[0, 0]);
+    b.extend_from_slice(&print);
+    b.extend_from_slice(&[0, 0]);
+    b
+}
+
+/// A junction at `link` (a new folder) to `target`, made by the calling thread's token, in this process (no `cmd`, so a thread that impersonates a
+/// standard user makes a junction that RedirectionGuard counts as untrusted). Lab and tests only.
+pub fn make_mount_point(link: &Path, target: &Path) -> io::Result<()> {
+    use windows::Win32::System::IO::DeviceIoControl;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    fs::create_dir(link)?;
+    let made = (|| {
+        let f = fs::OpenOptions::new().write(true).share_mode(7).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(link)?;
+        let data = mount_point_data(&target.to_string_lossy());
+        let mut n = 0u32;
+        // SAFETY: the buffer holds a complete mount point reparse record and is passed with its length; the handle is valid for the call.
+        unsafe { DeviceIoControl(HANDLE(f.as_raw_handle()), FSCTL_SET_REPARSE_POINT, Some(data.as_ptr().cast()), data.len() as u32, None, 0, Some(&mut n), None) }
+            .map_err(|e| io::Error::from_raw_os_error((e.code().0 as u32 & 0xFFFF) as i32))
+    })();
+    if made.is_err() {
+        let _ = fs::remove_dir(link);
+    }
+    made
+}
+
+const TAG_MOUNT_POINT: u32 = 0xA000_0003;
+
+/// The substitute name of a mount point's reparse data; None for any other tag or a buffer that does not hold what it says.
+fn parse_mount_point(b: &[u8]) -> Option<String> {
+    let u16_at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
+    if u32::from_le_bytes(b.get(0..4)?.try_into().ok()?) != TAG_MOUNT_POINT {
+        return None;
+    }
+    let (off, len) = (u16_at(8)?, u16_at(10)?);
+    let raw = b.get(16 + off..16 + off + len)?;
+    if len == 0 || len % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    String::from_utf16(&units).ok()
+}
+
+/// `canonical` resolves a refused (448) path this many times at most, then gives up (a path that keeps being refused after its links were replaced).
+const MAX_RESOLVES: u32 = 8;
+
+#[allow(clippy::disallowed_methods, reason = "the one place that canonicalizes")]
+/// `fs::canonicalize` of the deepest existing ancestor, remaining components appended verbatim, `\\?\` stripped. In a process with RedirectionGuard
+/// a junction made without administrator rights gives 448; its target is then read by hand (`resolve_links`, mount points only) and the walk goes on
+/// with the resolved path: the answer is the same as without the guard.
 pub fn canonical(p: &Path) -> io::Result<PathBuf> {
     let mut rest: Vec<OsString> = Vec::new();
     let mut cur = p.to_path_buf();
+    let mut resolves = 0u32;
     let base = loop {
         match fs::canonicalize(&cur) {
             Ok(c) => break c,
@@ -93,6 +320,10 @@ pub fn canonical(p: &Path) -> io::Result<PathBuf> {
                 let name = cur.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no existing ancestor"))?.to_os_string();
                 rest.push(name);
                 cur = cur.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no existing ancestor"))?.to_path_buf();
+            }
+            Err(e) if e.raw_os_error() == Some(UNTRUSTED_MOUNT_POINT) && resolves < MAX_RESOLVES => {
+                resolves += 1;
+                cur = resolve_links(&cur, &read_mount_point)?;
             }
             Err(e) => return Err(e),
         }
@@ -457,10 +688,19 @@ fn delete_on_close(f: &File) -> bool {
 /// Moves the quarantined payload `q` back to `original`. Never overwrites. The destination folder must still be itself when the payload moves.
 // shortcut: missing parent folders are created by path (`create_dir_all`), so a folder swapped into the path can make a restore create empty folders
 // elsewhere (nothing is moved into them: the final-path check refuses); create each level relative to a checked parent handle if that matters.
+// Closed for a junction made without rights: the helper runs with RedirectionGuard, which refuses to traverse it (error 448), and nothing is created.
 pub fn restore_path(q: &Path, original: &Path) -> (RestoreStatus, Option<String>) {
-    let fail = |e: io::Error| (RestoreStatus::Failed, Some(e.to_string()));
+    // an untrusted link in the way (RedirectionGuard refuses to traverse it) is the redirected-folder answer, not a bare error code
+    let fail = |e: io::Error| {
+        let detail = if e.raw_os_error() == Some(UNTRUSTED_MOUNT_POINT) { REDIRECTED_DETAIL.to_string() } else { e.to_string() };
+        (RestoreStatus::Failed, Some(detail))
+    };
     let (Some(parent), Some(name)) = (original.parent(), original.file_name()) else { return fail(io::ErrorKind::InvalidInput.into()) };
     if let Err(e) = fs::create_dir_all(parent) {
+        // the parent is itself an untrusted junction: `create_dir_all` cannot see it as a folder and reports "already exists"
+        if e.raw_os_error() == Some(183) && is_reparse(parent).unwrap_or(false) {
+            return fail(io::Error::from_raw_os_error(UNTRUSTED_MOUNT_POINT));
+        }
         return fail(e);
     }
     let dir = match open_dir(parent) {
@@ -479,8 +719,27 @@ pub fn restore_path(q: &Path, original: &Path) -> (RestoreStatus, Option<String>
     }
 }
 
+/// The entries of a folder: `None` when it is certainly not there, an error when it cannot be listed (class E: an unreadable list is not an empty one).
+pub fn read_dir_opt(p: &Path) -> io::Result<Option<fs::ReadDir>> {
+    match fs::read_dir(p) {
+        Ok(rd) => Ok(Some(rd)),
+        Err(e) if is_absent_error(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `Some(true)` for a plain folder (not a link), `Some(false)` for anything else that is there or is not, `None` when it cannot be looked at.
+pub(crate) fn real_dir_state(p: &Path) -> Option<bool> {
+    match fs::symlink_metadata(p) {
+        Ok(m) => Some(m.is_dir() && m.file_attributes() & REPARSE_ATTR == 0),
+        Err(e) if is_absent_error(&e) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// A plain folder; one that cannot be looked at is not (a merge or a grant needs a certain yes).
 pub(crate) fn is_real_dir(p: &Path) -> bool {
-    fs::symlink_metadata(p).map(|m| m.is_dir() && m.file_attributes() & REPARSE_ATTR == 0).unwrap_or(false)
+    real_dir_state(p) == Some(true)
 }
 
 fn merge_dirs(q: &Path, original: &Path) -> (RestoreStatus, Option<String>) {
@@ -522,9 +781,168 @@ pub fn make_junction(link: &Path, target: &Path) -> io::Result<()> {
     if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).to_string())) }
 }
 
+/// A path that is there but cannot be looked at, even by an administrator: the same "could not look" an untrusted junction gives (error 448).
+#[cfg(test)]
+pub(crate) fn denied() -> Option<PathBuf> {
+    ["WPSettings.dat", "IndexerVolumeGuid", "tracking.log", "SPP"].iter().map(|n| Path::new(r"C:\System Volume Information").join(n)).find(|p| look(p) == Look::Unknown)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Existence idioms that fold "could not look" into "no": `metadata(..).is_ok()` and its kin. The clippy ban (clippy.toml) covers `Path::exists`
+    /// and friends; this scan covers the `fs::` functions. Test modules are not scanned. Allowed: a line with a reason below.
+    #[test]
+    fn no_metadata_existence_idioms() {
+        // (file, text of the line, why it may stay)
+        const ALLOWED: &[(&str, &str, &str)] = &[
+            ("finder.rs", "File::open(path).and_then(|f| f.take(URL_CAP)", "a read of a file, not an existence check: an unreadable file is the error"),
+            ("store.rs", "std::fs::symlink_metadata(d).is_err()", "create-if-absent of the store's own folders: Unknown goes on to create_dir, which fails the same way"),
+        ];
+        fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+        assert!(all.len() > 40);
+        let marker = ["#[cfg(test)]", "mod tests {"].join("\n");
+        let mut bad = Vec::new();
+        for f in all {
+            let src = fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
+            let body = src.split(&marker).next().unwrap();
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            for (n, line) in body.lines().enumerate() {
+                let t = line.trim_start();
+                if t.starts_with("//") {
+                    continue;
+                }
+                let metadata = line.contains("metadata(");
+                let open = line.contains("File::open(") || line.contains(".open(");
+                let verdict = line.contains(".is_ok()") || line.contains(".is_err()") || line.contains(".ok().is_some()") || line.contains(".ok().is_none()");
+                if (metadata || open) && verdict && !ALLOWED.iter().any(|(file, text, _)| *file == name && line.contains(text)) {
+                    bad.push(format!("{name}:{}: {t}", n + 1));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "an existence idiom that reads \"could not look\" as \"no\"; use paths::look, or list it in ALLOWED with a reason:\n{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn look_tells_absent_from_cannot_look() {
+        let err = |c: i32| -> io::Result<fs::Metadata> { Err(io::Error::from_raw_os_error(c)) };
+        for c in [2, 3, 123, 161, 206, 267] {
+            assert_eq!(look_of(&err(c)), Look::Absent, "{c}");
+        }
+        for c in [5, 32, 21, 53, 448, 1920, 1921] {
+            assert_eq!(look_of(&err(c)), Look::Unknown, "{c}");
+        }
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("f"), b"x").unwrap();
+        assert_eq!((look(t.path()), look(&t.path().join("f")), look(&t.path().join("nope")), look(&t.path().join(r"f\x"))), (Look::Dir, Look::File, Look::Absent, Look::Absent), "a file used as a folder is absent");
+        assert!(free(&t.path().join("nope")).unwrap() && !free(t.path()).unwrap());
+        assert!(read_dir_opt(&t.path().join("nope")).unwrap().is_none() && read_dir_opt(t.path()).unwrap().is_some());
+        assert_eq!((real_dir_state(t.path()), real_dir_state(&t.path().join("f")), real_dir_state(&t.path().join("nope"))), (Some(true), Some(false), Some(false)));
+        // a junction is a folder by its own attributes
+        let target = t.path().join("target");
+        fs::create_dir(&target).unwrap();
+        make_junction(&t.path().join("j"), &target).unwrap();
+        assert_eq!(look_link(&t.path().join("j")), Look::Dir);
+        assert_eq!(real_dir_state(&t.path().join("j")), Some(false));
+        let Some(d) = denied() else {
+            eprintln!("skipped: no path that is denied to this account was found under System Volume Information");
+            return;
+        };
+        let d = d.as_path();
+        assert_eq!((look(d), look_link(d), present(d), present_link(d), absent(d)), (Look::Unknown, Look::Unknown, true, true, false));
+        assert!(free(d).is_err());
+        assert!(read_dir_opt(d.parent().unwrap()).is_err(), "an unreadable folder is an error, not an empty list");
+        assert!(!is_real_dir(d) && real_dir_state(d).is_none());
+    }
+
+    /// A fake file system for `resolve_links`: `links` maps a prefix to its substitute name; a prefix in `missing` is not there; others are plain.
+    fn walker<'a>(links: &'a [(&'a str, &'a str)], missing: &'a [&'a str]) -> impl Fn(&Path) -> Read + 'a {
+        move |p: &Path| {
+            let n = norm(p);
+            if let Some((_, t)) = links.iter().find(|(l, _)| norm(Path::new(l)) == n) {
+                return if *t == "<err>" { Read::Err(io::Error::from_raw_os_error(5)) } else { Read::Mount((*t).to_string()) };
+            }
+            if missing.iter().any(|m| norm(Path::new(m)) == n) { Read::NotFound } else { Read::NotLink }
+        }
+    }
+
+    fn resolved(p: &str, links: &[(&str, &str)], missing: &[&str]) -> Result<String, i32> {
+        resolve_links(Path::new(p), &walker(links, missing)).map(|r| r.to_string_lossy().into_owned()).map_err(|e| e.raw_os_error().unwrap_or(-1))
+    }
+
+    #[test]
+    fn resolver_table() {
+        // a plain path, a link in the middle, a link at the end, a chain
+        assert_eq!(resolved(r"C:\a\b", &[], &[]).unwrap(), r"C:\a\b");
+        assert_eq!(resolved(r"C:\u\j\x", &[(r"C:\u\j", r"\??\C:\real\t")], &[]).unwrap(), r"C:\real\t\x");
+        assert_eq!(resolved(r"C:\u\j", &[(r"C:\u\j", r"\??\D:\t")], &[]).unwrap(), r"D:\t");
+        assert_eq!(resolved(r"C:\u\j\x", &[(r"C:\u\j", r"\??\C:\k"), (r"C:\k", r"\??\C:\real")], &[]).unwrap(), r"C:\real\x");
+        // the target is itself under a link elsewhere
+        assert_eq!(resolved(r"C:\j\x", &[(r"C:\j", r"\??\C:\a\k"), (r"C:\a\k", r"\??\C:\z")], &[]).unwrap(), r"C:\z\x");
+        // a missing component ends the walk; the rest is appended as written
+        assert_eq!(resolved(r"C:\u\j\missing\y", &[(r"C:\u\j", r"\??\C:\t")], &[r"C:\t\missing"]).unwrap(), r"C:\t\missing\y");
+        assert_eq!(resolved(r"C:\nothing\y", &[], &[r"C:\nothing"]).unwrap(), r"C:\nothing\y");
+        // verbatim and slashes
+        assert_eq!(resolved(r"\\?\C:\u\j/x", &[(r"C:\u\j", r"\??\C:\t")], &[]).unwrap(), r"C:\t\x");
+        // 63 links resolve, the 64th and a loop do not (1921)
+        let names: Vec<(String, String)> = (0..64).map(|i| (format!(r"C:\l{i}"), format!(r"\??\C:\l{}", i + 1))).collect();
+        let chain = |n: usize| -> Vec<(&str, &str)> { names[..n].iter().map(|(a, b)| (a.as_str(), b.as_str())).collect() };
+        assert_eq!(resolved(r"C:\l0", &chain(63), &[]).unwrap(), r"C:\l63");
+        assert_eq!(resolved(r"C:\l0", &chain(64), &[]).unwrap_err(), 1921);
+        assert_eq!(resolved(r"C:\a", &[(r"C:\a", r"\??\C:\b"), (r"C:\b", r"\??\C:\a")], &[]).unwrap_err(), 1921, "a loop");
+        // refused (448) before anything is read: `.`, `..`, a trailing dot or space, a relative or UNC path
+        for bad in [r"C:\a\..\b", r"C:\a\.\b", r"C:\a.\b", r"C:\a \b", r"x\y", r"\\srv\sh\x"] {
+            assert_eq!(resolved(bad, &[], &[]).unwrap_err(), 448, "{bad}");
+        }
+        // every target form but `\??\X:\...` is refused
+        for t in [r"\??\UNC\srv\sh", r"\??\GLOBALROOT\Device\x", r"\??\Volume{1234}\", r"\RPC Control\x", r"C:\plain", r"\??\C:\a\..\b", r"\??\C:\a.\b", r"\??\", "", r"\??\1:\x"] {
+            assert_eq!(resolved(r"C:\j\x", &[(r"C:\j", t)], &[]).unwrap_err(), 448, "{t:?}");
+        }
+        // a read error stops the walk and is passed on
+        assert_eq!(resolved(r"C:\j\x", &[(r"C:\j", "<err>")], &[]).unwrap_err(), 5);
+    }
+
+    #[test]
+    fn mount_point_data_round_trips() {
+        let d = mount_point_data(r"C:\Some Folder\x");
+        assert_eq!(parse_mount_point(&d).as_deref(), Some(r"\??\C:\Some Folder\x"));
+        assert_eq!(u16::from_le_bytes([d[4], d[5]]) as usize, d.len() - 8);
+    }
+
+    #[test]
+    fn mount_point_data_is_parsed_strictly() {
+        let data = |tag: u32, sub: &str| {
+            let units: Vec<u8> = sub.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let mut b = Vec::new();
+            b.extend(tag.to_le_bytes());
+            b.extend(((units.len() + 12) as u16).to_le_bytes());
+            b.extend([0, 0]);
+            b.extend([0, 0]);
+            b.extend((units.len() as u16).to_le_bytes());
+            b.extend((units.len() as u16 + 2).to_le_bytes());
+            b.extend([0, 0]);
+            b.extend(&units);
+            b
+        };
+        assert_eq!(parse_mount_point(&data(0xA000_0003, r"\??\C:\t")).as_deref(), Some(r"\??\C:\t"));
+        assert_eq!(parse_mount_point(&data(0xA000_000C, r"\??\C:\t")), None, "a symbolic link tag");
+        assert_eq!(parse_mount_point(&data(0x8000_0017, r"\??\C:\t")), None, "another tag");
+        assert_eq!(parse_mount_point(&data(0xA000_0003, "")), None, "an empty name");
+        assert_eq!(parse_mount_point(&[]), None);
+        assert_eq!(parse_mount_point(&data(0xA000_0003, r"\??\C:\t")[..20]), None, "a buffer shorter than it says");
+    }
 
     #[test]
     fn norm_and_inside() {

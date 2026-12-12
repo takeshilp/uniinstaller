@@ -605,7 +605,7 @@ pub fn seed_orphans(env: &Env) -> Result<()> {
         for e in fs::read_dir(root)?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             let p = e.path();
-            let seeded_here = !crate::paths::is_reparse(&p).unwrap_or(true) && p.is_dir() && !n.starts_with("Sandbox") && n != "Microsoft" && n != "Programs";
+            let seeded_here = !crate::paths::is_reparse(&p).unwrap_or(true) && crate::paths::look(&p) == crate::paths::Look::Dir && !n.starts_with("Sandbox") && n != "Microsoft" && n != "Programs";
             if seeded_here {
                 age_tree(&p, 200)?;
             }
@@ -987,7 +987,7 @@ pub fn clean(root: &Path, tag: &str) -> Result<()> {
     if !valid_tag(tag) {
         return Err(Error("invalid sandbox tag".into()));
     }
-    if !is_local_abs(root) || !root.join(SANDBOX_MARKER).is_file() {
+    if !is_local_abs(root) || crate::paths::look(&root.join(SANDBOX_MARKER)) != crate::paths::Look::File {
         return Err(Error(format!("refusing to clean {}: no sandbox marker", root.display())));
     }
     let key = RegPath::new(crate::model::Hive::Hkcu, crate::model::View::V64, format!(r"{TEST_KEY_PREFIX}\{tag}"));

@@ -60,7 +60,8 @@ pub(crate) struct OpGuard {
 pub(crate) fn lock_op(env: &Env, op_id: &str) -> Result<OpGuard> {
     let m = lock();
     let dir = op_dir(env, op_id);
-    if !dir.is_dir() {
+    // a folder that cannot be looked at is not "no folder": the lock file is then taken (or refused) as usual
+    if paths::absent(&dir) {
         return Ok(OpGuard { _f: None, _m: m });
     }
     Ok(OpGuard { _f: Some(hold_lock_file(&dir.join("lock"), OP_BUSY)?), _m: m })
@@ -131,7 +132,7 @@ fn manifest_path(env: &Env, id: &str) -> PathBuf {
 
 /// Whether `env`'s store holds a manifest for this id (the GUI routes an operation to the store it lives in).
 pub fn exists(env: &Env, op_id: &str) -> bool {
-    valid_op_id(op_id).is_ok() && manifest_path(env, op_id).is_file()
+    valid_op_id(op_id).is_ok() && paths::look(&manifest_path(env, op_id)) == paths::Look::File
 }
 
 // shortcut: manifests store registry backups in clear text; encrypt with DPAPI if settings keys with tokens become common.
@@ -494,7 +495,7 @@ pub(crate) fn is_self(app: &InstalledApp) -> bool {
 /// Writes the operation record; the id is the first free `op-<ms>`.
 fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, msi: Option<MsiManifest>) -> Result<Operation> {
     let mut ms = now_ms();
-    while op_dir(env, &format!("op-{ms}")).exists() {
+    while !paths::free(&op_dir(env, &format!("op-{ms}")))? {
         ms += 1;
     }
     let mut op = Operation {
@@ -801,6 +802,10 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
 
 // shortcut: a restored item is final for its operation (its apply status stays `Removed`, which `is_final` skips), so removing it again needs a
 // new operation; upgrade: let apply take a record whose `restore == Restored` and journal a new backup.
+/// A restore found the backup or the original location unreadable (access denied, a link it may not follow): nothing was moved.
+pub(crate) const CANNOT_LOOK_BACKUP: &str = "cannot look at the backup";
+pub(crate) const CANNOT_LOOK_ORIGINAL: &str = "cannot look at the original location";
+
 fn is_final(s: ItemStatus) -> bool {
     matches!(s, ItemStatus::Removed | ItemStatus::NotFound | ItemStatus::Reverted)
 }
@@ -808,7 +813,7 @@ fn is_final(s: ItemStatus) -> bool {
 /// A service or task that cannot be read counts as existing (fail closed): nothing is then reported as "already gone".
 fn target_exists(env: &Env, t: &Target) -> bool {
     match t {
-        Target::Path { path, .. } => fs::symlink_metadata(path).is_ok(),
+        Target::Path { path, .. } => paths::present_link(path),
         Target::RegKey { key } => registry::exists(key),
         Target::RegValue { key, name } | Target::RegRevert { key, name, .. } => registry::read_value(key, name).is_ok(),
         Target::Service { name } => sysobj::service(env, name).map(|s| s.is_some()).unwrap_or(true),
@@ -843,7 +848,8 @@ fn same_ident(a: &Ident, b: &Ident) -> bool {
 fn recover_in_progress(env: &Env, op: &mut Operation) {
     for i in op.items.iter_mut().filter(|i| i.status == ItemStatus::InProgress) {
         let done = match &i.target {
-            Target::Path { .. } => i.quarantine.as_deref().is_some_and(Path::exists),
+            // done only when the payload is seen there: a payload that cannot be looked at leaves the record in progress
+            Target::Path { .. } => i.quarantine.as_deref().is_some_and(|q| matches!(paths::look_link(q), paths::Look::File | paths::Look::Dir)),
             Target::RegRevert { key, name, previous } => registry::read_value(key, name).is_ok_and(|v| registry::same_data(&v, previous)),
             t => !target_exists(env, t),
         };
@@ -887,11 +893,12 @@ pub fn apply_seen(env: &Env, op_id: &str, plan_ms: u64, candidate_ids: &[String]
 
 /// The first free `q\<n>_<name>` from `n` on: not on disk and not named by any record (a stuck record keeps its slot, so a payload found
 /// there by `recover_in_progress` is always that record's).
-fn quarantine_slot(qdir: &Path, items: &[ItemRecord], mut n: usize, name: &str) -> PathBuf {
+/// A slot that cannot be looked at is an error (class C): the loop would never end on paths it cannot see.
+fn quarantine_slot(qdir: &Path, items: &[ItemRecord], mut n: usize, name: &str) -> Result<PathBuf> {
     loop {
         let dst = qdir.join(format!("{n}_{name}"));
-        if !dst.exists() && !items.iter().any(|i| i.quarantine.as_deref() == Some(dst.as_path())) {
-            return dst;
+        if paths::free(&dst)? && !items.iter().any(|i| i.quarantine.as_deref() == Some(dst.as_path())) {
+            return Ok(dst);
         }
         n += 1;
     }
@@ -1003,7 +1010,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             Target::Path { path, .. } => {
                 fs::create_dir_all(&qdir)?;
                 let name = path.file_name().map(|n| safe_file_name(&n.to_string_lossy())).unwrap_or_default();
-                rec.quarantine = Some(quarantine_slot(&qdir, &op.items, op.items.len(), &name));
+                rec.quarantine = Some(quarantine_slot(&qdir, &op.items, op.items.len(), &name)?);
                 rec.size = Some(c.size);
             }
             Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => rec.reg_backup = Some(c.ident.clone()),
@@ -1153,7 +1160,9 @@ fn holders_of(op: &Operation) -> Vec<ItemHolders> {
             match rm::holders(&b.files) {
                 Ok((mut hs, reasons)) => {
                     for h in &mut hs {
-                        h.block = rm::block(h, std::process::id(), uninstaller);
+                        // an unreadable token counts as elevated: refused (`rm::block`)
+                        let elevated = crate::elevation::process_info(h.pid).map(|(_, e, _)| e).unwrap_or(true);
+                        h.block = rm::block(h, std::process::id(), uninstaller, elevated);
                     }
                     (out.holders, out.reasons) = (hs, reasons);
                 }
@@ -1171,6 +1180,16 @@ pub fn lock_holders(env: &Env, op_id: &str) -> Result<Vec<ItemHolders>> {
     let op = load(env, op_id)?;
     forced_in_scope(env, &op)?;
     Ok(holders_of(&op))
+}
+
+/// Whether the Restart Manager may restart the programs it closed: only from a process that is neither guarded nor elevated. A program restarted by the
+/// manager is started with the caller's token and policies, so one started from the helper (always elevated and guarded) would run with its rights and
+/// inherit RedirectionGuard (measured in the lab: `nsis-user`, docs/redirection-guard.md; there the restart itself failed with error 352, so the
+/// inheritance was not observed and the safe answer stays).
+// shortcut: programs closed for a retry are not reopened in the helper (the restart would inherit its guard and its rights) and `Closed.restart_error`
+// stays empty; upgrade: let the GUI reopen them unelevated from the list the close returned.
+pub fn restart_allowed(guarded: bool, elevated: bool) -> bool {
+    !guarded && !elevated
 }
 
 /// Closes the programs the user confirmed (only those: a fresh look at the holders must be a subset of `confirmed`, and nothing blocked, nothing
@@ -1205,7 +1224,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
     let (still_running, closed): (Vec<Holder>, Vec<Holder>) =
         close.into_iter().partition(|h| alive(&ProcInfo { pid: h.pid, image: String::new(), created: h.started, exit_code: None }));
     let applied = apply_locked(env, op_id, &ids, None);
-    let restart_error = closing.as_ref().and_then(|c| c.restart().err()).map(|e| e.to_string());
+    let restart_error = closing.as_ref().filter(|_| restart_allowed(crate::elevation::redirection_flags(None).is_some_and(|f| f & 1 != 0), crate::elevation::is_elevated())).and_then(|c| c.restart().err()).map(|e| e.to_string());
     drop(closing);
     Ok(Closed { op: applied?, closed, still_running, shutdown_error, restart_error })
 }
@@ -1315,7 +1334,7 @@ fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> 
         return Err(Error(package::PKG_UNSETTLED.into()));
     }
     let q = op_dir(env, op_id).join("q");
-    let on_disk = fs::symlink_metadata(&q).is_ok();
+    let on_disk = paths::present_link(&q); // cannot look: counts as there, and `is_plain_dir_at` below then refuses
     if !has_backup(&op) && !on_disk {
         return Err(Error(PURGE_NOTHING.into()));
     }
@@ -1405,7 +1424,7 @@ fn manifest_written_ms(env: &Env, id: &str) -> Option<u64> {
 pub fn retention(env: &Env, other: Option<&Env>, now: u64) -> Result<Retained> {
     guard(env)?;
     let mut out = Retained::default();
-    let Ok(rd) = fs::read_dir(ops_dir(env)) else { return Ok(out) };
+    let Some(rd) = paths::read_dir_opt(&ops_dir(env))? else { return Ok(out) };
     let mut ids: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|id| valid_op_id(id).is_ok()).collect();
     ids.sort();
     for id in ids {
@@ -1565,7 +1584,8 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
             None => None,
             Some(q) => {
                 let group = restore_group(env, op, &item.candidate_id, path);
-                if q.exists() {
+                let ql = paths::look_link(q);
+                if matches!(ql, paths::Look::File | paths::Look::Dir) {
                     if !is_inside(q, q_root) || !q.parent().is_some_and(is_canonical) {
                         Some((RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into())))
                     } else if let Some(why) = restore_block(env, path, group, install_dir, Some(op)) {
@@ -1573,10 +1593,15 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
                     } else {
                         Some(restore_path(q, path))
                     }
-                } else if fs::symlink_metadata(path).is_ok() {
-                    Some((RestoreStatus::Restored, Some("was not moved".into())))
+                } else if ql == paths::Look::Unknown {
+                    Some((RestoreStatus::Failed, Some(CANNOT_LOOK_BACKUP.into())))
                 } else {
-                    Some((RestoreStatus::Missing, Some("no payload and nothing at the original location".into())))
+                    // the payload is certainly not there: "was not moved" needs the original certainly there, "missing" needs both certainly gone
+                    match paths::look_link(path) {
+                        paths::Look::File | paths::Look::Dir => Some((RestoreStatus::Restored, Some("was not moved".into()))),
+                        paths::Look::Absent => Some((RestoreStatus::Missing, Some("no payload and nothing at the original location".into()))),
+                        paths::Look::Unknown => Some((RestoreStatus::Failed, Some(CANNOT_LOOK_ORIGINAL.into()))),
+                    }
                 }
             }
         },
@@ -1610,7 +1635,7 @@ fn recover_interrupted(op: &mut Operation) {
             let i = &op.items[n];
             let (Target::Path { path, .. }, Some(q)) = (&i.target, &i.quarantine) else { return false };
             restore_interrupted(i)
-                && fs::symlink_metadata(q).is_err()
+                && paths::look_link(q) == paths::Look::Absent
                 && op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == i.candidate_id)).and_then(|c| path_id(&c.ident)).is_some_and(|id| paths::file_id(path).is_ok_and(|now| now == id))
         })
         .collect();
@@ -1737,7 +1762,7 @@ pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks 
         .iter()
         .filter(|i| open(i))
         .filter(|i| match &i.target {
-            Target::Path { path, kind: PathKind::Dir } => fs::symlink_metadata(path).is_err(),
+            Target::Path { path, kind: PathKind::Dir } => paths::look_link(path) == paths::Look::Absent,
             Target::RegKey { key } => !registry::exists(key),
             _ => false,
         })
@@ -1767,7 +1792,7 @@ pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks 
     }
     // Services and tasks whose program file is inside a path item that stays removed.
     let open_paths: Vec<(&ItemRecord, &Path)> = op.items.iter().filter(|i| open(i)).filter_map(|i| if let Target::Path { path, .. } = &i.target { Some((i, path.as_path())) } else { None }).collect();
-    let exists = |p: &Path| p.is_file() || open_paths.iter().any(|(_, q)| paths::same_or_inside(p, q));
+    let exists = |p: &Path| if open_paths.iter().any(|(_, q)| paths::same_or_inside(p, q)) { paths::Look::File } else { paths::look(p) };
     let sys = &env.folders.system_dir;
     for x in &chosen {
         let bins: Vec<PathBuf> = match (&x.target, &x.reg_backup) {
@@ -1995,9 +2020,11 @@ pub fn summary(op: &Operation) -> OpSummary {
 pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
     let mut out: Vec<(u64, HistoryEntry)> = Vec::new();
     // no `ops` folder yet: no operations, but upgrade records may exist
-    for e in fs::read_dir(ops_dir(env)).into_iter().flatten().flatten() {
+    // an unreadable folder is an error, not an empty history
+    for e in paths::read_dir_opt(&ops_dir(env))?.into_iter().flatten().flatten() {
         let id = e.file_name().to_string_lossy().to_string();
-        if valid_op_id(&id).is_err() || !e.path().is_dir() {
+        // a folder that cannot be looked at is still listed (as a broken row), never hidden
+        if valid_op_id(&id).is_err() || paths::look(&e.path()) == paths::Look::File {
             continue;
         }
         let num: u64 = id[3..].parse().unwrap_or(0);
@@ -2022,6 +2049,12 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_only_from_an_unguarded_unelevated_process() {
+        assert!(restart_allowed(false, false));
+        assert!(!restart_allowed(true, false) && !restart_allowed(false, true) && !restart_allowed(true, true));
+    }
 
     fn app() -> InstalledApp {
         InstalledApp {
@@ -2428,10 +2461,30 @@ mod tests {
         let q = t.path();
         let named = |p: PathBuf| ItemRecord { quarantine: Some(p), ..item(ItemStatus::InProgress) };
         let items = vec![named(q.join("2_a")), item(ItemStatus::Removed)];
-        assert_eq!(quarantine_slot(q, &[], 2, "a"), q.join("2_a"), "nothing on disk, no record");
-        assert_eq!(quarantine_slot(q, &items, 2, "a"), q.join("3_a"), "a record names 2_a although it is not on disk");
+        assert_eq!(quarantine_slot(q, &[], 2, "a").unwrap(), q.join("2_a"), "nothing on disk, no record");
+        assert_eq!(quarantine_slot(q, &items, 2, "a").unwrap(), q.join("3_a"), "a record names 2_a although it is not on disk");
         fs::write(q.join("3_a"), b"x").unwrap();
-        assert_eq!(quarantine_slot(q, &items, 2, "a"), q.join("4_a"), "3_a is on disk");
+        assert_eq!(quarantine_slot(q, &items, 2, "a").unwrap(), q.join("4_a"), "3_a is on disk");
+    }
+
+    /// Class A and D: a path that cannot be looked at counts as present, and an interrupted record is not settled on it.
+    #[test]
+    fn cannot_look_is_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(dir.path(), "cl1");
+        let Some(denied) = paths::denied() else {
+            eprintln!("skipped: no denied path");
+            return;
+        };
+        let denied = denied.as_path();
+        assert!(target_exists(&env, &Target::Path { path: denied.to_path_buf(), kind: PathKind::File }));
+        assert!(!target_exists(&env, &Target::Path { path: dir.path().join("nope"), kind: PathKind::File }));
+        // an interrupted record whose payload cannot be looked at is not "done"
+        let mut o = op(None, None, vec![ItemRecord { quarantine: Some(denied.to_path_buf()), ..item(ItemStatus::InProgress) }]);
+        recover_in_progress(&env, &mut o);
+        assert_eq!(o.items[0].status, ItemStatus::InProgress);
+        // a manifest that cannot be looked at is not "no operation folder"
+        assert!(!exists(&env, "op-1"));
     }
 
     #[test]

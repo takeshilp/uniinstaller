@@ -125,6 +125,10 @@ Uninstall runs, applying removals, locked files, restore and the store. Entry te
 - Fix: `startup::set` re-reads the entry after the rewrite; the stand-in task stores its triggers, logon type, user and last run in an Xml marker that `recreate_task` restores.
 - Verified: `crates/core/tests/startup.rs` `task_round_trip` and the journal tests.
 
+## An elevated window program was offered for closing in the elevated helper (roadmap 9, found 2026-12-12)
+- Symptom: `rm.rs` and `docs/shortcuts.md` said elevated holders are refused, but the elevated helper offered an elevated main-window program for "close and retry" (a graceful `RmShutdown`, which the helper's rights make possible). Cause: `rm::block` had no elevated check; it relied on the Restart Manager reason `RmRebootReasonPermissionDenied`, which only fires for a caller without rights. Fix: `rm::block` takes `elevated` (read from the holder's token in `holders_of`; an unreadable token counts as elevated) and returns `NeedsForce`; the specific reasons (ours, the uninstaller, critical, service, Explorer, console) keep priority. Verified: table rows in `rm.rs` tests; lab `nsis-user` (the holders now start with a standard user's token, `uni-lab spawn-medium`; `closed: 1`, bystander alive).
+- Related: a Restart Manager restart starts the program with the caller's token and policies, so `ops::close_and_retry` no longer restarts in a guarded or elevated process (`restart_allowed`).
+
 ## Package managers (3i)
 - Symptom: upgrade records in `upgrades\` did not show in History of a fresh store. Cause: `ops::history()` returned early when the `operations` folder was missing. Fix: the early return was removed; the upgrade folder is read on its own. Verified: `crates/core/tests/managers.rs` (upgrade history entry).
 - Symptom: tests of two winget upgrades failed with `UPGRADE_BUSY` when run in parallel. Cause: `ops::is_busy` is process-wide, so tests that run an operation overlap. Fix: the manager tests serialize with a static mutex (a `Seeded` guard). Verified: `cargo test -p uni-core --test managers` repeated.

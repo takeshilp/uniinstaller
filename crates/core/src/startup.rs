@@ -165,7 +165,7 @@ fn has_program_ext(p: &Path) -> bool {
 /// first-token guess, local absolute with a program extension, on a fixed volume that exists, with no link or cloud placeholder on the way, and answered
 /// "not found" (2 or 3) by the file system. A bare name resolves only to the System folder, as `command::split_command` does.
 pub fn file_state(env: &Env, cmd: &str) -> (Option<PathBuf>, FileState) {
-    let Some((path, how)) = program_how(cmd, &|p: &Path| p.is_file()) else { return (None, FileState::Unresolved) };
+    let Some((path, how)) = program_how(cmd, &|p: &Path| crate::paths::look(p) == crate::paths::Look::File) else { return (None, FileState::Unresolved) };
     let text = path.to_string_lossy().into_owned();
     if !is_local_abs(&path) {
         if text.starts_with(r"\\") {
@@ -174,7 +174,7 @@ pub fn file_state(env: &Env, cmd: &str) -> (Option<PathBuf>, FileState) {
         if !text.contains(['\\', '/']) {
             let name = if path.extension().is_some() { text.clone() } else { format!("{text}.exe") };
             let p = env.folders.system_dir.join(name);
-            if p.exists() {
+            if crate::paths::look(&p) == crate::paths::Look::File {
                 return (Some(p), FileState::Present);
             }
         }
@@ -228,7 +228,8 @@ pub fn windows_place(env: &Env, bin: &Path) -> bool {
     {
         return true;
     }
-    bin.exists() && crate::force::owner_sid(bin).is_some_and(|s| s == crate::force::TRUSTED_INSTALLER)
+    // fail closed (like `safety::program_protected`): a program that cannot be looked at, or whose owner cannot be read, counts as the system's
+    !crate::paths::absent(bin) && crate::force::owner_sid(bin).is_none_or(|s| s == crate::force::TRUSTED_INSTALLER)
 }
 
 /// The product folders Security Center lists (antivirus, firewall, antispyware), or why it could not be read. The sandbox reads a value per folder
@@ -572,7 +573,13 @@ impl<'a> Reader<'a> {
             // shortcut: the first `MAX_STARTUP` entries of a Startup folder, as `who` reads them; upgrade if a folder holds more.
             for de in rd.flatten().take(crate::who::MAX_STARTUP) {
                 let path = de.path();
-                let Ok(md) = fs::symlink_metadata(&path) else { continue };
+                let md = match fs::symlink_metadata(&path) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        self.unread.push(format!("{}: {e}", path.display()));
+                        continue;
+                    }
+                };
                 let name = de.file_name().to_string_lossy().into_owned();
                 let at = md.file_attributes();
                 // a plain folder is not run; a link (a junction is a folder with a reparse point) is listed, report only
@@ -966,7 +973,7 @@ fn save_new(env: &Env, rec: &mut StartupChange) -> Result<()> {
     use std::io::Write;
     let dir = journal_dir(env);
     let mut ms = now_ms();
-    while change_path(&dir, &format!("sc-{ms}")).exists() || dir.join(format!("sc-{ms}.tmp")).exists() {
+    while !(crate::paths::free(&change_path(&dir, &format!("sc-{ms}")))? && crate::paths::free(&dir.join(format!("sc-{ms}.tmp")))?) {
         ms += 1;
     }
     rec.id = format!("sc-{ms}");

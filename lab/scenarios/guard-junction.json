@@ -1,0 +1,8 @@
+{ "about": "RedirectionGuard (docs/redirection-guard.md, rule 39): the forced removal of a per-user drop whose %APPDATA%\\Lab Vendor is a junction made by the standard user (the real folder moved to an administrator-made place), applied and restored by the guarded product, the guard's own contract from a fresh process, a helper started through a user junction, and the events the guard logged.",
+  "install": ["labportable.exe"],
+  "after_install": [ { "plant": { "link": "{APPDATA}\\Lab Vendor", "target": "C:\\LabGuardTarget\\Lab Vendor" } } ],
+  "force": { "path": "{LOCALAPPDATA}\\Programs\\Lab Portable\\labportable.exe", "name": "Lab Portable", "publisher": "Lab Vendor", "run": false },
+  "target": "Lab Portable", "select": "unblocked", "helper": true, "guardJunction": true,
+  "owned": ["{LOCALAPPDATA}\\Programs\\Lab Portable", "{DESKTOP}\\Lab Portable.lnk", "{PROGRAMS}\\Lab Vendor",
+    "key:hkcu64:software\\lab vendor", "value:hkcu64:software\\microsoft\\windows\\currentversion\\run|labportable", "key:hkcu64:software\\microsoft\\windows\\currentversion\\app paths\\labportable.exe"],
+  "userdoc": [], "control": ["{LOCALAPPDATA}\\Programs", "C:\\LabGuardTarget"], "gap": ["{APPDATA}\\Lab Vendor"] }

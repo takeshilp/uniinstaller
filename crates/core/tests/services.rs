@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Windows services and scheduled tasks as leftovers, on the fixture sandbox: the stand-ins live under the sandbox registry key
 //! (`sysobj`), so nothing here touches the real Service Control Manager or Task Scheduler.
 mod common;

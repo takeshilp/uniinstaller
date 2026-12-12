@@ -188,8 +188,11 @@ pub(super) fn remove_locked(env: &Env, mut op: Operation, keep_data: bool, opts:
 fn keep_step(env: &Env, op: &mut Operation, family: &str) -> Result<bool> {
     let fail = |why: String| Error(format!("{PKG_KEEP_FAILED}: {why}"));
     let Some(dir) = msix::data_folder(env, family) else { return Err(fail("the data folder is outside your profile".into())) };
-    if fs::symlink_metadata(&dir).is_err() {
-        return Ok(false);
+    // "nothing to keep" only when the folder is certainly not there: an unreadable one is kept data nobody has seen, and the removal would take it
+    match paths::look_link(&dir) {
+        paths::Look::Absent => return Ok(false),
+        paths::Look::Unknown => return Err(fail(format!("cannot look at the data folder {}", dir.display()))),
+        _ => {}
     }
     let target = Target::Path { path: dir.clone(), kind: PathKind::Dir };
     let (others, _) = others(env, &op.app)?;
@@ -206,7 +209,7 @@ fn keep_step(env: &Env, op: &mut Operation, family: &str) -> Result<bool> {
     let Some(id) = path_id(&e.ident) else { return Err(fail("the folder's identity could not be verified".into())) };
     let qdir = q_root(env, op);
     fs::create_dir_all(&qdir)?;
-    let slot = quarantine_slot(&qdir, &op.items, op.items.len(), &safe_file_name(family));
+    let slot = quarantine_slot(&qdir, &op.items, op.items.len(), &safe_file_name(family))?;
     op.items.push(ItemRecord {
         candidate_id: target_key(&target),
         target,
@@ -294,8 +297,16 @@ fn restore_data_item(env: &Env, op: &mut Operation, idx: usize) -> (RestoreStatu
     let item = op.items[idx].clone();
     let (Target::Path { path, .. }, Some(q)) = (&item.target, &item.quarantine) else { return (RestoreStatus::Failed, Some("not a kept data folder".into()), false) };
     let q_root = q_root(env, op);
-    if !q.exists() {
-        return if fs::symlink_metadata(path).is_ok() { (RestoreStatus::Restored, Some("was not moved".into()), false) } else { (RestoreStatus::Missing, Some("no payload and nothing at the original location".into()), false) };
+    match paths::look_link(q) {
+        paths::Look::File | paths::Look::Dir => {}
+        paths::Look::Unknown => return (RestoreStatus::Failed, Some(super::CANNOT_LOOK_BACKUP.into()), false),
+        paths::Look::Absent => {
+            return match paths::look_link(path) {
+                paths::Look::File | paths::Look::Dir => (RestoreStatus::Restored, Some("was not moved".into()), false),
+                paths::Look::Absent => (RestoreStatus::Missing, Some("no payload and nothing at the original location".into()), false),
+                paths::Look::Unknown => (RestoreStatus::Failed, Some(super::CANNOT_LOOK_ORIGINAL.into()), false),
+            };
+        }
     }
     if !is_inside(q, &q_root) || !q.parent().is_some_and(is_canonical) {
         return (RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into()), false);
@@ -305,13 +316,20 @@ fn restore_data_item(env: &Env, op: &mut Operation, idx: usize) -> (RestoreStatu
     }
     let mut swapped = false;
     let mut slot: Option<PathBuf> = None;
-    if fs::symlink_metadata(path).is_ok() {
+    let fresh = paths::look_link(path);
+    if fresh != paths::Look::Absent {
         let conflict = |e: String| (RestoreStatus::Conflict, Some(format!("{PKG_ROLLBACK_CONFLICT}: {e}")), false);
+        if fresh == paths::Look::Unknown {
+            return conflict(super::CANNOT_LOOK_ORIGINAL.into());
+        }
         let id = match paths::file_id(path) {
             Ok(i) => i,
             Err(e) => return conflict(e.to_string()),
         };
-        let s = quarantine_slot(&q_root, &op.items, op.items.len() + 1, &format!("{}-fresh", safe_file_name(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())));
+        let s = match quarantine_slot(&q_root, &op.items, op.items.len() + 1, &format!("{}-fresh", safe_file_name(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))) {
+            Ok(s) => s,
+            Err(e) => return conflict(e.to_string()),
+        };
         op.items[idx].displaced = Some(s.clone());
         if let Err(e) = save(env, op) {
             op.items[idx].displaced = None;
@@ -400,7 +418,7 @@ pub(super) fn reconcile_locked(env: &Env, mut op: Operation) -> Result<Operation
     }
     // A journal line whose move never happened is no kept data.
     recover_in_progress(env, &mut op);
-    if let Some(i) = data_item(&op).filter(|&i| op.items[i].status == ItemStatus::InProgress && op.items[i].quarantine.as_deref().is_some_and(|q| !q.exists())) {
+    if let Some(i) = data_item(&op).filter(|&i| op.items[i].status == ItemStatus::InProgress && op.items[i].quarantine.as_deref().is_some_and(|q| paths::look_link(q) == paths::Look::Absent)) {
         op.items.remove(i);
         save(env, &op)?;
     }
@@ -447,7 +465,7 @@ pub(super) fn reconcile_locked(env: &Env, mut op: Operation) -> Result<Operation
 pub fn reconcile_all(env: &Env) -> Result<Vec<OpSummary>> {
     guard(env)?;
     let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(ops_dir(env)) else { return Ok(out) };
+    let Some(rd) = paths::read_dir_opt(&ops_dir(env))? else { return Ok(out) };
     let mut ids: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|id| valid_op_id(id).is_ok()).collect();
     ids.sort();
     for id in ids {

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! The signature worker end to end (docs/signatures.md): real Windows files (copied to a temp folder where they are changed), real worker processes at
 //! Low integrity. Read only: nothing here writes outside the temp folder, nothing elevates.
 mod common;

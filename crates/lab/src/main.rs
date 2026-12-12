@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -29,7 +29,7 @@ fn check_guest(user: &str, lab: Option<OsString>) -> Result<(), String> {
     }
     let lab = lab.ok_or(format!("{LAB_VAR} is not set"))?;
     let p = PathBuf::from(&lab);
-    if lab.is_empty() || !paths::is_local_abs(&p) || !p.join(LAB_MARKER).is_file() {
+    if lab.is_empty() || !paths::is_local_abs(&p) || paths::look(&p.join(LAB_MARKER)) != paths::Look::File {
         return Err(format!("{LAB_VAR} must be a local absolute folder containing {LAB_MARKER}"));
     }
     Ok(())
@@ -58,6 +58,127 @@ fn lab_env() -> Result<Env, String> {
     store::open(&Env::system().map_err(|e| e.0)?).map_err(|e| e.0)
 }
 
+/// The commands that run the product's own flows with RedirectionGuard on, as the helper does (docs/redirection-guard.md): the guard is turned on right after the
+/// guard of the lab (`lab_env`), before the first path is read. The rest start programs of the guest (uninstallers, installers, tools: children inherit the guard) or
+/// are probes that turn it on themselves or never need it.
+const GUARDED: &[&str] = &["begin", "force", "scan", "apply", "holders", "close-retry", "restore", "restore-items", "purge", "remove-package", "reconcile", "reinstall", "startup"];
+#[cfg(test)]
+const UNGUARDED: &[&str] = &[
+    "check", "list", "trace", "native", "batch", "show", "pkg-state", "sig", "sig-control", "sig-contain", "sig-worker", "sig-probe-worker", "sig-spawn-diag", "sig-container-remove",
+    "store-probe", "helper-serve", "helper-client", "policy", "spawn-medium", "plant", "guard-probe", "guard-child",
+];
+
+fn guarded(cmd: &str) -> bool {
+    GUARDED.contains(&cmd)
+}
+
+/// A process of the guest started with the standard user's token of `lowtoken` (Medium integrity, Administrators deny-only, no privileges): a primary copy of
+/// this process's own token, which `CreateProcessAsUserW` accepts without a privilege. What every elevated guest process is not: the Restart Manager holders
+/// of `nsis-user`, the maker of a junction (RedirectionGuard trusts what an administrator made). `wait` waits (60 s) and returns the exit code.
+fn spawn_medium(exe: &std::path::Path, args: &[String], hidden: bool, wait: bool) -> Result<(u32, Option<u32>, serde_json::Value), String> {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateProcessAsUserW, GetExitCodeProcess, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject};
+    use windows::core::PCWSTR;
+    let own = lowtoken::own()?;
+    let tok = lowtoken::restricted_primary(own.0, 8192)?;
+    let info = serde_json::json!({ "elevated": elevation::token_elevated(tok.0), "integrity": elevation::integrity_rid(tok.0).ok() });
+    let w = |s: &std::ffi::OsStr| -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(s).chain(Some(0)).collect() };
+    let mut line = uni_core::command::quote_arg(&exe.to_string_lossy());
+    for a in args {
+        line.push(' ');
+        line.push_str(&uni_core::command::quote_arg(a));
+    }
+    let (exe_w, mut cmd_w, mut desktop) = (w(exe.as_os_str()), w(std::ffi::OsStr::new(&line)), w(std::ffi::OsStr::new(r"winsta0\default")));
+    let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
+    let mut pi = PROCESS_INFORMATION::default();
+    let flags = if hidden { CREATE_NO_WINDOW } else { PROCESS_CREATION_FLAGS(0) };
+    // SAFETY: every buffer outlives the call; the process and thread handles are closed below; the token is a restricted copy of our own.
+    unsafe {
+        CreateProcessAsUserW(Some(tok.0), PCWSTR(exe_w.as_ptr()), Some(PWSTR(cmd_w.as_mut_ptr())), None, None, false, flags, None, PCWSTR::null(), &si, &mut pi)
+            .map_err(|e| format!("CreateProcessAsUserW: {e}"))?;
+        let _ = CloseHandle(pi.hThread);
+        let mut code = None;
+        if wait && WaitForSingleObject(pi.hProcess, 60_000) == WAIT_OBJECT_0 {
+            let mut c = 0u32;
+            if GetExitCodeProcess(pi.hProcess, &mut c).is_ok() {
+                code = Some(c);
+            }
+        }
+        let _ = CloseHandle(pi.hProcess);
+        Ok((pi.dwProcessId, code, info))
+    }
+}
+
+/// `plant <link> <target>`: a junction made by the standard user's token (what any program of a standard user can do), so RedirectionGuard counts it untrusted.
+/// Prints `{integrity, elevated, adminEnabled, exit, created}`; `adminEnabled` is read from the same derivation under impersonation.
+fn plant(link: &str, target: &str) -> Result<i32, String> {
+    let (link, target) = (std::path::Path::new(link), std::path::Path::new(target));
+    if !paths::is_local_abs(link) || !paths::is_local_abs(target) {
+        return Err("plant needs two local absolute paths".into());
+    }
+    let own = lowtoken::own()?;
+    let imp = lowtoken::restricted(own.0, 8192)?;
+    let admin_enabled = {
+        let _g = lowtoken::Impersonating::start(&imp)?;
+        elevation::admin_enabled()
+    };
+    // in-process, on a thread that impersonates the standard user: no child process (a console program under that token fails to start in the guest, 0xC0000142)
+    let made = {
+        let _g = lowtoken::Impersonating::start(&imp)?;
+        paths::make_mount_point(link, target)
+    };
+    let mut info = serde_json::json!({ "elevated": elevation::token_elevated(imp.0), "integrity": elevation::integrity_rid(imp.0).ok() });
+    info["error"] = made.as_ref().err().map(|e| e.to_string()).into();
+    let code = Some(if made.is_ok() { 0 } else { 1 });
+    info["adminEnabled"] = admin_enabled.into();
+    info["exit"] = code.into();
+    info["created"] = (paths::look_link(link) == paths::Look::Dir).into();
+    println!("{}", pretty(&info)?);
+    Ok(if code == Some(0) { 0 } else { 1 })
+}
+
+/// `guard-probe <out-dir>` (docs/redirection-guard.md, rule 39): two junctions to the same folder, one made by the standard user's token and one by this
+/// (elevated administrator) process; what each read gives before and after the guard is turned on in this process, and what the guard's own contract says
+/// (it cannot be turned off, a junction can still be deleted, a child inherits it). Writes `guard-probe.json`.
+fn guard_probe(out_dir: &str) -> Result<i32, String> {
+    use std::process::Command;
+    let base = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("no LOCALAPPDATA")?).join("LabGuardProbe");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let etc = std::path::Path::new(&std::env::var_os("SystemRoot").ok_or("no SystemRoot")?).join(r"System32\drivers\etc");
+    let (user, admin) = (base.join("userlink"), base.join("adminlink"));
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    // the user's junction through `plant` (the standard user's token); the administrator's by this process
+    let planted = Command::new(&me).arg("plant").arg(&user).arg(&etc).output().map_err(|e| e.to_string())?;
+    let plant_json: serde_json::Value = serde_json::from_slice(&planted.stdout).unwrap_or(serde_json::Value::Null);
+    paths::make_junction(&admin, &etc).map_err(|e| e.to_string())?;
+    let read = |p: &std::path::Path| -> serde_json::Value {
+        match std::fs::metadata(p.join("hosts")) {
+            Ok(_) => "ok".into(),
+            Err(e) => e.raw_os_error().map_or_else(|| format!("{:?}", e.kind()), |c| c.to_string()).into(),
+        }
+    };
+    let mut v = serde_json::json!({ "plant": plant_json, "beforeUser": read(&user), "beforeAdmin": read(&admin) });
+    let g = elevation::redirection_guard();
+    v["guard"] = format!("{g:?}").into();
+    v["flags"] = elevation::redirection_flags(None).into();
+    v["userRead"] = read(&user);
+    v["adminRead"] = read(&admin);
+    v["userPresent"] = format!("{:?}", paths::look(&user.join("hosts"))).into();
+    let want = paths::canonical(&etc).map_err(|e| e.to_string())?.join("hosts");
+    v["userCanonical"] = (paths::canonical(&user.join("hosts")).ok().as_deref() == Some(want.as_path())).into();
+    // a child of this guarded process: the same read, through this exe (guard-child)
+    let child = Command::new(&me).arg("guard-child").arg(user.join("hosts")).output().map_err(|e| e.to_string())?;
+    v["childRead"] = serde_json::from_slice::<serde_json::Value>(&child.stdout).ok().map_or(serde_json::Value::Null, |c| c["code"].clone());
+    v["linkRemovable"] = std::fs::remove_dir(&user).is_ok().into();
+    let off = 0u32;
+    // SAFETY: a u32 policy buffer of the stated size, for this process.
+    v["offRefused"] = unsafe { windows::Win32::System::Threading::SetProcessMitigationPolicy(windows::Win32::System::Threading::ProcessRedirectionTrustPolicy, &off as *const u32 as *const _, 4) }.is_err().into();
+    let _ = std::fs::remove_dir(&admin);
+    std::fs::write(std::path::Path::new(out_dir).join("guard-probe.json"), pretty(&v)?).map_err(|e| e.to_string())?;
+    Ok(0)
+}
+
 /// A standard user's view of this process's token, built in-process (no `runas`: SAFER "Basic User" keeps the guest's elevated flag and High
 /// integrity, docs/bugs-lab.md): a copy with the Administrators group deny-only, every privilege removed and the integrity level set to `rid`
 /// (Medium is 8192). It only ever lowers: a result above the source's level is refused. Guest-only tool; the host never runs it outside
@@ -69,7 +190,7 @@ mod lowtoken {
     use windows::Win32::Security::{
         CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetLengthSid, LUA_TOKEN, PSID, RevertToSelf, SID_AND_ATTRIBUTES,
         SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL,
-        TOKEN_QUERY, TokenImpersonation, TokenIntegrityLevel, WinBuiltinAdministratorsSid,
+        TOKEN_QUERY, TokenImpersonation, TokenIntegrityLevel, TokenPrimary, WinBuiltinAdministratorsSid,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, SetThreadToken};
     use windows::core::PCWSTR;
@@ -112,6 +233,15 @@ mod lowtoken {
 
     /// An impersonation token derived from `source`: Administrators deny-only, privileges removed, integrity `rid`.
     pub fn restricted(source: HANDLE, rid: u32) -> Result<Token, String> {
+        build(source, rid, false)
+    }
+
+    /// The same as a primary token, for `CreateProcessAsUserW` (a restricted version of the caller's token needs no privilege there).
+    pub fn restricted_primary(source: HANDLE, rid: u32) -> Result<Token, String> {
+        build(source, rid, true)
+    }
+
+    fn build(source: HANDLE, rid: u32, primary: bool) -> Result<Token, String> {
         let step = |what: &str, e: windows::core::Error| format!("{what}: {e}");
         let mut admin = [0u32; 17]; // SECURITY_MAX_SID_SIZE is 68 bytes
         let mut size = 68u32;
@@ -124,8 +254,8 @@ mod lowtoken {
             // LUA_TOKEN makes a filtered (limited) token like UAC's: DISABLE_MAX_PRIVILEGE alone keeps the source's elevated flag (measured in the guest)
             CreateRestrictedToken(source, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, Some(&disable), None, None, &mut restricted).map_err(|e| step("CreateRestrictedToken", e))?;
             let restricted = Token(restricted);
-            DuplicateTokenEx(restricted.0, TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_ADJUST_DEFAULT | TOKEN_DUPLICATE, None, SecurityImpersonation, TokenImpersonation, &mut imp)
-                .map_err(|e| step("DuplicateTokenEx", e))?;
+            let (access, kind) = if primary { (TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_DUPLICATE, TokenPrimary) } else { (TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_ADJUST_DEFAULT | TOKEN_DUPLICATE, TokenImpersonation) };
+            DuplicateTokenEx(restricted.0, access, None, SecurityImpersonation, kind, &mut imp).map_err(|e| step("DuplicateTokenEx", e))?;
             let imp = Token(imp);
             // The integrity level: lowering needs no privilege, raising is refused by Windows (and below).
             let text: Vec<u16> = format!("S-1-16-{rid}").encode_utf16().chain(Some(0)).collect();
@@ -204,6 +334,10 @@ fn store_probe(op: &str, out_dir: &str) -> Result<i32, String> {
 /// process is elevated, same account, and opens the protected store). Guest only. Runs until its client leaves; the exit code is the helper's.
 fn helper_serve(pipe: &str, nonce: &str) -> Result<i32, String> {
     check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
+    // The first thing after the guard of the lab, as in the product's `--helper` branch.
+    elevation::system32_dlls_only();
+    let g = elevation::redirection_guard();
+    eprintln!("redirection guard: {g:?}");
     let sid = elevation::user_sid().map_err(|e| e.0)?;
     let args: Vec<String> = ["--pipe", pipe, "--nonce", nonce, "--client-sid", &sid].iter().map(|s| s.to_string()).collect();
     std::process::exit(helper::run_main(&args, env!("CARGO_PKG_VERSION")));
@@ -224,15 +358,23 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     let server_pid: u32 = server_pid.parse().map_err(|_| "the server pid is not a number".to_string())?;
     let own = lowtoken::own()?;
     let mut v = serde_json::json!({ "user": token_user() });
+    // the server's RedirectionGuard flags, read under this process's own token (a Medium client cannot open the elevated server) before the impersonation
+    v["helperGuard"] = elevation::redirection_flags(Some(server_pid)).into();
     let (mut error, mut restored): (Option<String>, Option<uni_core::model::Operation>) = (None, None);
     let mut by_item: Option<uni_core::model::Operation> = None;
     let pkg = kinds.and_then(|k| package_request(k, op));
     let restore_data = kinds == Some("restore-data");
-    let chosen = match kinds.filter(|_| pkg.is_none() && !restore_data) {
+    // `hello`: connect, say Hello and ask for nothing (the helper started through a junction, docs/redirection-guard.md rule 39)
+    let hello_only = kinds == Some("hello");
+    let chosen = match kinds.filter(|_| pkg.is_none() && !restore_data && !hello_only) {
         Some(k) => {
             // the newest copy of the operation the guest holds: the rescan after the apply, else the apply itself
             let dir = std::path::Path::new(out_dir);
-            let file = if dir.join("op-rescan.json").exists() { "op-rescan.json" } else { "op-apply.json" };
+            let file = match paths::look(&dir.join("op-rescan.json")) {
+                paths::Look::File => "op-rescan.json",
+                paths::Look::Unknown => return Err("op-rescan.json: cannot look at it".into()),
+                _ => "op-apply.json",
+            };
             let text = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
             Some(items_of_kinds(&text, k)?)
         }
@@ -260,7 +402,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                                     Err(e) => error = Some(format!("restore point call: {e}")),
                                 }
                             }
-                            if error.is_some() || point.is_some() {
+                            if error.is_some() || point.is_some() || hello_only {
                                 // a failed point, or a point-only session: no restores
                             } else if restore_data {
                                 // The kept data folder of a package, bound to the record the helper shows now (a settled operation's `Reconcile` changes nothing).
@@ -293,7 +435,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                                     Err(e) => error = Some(format!("call: {e}")),
                                 }
                             }
-                            if error.is_none() && pkg.is_none() && !restore_data && point.is_none() {
+                            if error.is_none() && pkg.is_none() && !restore_data && point.is_none() && !hello_only {
                                 match c.call(&Request::Restore { op_id: op.into() }) {
                                     Ok(Reply::Op { op }) => restored = Some(*op),
                                     Ok(Reply::Error { message }) => error = Some(format!("restore: {message}")),
@@ -660,6 +802,12 @@ fn run(args: &[String]) -> Result<i32, String> {
     if cmd == "sig-worker" {
         return Ok(uni_core::sig::worker_main(arg(1)?));
     }
+    // The child of `guard-probe` (it inherits the guard): one metadata read of the path it is given, nothing else.
+    if cmd == "guard-child" {
+        let code = std::fs::metadata(arg(1)?).err().and_then(|e| e.raw_os_error());
+        println!("{}", serde_json::json!({ "code": code, "flags": elevation::redirection_flags(None) }));
+        return Ok(0);
+    }
     // The commands that never go through `lab_env`: the same refusal outside the guest, before anything else happens.
     // The probe worker reads files and opens sockets on request, so it is guest-only; inside its container it cannot read the lab folder, so the guard here is
     // the token user (the Windows Sandbox account) and the lab variable only. The parent that starts it (`sig-contain`) has the full guard.
@@ -670,7 +818,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         return Ok(uni_core::sig::worker_main_with(arg(1)?, Some(&probe)));
     }
-    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control" | "sig-contain" | "sig-spawn-diag" | "sig-container-remove") {
+    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control" | "sig-contain" | "sig-spawn-diag" | "sig-container-remove" | "policy" | "spawn-medium" | "plant" | "guard-probe") {
         if let Err(e) = check_guest(&token_user(), std::env::var_os(LAB_VAR)) {
             eprintln!("refused: {e}");
             return Ok(REFUSED);
@@ -679,6 +827,21 @@ fn run(args: &[String]) -> Result<i32, String> {
         uni_core::firewall::allow_in_guest();
         return match cmd {
             "store-probe" => store_probe(arg(1)?, arg(2)?),
+            "policy" => {
+                let pid = if arg(1)? == "self" { None } else { Some(arg(1)?.parse::<u32>().map_err(|_| "the pid is not a number".to_string())?) };
+                let who = pid.unwrap_or_else(std::process::id);
+                let peer = elevation::process_info(who).ok().map(|(_, e, _)| e);
+                let integrity = elevation::process_peer(who).ok().map(|(_, _, i, _)| i);
+                println!("{}", serde_json::json!({ "pid": who, "flags": elevation::redirection_flags(pid), "elevated": peer, "integrity": integrity }));
+                Ok(0)
+            }
+            "spawn-medium" => {
+                let (pid, _, info) = spawn_medium(std::path::Path::new(arg(1)?), &args[2..], false, false)?;
+                println!("{}", serde_json::json!({ "pid": pid, "elevated": info["elevated"], "integrity": info["integrity"] }));
+                Ok(0)
+            }
+            "plant" => plant(arg(1)?, arg(2)?),
+            "guard-probe" => guard_probe(arg(1)?),
             "helper-serve" => helper_serve(arg(1)?, arg(2)?),
             "sig" => sig_run(&args[1..]),
             "sig-control" => sig_control(&args[1..]),
@@ -702,6 +865,11 @@ fn run(args: &[String]) -> Result<i32, String> {
             return Ok(REFUSED);
         }
     };
+    // RedirectionGuard for the flows the helper runs (docs/redirection-guard.md); an unavailable policy is reported, not fatal (as in the helper).
+    if guarded(cmd) {
+        let g = elevation::redirection_guard();
+        eprintln!("redirection guard: {g:?}");
+    }
     let core = |e: uni_core::Error| e.0;
     let out = match cmd {
         "list" => pretty(&inventory::list_apps(&env, true).map_err(core)?), // a hidden target is found by name like any other
@@ -787,7 +955,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                 "servicing": uni_core::msix::servicing(&env, family).map_err(core)?,
                 "running": uni_core::msix::running(&env, family).map_err(core)?.0,
                 "staged": staged,
-                "dataFolder": uni_core::msix::data_folder(&env, family).map(|d| d.exists()),
+                "dataFolder": uni_core::msix::data_folder(&env, family).map(|d| paths::look(&d) == paths::Look::Dir),
             }))
         }
         "scan" => pretty(&ops::scan_leftovers(&env, arg(1)?).map_err(core)?),
@@ -865,6 +1033,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(LAB_MARKER), b"").unwrap();
         d
+    }
+
+    /// Every command of the usage text is either run guarded or listed as unguarded, never both and never neither.
+    #[test]
+    fn every_command_is_classified_for_the_guard() {
+        let text = USAGE.strip_prefix("usage: uni-lab ").unwrap();
+        let cmds: std::collections::BTreeSet<&str> = text.split(" | ").map(|c| c.split([' ', '<']).next().unwrap()).collect();
+        assert!(cmds.len() > 30, "{cmds:?}");
+        for c in &cmds {
+            assert!(GUARDED.contains(c) ^ UNGUARDED.contains(c), "{c} must be in exactly one list");
+        }
+        for c in GUARDED.iter().chain(UNGUARDED) {
+            assert!(cmds.contains(c), "{c} is not a command of the usage text");
+        }
+        assert!(guarded("close-retry") && guarded("apply") && !guarded("native") && !guarded("trace") && !guarded("batch"));
     }
 
     #[test]

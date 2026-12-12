@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Forced removal ("remove by path"): the identity check, the operation flow and the refusals, all on the fixture sandbox.
 mod common;
 use common::Fixture;

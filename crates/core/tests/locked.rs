@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Locked files on the fixture sandbox: who holds them (Restart Manager), a confirmed close and retry, the restart marker.
 //! The holders are programs this test starts itself; the Restart Manager is asked about the fixture's files only, and a close runs only
 //! on the compiled `lockholder.exe` window program this test spawned, after the test asserted its pid and kind. Nothing is ever killed.

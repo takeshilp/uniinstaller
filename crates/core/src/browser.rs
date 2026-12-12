@@ -857,7 +857,7 @@ pub fn leftovers(env: &Env, dir: &Path, ext_ids: &[ExtId]) -> Vec<Tie> {
             (Target::RegValue { key: e.key.clone(), name: e.name.clone() }, Shape::Moz { root: e.root, id: e.id.clone() })
         };
         if let Some(p) = e.path.as_deref().filter(|p| same_or_inside(p, dir)) {
-            out.push(Tie { target, shape, detail: format!("a browser extension is installed from {}", p.display()), missing: !p.exists() });
+            out.push(Tie { target, shape, detail: format!("a browser extension is installed from {}", p.display()), missing: crate::paths::absent(p) });
         } else if e.path.is_none()
             && let Some(x) = listed(&e.id)
         {
@@ -869,7 +869,7 @@ pub fn leftovers(env: &Env, dir: &Path, ext_ids: &[ExtId]) -> Vec<Tie> {
         let target = Target::RegKey { key: h.key.clone() };
         let shape = Shape::Host { root: h.root, name: h.name.clone() };
         if let Some(m) = h.manifest.as_deref().filter(|m| same_or_inside(m, dir)) {
-            out.push(Tie { target, shape, detail: format!("a native messaging host manifest at {}", m.display()), missing: !m.exists() });
+            out.push(Tie { target, shape, detail: format!("a native messaging host manifest at {}", m.display()), missing: crate::paths::absent(m) });
         } else if h.live && let Some(x) = h.exe.as_deref().filter(|x| same_or_inside(x, dir)) {
             out.push(Tie { target, shape, detail: format!("a native messaging host runs {}", x.display()), missing: false });
         }
@@ -883,7 +883,7 @@ pub fn leftovers(env: &Env, dir: &Path, ext_ids: &[ExtId]) -> Vec<Tie> {
             let Some(text) = data else { continue };
             if r.firefox {
                 if let Some(p) = path_of(&text).filter(|p| same_or_inside(p, dir)) {
-                    out.push(Tie { target, shape, detail: format!("a force-install policy points to {}", p.display()), missing: !p.exists() });
+                    out.push(Tie { target, shape, detail: format!("a force-install policy points to {}", p.display()), missing: crate::paths::absent(&p) });
                 }
             } else if let Some((id, _)) = parse_force(&text)
                 && let Some(x) = listed(&id)

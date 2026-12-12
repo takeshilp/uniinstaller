@@ -6,9 +6,10 @@ use std::process::Command;
 fn refuses_outside_the_guest_even_with_a_forged_environment() {
     let lab = tempfile::tempdir().unwrap();
     std::fs::write(lab.path().join(".uniinstaller-lab"), b"").unwrap();
-    let cmds: [&[&str]; 11] = [&["list"], &["begin", "HKCU64:X"], &["force", r"C:\x", "X"], &["native", "op-1"], &["scan", "op-1"],
+    let cmds: [&[&str]; 15] = [&["list"], &["begin", "HKCU64:X"], &["force", r"C:\x", "X"], &["native", "op-1"], &["scan", "op-1"],
         &["apply", "op-1", "default"], &["restore", "op-1"], &["show", "op-1"], &["store-probe", "op-1", r"C:\x"],
-        &["helper-serve", "uniinstaller-helper-x", "n"], &["helper-client", "p", "n", "1", "op-1", r"C:\x"]];
+        &["helper-serve", "uniinstaller-helper-x", "n"], &["helper-client", "p", "n", "1", "op-1", r"C:\x"],
+        &["policy", "self"], &["spawn-medium", r"C:\Windows\System32\cmd.exe"], &["plant", r"C:\x\l", r"C:\x\t"], &["guard-probe", r"C:\x"]];
     for args in cmds {
         let out = Command::new(env!("CARGO_BIN_EXE_uni-lab")).args(args)
             .env_remove("UNIINSTALLER_SANDBOX").env("UNIINSTALLER_LAB", lab.path()).env("USERNAME", "WDAGUtilityAccount")

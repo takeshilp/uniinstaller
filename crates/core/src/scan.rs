@@ -186,7 +186,7 @@ pub fn anchors_of(env: &Env, others: &[InstalledApp]) -> Anchors {
             a.keys.extend(env.software_roots.iter().map(|r| r.child("Microsoft").child(e.key)).filter(registry::exists));
         }
         for (p, n) in name_pairs(o) {
-            a.data_dirs.extend(env.folders.app_data.iter().map(|r| data_dir(r, p.as_deref(), &n)).filter(|d| d.is_dir()));
+            a.data_dirs.extend(env.folders.app_data.iter().map(|r| data_dir(r, p.as_deref(), &n)).filter(|d| paths::present(d)));
             a.keys.extend(env.software_roots.iter().filter_map(|r| data_key(r, p.as_deref(), &n)).filter(registry::exists));
         }
     }
@@ -379,7 +379,7 @@ pub struct Eval {
 // shortcut: other-volume leftovers are blocked (see paths::move_checked), per-volume quarantine later.
 pub fn data_volume(env: &Env) -> std::result::Result<u32, String> {
     let mut p = env.data_dir.clone();
-    while !p.exists() {
+    while paths::absent(&p) {
         p = p.parent().ok_or("data dir has no existing ancestor")?.to_path_buf();
     }
     file_id(&p).map(|i| i.volume).map_err(|e| e.to_string())
@@ -459,7 +459,7 @@ pub fn evaluate(ctx: &Ctx, group: Group, target: &Target) -> Eval {
                 match crate::launcher::game_state(l) {
                     Some(crate::launcher::GameState::Gone) => {}
                     Some(_) => blocks.push(block(BlockCode::AppStillInstalled, "the game is still in the Steam library")),
-                    None if l.exe.exists() && !is_inside(&l.exe, &ctx.env.folders.windows_dir) => {
+                    None if paths::present(&l.exe) && !is_inside(&l.exe, &ctx.env.folders.windows_dir) => {
                         blocks.push(block(BlockCode::AppStillInstalled, "the program's uninstaller still exists"));
                     }
                     None => {}
@@ -947,7 +947,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
 
     // A. Install-dir children.
     if let Some(d) = &confirmed
-        && d.is_dir()
+        && paths::look(d) == paths::Look::Dir
         && let Ok(rd) = fs::read_dir(d)
     {
         let outside = !env.folders.program_files.iter().chain(&env.folders.app_data).any(|z| is_inside(d, z));
@@ -969,7 +969,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
     let launcher_root = launch.filter(|l| crate::launcher::steam_id(l).is_some()).and_then(crate::launcher::root);
     if let Some(i) = icon_path(app)
         && is_local_abs(&i)
-        && i.is_file()
+        && paths::look(&i) == paths::Look::File
         && confirmed.as_deref().is_none_or(|d| !is_inside(&i, d))
         && !is_inside(&i, &env.folders.windows_dir)
         && i.to_str().is_some()
@@ -985,7 +985,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
     // C. Shortcuts that point into the install dir (or at the picked file of a file-only forced target).
     if let Some(d) = &refs {
         for (lnk, target) in links_into(env, d) {
-            let mut evidence = refers(format!("shortcut points to {}", target.display()), !target.exists());
+            let mut evidence = refers(format!("shortcut points to {}", target.display()), paths::absent(&target));
             let stem = lnk.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             if eq_any(&stem, &names) {
                 evidence.push(ev(EvidenceCode::ExactName, W_EXACT_NAME, "shortcut name equals the program name"));
@@ -1006,10 +1006,10 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
             let vnames: Vec<String> = k.enum_values().flatten().map(|(n, _)| n).filter(|n| !n.is_empty()).collect();
             for name in vnames {
                 let Some(val) = read_string(&k, &name, true) else { continue };
-                let hit = match split_command(&val, &env.folders.system_dir, &|p| p.is_file()) {
-                    Ok((exe, _)) => same_or_inside(&exe, d).then(|| (exe.display().to_string(), !exe.exists())),
-                    // No existing file matches any prefix: the referenced file is gone.
-                    Err(_) => val.replace('/', "\\").to_lowercase().contains(&needle).then(|| (val.clone(), true)),
+                let hit = match split_command(&val, &env.folders.system_dir, &paths::look) {
+                    Ok((exe, _)) => same_or_inside(&exe, d).then(|| (exe.display().to_string(), paths::absent(&exe))),
+                    // No existing file matches any prefix: the referenced file is gone (a path that cannot be looked at is not "gone").
+                    Err(e) => val.replace('/', "\\").to_lowercase().contains(&needle).then(|| (val.clone(), e != crate::command::CANNOT_LOOK)),
                 };
                 if let Some((what, missing)) = hit {
                     raw.push(Raw {
@@ -1032,7 +1032,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
                     raw.push(Raw {
                         group: Group::Registry,
                         target: Target::RegKey { key: root.child(&s) },
-                        evidence: refers(format!("App Paths entry points to {}", exe.display()), !exe.exists()),
+                        evidence: refers(format!("App Paths entry points to {}", exe.display()), paths::absent(&exe)),
                     });
                 }
             }
@@ -1048,7 +1048,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
                 evidence.extend(refers("the entry points into the install folder".into(), false));
             }
         }
-        if launch.is_some_and(|l| !l.exe.exists()) {
+        if launch.is_some_and(|l| paths::absent(&l.exe)) {
             evidence.push(ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the uninstaller no longer exists"));
         }
         raw.push(Raw { group: Group::Registry, target: Target::RegKey { key: src.clone() }, evidence });
@@ -1076,7 +1076,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
                 continue;
             }
             let bin = sysobj::service_binary(&s, &env.folders.system_dir);
-            let evidence = refers(format!("the service runs {}", bin.display()), !bin.exists());
+            let evidence = refers(format!("the service runs {}", bin.display()), paths::absent(&bin));
             raw.push(Raw { group: Group::Services, target: Target::Service { name: s.name }, evidence });
         }
         let tasks = match tasks_job {
@@ -1085,9 +1085,9 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
         };
         for t in tasks.unwrap_or_default() {
             let Some(action) = t.actions.iter().find(|a| crate::force::names(a, ref_dir.as_deref(), d)) else { continue };
-            let missing = match split_command(action, &env.folders.system_dir, &|p| p.is_file()) {
-                Ok((exe, _)) => !exe.exists(),
-                Err(_) => true,
+            let missing = match split_command(action, &env.folders.system_dir, &paths::look) {
+                Ok((exe, _)) => paths::absent(&exe),
+                Err(e) => e != crate::command::CANNOT_LOOK,
             };
             let evidence = refers(format!("the task runs {action}"), missing);
             raw.push(Raw { group: Group::Services, target: Target::Task { path: t.path }, evidence });
@@ -1351,7 +1351,7 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
                     continue;
                 }
             }
-            if is_lnk && shortcuts::resolve(p).is_some_and(|t| t.exists() && !confirmed.as_deref().is_some_and(|d| same_or_inside(&t, d))) {
+            if is_lnk && shortcuts::resolve(p).is_some_and(|t| paths::present(&t) && !confirmed.as_deref().is_some_and(|d| same_or_inside(&t, d))) {
                 continue;
             }
             if !seen.insert(norm(p)) {

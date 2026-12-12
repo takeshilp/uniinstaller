@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! The startup manager, read and switch (roadmap 3c, S1 and S2), on the fixture sandbox: every place is a stand-in under the sandbox registry key or
 //! the sandbox folders, so nothing here touches the real Run keys, Task Scheduler or the Service Control Manager.
 mod common;

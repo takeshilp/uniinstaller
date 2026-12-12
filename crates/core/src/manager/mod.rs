@@ -220,7 +220,7 @@ pub fn roots_with(inp: &Inputs, config: &dyn Fn(&Path) -> Config, dir_ok: &dyn F
 
 /// The roots now (the real file system). Cheap: a few stats and at most one 64 KB read.
 pub fn roots(env: &Env) -> Roots {
-    roots_with(&env.managers, &read_config, &root_ok, &|d| d.join("choco.exe").is_file())
+    roots_with(&env.managers, &read_config, &root_ok, &|d| crate::paths::look(&d.join("choco.exe")) == crate::paths::Look::File)
 }
 
 /// The folders no candidate may equal or contain (`Folders.protected_roots`): every root found, in every process, existing or not.
@@ -298,7 +298,7 @@ pub fn command(env: &Env, run: &ManagerRun) -> Result<ToolCmd> {
                 return Err(err(MANAGER_CHANGED));
             }
             let script = root.path.join(r"apps\scoop\current\bin\scoop.ps1");
-            if !script.is_file() {
+            if crate::paths::look(&script) != crate::paths::Look::File {
                 return Err(err(MANAGER_MISSING));
             }
             // `current` is a junction into `apps\scoop`: what it resolves to must still lie inside the root
@@ -321,10 +321,10 @@ pub fn command(env: &Env, run: &ManagerRun) -> Result<ToolCmd> {
             }
             // the sandbox's stand-in is a script
             let mut exe = root.path.join("choco.exe");
-            if env.sandbox && !exe.is_file() {
+            if env.sandbox && crate::paths::look(&exe) != crate::paths::Look::File {
                 exe = root.path.join("choco.cmd");
             }
-            if !exe.is_file() {
+            if crate::paths::look(&exe) != crate::paths::Look::File {
                 return Err(err(MANAGER_MISSING));
             }
             let ids: Vec<String> = run.meta.iter().chain([&run.id]).cloned().collect();
@@ -450,7 +450,7 @@ pub fn admin_only_paths(paths: &[PathBuf]) -> bool {
 /// Where a manager-only program stands, from the manager's own folders only (the tool's exit code and output say nothing: `scoop uninstall` exits 0 on
 /// failure). Scoop: `apps\<name>\current` is there -> present; the folder without it -> orphaned; neither -> gone. Chocolatey: `lib\<id>`.
 pub fn entry_state(run: &ManagerRun) -> EntryState {
-    let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    let exists = crate::paths::present_link; // cannot look: still there
     match run.kind {
         ManagerKind::Scoop => {
             let app = run.root.join("apps").join(&run.id);

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
 //! Read-only checks against the real machine. Run with:
 //! `cargo test -p uni-core --test real_system -- --ignored --nocapture`
 use std::collections::HashMap;
@@ -36,6 +37,17 @@ fn real_system_preview_dump() {
         println!("UNI_PREVIEW_DUMP is not set: skipped");
         return;
     };
+    // Test code only (docs/redirection-guard.md): `UNI_TEST_GUARD=audit` logs what RedirectionGuard would refuse (event 31), `enforce` turns it on. Run with
+    // `--exact`, alone: the policy is irreversible for the process and inherited by its children.
+    match std::env::var("UNI_TEST_GUARD").as_deref() {
+        Ok("audit") => {
+            let audit = 2u32;
+            // SAFETY: a u32 policy buffer of the stated size, for this process.
+            unsafe { windows::Win32::System::Threading::SetProcessMitigationPolicy(windows::Win32::System::Threading::ProcessRedirectionTrustPolicy, &audit as *const u32 as *const _, 4) }.unwrap();
+        }
+        Ok("enforce") => assert_eq!(uni_core::elevation::redirection_guard(), uni_core::elevation::Guard::On),
+        _ => {}
+    }
     let env = Env::system().unwrap();
     let t = std::time::Instant::now();
     // registry programs only: the dump must stay comparable across the package work (docs/store-apps.md); packages have `real_system_packages`
@@ -561,11 +573,11 @@ fn real_system_lock_holders() {
     let (hs, reasons) = rm::holders(std::slice::from_ref(&ntuser)).unwrap();
     println!("NTUSER.DAT: {} ms, reasons {reasons:#x}", t.elapsed().as_millis());
     for h in &hs {
-        println!("  holder pid {} {:?} image {:?} kind {:?} -> {:?}", h.pid, h.name, h.image, h.kind, rm::block(h, std::process::id(), &[]));
+        println!("  holder pid {} {:?} image {:?} kind {:?} -> {:?}", h.pid, h.name, h.image, h.kind, rm::block(h, std::process::id(), &[], false));
     }
     assert!(!hs.is_empty());
     assert!(hs.iter().all(|h| h.kind == HolderKind::Critical));
-    assert!(hs.iter().all(|h| rm::block(h, std::process::id(), &[]) == Some(HolderBlock::Critical)));
+    assert!(hs.iter().all(|h| rm::block(h, std::process::id(), &[], false) == Some(HolderBlock::Critical)));
     for p in std::env::var("UNI_LOCK_PATHS").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
         let p = PathBuf::from(p);
         let t = Instant::now();
@@ -578,7 +590,7 @@ fn real_system_lock_holders() {
         match r {
             Ok((hs, reasons)) => {
                 for h in &hs {
-                    println!("  holder pid {} {:?} image {:?} kind {:?} -> {:?} (reasons {reasons:#x})", h.pid, h.name, h.image, h.kind, rm::block(h, std::process::id(), &[]));
+                    println!("  holder pid {} {:?} image {:?} kind {:?} -> {:?} (reasons {reasons:#x})", h.pid, h.name, h.image, h.kind, rm::block(h, std::process::id(), &[], false));
                 }
             }
             Err(e) => println!("  error: {e}"),
