@@ -172,15 +172,7 @@
       "<8.3>\\suspect\\agent.exe"
     ],
     "target": "<SBX>\\suspect\\agent.exe",
-    "unchecked": [
-      {
-        "count": 0,
-        "detail": "",
-        "place": "",
-        "source": "task",
-        "why": "rights"
-      }
-    ]
+    "unchecked": []
   },
   {
     "createdMs": 0,
@@ -241,13 +233,6 @@
         "place": "",
         "source": "process",
         "why": "denied"
-      },
-      {
-        "count": 0,
-        "detail": "",
-        "place": "",
-        "source": "task",
-        "why": "rights"
       }
     ]
   },
@@ -450,13 +435,6 @@
         "place": "",
         "source": "process",
         "why": "denied"
-      },
-      {
-        "count": 0,
-        "detail": "",
-        "place": "",
-        "source": "task",
-        "why": "rights"
       }
     ]
   }
