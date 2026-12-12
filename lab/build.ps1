@@ -187,8 +187,10 @@ if ($Managers) {
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $env:CARGO_TARGET_DIR = "$root\target\lab\cargo"
-Invoke-Native 'cargo' @('build', '--release', '-p', 'uni-lab', '--target', 'x86_64-pc-windows-msvc', '--manifest-path', "$root\Cargo.toml")
+Invoke-Native 'cargo' @('build', '--release', '-p', 'uni-lab', '-p', 'uni-cli', '--target', 'x86_64-pc-windows-msvc', '--manifest-path', "$root\Cargo.toml")
 Copy-Item "$root\target\lab\cargo\x86_64-pc-windows-msvc\release\uni-lab.exe" $build
+# The shipped command line of the cli-flow scenario (docs/cli.md): the same release build, static CRT like uni-lab.
+Copy-Item "$root\target\lab\cargo\x86_64-pc-windows-msvc\release\uni.exe" $build
 
 # The read-only state script of the sig-container scenario (docs/measure/container-state.ps1): the guest runs it before and after the container starts.
 Copy-Item "$root\docs\measure\container-state.ps1" $build

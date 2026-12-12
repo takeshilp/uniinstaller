@@ -89,7 +89,7 @@ result with an independent inventory (recall, false deletions, restore, resume a
   window on the desktop. Agents should run it in the background. `-VGpu` gives the guest the virtual GPU (`<vGPU>Enable</vGPU>` in the `.wsb`); it was added to diagnose WebView2, which does not start in the guest even with it (docs/bugs-lab.md), so leave it off.
 - The scenario `own-menu` also builds the product's own NSIS installer (`lab/build.ps1 -OwnSetup`, passed by `lab.ps1`): keyless (`target\lab\tauri-lab.json` sets
   `createUpdaterArtifacts: false`, `TAURI_SIGNING_PRIVATE_KEY*` is removed from the process), a few extra minutes; other scenarios skip it. Outside the lab,
-  `npm run tauri build -- --bundles nsis --config target/lab/tauri-lab.json` only checks that `src-tauri/nsis/hooks.nsh` compiles (never run the installer on the host).
+  `npm run tauri build -- --bundles nsis --config target/lab/tauri-lab.json --config src-tauri/tauri.release.json` (after `cargo build --release -p uni-cli`) only checks that `src-tauri/nsis/hooks.nsh` compiles (never run the installer on the host).
 - Never run `target/lab/build/*` or `lab/guest/*` on the host: they install, delete and shut down. The only host-side call allowed is
   `target\lab\build\uni-lab.exe check`, which must refuse (exit 2). Real installs, uninstalls, applies and restores happen in the guest only.
 - Outputs under `target\lab\out\<run>\`: `_in\` (staged guest input, mapped read-only as `C:\lab`), `<scenario>\` (raw guest output,
@@ -125,20 +125,20 @@ result with an independent inventory (recall, false deletions, restore, resume a
   Review and not selected, no revert for the unrelated `LastCheck` value. A RISK or FAIL is a product finding, never fixed by editing the manifest.
 
 ## Release
-1. Bump `version` in `src-tauri/Cargo.toml`, `tauri.conf.json`, `package.json` and `package-lock.json`; write the Russian release text into
+1. Bump `version` in `src-tauri/Cargo.toml`, `crates/cli/Cargo.toml` (a literal: `uni.exe` is shipped with the app and the test `version_is_the_windows` fails when they differ), `tauri.conf.json`, `package.json` and `package-lock.json`; write the Russian release text into
    `.github/release-notes.md` (it becomes the release page; the updater shows only the version); commit.
 2. Push `main` first and wait for the `ci` workflow (`gh run watch`): it runs the tests on a GitHub runner, whose environment differs from this
    machine (an 8.3 `TEMP`, docs/bugs-operations.md). Only when it passes: `git tag vX.Y.Z && git push origin vX.Y.Z`. A tag pushed with a
    failing commit cannot be moved (published history); the fix ships as the next patch version, as 0.4.0 did as 0.4.1.
-3. The tag runs `.github/workflows/release.yml`: it runs `cargo audit` and the tests, builds a signed NSIS installer
-   and publishes the release plus `latest.json`. The app checks `releases/latest/download/latest.json`. A known vulnerability in `Cargo.lock`
+3. The tag runs `.github/workflows/release.yml`: it runs `cargo audit` and the tests, builds `uni.exe` (`cargo build --release -p uni-cli`), builds a signed NSIS installer that carries it
+   (`src-tauri/tauri.release.json` adds the resource; `uni.exe` lands next to `uniinstaller.exe`) and publishes the release plus `latest.json`. The app checks `releases/latest/download/latest.json`. A known vulnerability in `Cargo.lock`
    fails the release: run `cargo audit` locally before tagging (`cargo install cargo-audit --locked` once) and fix it with a precise
    `cargo update -p <crate>`. Warnings (unmaintained, unsound, yanked) do not fail it.
 4. Local signed build check (never run the release exe against the real system for testing):
 ```bash
 TAURI_SIGNING_PRIVATE_KEY="$(cat "$HOME/.tauri/uniinstaller.key")" \
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$HOME/.tauri/uniinstaller.key.password")" \
-npm run tauri build     # target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.exe and .sig
+npm run tauri build -- --config src-tauri/tauri.release.json     # after cargo build --release -p uni-cli; target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.exe and .sig
 ```
 
 ### Key management

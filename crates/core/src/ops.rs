@@ -72,6 +72,11 @@ pub(crate) fn lock_op(env: &Env, op_id: &str) -> Result<OpGuard> {
 /// An exclusive handle on a lock file (created when missing), retried for `OP_BUSY_WAIT`; `busy` is the error when another handle keeps it.
 /// Also used by `settings::set` for `settings.lock`.
 pub(crate) fn hold_lock_file(path: &Path, busy: &str) -> Result<fs::File> {
+    hold_lock_file_for(path, busy, OP_BUSY_WAIT)
+}
+
+/// `hold_lock_file` that gives up after `wait` (zero: one try).
+pub(crate) fn hold_lock_file_for(path: &Path, busy: &str, wait: std::time::Duration) -> Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     let started = std::time::Instant::now();
     loop {
@@ -79,7 +84,7 @@ pub(crate) fn hold_lock_file(path: &Path, busy: &str) -> Result<fs::File> {
         match fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).custom_flags(0x0020_0000).open(path) {
             Ok(f) => return Ok(f),
             Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
-                if started.elapsed() >= OP_BUSY_WAIT {
+                if started.elapsed() >= wait {
                     return Err(Error(busy.into()));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -135,6 +140,26 @@ fn manifest_path(env: &Env, id: &str) -> PathBuf {
 /// Whether `env`'s store holds a manifest for this id (the GUI routes an operation to the store it lives in).
 pub fn exists(env: &Env, op_id: &str) -> bool {
     valid_op_id(op_id).is_ok() && paths::look(&manifest_path(env, op_id)) == paths::Look::File
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Route {
+    Own,
+    Other,
+    /// The operation lives in the protected store and this process has no administrator rights: only the helper may change it.
+    Helper,
+}
+
+/// Which store holds the operation. An id in both stores is refused (it needs two creates in the same millisecond from two processes).
+pub fn route(own: &Env, other: &crate::store::Other, op_id: &str) -> Result<Route> {
+    valid_op_id(op_id)?;
+    let in_other = other.env.as_ref().is_some_and(|e| exists(e, op_id));
+    match (exists(own, op_id), in_other) {
+        (true, true) => Err(Error("this operation id exists in both stores".into())),
+        (false, true) if other.protected => Ok(Route::Helper),
+        (false, true) => Ok(Route::Other),
+        _ => Ok(Route::Own),
+    }
 }
 
 // shortcut: manifests store registry backups in clear text; encrypt with DPAPI if settings keys with tokens become common.
@@ -2140,6 +2165,41 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn route_store(tag: &str, n: u32) -> (Env, PathBuf) {
+        let root = std::env::temp_dir().join(format!("uni-route-{}-{n}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        (Env::sandbox(&root, tag), root)
+    }
+
+    fn put_manifest(e: &Env, id: &str) {
+        let d = e.data_dir.join("operations").join(id);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("manifest.json"), "{}").unwrap();
+    }
+
+    /// An operation is changed in the store that holds it; an id in both stores or an invalid id is refused.
+    #[test]
+    fn route_table() {
+        use crate::store::Other;
+        let ((own, r1), (o, r2)) = (route_store("route_own", 1), route_store("route_other", 2));
+        put_manifest(&own, "op-1");
+        put_manifest(&o, "op-2");
+        put_manifest(&own, "op-3");
+        put_manifest(&o, "op-3");
+        for protected in [true, false] {
+            let other = Other { env: Some(o.clone()), protected };
+            assert_eq!(route(&own, &other, "op-1"), Ok(Route::Own));
+            assert_eq!(route(&own, &other, "op-2"), Ok(if protected { Route::Helper } else { Route::Other }));
+            assert!(route(&own, &other, "op-3").unwrap_err().0.contains("both stores"));
+            assert_eq!(route(&own, &other, "op-9"), Ok(Route::Own), "an unknown id is the own store's to refuse");
+            assert!(route(&own, &other, "x").is_err());
+            assert!(route(&own, &other, r"..\op-2").is_err());
+        }
+        let none = Other { env: None, protected: true };
+        assert_eq!(route(&own, &none, "op-2"), Ok(Route::Own), "no other store: nothing to route to");
+        let _ = (fs::remove_dir_all(r1), fs::remove_dir_all(r2));
+    }
 
     #[test]
     fn restart_only_from_an_unguarded_unelevated_process() {

@@ -2,7 +2,7 @@
 
 Windows uninstaller in Rust: runs a program's own uninstaller, waits for its process tree, then lists evidence-scored leftovers
 (files, shortcuts, registry, settings) for review. Removals go to a quarantine with a registry backup and can be restored.
-Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core crate (`uni-core`), read-only CLI (`uni`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
+Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core crate (`uni-core`), CLI (`uni`: read commands, and since roadmap 3r `prepare|uninstall|review|apply|restore|holders|close-retry`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
 
 ## Layout
 - `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|provisioned [--json]|startup [--journal]|browser|orphans [--json|--csv] [--days N]|mentions <op>|--app <id> [--json|--csv]|sandbox-seed|sandbox-clean`.
@@ -22,6 +22,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
    guard in `ops.rs`, `Env::from_sandbox_var` and `uni-lab`'s guest check (token user `WDAGUtilityAccount` plus `UNIINSTALLER_LAB`):
    do not weaken any of them. Never run anything from `target/lab/build` or `lab/guest` on the host. Debug builds never elevate (`run_elevated` refuses);
    the helper (`--helper`) runs in a debug build only with `--sandbox`; never grant administrator rights from an agent outside the sandbox (this machine elevates without a prompt).
+   Never run `uni uninstall|review|apply|restore|close-retry` against the real system: a release `uni.exe` on the host is the real system (tests use the sandbox seed, the lab uses the guest).
    Other users' profiles and hives are read only: never load, write or unload another user's hive.
 2. Never print, `cat` or commit the signing key or its password (`~/.tauri/`, outside the repo).
 3. Do not weaken a safety rule, threshold or test to make something pass.
@@ -40,6 +41,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/installed-with.md`: "installed together" (roadmap 3k): programs the same traced installer run installed, offered as a group; the journal rule, exclusions, GUI, and the time rule measured on three machines and rejected.
 - `docs/redirection-guard.md`: RedirectionGuard (roadmap 9): the helper refuses junctions made without rights, the tri-state `Look`, the ban on `Path::exists`, the site table by class, the link resolver, the `RmRestart` decision, tests, lab rule 39.
+- `docs/cli.md`: uninstall from the command line (roadmap 3r): the commands, the two modes, the token file and what it proves, selection, routing and `--elevate`, SYSTEM refusal, exit codes, the queue lock, tests, lab rule 42, shortcuts.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
 - `docs/inno.md`: Inno Setup uninstall logs as evidence (roadmap 7): the bounded parser of the untrusted `unins###.dat`, the trust tiers by who can write it, the capture checks, section N and the chain rule, measurements, lab `inno-keep` and `inno-user` (rule 38), shortcuts.
 - `docs/msi.md`: Windows Installer manifest evidence: capture at begin, key path forms, candidates and weight, the shared-component and SharedDLLs rule, measurements, shortcuts.

@@ -168,6 +168,9 @@ Verified on 2026-11-25:
 ## Preview dump
 `real_system_preview_dump` (100 programs, 2315 lines) before and after the core change: byte-identical (`cmp`). The scan code is untouched.
 
+## The CLI queue (roadmap 3r, docs/cli.md)
+`uni uninstall` runs the same `batch::prepare/create/run`. `run` takes `batches\queue.lock` of the store with no wait (`ops::hold_lock_file_for(.., Duration::ZERO)`): a second queue, from a window or from another `uni`, gets `RUNNING` and its record is marked `Interrupted`; `interrupted` returns nothing while another process holds the lock, so a live queue never looks interrupted to a second window. The CLI has no resume of an interrupted queue.
+
 ## Shortcuts (each is a `// shortcut:` comment at the named place)
 1. `batch.rs` header: a quiet queue (docs/quiet.md) runs only the programs that have a command without windows; the others show their window, in the user's
    order. Upgrade: a per-vendor table of more silent switches. (Upgraded from "uninstallers always run with their own UI".)
@@ -181,7 +184,7 @@ Verified on 2026-11-25:
 5. `path()`: records live in the store of the GUI process that ran the batch and are never purged; an elevated GUI and a GUI without rights do not
    see each other's records.
 6. `interrupted()`: any record without `endedMs` at start counts as interrupted, so a batch running in a second window looks interrupted to the
-   first. One window is assumed, as for `OP_LOCK`.
+   first when no lock file exists; with the queue lock (3r) a queue another process still runs is not listed. The single-program GUI uninstall takes no queue lock, so one of those next to a queue is not excluded. Upgrade: take the lock there too.
 7. `app.js`, pick: no dependency or bundle analysis (the order is the user's: tick order, then up/down on the confirmation). Upgrade: an order hint (hosts after their plugins), if users remove a host first by mistake.
 8. `app.js`, summary: leftovers that two batch programs shared are offered by both reviews once both are gone, and the second apply reports them
    already gone. Upgrade: a combined review, if that confuses users.

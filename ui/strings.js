@@ -632,6 +632,7 @@ export const S = {
     'the plan changed since it was shown; look at it again': 'План изменился с тех пор, как его показали. Посмотрите его ещё раз.',
     'helper: administrator rights are needed for this operation': 'Эта операция выполнялась с правами администратора. Выдайте права, чтобы продолжить.',
     'close the administrator session first': 'Сначала верните обычные права.',
+    'close the other Uniinstaller windows and uni.exe first': 'Сначала закройте другие окна Uniinstaller и uni.exe: установщик заменил бы их файлы.',
     'debug build: Uniinstaller never asks for administrator rights': 'В отладочной сборке Uniinstaller не запрашивает права администратора.',
   },
   grantAdmin: 'Выдать права администратора',

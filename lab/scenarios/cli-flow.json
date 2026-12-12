@@ -1,0 +1,19 @@
+{
+ "about": "The command line (docs/cli.md, roadmap 3r): the shipped uni.exe in the elevated guest, no window. prepare -> uninstall --seen --quiet -> review --out -> a rescan and an apply with the first (stale) token, which must exit 2 and change nothing -> review --out -> apply --seen -> history --out -> restore --seen. Judged alone by analyzer rule 42; the per-user NSIS app Lab Quiet is the program of quiet-nsis.",
+ "install": [
+  "labquiet.exe"
+ ],
+ "after_install": [],
+ "target": "Lab Quiet",
+ "select": "default",
+ "cli": {
+  "key": "key:hkcu64:software\\microsoft\\windows\\currentversion\\uninstall\\labquiet",
+  "gone": [
+   "{DESKTOP}\\Lab Quiet.lnk"
+  ]
+ },
+ "owned": [],
+ "userdoc": [],
+ "control": [],
+ "gap": []
+}

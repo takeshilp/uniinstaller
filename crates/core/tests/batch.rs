@@ -521,3 +521,28 @@ fn quiet_running_from_the_native_step_is_a_skip_not_a_failure() {
     assert_eq!(b.items[0].skipped.as_deref(), Some("QUIET_RUNNING:notes.exe"));
     assert!(b.stopped.is_none() && b.items[1].status.is_some() && b.ended_ms.is_some());
 }
+
+/// One queue per store across processes (`queue.lock`): a held lock refuses a second `run` (its record is closed, nothing starts) and hides an unfinished
+/// record from `interrupted`; released, both work as before.
+#[test]
+fn queue_lock_refuses_a_second_run_and_hides_unfinished_records() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let mut refused = batch_of(&f, &[NOTES]);
+    let waiting = batch_of(&f, &[SUITE]);
+    let lock = f.env.data_dir.join("batches").join("queue.lock");
+    // another process holds it: no other handle at all, as `ops::hold_lock_file` opens it
+    let held = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(&lock).unwrap();
+    let (stop, after) = (AtomicBool::new(false), AtomicBool::new(false));
+    let err = batch::run(&f.env, &mut refused, &stop, &after, |_| panic!("nothing begins"), |_, _| panic!("nothing runs"), |_, _| {}).unwrap_err();
+    assert_eq!(err, Error(batch::RUNNING.into()));
+    assert!(refused.ended_ms.is_some() && matches!(refused.stopped, Some(BatchStop::Interrupted {})), "its record is closed: it never started");
+    untouched(&refused, 0);
+    assert!(batch::interrupted(&f.env).unwrap().is_empty(), "while another process runs a queue, nothing is interrupted");
+    drop(held);
+    let ids: Vec<String> = batch::interrupted(&f.env).unwrap().into_iter().map(|b| b.id).collect();
+    assert_eq!(ids, [waiting.id.as_str()], "released: the unfinished record is offered again, the closed one is not");
+    let mut again = batch_of(&f, &[NOTES]);
+    run_plain(&f, &mut again, false, 20_000);
+    assert!(again.ended_ms.is_some() && again.items[0].status.is_some(), "released: a queue runs");
+}

@@ -1,0 +1,122 @@
+# Uninstall from the command line (roadmap 3r)
+
+`uni.exe` (crate `uni-cli`, also a library `uni_cli`) can uninstall, review, apply, restore and close-and-retry. The older commands (`list`, `show`, `plan`, `history`
+without `--out`, `startup`, `browser`, `orphans`, `mentions`, `provisioned`, `refs`, `sig`, `sandbox-*`) stay read only and keep exit codes 0 and 1. Owner's decision
+2026-12-12: allowed, with the same plan binding as the window. The CLI is a second client of the same core: it adds no removal logic, only a way to carry the
+window's confirmations in a file and a console.
+
+## Commands
+| Command | What it does |
+|---|---|
+| `prepare <id>... [--managers] [--out f] [--json]` | lists what an uninstall of these programs would run (`batch::prepare`); `--out` writes the token file; changes nothing |
+| `uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json]` | runs the programs' own uninstallers as the batch queue; stops at the review, never applies |
+| `review <op> [--out f] [--elevate] [--json]` | rescans the operation, prints the plan (numbered rows, `*` = preselected), `--out` writes the token (op id and `planMs`) |
+| `apply <op> --seen f [--select default\|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--elevate] [--json]` | removes the selected rows (`ops::apply_seen`) |
+| `history <op> --out f` | writes the token of a finished operation (its restorable items with their `atMs`); `history` and `history <op>` without `--out` still print JSON |
+| `restore <op> --seen f [--select default\|N,M] [--elevate] [--json]` | restores the selected items (`ops::restore_items`, bound per item) |
+| `holders <op> [--out f]` / `close-retry <op> --seen f` | who holds a locked file; close exactly those holders and retry |
+
+`<id>` is the app id of `uni list`. `--select default` is the preselected rows; `N,M` are row numbers of the printed plan. `--json` puts the result on stdout, the human
+text goes to stderr, so stdout is JSON only.
+
+## Two modes, and what `--seen` proves
+- **Interactive** (stdin is a console): the command shows what it will do and asks `[y/N]` for each thing the window asks for (the uninstall command, a hidden program,
+  system rows, reverts, restore). No token file is needed; the process holds the tokens in memory.
+- **Non-interactive** (a script, a pipe, a scheduled task): every acting command needs `--seen <file>` made by the showing step before it (`prepare --out`, `review --out`,
+  `history --out`, `holders --out`). A write command with no console and no `--seen` exits 2.
+
+The token file proves that **nothing changed since it was shown** (the same program, command and plan), not that a person read it. A script that pipes `review --out` straight
+into `apply --seen` gets the window's guarantee against a changed plan and none against a careless caller; the owner's choice. The dangerous rows keep explicit flags:
+`--confirm-system` (system and shared rows) and `--confirm-reverts` (registry value reverts), `--hidden-ok` (hidden programs), `--no-keep-data` (do not keep a Store app's data).
+
+### The token file
+`{"kind":"uni-seen","version":1,"of":"prepare|review|history|holders", ...}`, `deny_unknown_fields`, at most 1 MB (read through `take(MAX+1)`, an over-sized file is refused
+unread: an elevated console never parses more of a user-written file). It carries tokens only; the lists, the order and the statuses that decide what is acted on always come from
+the store or a live read.
+
+| Showing step | Token | Binding at the acting step |
+|---|---|---|
+| `prepare` | per program: app id, launch, exclusion, route, hidden kind | the live `batch::prepare` must give the same entry (`EntryToken::matches`, `Launch::same_run`), else exit 2 (`LIST_CHANGED` / `CHANGED`) |
+| `review` | op id and `planMs` | `apply_seen` refuses with `PLAN_CHANGED` unless the stored plan's `created_ms` is `planMs`; a later review makes the older token stale |
+| `history` | op id and per item `(id, atMs)` | `restore_items` refuses with `RESTORE_CHANGED` / `RESTORE_UNKNOWN` / `RESTORE_NEEDS`; the rows come from the stored op |
+| `holders` | op id and the holders shown | `close-retry` reads the holders again and refuses unless they equal the token's |
+
+## Selection and refusals (`select.rs`)
+Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
+revert without `--confirm-reverts`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
+(`// shortcut:` in `select.rs`).
+
+## Packages and `KEEP_CANT`
+A Store package is removed through the helper like in the window. `--no-keep-data` is the explicit choice for a package whose data cannot be kept; without it a
+`PKG_KEEP_FAILED` stops the queue with exit 3 (the batch queue stops with `BatchStop::Failed`, it is not a per-item skip: `batch::run` skips only for the quiet-running and manager
+errors, and its GUI behaviour is shared).
+
+## Routing and rights
+`store::stores(base)` gives the own store and the other one (the protected store). `ops::route` decides per operation: `Own`, `Other` (open locally) or `Helper`. The window and
+the CLI share `store::stores`, `ops::route` and `helper::launch(exe, own, version)` (the version is passed by the caller: the core's own `CARGO_PKG_VERSION` is not the app's).
+- A release `uni.exe` started elevated (an administrator console) works on the protected store directly; `--elevate` is then a no-op.
+- `--elevate` from a normal console: `uni.exe` starts `uniinstaller.exe --helper` from **its own folder** (the app's installed exe, found with `helper_exe`: a plain file, not a
+  reparse point) through `elevation::run_elevated`, the same UAC prompt as the window, and talks to it over the pipe. A helper of another version is refused
+  (`accept_version`; exit 6, "reinstall or update"). A declined prompt is exit 6.
+- A protected operation without rights is exit 6 ("add --elevate").
+- Debug builds never elevate (`run_elevated` refuses); in the sandbox (`UNIINSTALLER_SANDBOX`) `--elevate` spawns a non-elevated `uniinstaller.exe --helper --sandbox`, like the window.
+- **SYSTEM and session 0**: write commands are refused (exit 6). The window's guarantees (a user's HKCU, a store per user, a UAC prompt) do not hold there, and no deployment-tool
+  mode was designed (`// shortcut:` in `flow.rs`, `service_account`). Read commands still work.
+
+## Exit codes
+| Code | Meaning |
+|---|---|
+| 0 | done |
+| 1 | error |
+| 2 | refused, nothing changed: stale or foreign token, missing confirmation, blocked row, hidden program without `--hidden-ok` |
+| 3 | attention: completed with warnings, partly done, failed, the program is still installed, an item skipped, data cannot be kept |
+| 4 | a restart is needed |
+| 5 | busy: another process holds the operation or the queue |
+| 6 | rights or account: helper needed, `--elevate` unavailable or declined, SYSTEM or session 0 |
+| 7 | the uninstaller is still running, or the wait was stopped (first Ctrl+C: nothing is killed, the operation stays `Running`; the second press ends the process) |
+| 64 | usage: an unknown command or flag, a bad `--select` |
+
+`exit.rs` maps the core's fixed refusal texts to codes (`from_text`) and `OpStatus` / `BatchStop` to codes (`of_status`, `of_stop`, exhaustive: a new status does not compile
+until it has a code). With several programs the process exit is the worst of them (`worst`).
+
+## Concurrency
+The batch queue takes `batches\queue.lock` of its store (cross-process, no wait): a second `uni uninstall` or a window's batch gets `RUNNING` (exit 5) and its record is marked
+`Interrupted`. `batch::interrupted` returns nothing while another process holds the lock, so a running CLI queue is not offered as "interrupted" by a window. Per-operation locks
+are the existing `ops::lock_op` (`OP_BUSY`, exit 5). `native::other_instance` is now by folder: `uniinstaller.exe` and `uni.exe` of the same folder count, so the retention sweep and
+the updater (`update_install`: "close the other Uniinstaller windows and uni.exe first") see a CLI run. The single-program GUI uninstall still takes no queue lock
+(`// shortcut:` in `batch.rs`).
+
+## Safety rules that did not move
+The debug guard of `ops.rs`, `Env::from_sandbox_var`, `uni-lab`'s guest check, the helper's `--sandbox` rule and "debug builds never elevate" are unchanged. Agents never run `uni
+uninstall|review|apply|restore|close-retry` against the real system: a release `uni.exe` on the host is the real system. Destructive tests use the sandbox seed or the lab.
+
+## Threat model lines
+- The token file is user-writable input to a possibly elevated process: size-capped, `deny_unknown_fields`, tokens only, every decision re-derived from the store.
+- A swapped `uniinstaller.exe` next to `uni.exe` is the same trust as the installed app folder (a per-user install is writable by the user: the helper's existing shortcut about
+  the client exe, docs/elevation.md).
+- The restore point (`--restore-point`) is the window's (docs/restore-point.md), through the helper when the process has no rights.
+
+## Tests
+`crates/cli/tests/flow.rs` (the whole flow with tokens, stale apply and restore, a script without a showing step, foreign/edited/oversize tokens, a changed uninstall command,
+hidden programs, the debug guard, confirmations and `--select`, the interactive flow with a scripted `ask`, `KEEP_CANT`, holders and close-retry binding, the restore point),
+`tests/helper_route.rs` (the flow through an in-process `helper::serve`, a protected op without rights, another-version helper, restore point through the helper), unit tests in
+`exit`, `seen`, `select`, `flow`, `lib` (`version_is_the_windows`: `crates/cli/Cargo.toml` equals `src-tauri/Cargo.toml`). Core: `route_table`, `start_mode_table`,
+`accept_version_refuses_another_version`, `queue_lock_refuses_a_second_run_and_hides_unfinished_records`, `other_instance_table`.
+The ignored `tests/spawn.rs` runs the real `uni.exe` spawning the sibling `uniinstaller.exe --helper --sandbox`; by hand, sandbox only:
+`cargo build -p uniinstaller -p uni-cli && cargo test -p uni-cli --test spawn -- --ignored --nocapture`.
+
+## Lab (rule 42, scenario `cli-flow`)
+The shipped release `uni.exe` (`lab/build.ps1` builds it with `-p uni-cli`) runs in the elevated guest with stdin from an empty file (nothing is a console): `prepare --out` ->
+`uninstall --seen --quiet` -> `review --out` -> a second review -> `apply` with the first (stale) token (exit 2, system unchanged) -> `review --out` -> `apply --seen` -> `history --out` ->
+`restore --seen`. `lab/guest/cli.ps1` drives it, analyzer rule 42 judges exit codes, the Uninstall key, the unchanged system after the stale apply, the removal and the restore of the
+desktop link, and the final status `restored`. Run 20261212-200814: **PASS** (3 items removed, the stale token refused with exit 2).
+The NSIS installer carries `uni.exe` through `src-tauri/tauri.release.json` (docs/development.md "Release").
+
+## Not covered
+The `--elevate` route from a non-elevated release `uni.exe` (a real UAC prompt) is not automated: the guest is elevated. Owner's manual check in docs/manual-checks.md. The Ctrl+C
+handler and the interactive prompts are covered by scripted-`ask` tests, not by a real console.
+
+## Shortcuts
+1. No SYSTEM / session 0 mode (above). 2. `select.rs` mirrors the window's `needsRights`; upgrade: one shared function in the core. 3. The queue lock is per store and the single-program
+GUI uninstall takes no lock (docs/batch.md). 4. `--select` takes row numbers of a plan that the same token binds; there are no row ids that survive a rescan. 5. One program set per
+`uninstall`; no resume of an interrupted CLI queue (a window offers it, the CLI does not).

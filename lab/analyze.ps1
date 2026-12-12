@@ -503,6 +503,45 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     }
 
     $codes = $dn.exitCodes
+    # Rule 42 (cli-flow, docs/cli.md, roadmap 3r): the shipped uni.exe in the elevated guest, one program, every command with its token. Judged alone. Every command exits as the plan says
+    # (the stale apply 2); the Uninstall entry is there at s1 and gone at s2; the apply made with the FIRST showing's token after a rescan changed nothing (s3b equals s3) and said why on
+    # stderr; the first and the last review made different plans (the token really was stale); the apply with the fresh token removed what the product owns (`cli.gone`: present at s3,
+    # absent at s4) and removed items; the restore brought `cli.gone` back (s5), and the operation ends `restored`.
+    if ($sc.cli) {
+        $tok42 = @{}; foreach ($p in $envj.tokens.PSObject.Properties) { $tok42[$p.Name] = [string]$p.Value }
+        $e42 = New-Object System.Collections.Generic.List[string]
+        $c = @{}; foreach ($n in 's1', 's2', 's3', 's3b', 's4', 's5') { $c[$n] = Load-Tsv (& $f "$n.tsv") $e42; if ($null -eq $c[$n]) { Add-Reason 'ERROR' "snapshot $n is missing" } }
+        if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count) { return (& $finish) }
+        $want42 = [ordered]@{ 'cli-prepare.json' = 0; 'cli-uninstall.json' = 0; 'cli-review1.json' = 0; 'cli-review2.json' = 0; 'cli-stale.json' = 2; 'cli-review3.json' = 0; 'cli-apply.json' = 0; 'cli-history.json' = 0; 'cli-restore.json' = 0 }
+        foreach ($k in $want42.Keys) {
+            $got = $codes.$k
+            if ($null -eq $got) { Add-Reason 'ERROR' "no exit code recorded for $k" } elseif ($got -ne $want42[$k]) { Add-Reason 'FAIL' "$k exited $got, expected $($want42[$k])" }
+        }
+        $key42 = Norm-Id $sc.cli.key
+        if (-not $c['s1'].ContainsKey($key42)) { Add-Reason 'ERROR' "the Uninstall entry was not there at s1 ($key42)" } elseif ($c['s2'].ContainsKey($key42)) { Add-Reason 'FAIL' 'the Uninstall entry is still there at s2' }
+        $same = Compare-Maps $c['s3'] $c['s3b']
+        if (-not $same.Equal) { Add-Reason 'FAIL' "the apply with a stale token changed the system ($($same.Count) differences): $($same.Diffs -join ' | ')" }
+        $stale42 = & $f 'cli-stale.json.err'
+        if (-not (Test-Path -LiteralPath $stale42) -or -not ((Get-Content -LiteralPath $stale42 -Raw) -match 'plan changed')) { Add-Reason 'FAIL' 'the stale apply did not say that the plan changed' }
+        $p1 = Read-Json (& $f 'cli-plan1.json'); $p3 = Read-Json (& $f 'cli-plan3.json')
+        if ($p1.planMs -eq $p3.planMs) { Add-Reason 'FAIL' 'the first and the last review made the same plan: the stale token proves nothing' }
+        foreach ($g in @($sc.cli.gone)) {
+            $gp = [string]$g; foreach ($k in $tok42.Keys) { $gp = $gp.Replace("{$k}", $tok42[$k]) }
+            $id42 = Norm-Id "path:$gp"
+            if (-not $c['s3'].ContainsKey($id42)) { Add-Reason 'ERROR' "$gp was not there at s3: nothing to remove" }
+            elseif ($c['s4'].ContainsKey($id42)) { Add-Reason 'FAIL' "$gp is still there at s4 (the apply with the fresh token did not remove it)" }
+            elseif (-not $c['s5'].ContainsKey($id42)) { Add-Reason 'FAIL' "$gp did not come back at s5 (the restore)" }
+        }
+        $ap = & $f 'cli-apply.json'; $fin = & $f 'op-final.json'
+        $removed42 = 0
+        if (Test-Path -LiteralPath $ap) { $removed42 = @((Read-Json $ap).items | Where-Object { $_.status -eq 'removed' }).Count; if ($removed42 -eq 0) { Add-Reason 'FAIL' 'the apply removed no item' } } else { Add-Reason 'ERROR' 'cli-apply.json is missing' }
+        $final42 = if (Test-Path -LiteralPath $fin) { (Read-Json $fin).status } else { $null }
+        if ($final42 -ne 'restored') { Add-Reason 'FAIL' "the operation ends '$final42', expected restored" }
+        $res['cli'] = "uni.exe in the elevated guest: removed $removed42 item(s), stale token refused (exit $($codes.'cli-stale.json'), system unchanged: $($same.Equal)), final status $final42"
+        $res.gaps = @('the --elevate route (run_elevated from a non-elevated uni.exe) is not run here: the guest token is elevated, start_mode answers elevated; it is the owner''s manual check (docs/manual-checks.md)')
+        return (& $finish)
+    }
+
     # Rule 36 (managers probe, docs/package-managers.md slice 0): no uninstall flow; the summary of the dumps. Judged alone; only a manager that could not be laid out fails.
     if ($sc.managersProbe) {
         if (-not (Test-Path (& $f 'managers-probe.json'))) { Add-Reason 'ERROR' 'managers-probe.json is missing'; return (& $finish) }

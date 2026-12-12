@@ -105,6 +105,20 @@ fn selectable(op: &Operation) -> Vec<String> {
     op.plan.as_ref().unwrap().candidates.iter().filter(|c| c.blocks.is_empty()).map(|c| c.id.clone()).collect()
 }
 
+/// `launch` refuses a helper of another version than the one the caller passes (the version is the caller's, never this crate's).
+#[test]
+fn accept_version_refuses_another_version() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let c = connect(&s);
+    assert_eq!(c.version, "test-version");
+    assert!(matches!(helper::accept_version(c, "other"), Err(helper::HelperState::Failed { error }) if error == "helper of another version"));
+    let _ = s.thread.join();
+    let s = start(&f);
+    assert!(helper::accept_version(connect(&s), "test-version").is_ok());
+    let _ = s.thread.join();
+}
+
 #[test]
 fn flow_through_the_pipe() {
     let f = Fixture::new();

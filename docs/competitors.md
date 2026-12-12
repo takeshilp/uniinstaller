@@ -39,7 +39,7 @@ Each gap is a row 3a… in docs/roadmap.md. "Who" names the competitors that hav
 | 3o | **Windows optional features and capabilities:** turn them off and on | BCU | DISM API through the helper; fully reversible, so it needs no quarantine |
 | 3p | **Portable mode:** run from a folder or USB stick with data next to the exe | Revo, BCU, HiBit | Data folder choice at start-up; the updater and the protected store need their own rules |
 | 3q | **Continuous install monitor:** notice installs started outside Uniinstaller and offer to keep a snapshot | IObit, Revo Pro | A resident watcher (USN journal plus uninstall-key notifications) instead of a full trace; needs its own design for cost and privacy |
-| 3r | **Uninstall from the command line** | BCU (console), Revo | The CLI is read only by design (CLAUDE.md). A write CLI needs the same plan binding as the GUI; owner's decision first |
+| 3r | **Uninstall from the command line** | BCU (console), Revo | Done 2026-12-12 (docs/cli.md): the CLI acts with the GUI's plan binding (token files, `apply_seen`, per-item restore); was read only by design |
 
 ## Looked at and not taken (reason written, as the roadmap requires)
 - **Installed together by install time** (IObit, row 3k): measured on three machines, read only. At a 2-minute window the third machine gave 2 right and 4

@@ -51,7 +51,7 @@ calls `purge_loaded` for each due operation, so every purge guarantee above hold
 - **Other instances.** `retention_run` first calls `native::other_instance_running()` and does nothing while another process with this exe's image
   name runs (a second window, the helper of another window, a window started as administrator), or when the Toolhelp snapshot does not list our own
   pid (when in doubt, delete nothing). The per-operation lock now covers a save of the same operation by another window; this check stays so that a second instance never sweeps at its start; the pure rule is
-  `native::other_instance(procs, own_pid, own_exe)`. A second instance started during the sweep (seconds) still races (shortcut).
+  `native::other_instance(procs, own_pid, own_dir, own_exe, dir_of)`: since 3r it is by folder (`uniinstaller.exe` and `uni.exe` next to the running exe count; a process whose path cannot be read counts as another instance, in doubt). A second instance started during the sweep (seconds) still races (shortcut).
 - **Age.** Measured from the last change of the record: the latest of the manifest's write time (every `ops::save` writes `.tmp` and renames it, so
   it moves with each save, a restore included), `created_ms`, every `ItemRecord.at_ms` and every `restore_ms`. Due only when `now` is strictly more than the period
   (`DAY_MS` times the days in use; `RETENTION_MS` is the 90-day default) after it; a time in the future never makes an operation due and nothing overflows. A record with `created_ms` before

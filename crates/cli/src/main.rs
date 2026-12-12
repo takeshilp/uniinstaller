@@ -1,4 +1,4 @@
-//! Read-only CLI: list, show, plan, provisioned (packages Windows installs for new users), startup, sig (signatures), browser, orphans (folders no program refers to), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
+//! The CLI. Read-only: list, show, plan, provisioned (packages Windows installs for new users), startup, sig (signatures), browser, orphans (folders no program refers to), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only). Writing (roadmap 3r, docs/cli.md): prepare, uninstall, review, apply, restore, holders, close-retry.
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -10,6 +10,75 @@ fn sandbox_dir() -> Result<PathBuf, String> {
         return Err(format!("{SANDBOX_VAR} must be a local absolute path"));
     }
     Ok(p)
+}
+
+/// The commands that act (docs/cli.md): their own exit codes, their own errors.
+fn write_command(cmd: &str, rest: &[String]) -> i32 {
+    use uni_cli::exit::{Fail, R, RIGHTS, fail};
+    use uni_cli::flow::{self, Ctx};
+    let go = || -> R<i32> {
+        let allowed: &[&str] = match cmd {
+            "prepare" => &["--managers", "--out", "--json"],
+            "uninstall" => &["--seen", "--quiet", "--managers", "--hidden-ok", "--no-keep-data", "--elevate", "--json", "--restore-point"],
+            "review" => &["--out", "--json", "--elevate"],
+            "apply" => &["--seen", "--select", "--retry", "--confirm-system", "--confirm-reverts", "--elevate", "--json"],
+            "restore" => &["--seen", "--select", "--elevate", "--json"],
+            "holders" => &["--out", "--json", "--elevate"],
+            "close-retry" => &["--seen", "--elevate", "--json"],
+            _ => &["--out"], // history <op-id> --out
+        };
+        let o = flow::parse_opts(rest, allowed)?;
+        let writes = cmd != "prepare" && cmd != "history" && cmd != "holders";
+        if writes && flow::service_account(&uni_core::elevation::user_sid().unwrap_or_default(), uni_core::elevation::session().unwrap_or(1)) {
+            return Err(fail(RIGHTS, "this command does not run as SYSTEM or in session 0: the programs, the profile and the history would be SYSTEM's (run it as the user)"));
+        }
+        let base = Env::from_process_env().map_err(|e| fail(2, e.0))?;
+        let (own, other, store_error) = uni_core::store::stores(base);
+        if let Some(e) = store_error {
+            eprintln!("note: the protected folder could not be opened ({e}); only the user store is used");
+        }
+        let elevated = uni_core::elevation::is_elevated();
+        let launch: Option<flow::Launcher> = if o.elevate && !elevated {
+            let exe = std::env::current_exe().map_err(|e| fail(RIGHTS, e.to_string()))?;
+            let helper = flow::helper_exe(exe.parent().ok_or_else(|| fail(RIGHTS, "uni.exe has no folder"))?)?;
+            let for_env = own.clone();
+            Some(Box::new(move || uni_core::helper::launch(&helper, &for_env, env!("CARGO_PKG_VERSION"))))
+        } else {
+            None
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        uni_cli::term::stop_on_ctrl_c(stop.clone());
+        let mut ctx = Ctx {
+            own,
+            other,
+            client: None,
+            launch,
+            console: uni_cli::term::stdin_is_console(),
+            ask: Box::new(uni_cli::term::ask),
+            stop,
+            json: o.json,
+            elevated,
+            hidden_windows: false,
+            points: None,
+        };
+        match cmd {
+            "prepare" => flow::prepare(&mut ctx, &o),
+            "uninstall" => flow::uninstall(&mut ctx, &o),
+            "review" => flow::review(&mut ctx, &o),
+            "apply" => flow::apply(&mut ctx, &o),
+            "restore" => flow::restore(&mut ctx, &o),
+            "holders" => flow::holders(&mut ctx, &o),
+            "close-retry" => flow::close_retry(&mut ctx, &o),
+            _ => flow::history(&mut ctx, &o),
+        }
+    };
+    match go() {
+        Ok(code) => code,
+        Err(Fail { code, msg }) => {
+            eprintln!("error: {msg}");
+            code
+        }
+    }
 }
 
 fn run() -> Result<(), String> {
@@ -234,13 +303,20 @@ fn run() -> Result<(), String> {
         }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
+            if args.iter().any(|a| a == "--out") {
+                std::process::exit(write_command("history", &args[1..]));
+            }
             let json = match args.get(1) {
                 Some(id) => serde_json::to_string_pretty(&uni_core::ops::load(&env, id).map_err(|e| e.0)?),
                 None => serde_json::to_string_pretty(&uni_core::ops::history(&env).map_err(|e| e.0)?),
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!(
+            "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
+             acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
+            env!("CARGO_PKG_VERSION")
+        ),
     }
     Ok(())
 }
@@ -272,6 +348,10 @@ fn apps_csv(apps: &[uni_core::model::InstalledApp]) -> String {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = args.first().filter(|c| matches!(c.as_str(), "prepare" | "uninstall" | "review" | "apply" | "restore" | "holders" | "close-retry")) {
+        std::process::exit(write_command(cmd, &args[1..]));
+    }
     if let Err(e) = run() {
         eprintln!("error: {e}");
         std::process::exit(1);

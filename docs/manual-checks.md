@@ -112,3 +112,8 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   3. "Удалить выбранное" and "Все программы" while it still runs: the walk is cancelled (no spinner on return, no error).
   4. `uni mentions <op-id> --csv` lists the same rows as the card.
   5. On your own machine after a real uninstall (never an agent): leave the card open, then run the measuring protocol of docs/mentions.md.
+- Command line, `--elevate` (owner, docs/cli.md; sandbox only until step 3): the lab proves the elevated console, not the UAC route.
+  1. Build `uni.exe` and `uniinstaller.exe` in release (an installed copy of the app also works), in a normal (non-elevated) console with a program you can lose: `uni prepare <id> --out p.json`.
+  2. `uni uninstall <id> --seen p.json --quiet --elevate`: one UAC prompt appears (the same as the window's "Выдать права администратора"); declining it exits 6 and changes nothing.
+  3. `uni review <op> --out r.json --elevate`, `uni apply <op> --seen r.json --elevate`, then `uni history <op> --out h.json --elevate`, `uni restore <op> --seen h.json --elevate`: each exits 0 and the
+     program's leftovers come and go. Never run this from an agent.

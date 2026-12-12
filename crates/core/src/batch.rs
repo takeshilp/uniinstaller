@@ -17,6 +17,8 @@ pub const GONE: &str = "the program is no longer in the list";
 pub const CHANGED: &str = "the uninstall command changed after the list was confirmed";
 pub const LIST_CHANGED: &str = "the list changed; look at it again";
 pub const RUNNING: &str = "a batch is already running";
+/// The name of the file one running queue holds for the whole store, across processes (the window and `uni` take it the same way).
+const QUEUE_LOCK: &str = "queue.lock";
 pub const NOTHING: &str = "none of these programs can be uninstalled";
 
 /// `^b-[0-9]{1,20}$` without a regex crate.
@@ -132,6 +134,11 @@ pub fn load(env: &Env, id: &str) -> Result<Batch> {
 // to the first; one window is assumed, as for `OP_LOCK`.
 pub fn interrupted(env: &Env) -> Result<Vec<Batch>> {
     ops::store_guard(env)?;
+    // A queue that another process (a window, `uni`) is running right now is not interrupted: while its lock is held there is nothing to continue.
+    let lock = dir(env).join(QUEUE_LOCK);
+    if crate::paths::look(&lock) == crate::paths::Look::File && ops::hold_lock_file_for(&lock, RUNNING, std::time::Duration::ZERO).is_err() {
+        return Ok(vec![]);
+    }
     let Some(rd) = crate::paths::read_dir_opt(&dir(env))? else { return Ok(vec![]) };
     let mut all: Vec<Batch> = rd
         .flatten()
@@ -176,7 +183,10 @@ pub fn stop_after_run(op: &Operation) -> Option<BatchStop> {
 /// Runs the queue, strictly one uninstaller at a time. `begin` and `native` are the operation's two steps (the GUI routes them locally or
 /// through the helper; with `b.quiet`, `native` runs the quiet command of the items that have one); `progress` is called before each item and once at the end. `stop` (the "do not wait" button, shared with the wait)
 /// and `stop_after` ("stop after this program") end the queue early. A save error returns at once: the record on disk then has no `endedMs`
-/// and the next start shows it as interrupted. `run` takes no lock itself; every `ops` call does.
+/// and the next start shows it as interrupted. `run` holds the store's queue lock (`queue.lock`) for the whole queue, so two queues never run in one store
+/// at once, in any two processes: busy is `RUNNING`, and the record is then closed (it never started). Every `ops` call takes its own operation lock.
+// shortcut: the queue lock is per store and the single-program GUI uninstall takes no lock, so two uninstallers can still run at once (two stores, or a window's
+// single uninstall next to a `uni` queue); upgrade: a per-user named mutex around the native run if users hit 1618 or conflicts.
 pub fn run(
     env: &Env,
     b: &mut Batch,
@@ -186,6 +196,16 @@ pub fn run(
     mut native: impl FnMut(&BatchItem, &Operation) -> Result<Operation>,
     mut progress: impl FnMut(&Batch, Option<usize>),
 ) -> Result<()> {
+    fs::create_dir_all(dir(env))?;
+    let _queue = match ops::hold_lock_file_for(&dir(env).join(QUEUE_LOCK), RUNNING, std::time::Duration::ZERO) {
+        Ok(f) => f,
+        Err(e) => {
+            b.stopped = Some(BatchStop::Interrupted {});
+            b.ended_ms = Some(now_ms());
+            save(env, b)?;
+            return Err(e);
+        }
+    };
     for i in 0..b.items.len() {
         if stop.load(SeqCst) || stop_after.load(SeqCst) {
             b.stopped = Some(BatchStop::User {});

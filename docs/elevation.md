@@ -46,9 +46,10 @@ protect against active same-user malware. It keeps the invariant ready for a per
 ## Plan binding
 `ops::apply_seen(env, op_id, plan_ms, ids)` is refused with `PLAN_CHANGED` unless the stored plan's `created_ms == plan_ms`; `scan_leftovers` always makes `created_ms` strictly larger than the plan it
 replaces (`max(now, old + 1)`). The GUI passes `planMs` (`state.op.plan.createdMs`) from `applySelected` and `retry`. A replayed apply touches no final item (the existing rule). Nothing needs signing: the
-store keeps the plan itself. `close_and_retry` and the CLI keep `apply` (no binding).
+store keeps the plan itself. `close_and_retry` keeps `apply` (no binding). The CLI's `apply` uses `apply_seen` with the `planMs` of its token file (docs/cli.md).
 
 ## The helper (slice 1b)
+- **Second client.** The CLI (`uni.exe`, docs/cli.md) is a client too: `--elevate` starts `uniinstaller.exe --helper` from its own folder through `helper::launch(exe, own, version)` (in the core, shared with the window; the caller passes the app version, a helper of another version is refused by `accept_version`). An elevated `uni.exe` needs no helper on the protected store.
 - **What.** `uniinstaller.exe --helper --pipe <name> --nonce <64 hex> --client-sid <SID> [--sandbox <root>]`. `main()` dispatches it before Tauri builds anything. The GUI never elevates itself:
   "Выдать права администратора" (`helper_start`) calls `elevation::run_elevated(current exe, args)`, which a debug build refuses (`DEBUG_NO_ELEVATION`). In sandbox mode (`UNIINSTALLER_SANDBOX`) it spawns the
   same exe as a NON-elevated child with `--sandbox <root>` instead: that is how debug builds, tests and agents exercise the whole flow. "Вернуть обычные права" (`helper_stop`) drops the connection and the

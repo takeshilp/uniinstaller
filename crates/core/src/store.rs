@@ -316,6 +316,28 @@ pub fn open(env: &Env) -> Result<Env> {
     Ok(out)
 }
 
+/// The store that is not this process's own, read for the history and for operations that live there. In a user session it is the
+/// protected store (read only: its operations need administrator rights), in an elevated one it is the user store (read only: the core refuses
+/// to change it). `env` is None when it cannot be located. docs/elevation.md.
+#[derive(Clone)]
+pub struct Other {
+    pub env: Option<Env>,
+    pub protected: bool,
+}
+
+/// The own store and the other one. An elevated process on the real system works only on the protected store; if that cannot be opened it
+/// keeps the user store, where the core refuses every change, and reports why.
+pub fn stores(base: Env) -> (Env, Other, Option<String>) {
+    if !base.sandbox && elevation::is_elevated() {
+        return match open(&base) {
+            Ok(own) => (own, Other { env: Some(base), protected: false }, None),
+            Err(e) => (base, Other { env: None, protected: false }, Some(e.0)),
+        };
+    }
+    let other = reader(&base).ok();
+    (base, Other { env: other, protected: true }, None)
+}
+
 fn open_system() -> Result<PathBuf> {
     // The store is created by release builds only: `tauri dev` and tests never write under the real ProgramData.
     if cfg!(debug_assertions) {

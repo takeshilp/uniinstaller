@@ -557,6 +557,127 @@ impl Client {
     }
 }
 
+// ---------- starting the helper (shared by the window and `uni --elevate`) ----------
+
+/// What a client shows about the administrator rights ("helper"): one elevated process of the same program, started on request.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum HelperState {
+    /// This process cannot ask for rights: `why` is `elevated` (it already has them) or `debug` (a debug build outside the sandbox).
+    Unavailable { why: String },
+    Off {},
+    Starting {},
+    On { version: String },
+    /// The request for rights was declined.
+    Refused {},
+    /// The helper started but runs as another account.
+    OtherAccount {},
+    /// The protected folder is not ours or its permissions were changed.
+    StoreBad { path: String },
+    Lost {},
+    Failed { error: String },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Mode {
+    /// Sandbox mode: a child of this process, not elevated, serving the sandbox's stand-in store.
+    Spawn,
+    /// The real system: the same exe through `runas` (release builds only).
+    Elevate,
+}
+
+/// How a grant of rights would start. Pure, so that the decision is tested without starting anything.
+pub fn start_mode(debug: bool, sandbox: bool, elevated: bool) -> std::result::Result<Mode, HelperState> {
+    let no = |why: &str| Err(HelperState::Unavailable { why: why.into() });
+    if elevated {
+        return no("elevated");
+    }
+    if debug && !sandbox {
+        return no("debug");
+    }
+    Ok(if sandbox { Mode::Spawn } else { Mode::Elevate })
+}
+
+/// A process that may or may not be elevated, started for the helper.
+enum Child {
+    Spawned(std::process::Child),
+    Elevated(elevation::Elevated),
+}
+
+impl Child {
+    fn pid(&self) -> u32 {
+        match self {
+            Child::Spawned(c) => c.id(),
+            Child::Elevated(e) => e.pid(),
+        }
+    }
+
+    fn exit_code(&mut self) -> Option<u32> {
+        match self {
+            Child::Spawned(c) => c.try_wait().ok().flatten().map(|s| s.code().unwrap_or(1) as u32),
+            Child::Elevated(e) => e.exit_code(),
+        }
+    }
+}
+
+/// The protected folder a helper that exited with `STORE` complained about.
+fn store_root(own: &Env) -> String {
+    match store::dir(own) {
+        Ok(d) if own.sandbox => d.display().to_string(),
+        Ok(d) => d.parent().unwrap_or(&d).display().to_string(),
+        Err(e) => e.0,
+    }
+}
+
+/// The helper's version must be the caller's: a helper of another version is refused (a window and its helper are one build; so are a `uni.exe`
+/// and the `uniinstaller.exe` next to it, which is why the caller passes its own version, never this crate's).
+pub fn accept_version(client: Client, version: &str) -> std::result::Result<Client, HelperState> {
+    if client.version == version { Ok(client) } else { Err(HelperState::Failed { error: "helper of another version".into() }) }
+}
+
+/// Starts the helper (`exe --helper ...`) and connects to it (blocking: up to 20 s). The only place that asks for rights; `start_mode` decides how.
+/// The error is the state to show. `version` is the caller's own (`env!("CARGO_PKG_VERSION")` of the caller's crate).
+pub fn launch(exe: &std::path::Path, own: &Env, version: &str) -> std::result::Result<Client, HelperState> {
+    use std::os::windows::process::CommandExt;
+    let mode = start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated())?;
+    let failed = |e: String| HelperState::Failed { error: e };
+    let (Ok(pipe), Ok(nonce), Ok(sid)) = (new_pipe_name(), random_hex(32), elevation::user_sid()) else {
+        return Err(failed("no random numbers or no user SID".into()));
+    };
+    let common = format!("--helper --pipe {pipe} --nonce {nonce} --client-sid {sid}");
+    let started = match mode {
+        Mode::Spawn => {
+            let Some(root) = own.data_dir.parent() else { return Err(failed("the sandbox folder has no parent".into())) };
+            std::process::Command::new(exe)
+                .args(common.split(' ').chain(["--sandbox", &root.display().to_string()]))
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .spawn()
+                .map(Child::Spawned)
+                .map_err(|e| e.to_string())
+        }
+        Mode::Elevate => elevation::run_elevated(exe, &common).map(Child::Elevated).map_err(|e| e.0),
+    };
+    let mut child = match started {
+        Ok(c) => c,
+        Err(e) if e == elevation::UAC_CANCELLED => return Err(HelperState::Refused {}),
+        Err(e) => return Err(failed(e)),
+    };
+    let connected = Client::connect(&pipe, &nonce, child.pid(), Instant::now() + Duration::from_secs(20), &mut || child.exit_code().is_none());
+    match connected {
+        Ok(c) => accept_version(c, version),
+        Err(e) => {
+            std::thread::sleep(Duration::from_millis(300)); // an exiting helper needs a moment to report its code
+            Err(match child.exit_code() {
+                Some(c) if c as i32 == exit::OTHER_ACCOUNT => HelperState::OtherAccount {},
+                Some(c) if c as i32 == exit::STORE => HelperState::StoreBad { path: store_root(own) },
+                Some(c) if c as i32 == exit::ENVIRONMENT => failed("environment".into()),
+                Some(c) => failed(format!("the helper exited with code {c}")),
+                None => failed(e.0),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,5 +896,29 @@ mod tests {
         }
         assert!(parse_args(&good[..4]).is_err(), "a missing SID");
         assert!(parse_args(&[]).is_err());
+    }
+
+    #[test]
+    fn start_mode_table() {
+        let un = |why: &str| Err(HelperState::Unavailable { why: why.into() });
+        // (debug, sandbox, elevated)
+        assert_eq!(start_mode(false, false, false), Ok(Mode::Elevate), "a release build on the real system asks for rights");
+        assert_eq!(start_mode(true, false, false), un("debug"), "a debug build never does");
+        assert_eq!(start_mode(true, true, false), Ok(Mode::Spawn), "in the sandbox a debug build spawns an unelevated child");
+        assert_eq!(start_mode(false, true, false), Ok(Mode::Spawn));
+        for (debug, sandbox) in [(false, false), (true, false), (true, true), (false, true)] {
+            assert_eq!(start_mode(debug, sandbox, true), un("elevated"), "an elevated process already has the rights (debug {debug}, sandbox {sandbox})");
+        }
+    }
+
+    #[test]
+    fn helper_state_json() {
+        let j = |s: HelperState| serde_json::to_string(&s).unwrap();
+        assert_eq!(j(HelperState::On { version: "x".into() }), r#"{"state":"on","version":"x"}"#);
+        assert_eq!(j(HelperState::StoreBad { path: "C:/pd/uniinstaller".into() }), r#"{"state":"storeBad","path":"C:/pd/uniinstaller"}"#);
+        assert_eq!(j(HelperState::Off {}), r#"{"state":"off"}"#);
+        assert_eq!(j(HelperState::OtherAccount {}), r#"{"state":"otherAccount"}"#);
+        assert_eq!(j(HelperState::Unavailable { why: "debug".into() }), r#"{"state":"unavailable","why":"debug"}"#);
+        assert_eq!(j(HelperState::Failed { error: "e".into() }), r#"{"state":"failed","error":"e"}"#);
     }
 }

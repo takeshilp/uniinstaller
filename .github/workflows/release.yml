@@ -24,6 +24,8 @@ jobs:
       - run: cargo audit
       - run: npm ci
       - run: cargo test --workspace --locked
+      # uni.exe ships next to the app (src-tauri/tauri.release.json); built before the bundler looks for it.
+      - run: cargo build --release -p uni-cli --locked
       # The release page text comes from the repo (Russian, updated before each tag); the updater shows only the version.
       - id: notes
         shell: bash
@@ -40,5 +42,6 @@ jobs:
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
+          args: --config src-tauri/tauri.release.json
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true

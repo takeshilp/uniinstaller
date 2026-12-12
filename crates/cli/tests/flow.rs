@@ -1,0 +1,233 @@
+#![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
+//! The write commands in process on a sandbox: the binding between a showing step and an acting step, the refusals, the exit codes.
+mod common;
+use common::*;
+use uni_cli::exit::*;
+use uni_cli::flow::{self, Opts};
+use uni_core::model::*;
+use uni_core::{batch, registry};
+use winreg::enums::KEY_ALL_ACCESS;
+
+fn code(r: R<i32>) -> i32 {
+    match r {
+        Ok(c) => c,
+        Err(f) => f.code,
+    }
+}
+
+/// prepare -> uninstall of `ids` with the token; returns the exit code of the uninstall.
+fn uninstalled(f: &Fx, ids: &[&str], tweak: impl FnOnce(&mut Opts)) -> i32 {
+    let mut c = f.ctx(false, &[]);
+    let tok = f.tok("list.json");
+    assert_eq!(code(flow::prepare(&mut c, &Opts { out: Some(tok.clone()), ..opts(ids) })), 0);
+    let mut o = Opts { seen: Some(tok), ..opts(ids) };
+    tweak(&mut o);
+    code(flow::uninstall(&mut c, &o))
+}
+
+fn ops_count(f: &Fx) -> usize {
+    std::fs::read_dir(f.env.data_dir.join("operations")).map(|r| r.count()).unwrap_or(0)
+}
+
+#[test]
+fn the_whole_flow_with_tokens() {
+    let f = Fx::new();
+    assert_eq!(uninstalled(&f, &[NOTES], |_| {}), 0);
+    let op = f.only_op();
+    assert_eq!(f.load(&op).status, OpStatus::AwaitingReview);
+    let mut c = f.ctx(false, &[]);
+    let plan_tok = f.tok("plan.json");
+    assert_eq!(code(flow::review(&mut c, &Opts { out: Some(plan_tok.clone()), ..opts(&[&op]) })), 0);
+    // a rescan makes the first token stale: nothing moves
+    let before = serde_json::to_value(f.load(&op)).unwrap();
+    let first = f.tok("first.json");
+    std::fs::copy(&plan_tok, &first).unwrap();
+    assert_eq!(code(flow::review(&mut c, &opts(&[&op]))), 0);
+    assert_eq!(code(flow::apply(&mut c, &Opts { seen: Some(first), ..opts(&[&op]) })), REFUSED, "a plan made before the last rescan");
+    let after_rescan = f.load(&op);
+    assert!(after_rescan.items.is_empty() && after_rescan.status == OpStatus::AwaitingReview, "nothing was applied");
+    assert_ne!(before["plan"]["createdMs"], serde_json::to_value(&after_rescan).unwrap()["plan"]["createdMs"], "the rescan made a newer plan");
+    // the fresh token applies the default choice
+    assert_eq!(code(flow::review(&mut c, &Opts { out: Some(plan_tok.clone()), ..opts(&[&op]) })), 0);
+    let r = code(flow::apply(&mut c, &Opts { seen: Some(plan_tok.clone()), ..opts(&[&op]) }));
+    assert!(r == DONE || r == ATTENTION, "{r}");
+    let done = f.load(&op);
+    assert!(done.items.iter().any(|i| i.status == ItemStatus::Removed), "{:?}", done.items.iter().map(|i| i.status).collect::<Vec<_>>());
+    // the same token again: the plan is the same (apply does not rescan), the final items are skipped, nothing breaks
+    assert!(matches!(code(flow::apply(&mut c, &Opts { seen: Some(plan_tok), ..opts(&[&op]) })), 0 | 3));
+    // restore all through a history token, then a changed record is refused
+    let hist = f.tok("op.json");
+    assert_eq!(code(flow::history(&mut c, &Opts { out: Some(hist.clone()), ..opts(&[&op]) })), 0);
+    assert_eq!(code(flow::restore(&mut c, &Opts { seen: Some(hist.clone()), ..opts(&[&op]) })), 0);
+    assert_eq!(f.load(&op).status, OpStatus::Restored);
+    assert_eq!(code(flow::restore(&mut c, &Opts { seen: Some(hist), ..opts(&[&op]) })), REFUSED, "nothing is left to restore");
+}
+
+#[test]
+fn a_script_needs_a_showing_step() {
+    let f = Fx::new();
+    let mut c = f.ctx(false, &[]);
+    assert_eq!(code(flow::uninstall(&mut c, &opts(&[NOTES]))), REFUSED, "not a console and no --seen");
+    assert_eq!(ops_count(&f), 0);
+    assert!(!f.env.data_dir.join("batches").exists());
+    assert_eq!(code(flow::apply(&mut c, &opts(&["op-1"]))), ERROR, "an unknown operation is an error, not a run");
+    assert_eq!(code(flow::uninstall(&mut c, &opts(&[]))), USAGE);
+}
+
+#[test]
+fn a_token_of_another_program_or_an_edited_one_starts_nothing() {
+    let f = Fx::new();
+    let other = f.program("TokenY", "Token Y", &format!("{} /c exit 0", f.cmd()));
+    let mut c = f.ctx(false, &[]);
+    // Y's token given to a command that names X
+    assert_eq!(code(flow::prepare(&mut c, &Opts { out: Some(f.tok("y.json")), ..opts(&[&other]) })), 0);
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(f.tok("y.json")), ..opts(&[NOTES]) })), REFUSED);
+    // viaManager edited: the fresh prepare (no --managers) differs
+    assert_eq!(code(flow::prepare(&mut c, &Opts { out: Some(f.tok("n.json")), ..opts(&[NOTES]) })), 0);
+    let text = std::fs::read_to_string(f.tok("n.json")).unwrap().replace("\"viaManager\": false", "\"viaManager\": true");
+    assert!(text.contains("\"viaManager\": true"));
+    std::fs::write(f.tok("n.json"), text).unwrap();
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(f.tok("n.json")), ..opts(&[NOTES]) })), REFUSED);
+    // an unknown field, and a file of another command
+    std::fs::write(f.tok("x.json"), r#"{"kind":"uni-seen","version":1,"of":"prepare","entries":[],"extra":1}"#).unwrap();
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(f.tok("x.json")), ..opts(&[NOTES]) })), REFUSED);
+    std::fs::write(f.tok("big.json"), vec![b' '; (uni_cli::seen::MAX_BYTES + 1) as usize]).unwrap();
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(f.tok("big.json")), ..opts(&[NOTES]) })), REFUSED);
+    assert_eq!(code(flow::review(&mut c, &Opts { seen: Some(f.tok("n.json")), ..opts(&[NOTES]) })), USAGE, "a flag the command does not take is parsed by main; here an id that is no operation");
+    assert_eq!(ops_count(&f), 0, "nothing started");
+    assert!(!f.env.data_dir.join("batches").exists());
+}
+
+#[test]
+fn a_changed_uninstall_command_is_refused_before_anything_starts() {
+    let f = Fx::new();
+    let mut c = f.ctx(false, &[]);
+    let tok = f.tok("list.json");
+    assert_eq!(code(flow::prepare(&mut c, &Opts { out: Some(tok.clone()), ..opts(&[NOTES]) })), 0);
+    let k = registry::create(&f.env.uninstall_roots[0].child("SandboxNotes"), KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "UninstallString", &format!("{} /c exit 7", f.cmd()), false).unwrap();
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(tok), ..opts(&[NOTES]) })), REFUSED);
+    assert_eq!(ops_count(&f), 0);
+}
+
+#[test]
+fn a_hidden_component_needs_hidden_ok() {
+    let f = Fx::new();
+    let id = f.program("HiddenOne", "Hidden One", &format!("{} /c exit 0", f.cmd()));
+    registry::set_dword(&registry::create(&f.env.uninstall_roots[0].child("HiddenOne"), KEY_ALL_ACCESS).unwrap(), "SystemComponent", 1).unwrap();
+    assert_eq!(uninstalled(&f, &[&id], |_| {}), REFUSED);
+    assert_eq!(ops_count(&f), 0);
+    // this uninstaller removes nothing, so the program is still listed: attention, not done
+    assert_eq!(uninstalled(&f, &[&id], |o| o.hidden_ok = true), ATTENTION);
+    assert_eq!(ops_count(&f), 1);
+}
+
+#[test]
+fn the_debug_guard_stands() {
+    let f = Fx::new();
+    let mut c = f.ctx(true, &["y"]);
+    // the same programs, but an environment that says "real system": a debug build refuses before anything is created
+    c.own.sandbox = false;
+    let r = flow::uninstall(&mut c, &opts(&[NOTES]));
+    let e = r.unwrap_err();
+    assert!(e.msg.contains("debug build"), "{e:?}");
+    assert_eq!(ops_count(&f), 0);
+    assert!(!f.env.data_dir.join("batches").exists());
+}
+
+#[test]
+fn choices_that_need_a_confirmation_are_refused_whole() {
+    let f = Fx::new();
+    assert_eq!(uninstalled(&f, &[NOTES], |_| {}), 0);
+    let op = f.only_op();
+    let mut c = f.ctx(false, &[]);
+    let tok = f.tok("plan.json");
+    assert_eq!(code(flow::review(&mut c, &Opts { out: Some(tok.clone()), ..opts(&[&op]) })), 0);
+    let stored = f.load(&op);
+    let plan = stored.plan.as_ref().unwrap();
+    let row = |pred: &dyn Fn(&Candidate) -> bool| plan.candidates.iter().position(pred).map(|i| (i + 1).to_string()).expect("a row of that kind");
+    let svc = row(&|c| matches!(c.target, Target::Service { .. }));
+    let at = |sel: &str, confirm: bool| code(flow::apply(&mut f.ctx(false, &[]), &Opts { seen: Some(tok.clone()), select: Some(sel.into()), confirm_system: confirm, ..opts(&[&op]) }));
+    assert_eq!(at(&svc, false), REFUSED, "a service without --confirm-system");
+    assert_eq!(at("999", true), REFUSED, "a row that does not exist");
+    assert_eq!(at("x", true), USAGE, "a bad list");
+    let after = f.load(&op);
+    assert!(after.items.is_empty() && after.status == OpStatus::AwaitingReview, "nothing was applied");
+    // --retry with nothing failed, and a token with an extra field (statuses are never read from it)
+    assert_eq!(code(flow::apply(&mut c, &Opts { seen: Some(tok.clone()), retry: true, ..opts(&[&op]) })), REFUSED);
+    let widened = std::fs::read_to_string(&tok).unwrap().replacen('{', r#"{"statuses":["locked"],"#, 1);
+    std::fs::write(f.tok("wide.json"), widened).unwrap();
+    assert_eq!(code(flow::apply(&mut c, &Opts { seen: Some(f.tok("wide.json")), retry: true, ..opts(&[&op]) })), REFUSED);
+    assert_eq!(code(flow::apply(&mut c, &Opts { seen: Some(tok), retry: true, select: Some("1".into()), ..opts(&[&op]) })), USAGE);
+}
+
+#[test]
+fn the_console_flow_asks_and_applies() {
+    let f = Fx::new();
+    let mut c = f.ctx(true, &["y", "list", "y"]);
+    let r = code(flow::uninstall(&mut c, &opts(&[NOTES])));
+    assert!(r == DONE || r == ATTENTION, "{r}");
+    let done = f.load(&f.only_op());
+    assert!(done.items.iter().any(|i| i.status == ItemStatus::Removed), "the interactive review applied the default choice");
+    // a "no" at the first question starts nothing
+    let g = Fx::new();
+    assert_eq!(code(flow::uninstall(&mut g.ctx(true, &["n"]), &opts(&[NOTES]))), REFUSED);
+    assert_eq!(ops_count(&g), 0);
+    // a "no" at the review leaves the plan for later
+    let h = Fx::new();
+    let r = code(flow::uninstall(&mut h.ctx(true, &["y", "n"]), &opts(&[NOTES])));
+    assert_eq!(r, DONE);
+    assert!(h.load(&h.only_op()).items.is_empty());
+}
+
+#[test]
+fn a_package_whose_data_cannot_be_kept_is_not_removed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fx::new();
+    uni_core::sandbox::seed_packages(&f.env).unwrap();
+    let id = uni_core::msix::app_id(uni_core::sandbox::STORE_NOTES_FAMILY);
+    let data = uni_core::sandbox::package_data(&f.env, uni_core::sandbox::STORE_NOTES_FAMILY);
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(data.join(r"LocalState\notes.txt")).unwrap();
+    assert_eq!(uninstalled(&f, &[&id], |_| {}), ATTENTION, "KEEP_CANT");
+    drop(held);
+    assert!(data.join(r"LocalState\notes.txt").is_file(), "the data is untouched");
+    assert!(uni_core::msix::registered(&f.env, uni_core::sandbox::STORE_NOTES_FAMILY).unwrap().is_some(), "the package is still there");
+    assert!(batch::interrupted(&f.env).unwrap().is_empty());
+}
+
+#[test]
+fn holders_and_close_retry_are_bound_to_what_was_shown() {
+    let f = Fx::new();
+    assert_eq!(uninstalled(&f, &[NOTES], |_| {}), 0);
+    let op = f.only_op();
+    let mut c = f.ctx(false, &[]);
+    // a token of holders made for another operation, and a missing --seen
+    assert_eq!(code(flow::holders(&mut c, &Opts { out: Some(f.tok("h.json")), ..opts(&[&op]) })), 0);
+    assert_eq!(code(flow::close_retry(&mut c, &opts(&[&op]))), REFUSED, "no --seen");
+    assert_eq!(code(flow::close_retry(&mut c, &Opts { seen: Some(f.tok("h.json")), ..opts(&["op-1"]) })), REFUSED, "another operation");
+    // no locked items: nothing to close
+    let r = flow::close_retry(&mut c, &Opts { seen: Some(f.tok("h.json")), ..opts(&[&op]) });
+    assert!(r.is_err(), "no locked files: nothing to close");
+    // holders that differ from the live ones: a token that names a process nobody holds
+    let doctored = serde_json::json!({"kind":"uni-seen","version":1,"of":"holders","op":op,"holders":[{"pid":4242,"started":1,"name":"x","image":"x.exe","service":null,"kind":"mainWindow","block":null}]});
+    std::fs::write(f.tok("d.json"), doctored.to_string()).unwrap();
+    assert_eq!(code(flow::close_retry(&mut c, &Opts { seen: Some(f.tok("d.json")), ..opts(&[&op]) })), REFUSED);
+}
+
+#[test]
+fn a_restore_point_is_attached_to_every_operation_of_the_queue() {
+    let f = Fx::new();
+    let b = f.program("RpTwo", "Rp Two", &format!("{} /c exit 0", f.cmd()));
+    assert_eq!(uninstalled(&f, &[NOTES, &b], |o| o.restore_point = true), ATTENTION, "the second program stays listed");
+    let ids: Vec<String> = std::fs::read_dir(f.env.data_dir.join("operations")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(ids.len(), 2);
+    for id in ids {
+        let p = f.load(&id).restore_point.expect("every operation of the queue carries the point");
+        assert_eq!(p.outcome, PointOutcome::Created);
+    }
+    // a point that cannot be made refuses the whole queue before anything starts
+    let g = Fx::new();
+    std::fs::write(g.env.data_dir.parent().unwrap().join("restore-point-mode"), "off").unwrap();
+    assert_eq!(uninstalled(&g, &[NOTES], |o| o.restore_point = true), REFUSED);
+    assert_eq!(ops_count(&g), 0);
+}

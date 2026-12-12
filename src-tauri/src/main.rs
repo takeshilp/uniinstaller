@@ -13,15 +13,16 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_window_state::StateFlags;
 use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
-use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, restore_point, settings, sig, startup, store, trace};
+use uni_core::helper::{self, Client, HelperState, Reply, Request};
+use uni_core::ops::Route;
+use uni_core::store::{Other, stores};
+use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, restore_point, settings, sig, startup, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -132,50 +133,8 @@ struct BatchProgress {
     current: Option<usize>,
 }
 
-/// The store that is not this process's own, read for the history and for operations that live there. In a user session it is the
-/// protected store (read only: its operations need administrator rights), in an elevated one it is the user store (read only: the core refuses
-/// to change it). `env` is None when it cannot be located. docs/elevation.md.
-#[derive(Clone)]
-struct Other {
-    env: Option<Env>,
-    protected: bool,
-}
-
 /// Why the protected store could not be opened in an elevated process (nothing is then changed).
 struct StoreError(Option<String>);
-
-/// The own store and the other one. An elevated process on the real system works only on the protected store; if that cannot be opened it
-/// keeps the user store, where the core refuses every change, and reports why.
-fn stores(base: Env) -> (Env, Other, Option<String>) {
-    if !base.sandbox && elevation::is_elevated() {
-        return match store::open(&base) {
-            Ok(own) => (own, Other { env: Some(base), protected: false }, None),
-            Err(e) => (base, Other { env: None, protected: false }, Some(e.0)),
-        };
-    }
-    let other = store::reader(&base).ok();
-    (base, Other { env: other, protected: true }, None)
-}
-
-#[derive(Debug, PartialEq)]
-enum Route {
-    Own,
-    Other,
-    /// The operation lives in the protected store and this process has no administrator rights: only the helper may change it.
-    Helper,
-}
-
-/// Which store holds the operation. An id in both stores is refused (it needs two creates in the same millisecond from two processes).
-fn route(own: &Env, other: &Other, op_id: &str) -> Res<Route> {
-    s(ops::valid_op_id(op_id))?;
-    let in_other = other.env.as_ref().is_some_and(|e| ops::exists(e, op_id));
-    match (ops::exists(own, op_id), in_other) {
-        (true, true) => Err("this operation id exists in both stores".into()),
-        (false, true) if other.protected => Ok(Route::Helper),
-        (false, true) => Ok(Route::Other),
-        _ => Ok(Route::Own),
-    }
-}
 
 /// Where a change to an operation runs: on a store this process may change (with whether it is the protected one), or through the helper.
 // An `Env` is large but lives for one command: boxing it would only add noise.
@@ -186,7 +145,7 @@ enum Dest {
 }
 
 fn dest(own: &Env, other: &Other, op_id: &str) -> Res<Dest> {
-    Ok(match route(own, other, op_id)? {
+    Ok(match s(ops::route(own, other, op_id))? {
         Route::Own => Dest::Local(own.clone(), own.protected),
         Route::Other => Dest::Local(other.env.clone().ok_or("the other store is not available")?, other.protected),
         Route::Helper => Dest::Helper,
@@ -194,45 +153,6 @@ fn dest(own: &Env, other: &Other, op_id: &str) -> Res<Dest> {
 }
 
 // ---------- the helper (docs/elevation.md) ----------
-
-/// What the UI shows about the administrator rights ("helper"): one elevated process of this same exe, started on request.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum HelperState {
-    /// This process cannot ask for rights: `why` is `elevated` (it already has them) or `debug` (a debug build outside the sandbox).
-    Unavailable { why: String },
-    Off {},
-    Starting {},
-    On { version: String },
-    /// The request for rights was declined.
-    Refused {},
-    /// The helper started but runs as another account.
-    OtherAccount {},
-    /// The protected folder is not ours or its permissions were changed.
-    StoreBad { path: String },
-    Lost {},
-    Failed { error: String },
-}
-
-#[derive(Debug, PartialEq)]
-enum Mode {
-    /// Sandbox mode: a child of this process, not elevated, serving the sandbox's stand-in store.
-    Spawn,
-    /// The real system: the same exe through `runas` (release builds only).
-    Elevate,
-}
-
-/// How a grant of rights would start. Pure, so that the decision is tested without starting anything.
-fn start_mode(debug: bool, sandbox: bool, elevated: bool) -> Result<Mode, HelperState> {
-    let no = |why: &str| Err(HelperState::Unavailable { why: why.into() });
-    if elevated {
-        return no("elevated");
-    }
-    if debug && !sandbox {
-        return no("debug");
-    }
-    Ok(if sandbox { Mode::Spawn } else { Mode::Elevate })
-}
 
 /// The connection to the helper. The three parts have their own locks: a call holds only `client`, so the UI can read the state meanwhile.
 #[derive(Clone)]
@@ -298,87 +218,20 @@ impl HelperSlot {
     }
 }
 
-/// A process that may or may not be elevated, started for the helper.
-enum Child {
-    Spawned(std::process::Child),
-    Elevated(elevation::Elevated),
-}
-
-impl Child {
-    fn pid(&self) -> u32 {
-        match self {
-            Child::Spawned(c) => c.id(),
-            Child::Elevated(e) => e.pid(),
-        }
-    }
-
-    fn exit_code(&mut self) -> Option<u32> {
-        match self {
-            Child::Spawned(c) => c.try_wait().ok().flatten().map(|s| s.code().unwrap_or(1) as u32),
-            Child::Elevated(e) => e.exit_code(),
-        }
-    }
-}
-
-/// The protected folder a helper that exited with `STORE` complained about.
-fn store_root(own: &Env) -> String {
-    match store::dir(own) {
-        Ok(d) if own.sandbox => d.display().to_string(),
-        Ok(d) => d.parent().unwrap_or(&d).display().to_string(),
-        Err(e) => e.0,
-    }
-}
-
-/// Starts the helper and connects to it (blocking: up to 20 s). The only place that asks for rights; `start_mode` decides how.
+/// Starts the helper and connects to it (blocking: up to 20 s); `helper::launch` does the work and `start_mode` decides how.
 fn start_helper(app: &AppHandle, own: &Env, slot: &HelperSlot) -> HelperState {
     if slot.connected() {
         return lock(&slot.state).clone();
     }
-    let mode = match start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()) {
-        Ok(m) => m,
+    if let Err(st) = helper::start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()) {
+        return slot.set(app, st);
+    }
+    slot.set(app, HelperState::Starting {});
+    let version = env!("CARGO_PKG_VERSION");
+    let client = match std::env::current_exe().map_err(|e| HelperState::Failed { error: e.to_string() }).and_then(|exe| helper::launch(&exe, own, version)) {
+        Ok(c) => c,
         Err(st) => return slot.set(app, st),
     };
-    slot.set(app, HelperState::Starting {});
-    let failed = |e: String| slot.set(app, HelperState::Failed { error: e });
-    let (Ok(pipe), Ok(nonce), Ok(sid), Ok(exe)) = (helper::new_pipe_name(), helper::random_hex(32), elevation::user_sid(), std::env::current_exe()) else {
-        return failed("no random numbers or no user SID".into());
-    };
-    let common = format!("--helper --pipe {pipe} --nonce {nonce} --client-sid {sid}");
-    let started = match mode {
-        Mode::Spawn => {
-            let Some(root) = own.data_dir.parent() else { return failed("the sandbox folder has no parent".into()) };
-            std::process::Command::new(&exe)
-                .args(common.split(' ').chain(["--sandbox", &root.display().to_string()]))
-                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-                .spawn()
-                .map(Child::Spawned)
-                .map_err(|e| e.to_string())
-        }
-        Mode::Elevate => elevation::run_elevated(&exe, &common).map(Child::Elevated).map_err(|e| e.0),
-    };
-    let mut child = match started {
-        Ok(c) => c,
-        Err(e) if e == elevation::UAC_CANCELLED => return slot.set(app, HelperState::Refused {}),
-        Err(e) => return failed(e),
-    };
-    let connected = Client::connect(&pipe, &nonce, child.pid(), Instant::now() + Duration::from_secs(20), &mut || child.exit_code().is_none());
-    let client = match connected {
-        Ok(c) => c,
-        Err(e) => {
-            std::thread::sleep(Duration::from_millis(300)); // an exiting helper needs a moment to report its code
-            return match child.exit_code() {
-                Some(c) if c as i32 == helper::exit::OTHER_ACCOUNT => slot.set(app, HelperState::OtherAccount {}),
-                Some(c) if c as i32 == helper::exit::STORE => slot.set(app, HelperState::StoreBad { path: store_root(own) }),
-                Some(c) if c as i32 == helper::exit::ENVIRONMENT => failed("environment".into()),
-                Some(c) => failed(format!("the helper exited with code {c}")),
-                None => failed(e.0),
-            };
-        }
-    };
-    let version = env!("CARGO_PKG_VERSION");
-    if client.version != version {
-        return failed("helper of another version".into());
-    }
     *lock(&slot.client) = Some(client);
     // A native run that could not be reported before is sent first.
     let pending = lock(&slot.pending).take();
@@ -409,14 +262,14 @@ async fn helper_stop(app: AppHandle, env: State<'_, Env>, slot: State<'_, Helper
     let (env, slot) = (env.inner().clone(), slot.inner().clone());
     blocking(move || {
         *lock(&slot.client) = None;
-        let next = start_mode(cfg!(debug_assertions), env.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {});
+        let next = helper::start_mode(cfg!(debug_assertions), env.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {});
         Ok(slot.set(&app, next))
     })
     .await
 }
 
 fn initial_helper_state(own: &Env) -> HelperState {
-    start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {})
+    helper::start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {})
 }
 
 /// `protected` is never stored: the GUI sets it from the store the operation was read from.
@@ -766,7 +619,7 @@ async fn export_plan(env: State<'_, Env>, id: String) -> Res<PathBuf> {
 
 /// An operation read from the store that holds it (reading needs no rights), and whether that store is the protected one.
 fn read_op(own: &Env, other: &Other, op_id: &str) -> Res<(Operation, bool)> {
-    match route(own, other, op_id)? {
+    match s(ops::route(own, other, op_id))? {
         Route::Own => Ok((s(ops::load(own, op_id))?, own.protected)),
         Route::Other | Route::Helper => Ok((s(ops::load(other.env.as_ref().ok_or("the other store is not available")?, op_id))?, other.protected)),
     }
@@ -1412,7 +1265,7 @@ async fn restore_links(env: State<'_, Env>, other: State<'_, Other>, op_id: Stri
     blocking(move || {
         // The `Env` of the store that holds the operation (the user store, the protected store's reader, or the sandbox's `pstore`), never `own`
         // by assumption.
-        let store = match route(&env, &other, &op_id)? {
+        let store = match s(ops::route(&env, &other, &op_id))? {
             Route::Own => &env,
             Route::Other | Route::Helper => other.env.as_ref().ok_or("the other store is not available")?,
         };
@@ -1910,6 +1763,10 @@ async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: Stat
     if ops::is_busy() || slot.get().session.is_some() || batch.running.load(Ordering::SeqCst) || points.creating.load(Ordering::SeqCst) {
         return Err("operation in progress".into());
     }
+    // A second window, or a `uni.exe` of this install (it may be running a queue), would be killed or left on the old files by the installer.
+    if uni_core::native::other_instance_running() {
+        return Err("close the other Uniinstaller windows and uni.exe first".into());
+    }
     if let Some(u) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? {
         u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     }
@@ -2151,12 +2008,6 @@ mod tests {
         (Env::sandbox(&root, tag), root)
     }
 
-    fn put(e: &Env, id: &str) {
-        let d = e.data_dir.join("operations").join(id);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("manifest.json"), "{}").unwrap();
-    }
-
     /// A provision call runs in the protected store only: here when this process holds it, through the helper, or nowhere.
     #[test]
     fn provision_route_table() {
@@ -2164,32 +2015,6 @@ mod tests {
         assert_eq!(prov_route(true, true), ProvRoute::Local);
         assert_eq!(prov_route(false, true), ProvRoute::Helper);
         assert_eq!(prov_route(false, false), ProvRoute::Needed);
-    }
-
-    /// An operation is changed in the store that holds it; an id in both stores or an invalid id is refused.
-    #[test]
-    fn route_table() {
-        let ((own, r1), (o, r2)) = (store_env("route_own"), store_env("route_other"));
-        put(&own, "op-1");
-        put(&o, "op-2");
-        put(&own, "op-3");
-        put(&o, "op-3");
-        let other = |protected| Other { env: Some(o.clone()), protected };
-        for protected in [true, false] {
-            let other = other(protected);
-            assert_eq!(route(&own, &other, "op-1"), Ok(Route::Own));
-            assert_eq!(route(&own, &other, "op-2"), Ok(if protected { Route::Helper } else { Route::Other }));
-            assert!(route(&own, &other, "op-3").unwrap_err().contains("both stores"));
-            assert_eq!(route(&own, &other, "op-9"), Ok(Route::Own), "an unknown id is the own store's to refuse");
-            assert!(route(&own, &other, "x").is_err());
-            assert!(route(&own, &other, r"..\op-2").is_err());
-        }
-        let none = Other { env: None, protected: true };
-        assert_eq!(route(&own, &none, "op-2"), Ok(Route::Own), "no other store: nothing to route to");
-        assert!(matches!(dest(&own, &other(true), "op-2"), Ok(Dest::Helper)), "a protected operation goes through the helper");
-        assert!(matches!(dest(&own, &other(false), "op-2"), Ok(Dest::Local(e, false)) if e.data_dir == o.data_dir));
-        assert!(matches!(dest(&own, &other(true), "op-1"), Ok(Dest::Local(e, false)) if e.data_dir == own.data_dir));
-        let _ = (std::fs::remove_dir_all(r1), std::fs::remove_dir_all(r2));
     }
 
     /// The other store's backup settings are written through the helper (protected store, not elevated) or not at all.
@@ -2249,31 +2074,6 @@ mod tests {
         let j = serde_json::to_string(&backup_view(&own, &other)).unwrap();
         assert!(j.contains("\"corrupt\":\"parse\"") && j.contains("\"seenMs\":4"), "{j}");
         let _ = (std::fs::remove_dir_all(r1), std::fs::remove_dir_all(r2));
-    }
-
-    /// How a grant of rights starts. Real mode is `run_elevated`, which a debug build refuses; the decision here never starts anything.
-    #[test]
-    fn start_mode_table() {
-        let un = |why: &str| Err(HelperState::Unavailable { why: why.into() });
-        // (debug, sandbox, elevated)
-        assert_eq!(start_mode(false, false, false), Ok(Mode::Elevate), "a release build on the real system asks for rights");
-        assert_eq!(start_mode(true, false, false), un("debug"), "a debug build never does");
-        assert_eq!(start_mode(true, true, false), Ok(Mode::Spawn), "in the sandbox a debug build spawns an unelevated child");
-        assert_eq!(start_mode(false, true, false), Ok(Mode::Spawn));
-        for (debug, sandbox) in [(false, false), (true, false), (true, true), (false, true)] {
-            assert_eq!(start_mode(debug, sandbox, true), un("elevated"), "an elevated process already has the rights (debug {debug}, sandbox {sandbox})");
-        }
-    }
-
-    #[test]
-    fn helper_state_json() {
-        let j = |s: HelperState| serde_json::to_string(&s).unwrap();
-        assert_eq!(j(HelperState::On { version: "x".into() }), r#"{"state":"on","version":"x"}"#);
-        assert_eq!(j(HelperState::StoreBad { path: "C:/pd/uniinstaller".into() }), r#"{"state":"storeBad","path":"C:/pd/uniinstaller"}"#);
-        assert_eq!(j(HelperState::Off {}), r#"{"state":"off"}"#);
-        assert_eq!(j(HelperState::OtherAccount {}), r#"{"state":"otherAccount"}"#);
-        assert_eq!(j(HelperState::Unavailable { why: "debug".into() }), r#"{"state":"unavailable","why":"debug"}"#);
-        assert_eq!(j(HelperState::Failed { error: "e".into() }), r#"{"state":"failed","error":"e"}"#);
     }
 
     /// A broken manifest sorts by the number in its id, a readable one by its creation time.

@@ -237,9 +237,10 @@ try {
 
     # Startup manager scenario (docs/startup.md): its own steps and snapshots, no uninstall of the program.
     # Quiet batch scenario (docs/quiet.md): the same, its own steps in guest\batch.ps1.
-    $startupOnly = [bool]$sc.startup -or [bool]$sc.batch -or [bool]$sc.provisioned
+    $startupOnly = [bool]$sc.startup -or [bool]$sc.batch -or [bool]$sc.provisioned -or [bool]$sc.cli
     if ($sc.startup) { . "$lab\guest\startup.ps1"; Invoke-StartupScenario }
     if ($sc.batch) { . "$lab\guest\batch.ps1"; Invoke-BatchScenario }
+    if ($sc.cli) { . "$lab\guest\cli.ps1"; Invoke-CliScenario }   # the command line (docs/cli.md)
     if ($sc.provisioned) { . "$lab\guest\provisioned.ps1"; Invoke-ProvisionedScenario }   # packages Windows installs for new users (docs/provisioned.md)
 
     if ($startupOnly) {

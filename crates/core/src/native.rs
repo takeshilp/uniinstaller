@@ -134,18 +134,27 @@ pub(crate) fn processes() -> Vec<(u32, u32, String)> {
     found
 }
 
-/// Whether another process runs this program's exe (a second window, a helper, a window started as administrator): true also when the
-/// snapshot does not list `own_pid` (it failed or is wrong: when in doubt, say yes).
-// shortcut: other instances are found by image name, so a renamed copy of the exe is not seen, and one started during the sweep races as
-// before (OP_LOCK is per process); upgrade: a named mutex or a lock file shared by every instance and the helper.
-pub(crate) fn other_instance(procs: &[(u32, u32, String)], own_pid: u32, own_exe: &str) -> bool {
-    !procs.iter().any(|p| p.0 == own_pid) || procs.iter().any(|p| p.0 != own_pid && p.2.eq_ignore_ascii_case(own_exe))
+/// The image names of the two programs that share one install folder: the window (and its helper) and the command line.
+const SIBLINGS: [&str; 2] = ["uniinstaller.exe", "uni.exe"];
+
+/// Whether another process runs this program's exe or its command-line sibling from the same folder (a second window, a helper, a window started as
+/// administrator, a `uni.exe` next to it): true also when the snapshot does not list `own_pid` (it failed or is wrong: when in doubt, say yes), and
+/// when the folder of a process with such a name cannot be read (an elevated one: when in doubt, say yes). A copy of the exe in another folder is another
+/// program and does not count. `dir_of` is the folder of a process by id.
+// shortcut: a renamed copy of the exe is not seen, and one started during the sweep races as before (OP_LOCK is per process); upgrade: a named mutex or
+// a lock file shared by every instance and the helper.
+pub(crate) fn other_instance(procs: &[(u32, u32, String)], own_pid: u32, own_dir: &Path, own_exe: &str, dir_of: &dyn Fn(u32) -> Option<PathBuf>) -> bool {
+    let ours = |name: &str| name.eq_ignore_ascii_case(own_exe) || SIBLINGS.iter().any(|s| name.eq_ignore_ascii_case(s));
+    let same_dir = |pid: u32| dir_of(pid).is_none_or(|d| d.as_os_str().eq_ignore_ascii_case(own_dir.as_os_str()));
+    !procs.iter().any(|p| p.0 == own_pid) || procs.iter().any(|p| p.0 != own_pid && ours(&p.2) && same_dir(p.0))
 }
 
-/// `other_instance` for this process, from one Toolhelp snapshot; true when this exe's name cannot be read.
+/// `other_instance` for this process, from one Toolhelp snapshot; true when this exe's name or folder cannot be read.
 pub fn other_instance_running() -> bool {
-    let name = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
-    name.is_none_or(|n| other_instance(&processes(), std::process::id(), &n))
+    let Ok(exe) = std::env::current_exe() else { return true };
+    let (Some(name), Some(dir)) = (exe.file_name().map(|n| n.to_string_lossy().to_string()), exe.parent()) else { return true };
+    let dir_of = |pid: u32| crate::elevation::process_info(pid).ok().and_then(|i| i.2.parent().map(Path::to_path_buf));
+    other_instance(&processes(), std::process::id(), dir, &name, &dir_of)
 }
 
 /// Adds processes whose parent is tracked and which were created after it (and, if the parent already exited,
@@ -613,11 +622,20 @@ mod tests {
     fn other_instance_table() {
         let p = |pid: u32, name: &str| (pid, 0u32, name.to_string());
         let own = "uniinstaller.exe";
-        assert!(!other_instance(&[p(4, "System"), p(10, own)], 10, own), "only this process");
-        assert!(!other_instance(&[p(10, own), p(11, "explorer.exe")], 10, own), "another name");
-        assert!(other_instance(&[p(10, own), p(11, "UNIINSTALLER.EXE")], 10, own), "same name, other case");
-        assert!(other_instance(&[], 10, own), "empty snapshot: doubt");
-        assert!(other_instance(&[p(11, own)], 10, own), "own pid missing: doubt");
-        assert!(other_instance(&[p(10, "renamed.exe"), p(11, own)], 10, own), "own pid under another name plus a same-name process");
+        let dir = Path::new(r"C:\Apps\Uni");
+        let here = |_: u32| Some(PathBuf::from(r"c:\apps\uni"));
+        let elsewhere = |_: u32| Some(PathBuf::from(r"D:\Other"));
+        let unknown = |_: u32| None;
+        let other = |procs: &[(u32, u32, String)], f: &dyn Fn(u32) -> Option<PathBuf>| other_instance(procs, 10, dir, own, f);
+        assert!(!other(&[p(4, "System"), p(10, own)], &here), "only this process");
+        assert!(!other(&[p(10, own), p(11, "explorer.exe")], &here), "another name");
+        assert!(other(&[p(10, own), p(11, "UNIINSTALLER.EXE")], &here), "same name, other case, same folder");
+        assert!(other(&[p(10, own), p(11, "uni.exe")], &here), "the command-line sibling in the same folder");
+        assert!(!other(&[p(10, own), p(11, "uni.exe")], &elsewhere), "a uni.exe elsewhere is another program");
+        assert!(!other(&[p(10, own), p(11, own)], &elsewhere), "a copy of the exe in another folder is another program");
+        assert!(other(&[p(10, own), p(11, "uni.exe")], &unknown), "a folder that cannot be read: doubt");
+        assert!(other(&[], &here), "empty snapshot: doubt");
+        assert!(other(&[p(11, own)], &here), "own pid missing: doubt");
+        assert!(other(&[p(10, "renamed.exe"), p(11, own)], &here), "own pid under another name plus a same-name process");
     }
 }
