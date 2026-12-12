@@ -35,6 +35,21 @@ fn marker(env: &Env) -> Option<u32> {
     registry::read_dword(&registry::open(&env.menu.marker, KEY_READ).ok()?, MARKER)
 }
 
+/// A marker beside the exe: both directions are refused and nothing is written (docs/portable.md; "off" would delete the installed copy's keys).
+#[test]
+fn a_portable_copy_never_touches_the_menu() {
+    let f = Fixture::new();
+    let e = exe(&f);
+    menu_set(&f.env, &e, true).unwrap();
+    let before = registry::capture(&env_root(&f)).unwrap();
+    std::fs::write(e.parent().unwrap().join(uni_core::portable::MARKER), b"").unwrap();
+    for on in [true, false] {
+        assert_eq!(menu_set(&f.env, &e, on).unwrap_err().0, MENU_PORTABLE, "on={on}");
+    }
+    assert_eq!(registry::capture(&env_root(&f)).unwrap(), before, "nothing was written");
+    assert_eq!(marker(&f.env), None, "not even the off marker");
+}
+
 #[test]
 fn on_writes_the_exact_keys_and_off_removes_them() {
     let f = Fixture::new();

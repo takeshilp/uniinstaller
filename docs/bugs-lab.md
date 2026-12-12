@@ -192,3 +192,9 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Fix: `analyze.ps1` `Test-LocaleNoise` drops only the folder entries `<parent>\xx-yy` of those six parents from every snapshot; files inside are
   still compared, and rule 17 fails a removed item that covers or lies inside one of the parents. No other rule or path changed.
 - Verified: re-analysis (`analyze.ps1 -RunDir`) of 20261212-170108 gives 34 PASS and 2 known RISK, of 20261212-180740 3 PASS.
+
+## The guest's C:\ gives Authenticated Users DELETE, so no copy in the guest is Private (portable, runs 20261212-222157 and -223042)
+- Symptom: lab `portable` row 1b (`uni uninstall --elevate` from the profile copy) answered with the location text; the diagnostic row 0 (`uni-lab location`, medium token) said `shared`, path `C:\`, for the shared, the profile and the read-only copy alike.
+- Cause: the Windows Sandbox image's `C:\` carries an explicit ACE for Authenticated Users (S-1-5-11) with mask 0x1301bf and flags 0 (this folder only), which holds DELETE (0x10000, in `PARENT_DANGER`). A real Windows gives them only 0x4 (FILE_ADD_SUBDIRECTORY) on the root itself (measured on the owner's machine, docs/portable.md). The rule was right: every chain ends at `C:\`, so every chain was Shared.
+- Fix: in the lab only. `lab/guest/portable.ps1` `Set-RootDefaultDacl` replaces that one ACE's mask by 0x4 and writes the DACL back with `SetFileSecurityW` (DACL only; unlike `Set-Acl`, `icacls` and `SetNamedSecurityInfo` it does not propagate to the tree). Every other ACE is kept. The SDDL before and after goes to `port-root-before.txt`, `port-root-after.txt` and the progress log; row 0a checks that no 0x1301bf ACE is left. `judge` and `PARENT_DANGER` are unchanged (CLAUDE.md rule 3).
+- Verified: rerun 20261212-223319 PASS, all six rows (row 0: shared `shared`, profile `private`; docs/lab-scenarios.md).

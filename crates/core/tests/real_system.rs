@@ -1369,3 +1369,18 @@ fn real_system_components() {
         println!("{} | {}", u.kb.as_deref().unwrap_or("-"), u.title);
     }
 }
+
+/// Read-only: the location rule (docs/portable.md) for the installed exe and for the repository's build output, printed. The installed copy must be Private.
+#[test]
+#[ignore = "reads the real file system permissions"]
+fn real_system_location() {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    let exe = local.join("Uniinstaller").join("uniinstaller.exe");
+    if !exe.is_file() {
+        println!("no installed copy at {}: skipped", exe.display());
+        return;
+    }
+    let l = uni_core::portable::location(&exe);
+    println!("{}: {l:?}", exe.display());
+    assert_eq!(l, uni_core::portable::Location::Private);
+}

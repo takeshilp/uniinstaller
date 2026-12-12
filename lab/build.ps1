@@ -1,6 +1,6 @@
 # Host: builds everything the guest needs into target\lab\build. It never runs any of it. Keep this file ASCII-only.
 # -Managers also fetches the pinned Scoop release and Chocolatey nupkg of the package-manager scenarios (docs/package-managers.md): checked against a SHA-256, never executed here.
-# -OwnSetup also builds the product's own installer (the own-menu scenario, docs/explorer-menu.md): a release build, minutes long, without any signing key.
+# -OwnSetup also builds the product's own installer (the own-menu scenario, docs/explorer-menu.md) and keeps the release uniinstaller.exe (the portable scenario): a release build, minutes long, without any signing key.
 param([switch]$OwnSetup, [switch]$Managers)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -159,6 +159,8 @@ if ($OwnSetup) {
     $setup = Get-ChildItem "$root\target\release\bundle\nsis\*-setup.exe" | Where-Object { $_.LastWriteTime -gt $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $setup) { throw 'the own installer was not built' }
     Copy-Item $setup.FullName "$build\own-setup.exe"
+    # The release program file itself, for the portable scenario (docs/portable.md): a debug build never elevates, so the location rule is only reached by this one.
+    Copy-Item "$root\target\release\uniinstaller.exe" "$build\uniinstaller-release.exe"
 }
 
 # Package-manager scenarios (docs/package-managers.md): Scoop's release zip and the Chocolatey nupkg, pinned by SHA-256 (taken from the downloads of 2026-12-12), downloaded

@@ -27,6 +27,7 @@ pub mod ops;
 pub mod open;
 pub mod orphans;
 pub mod paths;
+pub mod portable;
 pub mod profiles;
 pub mod quiet;
 pub mod references;

@@ -14,6 +14,7 @@ use crate::env::Env;
 use crate::wincomp::{self, ComponentKind, ComponentList, Details};
 use crate::model::{Closed, ItemHolders, NativeRun, Operation, ProvisionFacts, RestorePoint, Scope, SeenEntry, SeenItem, StartupList, StartupSet};
 use crate::native::RunOptions;
+use crate::portable::{self, Location};
 use crate::{Error, Result, elevation, now_ms, ops, paths, restore_point, rm, settings, startup, store};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -597,8 +598,10 @@ pub enum Mode {
     Elevate,
 }
 
-/// How a grant of rights would start. Pure, so that the decision is tested without starting anything.
-pub fn start_mode(debug: bool, sandbox: bool, elevated: bool) -> std::result::Result<Mode, HelperState> {
+/// How a grant of rights would start. Pure, so that the decision is tested without starting anything. `location` is `Some` only for a copy the location
+/// rule applies to (`portable::rule_applies`): a grant by `runas` from a place other accounts can change is `Unavailable{why:"location"}`. The sandbox's
+/// unelevated child is never gated.
+pub fn start_mode(debug: bool, sandbox: bool, elevated: bool, location: Option<&Location>) -> std::result::Result<Mode, HelperState> {
     let no = |why: &str| Err(HelperState::Unavailable { why: why.into() });
     if elevated {
         return no("elevated");
@@ -606,7 +609,15 @@ pub fn start_mode(debug: bool, sandbox: bool, elevated: bool) -> std::result::Re
     if debug && !sandbox {
         return no("debug");
     }
+    if !sandbox && location.is_some_and(|l| *l != Location::Private) {
+        return no("location");
+    }
     Ok(if sandbox { Mode::Spawn } else { Mode::Elevate })
+}
+
+/// The location of `exe` when the rule applies to it (a portable copy), else None. I/O; computed again on every grant.
+pub fn location_of(exe: &std::path::Path) -> Option<Location> {
+    portable::rule_applies(exe).then(|| portable::location(exe))
 }
 
 /// A process that may or may not be elevated, started for the helper.
@@ -650,7 +661,7 @@ pub fn accept_version(client: Client, version: &str) -> std::result::Result<Clie
 /// The error is the state to show. `version` is the caller's own (`env!("CARGO_PKG_VERSION")` of the caller's crate).
 pub fn launch(exe: &std::path::Path, own: &Env, version: &str) -> std::result::Result<Client, HelperState> {
     use std::os::windows::process::CommandExt;
-    let mode = start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated())?;
+    let mode = start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated(), location_of(exe).as_ref())?;
     let failed = |e: String| HelperState::Failed { error: e };
     let (Ok(pipe), Ok(nonce), Ok(sid)) = (new_pipe_name(), random_hex(32), elevation::user_sid()) else {
         return Err(failed("no random numbers or no user SID".into()));
@@ -666,7 +677,8 @@ pub fn launch(exe: &std::path::Path, own: &Env, version: &str) -> std::result::R
                 .map(Child::Spawned)
                 .map_err(|e| e.to_string())
         }
-        Mode::Elevate => elevation::run_elevated(exe, &common).map(Child::Elevated).map_err(|e| e.0),
+        // The canonical path is what is judged above, so a junction in the spelled path cannot be retargeted between the check and the launch.
+        Mode::Elevate => elevation::run_elevated(&paths::canonical(exe).unwrap_or_else(|_| exe.to_path_buf()), &common).map(Child::Elevated).map_err(|e| e.0),
     };
     let mut child = match started {
         Ok(c) => c,
@@ -926,14 +938,33 @@ mod tests {
     #[test]
     fn start_mode_table() {
         let un = |why: &str| Err(HelperState::Unavailable { why: why.into() });
-        // (debug, sandbox, elevated)
-        assert_eq!(start_mode(false, false, false), Ok(Mode::Elevate), "a release build on the real system asks for rights");
-        assert_eq!(start_mode(true, false, false), un("debug"), "a debug build never does");
-        assert_eq!(start_mode(true, true, false), Ok(Mode::Spawn), "in the sandbox a debug build spawns an unelevated child");
-        assert_eq!(start_mode(false, true, false), Ok(Mode::Spawn));
+        // (debug, sandbox, elevated, location)
+        assert_eq!(start_mode(false, false, false, None), Ok(Mode::Elevate), "a release build on the real system asks for rights");
+        assert_eq!(start_mode(true, false, false, None), un("debug"), "a debug build never does");
+        assert_eq!(start_mode(true, true, false, None), Ok(Mode::Spawn), "in the sandbox a debug build spawns an unelevated child");
+        assert_eq!(start_mode(false, true, false, None), Ok(Mode::Spawn));
         for (debug, sandbox) in [(false, false), (true, false), (true, true), (false, true)] {
-            assert_eq!(start_mode(debug, sandbox, true), un("elevated"), "an elevated process already has the rights (debug {debug}, sandbox {sandbox})");
+            assert_eq!(start_mode(debug, sandbox, true, None), un("elevated"), "an elevated process already has the rights (debug {debug}, sandbox {sandbox})");
+            assert_eq!(start_mode(debug, sandbox, true, Some(&Location::Network)), un("elevated"), "elevated wins over the location");
         }
+        // the location rule gates `runas` only
+        let bad = [Location::Shared { path: "D:/x".into() }, Location::NoAcl, Location::Network, Location::Unknown { path: "p".into() }];
+        assert_eq!(start_mode(false, false, false, Some(&Location::Private)), Ok(Mode::Elevate));
+        for l in &bad {
+            assert_eq!(start_mode(false, false, false, Some(l)), un("location"), "{l:?}");
+            assert_eq!(start_mode(false, true, false, Some(l)), Ok(Mode::Spawn), "the sandbox's child is never gated ({l:?})");
+            assert_eq!(start_mode(true, false, false, Some(l)), un("debug"), "a debug build says debug first ({l:?})");
+        }
+    }
+
+    #[test]
+    fn location_of_follows_the_marker() {
+        let t = tempfile::tempdir().unwrap();
+        let exe = t.path().join("uniinstaller.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(location_of(&exe), None, "an installed copy is not judged (portable::rule_applies)");
+        std::fs::write(t.path().join(portable::MARKER), b"").unwrap();
+        assert!(location_of(&exe).is_some(), "a portable copy is");
     }
 
     #[test]
@@ -944,6 +975,7 @@ mod tests {
         assert_eq!(j(HelperState::Off {}), r#"{"state":"off"}"#);
         assert_eq!(j(HelperState::OtherAccount {}), r#"{"state":"otherAccount"}"#);
         assert_eq!(j(HelperState::Unavailable { why: "debug".into() }), r#"{"state":"unavailable","why":"debug"}"#);
+        assert_eq!(j(HelperState::Unavailable { why: "location".into() }), r#"{"state":"unavailable","why":"location"}"#);
         assert_eq!(j(HelperState::Failed { error: "e".into() }), r#"{"state":"failed","error":"e"}"#);
     }
 }

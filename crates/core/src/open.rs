@@ -33,6 +33,8 @@ pub const VERB_TEXT: &str = "Удалить через Uniinstaller";
 pub const PROGIDS: [&str; 3] = ["exefile", "lnkfile", "Directory"];
 /// The value in Tauri's product key that says the user turned the menu off.
 pub const MARKER: &str = "ExplorerMenu";
+/// `menu_set` refuses both ways from a portable copy (docs/portable.md): a verb pointing at a stick would dangle, and "off" would delete the keys of the installed copy.
+pub const MENU_PORTABLE: &str = "MENU_PORTABLE";
 /// The longest path frame in bytes (UTF-16LE): 32767 units, the longest path Windows allows.
 pub const MAX_OPEN: usize = 65534;
 /// What one client may take from the server, start to end.
@@ -326,6 +328,9 @@ fn ignore_missing(r: std::io::Result<()>) -> Result<()> {
 // shortcut: the empty parent keys a first write created (HKCU\Software\Classes\exefile, ...\shell) stay after off and after uninstall, upgrade: delete them only with a record that we created them.
 pub fn menu_set(env: &Env, exe: &Path, on: bool) -> Result<MenuState> {
     ops::guard(env)?;
+    if crate::portable::detect(exe).is_some() {
+        return Err(Error(MENU_PORTABLE.into()));
+    }
     if on {
         let text = exe.to_str().filter(|t| !t.contains('"') && paths::is_local_abs(exe)).ok_or_else(|| Error("the program file path cannot go into a menu command".into()))?;
         for class in PROGIDS {

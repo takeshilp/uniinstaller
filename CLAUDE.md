@@ -72,6 +72,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/windows-components.md`: Windows updates and optional features (roadmap 3n and 3o): the DISM API read in the helper, the unelevated sources, the rules table, the sandbox fake, what Windows Sandbox can and cannot prove, the header source.
 - `docs/restore.md`: per-item restore: the bound request, needs and uses, the journal and interrupted restores, statuses, the GUI and its keyboard model, checks, measurements, shortcuts.
 - `docs/package-managers.md`: package managers (roadmap 3i): Scoop and Chocolatey rows and their own removal commands, winget source and the pinned upgrade, roots, places, the record as one choice, running tools, tests, measurements, lab.
+- `docs/portable.md`: portable mode (roadmap 3p): the `portable` marker contract, where each piece of data lives, the location rule for grants of rights, the zip, the window place, tests, shortcuts.
 - `docs/quiet.md`: quiet uninstall (roadmap 3e): the model, detection rules, the run and its checks, the quiet batch, GUI, measurements, lab, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
 - `docs/store-apps.md`: Store and MSIX packages (row 3a): the package read, kinds hidden or blocked, the sandbox stand-in, keep data, restore and reinstall, facts and guesses, measurements.

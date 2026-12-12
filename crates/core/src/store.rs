@@ -32,12 +32,12 @@ pub const ENV_OVERRIDDEN: &str = "a system environment variable is overridden";
 pub const DEBUG_NO_STORE: &str = "debug build: the protected store is created only by release builds";
 pub(crate) const SY: &str = "S-1-5-18";
 pub(crate) const BA: &str = "S-1-5-32-544";
-const OW: &str = "S-1-3-4";
+pub(crate) const OW: &str = "S-1-3-4";
 pub(crate) const TI: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 const FA: u32 = 0x001F_01FF;
 const RX: u32 = 0x0012_00A9;
 /// DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, GENERIC_ALL: what lets a SID remove or re-permission a folder it is not supposed to own.
-const PARENT_DANGER: u32 = 0x100D_0040;
+pub(crate) const PARENT_DANGER: u32 = 0x100D_0040;
 
 /// Owner BA; SYSTEM and Administrators full control, OWNER RIGHTS read and execute (so the owner gets no implicit WRITE_DAC), inherited
 /// by everything below, no inheritance from the parent.
@@ -134,6 +134,25 @@ unsafe fn read_report(owner: PSID, dacl: *mut ACL, psd: PSECURITY_DESCRIPTOR) ->
             aces.push(Ace { kind: h.AceType, flags: h.AceFlags & 0x1F, mask, sid });
         }
         Ok(SdReport { owner, protected: control & SE_DACL_PROTECTED.0 != 0, aces })
+    }
+}
+
+/// The report of an SDDL text (tests only): the same `read_report` the real paths go through, so a measured descriptor is a fixture.
+#[cfg(test)]
+pub(crate) fn report_from_sddl(sddl: &str) -> SdReport {
+    use windows::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+    let text = wide(sddl);
+    let mut psd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `text` is NUL-terminated; the descriptor is freed with LocalFree after the report is built, and the owner and DACL point into it.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(text.as_ptr()), SDDL_REVISION_1, &mut psd, None).unwrap();
+        let (mut owner, mut defaulted) = (PSID::default(), BOOL(0));
+        GetSecurityDescriptorOwner(psd, &mut owner, &mut defaulted).unwrap();
+        let (mut present, mut dacl) = (BOOL(0), std::ptr::null_mut::<ACL>());
+        GetSecurityDescriptorDacl(psd, &mut present, &mut dacl, &mut defaulted).unwrap();
+        let r = read_report(owner, if present.as_bool() { dacl } else { std::ptr::null_mut() }, psd).unwrap();
+        let _ = LocalFree(Some(HLOCAL(psd.0)));
+        r
     }
 }
 

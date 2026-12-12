@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | location <exe> | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -65,7 +65,7 @@ const GUARDED: &[&str] = &["begin", "force", "scan", "apply", "holders", "close-
 #[cfg(test)]
 const UNGUARDED: &[&str] = &[
     "check", "list", "trace", "native", "batch", "show", "pkg-state", "provisioned", "prov-state", "sig", "sig-control", "sig-contain", "sig-worker", "sig-probe-worker", "sig-spawn-diag", "sig-container-remove",
-    "store-probe", "helper-serve", "helper-client", "policy", "spawn-medium", "plant", "set-aumid", "guard-probe", "guard-child",
+    "store-probe", "helper-serve", "helper-client", "policy", "spawn-medium", "location", "plant", "set-aumid", "guard-probe", "guard-child",
 ];
 
 fn guarded(cmd: &str) -> bool {
@@ -849,7 +849,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         return Ok(uni_core::sig::worker_main_with(arg(1)?, Some(&probe)));
     }
-    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control" | "sig-contain" | "sig-spawn-diag" | "sig-container-remove" | "policy" | "spawn-medium" | "plant" | "set-aumid" | "guard-probe") {
+    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control" | "sig-contain" | "sig-spawn-diag" | "sig-container-remove" | "policy" | "spawn-medium" | "location" | "plant" | "set-aumid" | "guard-probe") {
         if let Err(e) = check_guest(&token_user(), std::env::var_os(LAB_VAR)) {
             eprintln!("refused: {e}");
             return Ok(REFUSED);
@@ -869,6 +869,17 @@ fn run(args: &[String]) -> Result<i32, String> {
             "spawn-medium" => {
                 let (pid, _, info) = spawn_medium(std::path::Path::new(arg(1)?), &args[2..], false, false)?;
                 println!("{}", serde_json::json!({ "pid": pid, "elevated": info["elevated"], "integrity": info["integrity"] }));
+                Ok(0)
+            }
+            // docs/portable.md: the location rule's answer for a program file, as this token sees it, plus the security report of the path it names (the lab's diagnosis)
+            "location" => {
+                let loc = uni_core::portable::location(std::path::Path::new(arg(1)?));
+                let named = match &loc {
+                    uni_core::portable::Location::Shared { path } | uni_core::portable::Location::Unknown { path } => Some(path.clone()),
+                    _ => None,
+                };
+                let report = named.map(|p| format!("{:?}", uni_core::store::sd_report(std::path::Path::new(&p))));
+                println!("{}", serde_json::json!({ "location": loc, "report": report }));
                 Ok(0)
             }
             "plant" => plant(arg(1)?, arg(2)?),

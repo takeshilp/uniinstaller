@@ -149,6 +149,7 @@ try {
     if ($sc.sigOffline) { . "$lab\guest\sig-offline.ps1"; Invoke-SigOffline; $done.ok = $true; return }
     if ($sc.sigContainer) { . "$lab\guest\sig-offline.ps1"; . "$lab\guest\sig-container.ps1"; Invoke-SigContainer; $done.ok = $true; return }
     if ($sc.ownMenu) { . "$lab\guest\own-menu.ps1"; Invoke-OwnMenu; $done.ok = $true; return }
+    if ($sc.portable) { . "$lab\guest\portable.ps1"; Invoke-Portable; $done.ok = $true; return }   # the portable copy (docs/portable.md)
 
     # State that must exist before the baseline (a trace scenario overwrites it during the install).
     if ($sc.before_install) { foreach ($act in $sc.before_install) { Invoke-Action $act; Step "before_install $($act | ConvertTo-Json -Compress)" } }

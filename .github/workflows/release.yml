@@ -45,3 +45,29 @@ jobs:
           args: --config src-tauri/tauri.release.json
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
+      # The portable zip (docs/portable.md): the app, uni.exe and an empty marker file named `portable`. It is attached after the release is public
+      # (`releaseDraft: false` above). shortcut: a short window exists where the page has no zip, and the zip is unsigned (its SHA-256 is in the release text), upgrade: a draft release published after the upload, or a signed zip. The step fails unless the archive holds exactly those three
+      # entries and the marker is empty; the SHA-256 goes into the release text. ASCII only here: the runner's script encoding is not relied on.
+      - name: Portable zip
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $zip = "Uniinstaller_$($tag.TrimStart('v'))_x64_portable.zip"
+          New-Item -ItemType Directory -Force portable-zip | Out-Null
+          Copy-Item target/release/uniinstaller.exe, target/release/uni.exe portable-zip/
+          New-Item -ItemType File portable-zip/portable | Out-Null
+          Compress-Archive -Path portable-zip/* -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            $names = ($z.Entries | ForEach-Object FullName | Sort-Object) -join ','
+            $marker = $z.Entries | Where-Object FullName -eq 'portable'
+            if ($names -ne 'portable,uni.exe,uniinstaller.exe' -or $marker.Length -ne 0) { throw "unexpected zip content: $names" }
+          } finally { $z.Dispose() }
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          gh release upload $tag $zip --clobber
+          $body = gh release view $tag --json body -q .body
+          [IO.File]::WriteAllText("$PWD/notes.txt", "$body`n`nSHA-256 $zip`: $hash`n", [Text.UTF8Encoding]::new($false))
+          gh release edit $tag --notes-file notes.txt

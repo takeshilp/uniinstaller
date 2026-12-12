@@ -90,9 +90,13 @@ pub fn parse_opts(args: &[String], allowed: &[&str]) -> R<Opts> {
     Ok(o)
 }
 
+/// The portable copy's folder could not be shown to be private (docs/portable.md): other accounts may change it, or it is on FAT, exFAT or a share.
+const LOCATION_TEXT: &str = "--elevate is not available here: other accounts may change this program's folder (or it is on a network share or a disk without permissions); copy the folder into your profile";
+
 fn state_text(s: &HelperState) -> String {
     match s {
         HelperState::Unavailable { why } if why == "debug" => "--elevate is not available in a debug build outside the sandbox".into(),
+        HelperState::Unavailable { why } if why == "location" => LOCATION_TEXT.into(),
         HelperState::Unavailable { why } => format!("--elevate is not available here ({why})"),
         HelperState::Refused {} => "the request for administrator rights was declined".into(),
         HelperState::OtherAccount {} => "the helper started as another account".into(),
@@ -814,6 +818,13 @@ mod tests {
         assert_eq!(parse_opts(&a(&["--hidden-ok"]), &["--seen"]).unwrap_err().code, 64, "a flag the command does not take");
         assert_eq!(parse_opts(&a(&["--seen"]), &["--seen"]).unwrap_err().code, 64, "a missing value");
         assert_eq!(parse_opts(&a(&["--nope"]), &["--seen"]).unwrap_err().code, 64);
+    }
+
+    #[test]
+    fn the_location_reason_has_its_own_text() {
+        let t = state_text(&HelperState::Unavailable { why: "location".into() });
+        assert!(t.contains("copy the folder into your profile") && !t.contains("administrator"), "{t}");
+        assert!(state_text(&HelperState::Unavailable { why: "debug".into() }).contains("debug build"));
     }
 
     #[test]

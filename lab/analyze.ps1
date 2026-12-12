@@ -146,6 +146,19 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         return (& $finish)
     }
 
+    # Rule 45 (portable copy, docs/portable.md): the guest's own rows, every one must hold (a row marked as a gap is listed and never fails). Judged alone: no uninstall flow of the product ran.
+    # Row 1: from a folder other accounts can change, `uni uninstall --elevate` is refused with the location text and starts no process; 1b: from a private folder the rule does not refuse;
+    # 2: the GUI from the private folder makes `portable-data`; 3: the GUI from a read-only folder refuses (lab log line, no `portable-data`).
+    if ($sc.portable) {
+        if (-not (Test-Path (& $f 'portable.json'))) { Add-Reason 'ERROR' 'portable.json is missing'; return (& $finish) }
+        $rows45 = @((Read-Json (& $f 'portable.json')).rows)
+        foreach ($r in $rows45) { if (-not $r.ok -and -not $r.gap) { Add-Reason 'FAIL' "step '$($r.name)': $($r.detail)" } }
+        if ($rows45.Count -lt 6) { Add-Reason 'FAIL' "only $($rows45.Count) of 6 rows were recorded" }
+        $res.gaps = @(@($rows45 | Where-Object { -not $_.ok -and $_.gap }) | ForEach-Object { "$($_.name): $($_.detail)" }) + @('WebView2 never starts in the guest: the window, the profile folder and the absence of AppData folders are the owner''s manual checks (docs/manual-checks.md M2)')
+        $res['portable'] = "$($rows45.Count) steps, $(@($rows45 | Where-Object { -not $_.ok -and -not $_.gap }).Count) failed"
+        return (& $finish)
+    }
+
     # Rule 37 (sig-offline, docs/signatures.md): signature checks make no network request. Judged alone: no uninstall flow ran. Every product run (`uni-lab sig`, the product's own
     # Low worker) must leave every observer silent (the listeners on 80, 8080 and 389, the CAPI2 URL events, the lab names in the DNS-Client log, the SMBClient log); every
     # positive control (the same files through WinVerifyTrust with full revocation and the network allowed) must be seen by its observer, because a silent observer that
@@ -1504,7 +1517,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

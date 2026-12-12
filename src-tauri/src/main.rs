@@ -22,7 +22,7 @@ use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, HelperState, Reply, Request};
 use uni_core::ops::Route;
 use uni_core::store::{Other, stores};
-use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, restore_point, settings, sig, startup, trace};
+use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, portable, restore_point, settings, sig, startup, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -223,7 +223,8 @@ fn start_helper(app: &AppHandle, own: &Env, slot: &HelperSlot) -> HelperState {
     if slot.connected() {
         return lock(&slot.state).clone();
     }
-    if let Err(st) = helper::start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()) {
+    // The location rule is judged by `helper::launch`, which answers with its own `unavailable` state.
+    if let Err(st) = helper::start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated(), None) {
         return slot.set(app, st);
     }
     slot.set(app, HelperState::Starting {});
@@ -262,14 +263,25 @@ async fn helper_stop(app: AppHandle, env: State<'_, Env>, slot: State<'_, Helper
     let (env, slot) = (env.inner().clone(), slot.inner().clone());
     blocking(move || {
         *lock(&slot.client) = None;
-        let next = helper::start_mode(cfg!(debug_assertions), env.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {});
-        Ok(slot.set(&app, next))
+        Ok(slot.set(&app, initial_helper_state(&env)))
     })
     .await
 }
 
+/// Off, or why a grant is not offered; a portable copy in a place others can change is `unavailable` with `why: "location"` (docs/portable.md).
 fn initial_helper_state(own: &Env) -> HelperState {
-    helper::start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated()).err().unwrap_or(HelperState::Off {})
+    let location = own_location();
+    helper::start_mode(cfg!(debug_assertions), own.sandbox, elevation::is_elevated(), location.as_ref()).err().unwrap_or(HelperState::Off {})
+}
+
+/// This exe's location when the rule applies to it (a portable copy), else None.
+fn own_location() -> Option<portable::Location> {
+    std::env::current_exe().ok().and_then(|e| helper::location_of(&e))
+}
+
+/// This exe's `portable-data` folder when a marker sits beside it.
+fn own_portable() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|e| portable::detect(&e))
 }
 
 /// `protected` is never stored: the GUI sets it from the store the operation was read from.
@@ -415,6 +427,10 @@ struct AppInfo {
     open_pending: bool,
     /// The Explorer menu switch (docs/explorer-menu.md).
     menu: MenuInfo,
+    /// This copy is portable (a marker beside the exe): where its own window state lives (docs/portable.md).
+    portable: Option<PathBuf>,
+    /// For a portable copy: whether a grant of rights may start from this place (a Shared, NoAcl, Network or Unknown place refuses it).
+    location: Option<portable::Location>,
 }
 
 /// The Explorer menu: whether the verb keys are on, whether this window may change them and, if not, why (`debug` or `otherUser`).
@@ -428,14 +444,20 @@ struct MenuInfo {
 
 const MENU_OTHER_USER: &str = "MENU_OTHER_USER";
 
+/// The `portable-data` folder of a portable copy (None for an installed one), decided once at start.
+struct Portable(Option<PathBuf>);
+
 fn menu_exe() -> Res<PathBuf> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     Ok(paths::canonical(&exe).unwrap_or(exe))
 }
 
-/// Why this window may not change the menu: a debug build outside a sandbox never writes the real HKCU; a window with administrator rights from another
+/// Why this window may not change the menu: a portable copy installs nothing (docs/portable.md); a debug build outside a sandbox never writes the real HKCU; a window with administrator rights from another
 /// account would write that account's HKCU, which is not the menu the user sees (decision 4: only when the shell's own account is ours).
 fn menu_why(env: &Env) -> Option<&'static str> {
+    if own_portable().is_some() {
+        return Some("portable");
+    }
     if cfg!(debug_assertions) && !env.sandbox {
         return Some("debug");
     }
@@ -468,6 +490,9 @@ async fn explorer_menu_set(env: State<'_, Env>, on: bool) -> Res<MenuInfo> {
         if menu_why(&env) == Some("otherUser") {
             return Err(MENU_OTHER_USER.into());
         }
+        if menu_why(&env) == Some("portable") {
+            return Err(open::MENU_PORTABLE.into());
+        }
         s(open::menu_set(&env, &menu_exe()?, on))?;
         menu_info(&env)
     })
@@ -485,7 +510,7 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 }
 
 #[tauri::command]
-fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, pending: State<finder::OpenPending>) -> AppInfo {
+fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, pending: State<finder::OpenPending>, portable: State<Portable>) -> AppInfo {
     let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -499,6 +524,8 @@ fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdr
         backdrop: backdrop.0.load(Ordering::Relaxed),
         open_pending: pending.0,
         menu: menu_info(&env).unwrap_or(MenuInfo { state: open::MenuState::Other, can: false, why: None }),
+        portable: portable.0.clone(),
+        location: own_location(),
     }
 }
 
@@ -1742,10 +1769,18 @@ async fn browser_usage(env: State<'_, Env>, ids: Vec<String>) -> Res<Vec<uni_cor
     blocking(move || Ok(browser::usage(&env, &ids))).await
 }
 
+/// A portable copy never updates itself: the installer would put a second, non-portable copy in place (docs/portable.md).
+const PORTABLE_NO_UPDATE: &str = "portable";
+
+fn update_guard(portable: bool) -> Res<()> {
+    if portable { Err(PORTABLE_NO_UPDATE.into()) } else { Ok(()) }
+}
+
 /// The UI ignores errors here (offline, no release yet).
 #[tauri::command]
 async fn update_check(app: AppHandle) -> Res<Option<String>> {
     use tauri_plugin_updater::UpdaterExt;
+    update_guard(own_portable().is_some())?;
     let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     Ok(u.map(|u| u.version))
 }
@@ -1756,6 +1791,7 @@ async fn update_check(app: AppHandle) -> Res<Option<String>> {
 #[tauri::command]
 async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: State<'_, HelperSlot>, batch: State<'_, BatchSlot>, points: State<'_, PointSlot>) -> Res<()> {
     use tauri_plugin_updater::UpdaterExt;
+    update_guard(own_portable().is_some())?;
     if helper.connected() {
         return Err("close the administrator session first".into());
     }
@@ -1814,6 +1850,8 @@ fn main() {
         let _ = elevation::redirection_guard();
         std::process::exit(helper::run_main(&rest, env!("CARGO_PKG_VERSION")));
     }
+    // Portable mode (docs/portable.md): decided before anything else of the GUI starts. `start_plan` is the pure part; the refusals end here.
+    let plan = start_plan();
     let base = match Env::from_process_env() {
         Ok(e) => e,
         Err(e) => {
@@ -1828,7 +1866,8 @@ fn main() {
     let own = open::Peer::own();
     lab_log(&format!("start args={} peer={:?}", args.len(), own));
     let peer = own.ok();
-    let pipe = peer.as_ref().map(|p| open::pipe_name(&base, &p.sid, p.session, p.integrity, cfg!(debug_assertions)));
+    // A portable copy neither serves nor hands off: no Explorer menu points at it (it maps its own `--open-path` value below).
+    let pipe = peer.as_ref().filter(|_| plan.open_server).map(|p| open::pipe_name(&base, &p.sid, p.session, p.integrity, cfg!(debug_assertions)));
     if let (Some([one]), Some(p), Some(name)) = (values.as_deref(), &peer, &pipe)
         && open::hand_off(name, p, one.as_os_str(), open::HAND_OFF_BOUND)
     {
@@ -1846,12 +1885,32 @@ fn main() {
     // Only the GUI path gets here (the helper and the hand-off client left above). `setup` sets the flag; see `watchdog.rs`.
     let setup_ran = Arc::new(AtomicBool::new(false));
     watchdog::start(setup_ran.clone(), lab_log);
-    tauri::Builder::default()
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_dialog::init())
+    let mut context = tauri::generate_context!();
+    if plan.build_in_setup {
+        // The portable copy builds its window itself, in `setup`, with its own data directory (the config's `dataDirectory` takes relative paths only);
+        // `windows[0]` is the `main` window (a test pins it).
+        context.config_mut().app.windows[0].create = false;
+    }
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(tauri_plugin_dialog::init());
+    if plan.window_state_plugin {
         // The window keeps its size, place and maximized state between runs (written at close to the app config folder). Decorations stay as the config says.
+        // A portable copy does not register it: the plugin creates `%APPDATA%\<identifier>` even for an absolute name.
         // shortcut: the custom maximize button has no Snap Layouts flyout (the system draws it only for the native maximize button), upgrade: when Tauri exposes HTMAXBUTTON hit-testing for undecorated windows.
-        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).build())
+        builder = builder.plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).build());
+    }
+    let data_dir = plan.data_dir.clone();
+    // A portable copy keeps the window place in `portable-data\window.json` itself (the window-state plugin is not registered): written when the window closes.
+    if let Some(dir) = plan.data_dir.clone() {
+        builder = builder.on_window_event(move |window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event
+                && window.label() == "main"
+            {
+                save_place(window, &dir);
+            }
+        });
+    }
+    builder
+        .manage(Portable(plan.data_dir.clone()))
         .manage(env)
         .manage(other)
         .manage(StoreError(store_error))
@@ -1874,8 +1933,31 @@ fn main() {
         // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
         .on_webview_event(finder::on_drop)
         .setup(move |app| {
-            setup_ran.store(true, Ordering::SeqCst);
+            // The installed copy's window is built by the config before `setup`, so reaching it proves the window exists; a portable copy builds it below,
+            // and the flag is set after that, so the watchdog still covers a WebView2 hang.
+            if data_dir.is_none() {
+                setup_ran.store(true, Ordering::SeqCst);
+            }
             lab_log("setup entered");
+            if let Some(dir) = &data_dir {
+                // A saved place is applied while the window is hidden, so it never shows at the default place first.
+                let place = portable::read_place(dir);
+                let built = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0]).map(|b| b.data_directory(dir.join("webview")).visible(place.is_none()).build());
+                match built.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+                    Ok(w) => {
+                        if let Some(p) = place {
+                            apply_place(&w, &p);
+                            let _ = w.show();
+                        }
+                    }
+                    Err(e) => {
+                        lab_log(&format!("portable refused: window {e}"));
+                        watchdog::message_box(&watchdog::portable_window_failed(&e));
+                        std::process::exit(watchdog::PORTABLE_EXIT);
+                    }
+                }
+                setup_ran.store(true, Ordering::SeqCst);
+            }
             // Serve the pipe of the Explorer menu for the life of the process: a path from a second process goes to `on_open`. A failure (another window
             // owns the name) is ignored: this window then simply is not the one clicks are handed to.
             // shortcut: a window opened while another serves never takes over the name when the first closes; two clicks with no window open start two windows, upgrade: a startup mutex and a takeover retry if the owner wants one window.
@@ -1990,8 +2072,65 @@ fn main() {
             update_check,
             update_install
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running the application");
+}
+
+/// Applies a saved place of a portable copy: the corner only when it lies on a monitor that exists now (a removed monitor must not hide the window), the size,
+/// the maximized state; then the usual clamp to the work area.
+fn apply_place(w: &tauri::WebviewWindow, p: &portable::WindowPlace) {
+    let on_screen = w.available_monitors().unwrap_or_default().iter().any(|m| {
+        let (pos, size) = (m.position(), m.size());
+        p.x >= pos.x && p.x < pos.x + size.width as i32 && p.y >= pos.y && p.y < pos.y + size.height as i32
+    });
+    let _ = w.set_size(tauri::PhysicalSize::new(p.w, p.h));
+    if on_screen {
+        let _ = w.set_position(tauri::PhysicalPosition::new(p.x, p.y));
+    } else {
+        let _ = w.center();
+    }
+    if p.maximized {
+        let _ = w.maximize();
+    }
+    clamp_to_work_area(w);
+}
+
+/// Writes the place at close. A maximized window keeps the last normal place and only sets the flag. Best effort: a failure only loses the place.
+fn save_place(window: &tauri::Window, dir: &Path) {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let normal = || -> Option<portable::WindowPlace> {
+        let (pos, size) = (window.outer_position().ok()?, window.inner_size().ok()?);
+        Some(portable::WindowPlace { x: pos.x, y: pos.y, w: size.width, h: size.height, maximized: false })
+    };
+    let place = if maximized { portable::read_place(dir).map(|p| portable::WindowPlace { maximized: true, ..p }) } else { normal() };
+    if let Some(p) = place.or_else(|| maximized.then(normal).flatten().map(|p| portable::WindowPlace { maximized: true, ..p })) {
+        let _ = portable::write_place(dir, &p);
+    }
+}
+
+/// The portable decision (docs/portable.md section 3): the marker, then the probe (network, writable), then the pure `portable::plan`. A refusal shows a
+/// native box and ends the process with `PORTABLE_EXIT`; with `UNIINSTALLER_LAB` set it also leaves a `lab_log` line.
+fn start_plan() -> portable::StartPlan {
+    let Ok(exe) = std::env::current_exe() else { return portable::plan(None, portable::Probe::Ok) };
+    let detected = portable::detect(&exe);
+    if detected.is_none() {
+        let dir = paths::canonical(&exe).ok().and_then(|e| e.parent().map(Path::to_path_buf));
+        if dir.is_some_and(|d| portable::marker_look(&d) == paths::Look::Unknown) {
+            lab_log("portable: the marker could not be looked at, starting as an installed copy");
+        }
+    }
+    let probe = detected.as_deref().map_or(portable::Probe::Ok, |d| portable::probe(&exe, d));
+    let plan = portable::plan(detected, probe);
+    if let Some(why) = plan.refuse {
+        let (tag, text) = match why {
+            portable::Refuse::Network => ("network", watchdog::PORTABLE_NETWORK.to_string()),
+            portable::Refuse::ReadOnly => ("readonly", watchdog::portable_read_only(&plan.data_dir.as_deref().and_then(Path::parent).map(|p| p.display().to_string()).unwrap_or_default())),
+        };
+        lab_log(&format!("portable refused: {tag}"));
+        watchdog::message_box(&text);
+        std::process::exit(watchdog::PORTABLE_EXIT);
+    }
+    plan
 }
 
 #[cfg(test)]
@@ -2098,6 +2237,39 @@ mod tests {
         for b in &bad {
             assert!(explorer_arg(b, true).is_err() && explorer_arg(b, false).is_err(), "refused: {b:?}");
         }
+    }
+
+    /// The portable start replaces `windows[0]` (`create = false`, then builds it): the config must have exactly one window, `main`, first.
+    #[test]
+    fn config_has_one_main_window_first() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["label"], "main");
+        assert!(windows[0].get("dataDirectory").is_none(), "the portable build sets the data directory itself");
+    }
+
+    #[test]
+    fn a_portable_copy_never_updates() {
+        assert_eq!(update_guard(true), Err(PORTABLE_NO_UPDATE.to_string()));
+        assert_eq!(update_guard(false), Ok(()));
+    }
+
+    /// With a marker beside the running exe the menu switch is disabled and the setter refuses; without, it is not (sandbox, so the debug rule does not answer first).
+    #[test]
+    fn menu_why_names_a_portable_copy() {
+        let (env, root) = store_env("menu_why");
+        // the test exe has no marker beside it
+        assert_ne!(menu_why(&env), Some("portable"));
+        let marker = std::env::current_exe().unwrap().parent().unwrap().join(portable::MARKER);
+        if paths::present(&marker) {
+            return; // never touch a marker somebody put there
+        }
+        std::fs::write(&marker, b"").unwrap();
+        let why = menu_why(&env);
+        let _ = std::fs::remove_file(&marker);
+        assert_eq!(why, Some("portable"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The core protects the WebView2 profile folder named after the Tauri identifier; keep both equal.

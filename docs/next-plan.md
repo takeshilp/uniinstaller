@@ -400,9 +400,10 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - DISM API through the helper; on/off; fully reversible, so no quarantine.
   - The "requires restart" state shown.
 - **3p Portable mode (M).**
-  - `uniinstaller.exe` next to a `portable` marker file keeps its data folder beside the exe.
+  - Built 2026-12-12 (docs/portable.md). The first sketch below was changed: with `uniinstaller.exe` next to a `portable` marker file only the window state (the WebView2 profile and the window place) lives beside the exe; operations, quarantine, backups and history stay on the machine (owner decision Q1; reasons in docs/portable.md D1).
   - Updater off.
-  - The protected store still used for elevated work (the rules do not change).
+  - The protected store still used for elevated work (the rules do not change); grants of rights only from a place no other account can change.
+  - First sketch (kept for the record): `uniinstaller.exe` next to a `portable` marker file keeps its data folder beside the exe.
 - **3q Continuous install monitor (L).**
   - A tray watcher: uninstall-key change notifications plus USN journal summaries.
   - It offers to keep a snapshot of new installs.

@@ -66,6 +66,7 @@ the CLI share `store::stores`, `ops::route` and `helper::launch(exe, own, versio
 - `--elevate` from a normal console: `uni.exe` starts `uniinstaller.exe --helper` from **its own folder** (the app's installed exe, found with `helper_exe`: a plain file, not a
   reparse point) through `elevation::run_elevated`, the same UAC prompt as the window, and talks to it over the pipe. A helper of another version is refused
   (`accept_version`; exit 6, "reinstall or update"). A declined prompt is exit 6.
+- `--elevate` from a portable copy (a `portable` marker beside `uni.exe`, docs/portable.md) in a folder other accounts can change, on FAT/exFAT or on a share is refused before any prompt: exit 6, "--elevate is not available here: other accounts may change this program's folder ... copy the folder into your profile" (`flow::LOCATION_TEXT`).
 - A protected operation without rights is exit 6 ("add --elevate").
 - Debug builds never elevate (`run_elevated` refuses); in the sandbox (`UNIINSTALLER_SANDBOX`) `--elevate` spawns a non-elevated `uniinstaller.exe --helper --sandbox`, like the window.
 - **SYSTEM and session 0**: write commands are refused (exit 6). The window's guarantees (a user's HKCU, a store per user, a UAC prompt) do not hold there, and no deployment-tool

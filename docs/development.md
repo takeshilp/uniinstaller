@@ -87,7 +87,7 @@ result with an independent inventory (recall, false deletions, restore, resume a
   processes and `wsb stop` are ever used).
 - Runtime: a build takes about 30 s, a sandbox boot plus scenario about 30 s; a full run is a few minutes. Each launch opens a sandbox
   window on the desktop. Agents should run it in the background. `-VGpu` gives the guest the virtual GPU (`<vGPU>Enable</vGPU>` in the `.wsb`); it was added to diagnose WebView2, which does not start in the guest even with it (docs/bugs-lab.md), so leave it off.
-- The scenario `own-menu` also builds the product's own NSIS installer (`lab/build.ps1 -OwnSetup`, passed by `lab.ps1`): keyless (`target\lab\tauri-lab.json` sets
+- The scenarios `own-menu` and `portable` also build the product's own NSIS installer (`lab/build.ps1 -OwnSetup`, passed by `lab.ps1`; `portable` uses the release `uniinstaller.exe`, kept as `uniinstaller-release.exe`, because a debug build never elevates and the location rule of docs/portable.md is reached only by a release build): keyless (`target\lab\tauri-lab.json` sets
   `createUpdaterArtifacts: false`, `TAURI_SIGNING_PRIVATE_KEY*` is removed from the process), a few extra minutes; other scenarios skip it. Outside the lab,
   `npm run tauri build -- --bundles nsis --config target/lab/tauri-lab.json --config src-tauri/tauri.release.json` (after `cargo build --release -p uni-cli`) only checks that `src-tauri/nsis/hooks.nsh` compiles (never run the installer on the host).
 - Never run `target/lab/build/*` or `lab/guest/*` on the host: they install, delete and shut down. The only host-side call allowed is
@@ -132,7 +132,7 @@ result with an independent inventory (recall, false deletions, restore, resume a
    failing commit cannot be moved (published history); the fix ships as the next patch version, as 0.4.0 did as 0.4.1.
 3. The tag runs `.github/workflows/release.yml`: it runs `cargo audit` and the tests, builds `uni.exe` (`cargo build --release -p uni-cli`), builds a signed NSIS installer that carries it
    (`src-tauri/tauri.release.json` adds the resource; `uni.exe` lands next to `uniinstaller.exe`) and publishes the release plus `latest.json`. The app checks `releases/latest/download/latest.json`. A known vulnerability in `Cargo.lock`
-   fails the release: run `cargo audit` locally before tagging (`cargo install cargo-audit --locked` once) and fix it with a precise
+   fails the release. After the installer the same workflow builds `Uniinstaller_<v>_x64_portable.zip` (`uniinstaller.exe`, `uni.exe` and an empty `portable`), fails unless the archive holds exactly those three entries and `portable` is empty, attaches it with `gh release upload` and appends its SHA-256 to the release text (docs/portable.md; the page has no zip for a moment because the release is public first; this step cannot be run locally). Run `cargo audit` locally before tagging (`cargo install cargo-audit --locked` once) and fix it with a precise
    `cargo update -p <crate>`. Warnings (unmaintained, unsound, yanked) do not fail it.
 4. Local signed build check (never run the release exe against the real system for testing):
 ```bash

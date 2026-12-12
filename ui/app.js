@@ -376,15 +376,22 @@ const helperStrip = () => {
   const h = state.helper;
   const text = { refused: S.helperRefused, otherAccount: S.helperOtherAccount, lost: S.helperLost }[h.state];
   if (text) return strip('warn', text);
+  if (h.state === 'unavailable' && h.why === 'location') return strip('warn', locationText());
   if (h.state === 'storeBad') return strip('danger', S.helperStoreBad(h.path));
   if (h.state === 'failed') return strip('danger', h.error === 'environment' ? S.helperEnv : S.helperFailed(h.error));
   return '';
+};
+// Why a grant of rights is refused from this place (a portable copy, docs/portable.md): the text for `appInfo.location`.
+const locationText = () => {
+  const l = state.info.location, T = S.helperLocation;
+  if (!l) return S.helperState.unavailable;
+  return l.kind === 'shared' ? T.shared(l.path) : l.kind === 'unknown' ? T.unknown(l.path) : T[l.kind] || S.helperState.unavailable;
 };
 // The popover row of the rights: hidden when this process is elevated already.
 const helperRow = () => {
   const h = state.helper;
   if (state.info.elevated) return `<dt>${S.helperRow}</dt><dd><span>${S.rightsAdmin}</span></dd>`;
-  const text = h.state === 'unavailable' && h.why === 'debug' ? S.helperDebug : S.helperState[h.state] || h.state;
+  const text = h.state === 'unavailable' && h.why === 'debug' ? S.helperDebug : h.state === 'unavailable' && h.why === 'location' ? locationText() : S.helperState[h.state] || h.state;
   const btn = h.state === 'on' ? `<button class="btn secondary" data-act="drop" ${dis()}>${S.dropAdmin}</button>`
     : ['off', 'refused', 'lost', 'failed', 'otherAccount'].includes(h.state) ? grantBtn() : '';
   return `<dt>${S.helperRow}</dt><dd><span>${esc(text)}</span>${btn}</dd>`;
@@ -2102,7 +2109,7 @@ async function bkRun(want, targets, confirmed) {
 function menuMarkup() {
   const m = state.info.menu;
   if (!m) return '';
-  const why = m.why === 'otherUser' ? S.menuOtherUser : m.why === 'debug' ? S.menuDebug : '';
+  const why = m.why === 'otherUser' ? S.menuOtherUser : m.why === 'debug' ? S.menuDebug : m.why === 'portable' ? S.menuPortable : '';
   const warn = m.state === 'other' ? strip('warn', S.menuOther, m.can ? `<button class="btn secondary" id="menufix" data-act="menu-fix">${S.menuFix}</button>` : '') : '';
   return `<fieldset class="themeset bkset"><legend>${S.menuTitle}</legend>
     <label class="check"><input type="checkbox" id="menuon" ${m.state === 'on' ? 'checked' : ''} ${m.can ? '' : 'disabled'}> ${S.menuOn}</label>
@@ -2178,9 +2185,11 @@ function renderPopover() {
     ${i.protectedDir ? `<dt>${S.protectedFolder}</dt><dd><span class="mono">${pathWbr(i.protectedDir)}</span></dd>` : ''}
     <dt>${S.dataFolder}</dt><dd><span class="mono">${pathWbr(i.dataDir)}</span><button class="btn secondary" data-act="folder" data-path="${esc(i.dataDir)}">${S.openFolder}</button></dd>
     <dt>${S.appearanceRow}</dt><dd><span>${esc(themeName)}</span><button class="btn secondary" data-act="look-from-settings">${S.appearanceOpen}</button></dd></dl>
+    ${i.portable ? `<p class="muted" id="portablenote">${esc(S.portableNote(i.portable))}</p>` : ''}
     ${bkMarkup()}${menuMarkup()}${wingetMarkup()}${keys}
-    <div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
-    <div class="muted" id="upmsg" style="margin-top:8px"></div></div>`;
+    ${i.portable ? `<p class="muted" id="updatesoff" style="margin-top:14px">${S.updatesOff}</p>`
+      : `<div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
+    <div class="muted" id="upmsg" style="margin-top:8px"></div>`}</div>`;
   }
   const rewritten = setHtml(p, html);
   if (rewritten && kind === 'settings') state.bkDraft = null; // the markup is the stored state again
@@ -3829,7 +3838,7 @@ appWindow.onResized?.(async () => {
   loadApps();
   if (state.wingetAuto) loadWinget();
   if (state.info.openPending) finderMap('finder_dropped', ''); // started by the Explorer menu: the path waits in the core
-  checkUpdate(false);
+  if (!state.info.portable) checkUpdate(false); // a portable copy never updates itself
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});
   invoke('batch_interrupted').then((b) => set({ batchInterrupted: b })).catch(() => {});
   // the sweep of backups unchanged for 90 days: a background call, so the window never waits for it (docs/backups.md "Retention")

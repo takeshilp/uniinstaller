@@ -278,15 +278,18 @@
     { appId: 'HKCU64:a', name: 'Audio Studio', opId: 'op-2', status: 'awaitingReview' },
     { appId: 'HKCU64:e', name: 'Fast Zip', skipped: 'the program is no longer in the list' },
   ] };
-  const mn = window.__mn = { calls: [], fail: null, menu: { state: is('popmenuother') ? 'other' : 'on', can: !is('popmenuacct', 'popmenudebug'), why: is('popmenuacct') ? 'otherUser' : is('popmenudebug') ? 'debug' : null } };
+  // PORTABLE-MOCK: a portable copy (docs/portable.md): `appInfo.portable` and `appInfo.location`; the helper is unavailable with why `location` unless the place is Private.
+  const isPortable = is('popportable', 'popportablenoacl', 'popportablenet', 'popportableok', 'portablesb');
+  const portableLocation = is('popportablenoacl') ? { kind: 'noAcl' } : is('popportablenet') ? { kind: 'network' } : is('popportableok') ? { kind: 'private' } : { kind: 'shared', path: 'D:\\Tools\\Uni' };
+  const mn = window.__mn = { calls: [], fail: null, menu: isPortable ? { state: 'off', can: false, why: 'portable' } : { state: is('popmenuother') ? 'other' : 'on', can: !is('popmenuacct', 'popmenudebug'), why: is('popmenuacct') ? 'otherUser' : is('popmenudebug') ? 'debug' : null } };
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     window_theme: (a) => { window.__themeCalls.push(a.theme); return null; },
-    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)) }),
+    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
     // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
     explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
     explorer_menu_set: (a) => { mn.calls.push({ name: 'explorer_menu_set', on: a.on }); if (mn.fail) return Promise.reject(mn.fail); mn.menu.state = a.on ? 'on' : 'off'; return JSON.parse(JSON.stringify(mn.menu)); },
-    helper_state: () => (is('bkupsb', 'popbackupdiff', 'popbackupbad') || (shotName.startsWith('startup') && !is('startuprightssb', 'startupkeyssb')) ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
+    helper_state: () => (isPortable && !is('popportableok') ? { state: 'unavailable', why: 'location' } : is('bkupsb', 'popbackupdiff', 'popbackupbad') || (shotName.startsWith('startup') && !is('startuprightssb', 'startupkeyssb')) ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
     backup_settings: () => bkview(),
     backup_settings_set: (a) => {
       (window.__bkCalls = window.__bkCalls || []).push(a);
@@ -302,7 +305,7 @@
     history: () => (is('historyloading') ? never() : is('bkupsb') ? new Promise((r) => setTimeout(() => r(history), 400)) : history),
     reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
     batch_interrupted: () => (is('bannerbatch', 'bannerstack') ? [{ ...batchRecord, endedMs: null, items: [batchRecord.items[0], { appId: 'HKCU64:a', name: 'Audio Studio' }, { appId: 'HKCU64:c', name: 'Cloud Sync Client' }] }] : []),
-    update_check: () => (is('bannerupdate', 'bannerstack') ? '0.4.0' : null),
+    update_check: () => { (window.__calls = window.__calls || []).push({ name: 'update_check' }); return is('bannerupdate', 'bannerstack') ? '0.4.0' : null; },
     describe_app: (a) => (is('cardloading') ? never() : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
       : is('cardmachine') ? { app: apps[0], launch: { exe: 'C:\\Program Files\\Audio Studio\\unins000.exe', args: '/SILENT' }, launchError: null, trace: null }
       : is('cardhidden', 'confirmhidden') ? { app: apps[8], launch: { exe: 'MsiExec.exe', args: '/X{00000000-1111-2222-3333-444444444444}' }, launchError: null, trace: null }
@@ -1936,7 +1939,7 @@
     if (s === 'popover0') await click('[data-act="settings"]');
     if (s === 'popoverkeys') { await click('[data-act="settings"]'); document.querySelector('#keysd summary').click(); await wait(100); }
     if (s === 'popover') { await click('[data-act="settings"]'); await click('#popover [data-act="grant"]'); }
-    if (['popmenu', 'popmenuother', 'popmenuacct', 'popmenudebug'].includes(s)) { await click('[data-act="settings"]'); await wait(500); }
+    if (['popmenu', 'popmenuother', 'popmenuacct', 'popmenudebug', 'popportable', 'popportablenoacl', 'popportablenet', 'popportableok'].includes(s)) { await click('[data-act="settings"]'); await wait(500); }
     if (['popbackup', 'popbackupdiff', 'popbackupbad', 'modalshorten'].includes(s)) { await click('[data-act="settings"]'); await wait(500); }
     if (s === 'modalshorten') { await click('#bkd30'); await click('#bksave'); await wait(200); }
     if (s === 'histdue') { await click('[data-act="tab"][data-tab="history"]'); await wait(300); }
@@ -2332,6 +2335,20 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // MENU-SHOTS-END
+    // PORTABLE-SHOTS-BEGIN: the portable copy (docs/portable.md). Shots `popportable` (Shared place), `popportablenoacl`, `popportablenet`, `popportableok` (Private: the grant button stays); self-test `portablesb`.
+    if (s === 'portablesb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#popover').slice(0, 600)));
+      ok('start: no automatic update check', !(window.__calls || []).some((c) => c.name === 'update_check'));
+      await click('[data-act="settings"]'); await wait(300);
+      ok('settings: the portable line names the folder and where removals live', /Переносная версия: настройки окна хранятся в D:\\Tools\\Uni\\portable-data\. Удаления и резервные копии хранятся на этом компьютере\./.test(txt('#portablenote')));
+      ok('settings: no update button, the "updates are off" line instead', !document.querySelector('[data-act="check-update"]') && /Обновления выключены/.test(txt('#updatesoff')));
+      ok('settings: the menu box is disabled with the portable reason', document.querySelector('#menuon')?.disabled === true && /в переносной версии меню не добавляется/i.test(txt('#popover')));
+      ok('settings: the rights row says why (Shared folder, copy into the profile), no grant button', /Папку программы могут изменить другие учётные записи \(D:\\Tools\\Uni\)\. Скопируйте папку в свой профиль/.test(txt('#popover')) && !document.querySelector('#popover [data-act="grant"]'));
+      ok('no text advises "Запуск от имени администратора"', !/от имени администратора/.test(txt('#popover')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // PORTABLE-SHOTS-END
     // ORPH-SHOTS-BEGIN: "Leftovers with no program". Shots: orphans, orphansbusy, orphansnone, orphansinc, orphansun, orphansbidi, orphansopen (groups and reasons open); self-test `orphanssb`.
     if (s.startsWith('orphans') && s !== 'orphanssb') {
       await click('[data-act="orph-open"]'); await wait(400);

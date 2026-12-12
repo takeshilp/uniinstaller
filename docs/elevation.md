@@ -43,6 +43,9 @@ protect against active same-user malware. It keeps the invariant ready for a per
 - Later folders (`operations\<op>\q`) inherit the DACL. Quarantine volume: for protected operations it is the ProgramData volume, so with a profile on another drive every profile leftover is
   `OtherVolume` ("not this machine", the existing shortcut).
 
+## The location rule (portable copies, roadmap 3p)
+`helper::launch` in Elevate mode refuses with `Unavailable{why:"location"}` before any `runas` when the copy is portable (`portable::rule_applies`) and `portable::location(exe)` is not `Private`: another account could change the exe, a folder above it or `portable-data`, or the volume has no permissions (FAT, exFAT) or is a network share. It is recomputed on every grant and `runas` gets the canonical exe path. It closes only the window between the genuine GUI's start and its `runas` and the use of a genuine copy for grants in a place others can change; it does not undo a replaced exe or cover "Run as administrator". There is deliberately no check in `run_main` or `store::open_system` (the elevated process is already whatever the file was; a check would break `uni-lab helper-serve`). **Invariant:** the helper reads nothing from the portable folder except its own image; it reads only the protected store. Details, the judgement table and the measurements: docs/portable.md.
+
 ## Plan binding
 `ops::apply_seen(env, op_id, plan_ms, ids)` is refused with `PLAN_CHANGED` unless the stored plan's `created_ms == plan_ms`; `scan_leftovers` always makes `created_ms` strictly larger than the plan it
 replaces (`max(now, old + 1)`). The GUI passes `planMs` (`state.op.plan.createdMs`) from `applySelected` and `retry`. A replayed apply touches no final item (the existing rule). Nothing needs signing: the
