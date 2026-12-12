@@ -50,6 +50,9 @@ Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row, a r
 revert without `--confirm-reverts`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
 
+## `uni shared-log` (roadmap 3l, report only)
+`uni shared-log check <file> [--app <id>] [--json] | export <trace-id> <file> [--force] [--include-marked] | import <file> --app <id> [--replace] | list [--json] | remove <id>`: a friend's install log as a report, never a removal; it reads the data folder only and needs no token. Details in docs/shared-logs.md.
+
 ## Measuring command `lookalikes` (read only)
 `uni lookalikes [--json|--csv]` runs the preview scan (`ops::preview`) of every listed registry program (hidden entries not included) and prints the look-alike folders of each
 (`Plan.lookalikes`, docs/lookalike-names.md): the CSV has the columns `app,name,publisher,path,rule,userData,label,note,offer,userDataLikely,entries` (`offer` is `report`, `weak`, `blocked:<code>:<detail>`, `over-limit` or `nested`: what a removal would do with the row; the command calls `lookalike::measure_only()`, read only) (`label` is the owner's: `true`, `false`, `data`,

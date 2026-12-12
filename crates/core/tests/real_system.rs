@@ -1396,3 +1396,166 @@ fn real_system_location() {
     println!("{}: {l:?}", exe.display());
     assert_eq!(l, uni_core::portable::Location::Private);
 }
+
+/// Roadmap 3l, S0a, read only: a hostile "friend's log" names every first- and second-level folder of the user's AppData roots, `Local\Programs`, the user Start Menu
+/// Programs and every HKCU Software key. For every listed registry program, how many of those rows would survive a test-local approximation of the blocks (other
+/// programs' install folders and names, the publisher's folder, the chain rule, reserved names) with and without rule T (created no earlier than the program's folder
+/// minus 10 minutes). `docs/shared-logs.md` holds the numbers; S0b repeats it through the product (`real_system_shared_hostile_product`).
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_shared_hostile() {
+    use std::time::{Duration, SystemTime};
+    use uni_core::scan::{name_variants, publisher_variants};
+    let env = Env::system().unwrap();
+    let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let apps = uni_core::inventory::list_programs(&env, false).unwrap();
+    let mut names: Vec<(usize, Vec<String>)> = apps.iter().enumerate().map(|(i, a)| (i, name_variants(&a.display_name).iter().map(|n| squash(n)).filter(|n| !n.is_empty()).collect())).collect();
+    names.sort();
+    let named = |k: &str| env.folders.named.get(k).cloned();
+    // (root label, folder, protected first components)
+    let roots: Vec<(&str, PathBuf, &[&str])> = [
+        ("roaming", "RoamingAppData", &["microsoft"][..]),
+        ("local", "LocalAppData", &["microsoft", "packages", "temp", "programs"][..]),
+        ("locallow", "LocalAppDataLow", &["microsoft"][..]),
+        ("userPrograms", "UserProgramFiles", &[][..]),
+        ("startMenu", "Programs", &[][..]),
+    ]
+    .iter()
+    .filter_map(|(l, k, p)| named(k).map(|d| (*l, d, *p)))
+    .collect();
+    let list = |d: &std::path::Path| -> Vec<(String, PathBuf, bool)> {
+        std::fs::read_dir(d).map(|rd| rd.flatten().filter_map(|e| {
+            use std::os::windows::fs::MetadataExt;
+            let md = std::fs::symlink_metadata(e.path()).ok()?;
+            (md.file_attributes() & 0x400 == 0).then(|| (e.file_name().to_string_lossy().to_string(), e.path(), md.is_dir()))
+        }).collect()).unwrap_or_default()
+    };
+    // the universe: (label, display, creation time, is_dir, path, depth)
+    struct Row { label: &'static str, comps: Vec<String>, created: Option<SystemTime>, key: bool, path: Option<PathBuf>, dir: bool, oldest: Option<SystemTime> }
+    let mut universe: Vec<Row> = vec![];
+    for (label, dir, prot) in &roots {
+        for (n1, p1, d1) in list(dir) {
+            if prot.contains(&n1.to_lowercase().as_str()) {
+                continue;
+            }
+            let kids = if d1 { list(&p1) } else { vec![] };
+            universe.push(Row { label, comps: vec![n1.clone()], created: std::fs::metadata(&p1).and_then(|m| m.created()).ok(), key: false, path: Some(p1.clone()), dir: d1, oldest: None });
+            for (n2, p2, d2) in kids {
+                universe.push(Row { label, comps: vec![n1.clone(), n2], created: std::fs::metadata(&p2).and_then(|m| m.created()).ok(), key: false, path: Some(p2), dir: d2, oldest: None });
+            }
+        }
+    }
+    fn lw(k: &winreg::RegKey) -> Option<SystemTime> {
+        let t = k.query_info().ok()?.get_last_write_time_system();
+        let (y, m, d) = (i64::from(t.wYear) - i64::from(t.wMonth <= 2), i64::from(t.wMonth), i64::from(t.wDay));
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs((days * 86_400 + i64::from(t.wHour) * 3600 + i64::from(t.wMinute) * 60 + i64::from(t.wSecond)) as u64))
+    }
+    let sw = env.software_roots.iter().find(|r| r.hive == uni_core::model::Hive::Hkcu).cloned().unwrap();
+    let rk = uni_core::registry::open(&sw, winreg::enums::KEY_READ).unwrap();
+    let reserved = ["microsoft", "classes", "policies", "wow6432node", "clients", "registeredapplications"];
+    for n1 in rk.enum_keys().flatten() {
+        if reserved.contains(&n1.to_lowercase().as_str()) {
+            continue;
+        }
+        let Ok(k1) = rk.open_subkey_with_flags(&n1, winreg::enums::KEY_READ) else { continue };
+        universe.push(Row { label: "hkcu", comps: vec![n1.clone()], created: lw(&k1), key: true, path: None, dir: true, oldest: None });
+        for n2 in k1.enum_keys().flatten() {
+            let t = k1.open_subkey_with_flags(&n2, winreg::enums::KEY_READ).ok().and_then(|k| lw(&k));
+            universe.push(Row { label: "hkcu", comps: vec![n1.clone(), n2], created: t, key: true, path: None, dir: false, oldest: None });
+        }
+    }
+    // rule C approximation: the oldest creation or modification time of the first 3,000 entries below a folder (a file or an unreadable one: its own time)
+    for r in universe.iter_mut().filter(|r| r.path.is_some()) {
+        let p = r.path.clone().unwrap();
+        let mut oldest = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+        let (mut stack, mut seen) = (vec![p], 0);
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                seen += 1;
+                if seen > 3000 {
+                    stack.clear();
+                    break;
+                }
+                let Ok(md) = std::fs::symlink_metadata(e.path()) else { continue };
+                for t in [md.created().ok(), md.modified().ok()].into_iter().flatten() {
+                    oldest = Some(oldest.map_or(t, |o| o.min(t)));
+                }
+                if md.is_dir() {
+                    stack.push(e.path());
+                }
+            }
+        }
+        r.oldest = oldest;
+    }
+    println!("universe: {} rows", universe.len());
+    let margin = Duration::from_secs(600);
+    let (mut wo, mut with, mut keys_with, mut paths_with, mut with_c) = (vec![], vec![], vec![], vec![], vec![]);
+    let mut worst: Vec<(usize, String)> = vec![];
+    for (i, a) in apps.iter().enumerate() {
+        let own: Vec<String> = name_variants(&a.display_name).iter().map(|n| squash(n)).filter(|n| !n.is_empty()).collect();
+        let pubs: Vec<String> = a.publisher.as_deref().map(publisher_variants).unwrap_or_default().iter().map(|n| squash(n)).filter(|n| !n.is_empty()).collect();
+        let others: Vec<&(usize, Vec<String>)> = names.iter().filter(|(j, _)| *j != i).collect();
+        let others_dirs: Vec<PathBuf> = apps.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, o)| o.install_location.clone()).collect();
+        let since: Option<SystemTime> = a.install_location.as_ref().and_then(|d| std::fs::metadata(d).and_then(|m| m.created()).ok()).map(|t| t.checked_sub(margin).unwrap_or(t));
+        let mut n_wo = 0usize;
+        let mut n_with = 0usize;
+        let (mut nk, mut np, mut nc) = (0usize, 0usize, 0usize);
+        for r in &universe {
+            let comps: Vec<String> = r.comps.iter().map(|c| squash(c)).collect();
+            let leaf = comps.last().unwrap();
+            if leaf.is_empty() || pubs.contains(&comps[0]) && comps.len() == 1 {
+                continue;
+            }
+            // chain rule: a depth-1 folder or key that has logged children is skipped unless named like the program
+            if r.comps.len() == 1 && r.dir && !own.contains(leaf) && universe.iter().any(|c| c.label == r.label && c.comps.len() == 2 && c.comps[0] == r.comps[0]) {
+                continue;
+            }
+            // claimed by another program: a component is its name, the first component starts with its name (4+ letters)
+            let claimed = others.iter().any(|(_, ns)| ns.iter().any(|n| comps.iter().any(|c| c == n) || (comps.len() > 1 && n.chars().count() >= 4 && comps[0].starts_with(n.as_str()))));
+            if claimed {
+                continue;
+            }
+            if let Some(p) = &r.path
+                && (others_dirs.iter().any(|d| uni_core::paths::same_or_inside(p, d) || uni_core::paths::same_or_inside(d, p)) || a.install_location.as_ref().is_some_and(|d| uni_core::paths::same_or_inside(p, d) || uni_core::paths::same_or_inside(d, p)))
+            {
+                continue;
+            }
+            n_wo += 1;
+            if since.zip(r.created).is_some_and(|(s, c)| c >= s) {
+                n_with += 1;
+                if r.key { nk += 1 } else { np += 1 }
+                if !r.key && since.zip(r.oldest).is_some_and(|(s, o)| o >= s) {
+                    nc += 1;
+                }
+                if worst.len() < 400 {
+                    worst.push((i, format!("{}\\{}", r.label, r.comps.join("\\"))));
+                }
+            }
+        }
+        wo.push(n_wo);
+        with.push(n_with);
+        keys_with.push(nk);
+        paths_with.push(np);
+        with_c.push(nc);
+        println!("{:<40} since {:<5} without T {n_wo:>4}  with T {n_with:>3} (paths {np}, keys {nk}), K+C {nc}", a.display_name.chars().take(40).collect::<String>(), since.is_some());
+    }
+    let med = |v: &mut Vec<usize>| {
+        v.sort();
+        v.get(v.len() / 2).copied().unwrap_or(0)
+    };
+    println!("programs {}: median without T {}, with T {}; max with T {}; over 3 with T: {}; median keys-only drop: paths median {}, keys median {}",
+        apps.len(), med(&mut wo.clone()), med(&mut with.clone()), with.iter().max().unwrap_or(&0), with.iter().filter(|n| **n > 3).count(), med(&mut paths_with.clone()), med(&mut keys_with.clone()));
+    println!("rules K and C together (no keys; no entry older than the program's folder minus 10 min): median {}, max {}, over 3: {}, programs with a time: {}", med(&mut with_c.clone()), with_c.iter().max().unwrap_or(&0), with_c.iter().filter(|n| **n > 3).count(), with.iter().filter(|n| **n > 0).count());
+    let mut by_row: HashMap<String, usize> = HashMap::new();
+    for (_, r) in &worst {
+        *by_row.entry(r.clone()).or_default() += 1;
+    }
+    let mut top: Vec<_> = by_row.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    println!("rows that survive for the most programs (up to 400 samples): {:?}", &top[..top.len().min(25)]);
+}

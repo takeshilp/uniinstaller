@@ -4,6 +4,7 @@ pub mod exit;
 pub mod flow;
 pub mod select;
 pub mod seen;
+pub mod shared_log;
 pub mod term;
 
 #[cfg(test)]

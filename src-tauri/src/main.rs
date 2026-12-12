@@ -627,6 +627,73 @@ async fn installed_with_after(env: State<'_, Env>, op_id: String) -> Res<Install
     blocking(move || s(installed_with::for_op(&env, &op_id))).await
 }
 
+/// A friend's install log as a report (roadmap 3l, docs/shared-logs.md): read only, nothing it names is ever offered for removal.
+#[tauri::command]
+async fn shared_for_app(env: State<'_, Env>, id: String) -> Res<uni_core::shared::SharedView> {
+    let env = env.inner().clone();
+    blocking(move || s(uni_core::shared::for_app(&env, &id))).await
+}
+
+/// The same for the review of an operation, by the program and plan the operation holds.
+#[tauri::command]
+async fn shared_for_op(env: State<'_, Env>, op_id: String) -> Res<uni_core::shared::SharedView> {
+    let env = env.inner().clone();
+    blocking(move || s(uni_core::shared::for_op(&env, &op_id))).await
+}
+
+/// Asks for a log file (a Rust dialog: the path never comes from JavaScript) and stores it for the program. None when the dialog was cancelled.
+#[tauri::command]
+async fn shared_import(app: AppHandle, env: State<'_, Env>, app_id: String, replace: bool, title: String, filter: String) -> Res<Option<uni_core::shared::Imported>> {
+    let envc = env.inner().clone();
+    let start = env.sandbox.then(|| env.data_dir.parent().map(PathBuf::from)).flatten();
+    blocking(move || {
+        let mut d = app.dialog().file().set_title(title).add_filter(filter, &["json"]);
+        if let Some(w) = app.get_webview_window("main") {
+            d = d.set_parent(&w);
+        }
+        if let Some(dir) = start {
+            d = d.set_directory(dir);
+        }
+        let Some(file) = d.blocking_pick_file().and_then(|f| f.into_path().ok()) else { return Ok(None) };
+        s(uni_core::shared::import(&envc, &file, &app_id, replace)).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn shared_remove(env: State<'_, Env>, id: String) -> Res<()> {
+    let env = env.inner().clone();
+    blocking(move || s(uni_core::shared::remove(&env, &id))).await
+}
+
+/// What a traced install would put into a shared file, for the per-row checkboxes.
+#[tauri::command]
+async fn shared_export_preview(env: State<'_, Env>, trace_id: String) -> Res<uni_core::shared::ExportPreview> {
+    let env = env.inner().clone();
+    blocking(move || s(uni_core::shared::export_preview(&env, &trace_id))).await
+}
+
+/// Asks where to save (a Rust dialog; the native dialog asks before it replaces a file) and writes the ticked rows. None when cancelled.
+#[tauri::command]
+async fn shared_export_save(app: AppHandle, env: State<'_, Env>, trace_id: String, ids: Vec<String>, title: String, filter: String) -> Res<Option<PathBuf>> {
+    let envc = env.inner().clone();
+    let start = env.sandbox.then(|| env.data_dir.parent().map(PathBuf::from)).flatten();
+    blocking(move || {
+        let name = s(uni_core::shared::default_name(&envc, &trace_id))?;
+        let mut d = app.dialog().file().set_title(title).add_filter(filter, &["json"]).set_file_name(name);
+        if let Some(w) = app.get_webview_window("main") {
+            d = d.set_parent(&w);
+        }
+        if let Some(dir) = start {
+            d = d.set_directory(dir);
+        }
+        let Some(file) = d.blocking_save_file().and_then(|f| f.into_path().ok()) else { return Ok(None) };
+        // the dialog has asked about replacing an existing file
+        s(uni_core::shared::export_write(&envc, &trace_id, &ids, &file, true)).map(|()| Some(file))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn preview_plan(env: State<'_, Env>, id: String) -> Res<Plan> {
     let env = env.inner().clone();
@@ -1989,6 +2056,12 @@ fn main() {
             describe_app,
             installed_with,
             installed_with_after,
+            shared_for_app,
+            shared_for_op,
+            shared_import,
+            shared_remove,
+            shared_export_preview,
+            shared_export_save,
             preview_plan,
             export_plan,
             export_report,

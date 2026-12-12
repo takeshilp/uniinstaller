@@ -388,10 +388,9 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
   - cold-cache timings;
   - what MSI tables add over key paths.
-- **3l Shared install logs (M).**
-  - Export a trace as a signed-by-nobody JSON file.
-  - Import treats it as untrusted: schema check, size limits, matched to a program by name, publisher and version, evidence weight
-    below our own trace, shown as "из журнала друга".
+- **3l Shared install logs (M), built as a report only (2026-12-12, docs/shared-logs.md).**
+  - Export a trace as a signed-by-nobody JSON file; import treats it as untrusted: closed schema, size limits, exact match by name, publisher,
+    scope, key and version, shown as the card "Из журнала друга"; never evidence, never a removal (S0a measurement, see the doc).
 - **3n Windows updates (M).**
   - List: `Win32_QuickFixEngineering` plus the CBS packages through DISM API.
   - Remove only what `wusa /uninstall` or DISM allows (LCUs usually cannot be removed: say so).

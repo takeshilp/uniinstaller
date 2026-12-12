@@ -174,7 +174,7 @@
     plan.saves = ['C:\\Sandbox\\Documents\\My Games\\Sandbox Game', 'C:\\Sandbox\\Steam\\userdata\\777\\4242'];
     plan.installDirStatus = { type: 'confirmed' };
   }
-  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb', 'lookalikecandsb', 'lookalikecands')) { op.status = 'awaitingReview'; op.items = []; }
+  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb', 'lookalikecandsb', 'lookalikecands', 'sharedreviewsb')) { op.status = 'awaitingReview'; op.items = []; }
   if (is('restored')) { op.status = 'restored'; op.items.forEach((i, k) => { i.restore = k === 0 ? 'conflict' : 'restored'; }); }
   if (is('resultlocked', 'modalclose')) {
     op.status = 'partiallyCompleted'; op.statusDetail = 'some items were not removed';
@@ -340,7 +340,7 @@
     pick_installer: () => 'C:\\Users\\user\\Downloads\\BlueNotesSetup-1.8.exe',
     trace_begin: () => (is('tracebefore') ? never() : null),
     trace_install: () => (is('tracerunning') ? never() : { exitCode: 0 }),
-    trace_finish: () => ({ link: { type: 'linked', app: apps[1] }, created: 26, modifiedValues: ['HKCU\\Software\\Classes\\.txt → (по умолчанию)', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run → Updater'], modifiedFiles: [], deleted: ['C:\\Users\\user\\Desktop\\old.lnk'], noise: 3, unreadable: 0, objects: 412345, beforeMs: 2100, afterMs: 2300, restorableValues: 1 }),
+    trace_finish: () => ({ id: 'tr-1794000000001', link: { type: 'linked', app: apps[1] }, created: 26, modifiedValues: ['HKCU\\Software\\Classes\\.txt → (по умолчанию)', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run → Updater'], modifiedFiles: [], deleted: ['C:\\Users\\user\\Desktop\\old.lnk'], noise: 3, unreadable: 0, objects: 412345, beforeMs: 2100, afterMs: 2300, restorableValues: 1 }),
     force_pick: () => fpath,
     force_check: forceCheck,
     force_run: () => op,
@@ -438,6 +438,41 @@
     });
   }
   // IW-HANDLERS-END
+  // SHARED-HANDLERS-BEGIN: a friend's install log (3l, docs/shared-logs.md). sharedsb: the preview (import, replace, remove, errors); sharedreviewsb: the review of an operation
+  // (the log is already stored: the card must never become a candidate); sharedexportsb: the export dialog. window.__shCalls logs every command.
+  if (shotName.startsWith('shared')) {
+    window.__shCalls = [];
+    const A = 'C:\\Users\\user\\AppData';
+    const li = (id, traced, entries) => ({ id, traced, entries });
+    const rows = [
+      { kind: 'dir', path: A + '\\Roaming\\Contoso\\Blue Notes', createdMs: 1794000000000 },
+      { kind: 'file', path: A + '\\Local\\Blue Notes\\cache.db', createdMs: 1794000100000 },
+      { kind: 'key', path: 'HKCU\\Software\\Contoso\\Blue Notes<b>', createdMs: null },
+    ];
+    const store = window.__shStore = { log: shotName === 'sharedreviewsb' ? li('sl-1', '2026-11-03', 5) : null, stale: shotName === 'sharedsb' ? [li('sl-9', '2026-05-20', 3)] : [], why: null };
+    const view = () => ({ log: store.log, stale: store.stale, why: store.why, rows: store.log && !store.why ? rows : [] });
+    const note = (name, args) => window.__shCalls.push({ name, args });
+    Object.assign(handlers, {
+      shared_for_app: (a) => { note('shared_for_app', a); return view(); },
+      shared_for_op: (a) => { note('shared_for_op', a); return view(); },
+      shared_import: (a) => {
+        note('shared_import', a);
+        if (window.__shFail) return Promise.reject(window.__shFail);
+        if (store.log && !a.replace) return Promise.reject('SHARED_EXISTS: ' + store.log.traced);
+        const replaced = store.log ? store.log.id : null;
+        store.log = li('sl-2', '2026-12-01', 4);
+        return { log: store.log, replaced };
+      },
+      shared_remove: (a) => { note('shared_remove', a); if (store.log && store.log.id === a.id) store.log = null; store.stale = store.stale.filter((x) => x.id !== a.id); },
+      shared_export_preview: (a) => { note('shared_export_preview', a); return { traceId: a.traceId, leftOut: 7, rows: [
+        { id: 'e1', kind: 'dir', path: A + '\\Roaming\\Contoso\\Blue Notes', mark: null },
+        { id: 'e2', kind: 'file', path: A + '\\Local\\Blue Notes\\user.cfg', mark: null },
+        { id: 'e3', kind: 'dir', path: A + '\\Roaming\\user\\Blue Notes', mark: 'user' },
+        { id: 'e4', kind: 'key', path: 'HKCU\\Software\\Fabrikam', mark: 'other' }] }; },
+      shared_export_save: (a) => { note('shared_export_save', a); return 'C:\\Users\\user\\Documents\\blue-notes.json'; },
+    });
+  }
+  // SHARED-HANDLERS-END
   // PKG-HANDLERS-BEGIN
   if (isPkg) {
     const origList = handlers.list_apps, origDescribe = handlers.describe_app;
@@ -1853,6 +1888,103 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // IW-SHOTS-END
+    // SHARED-SHOTS-BEGIN: roadmap 3l (docs/shared-logs.md). Self-tests: sharedsb (the preview card: import, replace, remove, errors, the two why strips), sharedreviewsb
+    // (the review: the card never becomes a candidate, Ctrl+A and the group boxes never reach it), sharedexportsb (the export dialog).
+    if (s === 'sharedsb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 700)));
+      const calls = (n) => window.__shCalls.filter((c) => c.name === n);
+      const card = () => document.querySelector('#sharedlog');
+      const rowsN = () => card().querySelectorAll('.child').length;
+      await openB(); await click('[data-act="preview"]'); await wait(500);
+      ok('preview: the card with the import button, no rows yet', !!card() && /Из журнала друга/.test(card().textContent) && !!card().querySelector('[data-act="shared-import"]') && !card().querySelector('button[data-act="folder"]'));
+      ok('preview: asked once, by the program', calls('shared_for_app').length === 1 && calls('shared_for_app')[0].args.id === 'HKCU64:b');
+      ok('preview: no checkbox, no group box, no group toggle in the card', !card().querySelector('input, [data-group], .group-toggle'));
+      ok('preview: the stale log is named with the other-version reason and a remove button', /Журнал от 20\.05\.2026 записан для другой версии/.test(card().textContent) && !!card().querySelector('[data-act="shared-remove"][data-id="sl-9"]'));
+      await click('[data-act="shared-import"]'); await wait(400);
+      ok('import: the dialog command got the program and no replace', calls('shared_import').length === 1 && calls('shared_import')[0].args.appId === 'HKCU64:b' && calls('shared_import')[0].args.replace === false && /\.json|json/.test(calls('shared_import')[0].args.filter + 'json'));
+      ok('import: the log line and three rows (a key row has no folder button)', /Журнал от 01\.12\.2026, записей: 4/.test(card().textContent) && card().querySelectorAll('.child .mono').length === 3 && card().querySelectorAll('button[data-act="folder"]').length === 2);
+      ok('import: a path from the file is escaped, the kind and the date are in Russian', !card().querySelector('b') && /Blue Notes<b>/.test(card().textContent) && /папка/.test(card().textContent) && /раздел реестра/.test(card().textContent) && /создано здесь/.test(card().textContent));
+      ok('import: toast and still no checkbox', /Журнал добавлен/.test(txt('#toast')) && !card().querySelector('input, [data-group]'));
+      await click('[data-act="shared-import"]'); await wait(300);
+      ok('second import: asks before replacing, with the stored date', /Для этой программы уже есть журнал от 01\.12\.2026/.test(card().textContent) && !!card().querySelector('[data-act="shared-import-replace"]') && !!card().querySelector('[data-act="shared-ask-no"]'));
+      await click('[data-act="shared-ask-no"]'); await wait(150);
+      ok('second import: "keep" closes the question and sends nothing more', !card().querySelector('[data-act="shared-import-replace"]') && calls('shared_import').length === 2);
+      await click('[data-act="shared-import"]'); await click('[data-act="shared-import-replace"]'); await wait(400);
+      ok('replace: the command carries replace=true and the question is gone', calls('shared_import').slice(-1)[0].args.replace === true && !card().querySelector('[data-act="shared-import-replace"]'));
+      window.__shFail = 'SHARED_NO_MATCH: version';
+      await click('[data-act="shared-import"]'); await wait(300);
+      ok('refusal: the field is named in Russian in the error strip', /Журнал записан не для этой программы/.test(document.body.textContent) && /\(версия\)/.test(document.body.textContent));
+      window.__shFail = 'SHARED_BAD_PATH';
+      await click('[data-act="shared-import"]'); await wait(300);
+      ok('refusal: a hostile file gets its own sentence', /недопустимый путь/.test(document.body.textContent) && !/Журнал записан не для этой/.test(document.querySelector('#banner').textContent));
+      window.__shFail = null;
+      await click('[data-act="shared-remove"][data-id="sl-9"]'); await wait(300);
+      ok('remove: the stale log goes, the matching one stays', !/20\.05\.2026/.test(card().textContent) && /Журнал от 01\.12\.2026/.test(card().textContent) && calls('shared_remove')[0].args.id === 'sl-9');
+      window.__shStore.why = 'tooMany';
+      await click('[data-act="shared-import"]'); await click('[data-act="shared-import-replace"]'); await wait(400);
+      ok('too many: the strip, no rows', /больше 50/.test(card().textContent) && card().querySelectorAll('.child').length === 0);
+      window.__shStore.why = 'ownTrace';
+      await click('[data-act="shared-import"]'); await click('[data-act="shared-import-replace"]'); await wait(400);
+      ok('own trace: the strip, no rows', /свой журнал установки/.test(card().textContent) && card().querySelectorAll('.child').length === 0);
+      window.__shStore.why = null;
+      await click('[data-act="shared-remove"][data-id="sl-2"]'); await wait(300);
+      ok('remove: no log, only the import button, nothing undefined', !/Журнал от/.test(card().textContent) && !!card().querySelector('[data-act="shared-import"]') && !/undefined|NaN/.test(txt('#main')));
+      ok('the plan is untouched: no shared row among the candidates', !document.querySelector('[data-id^="sl-"][data-act="toggle"]') && rowsN() === 0);
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (s === 'sharedreviewsb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 700)));
+      const calls = (n) => window.__shCalls.filter((c) => c.name === n);
+      const card = () => document.querySelector('#sharedlog');
+      const boxes = () => [...document.querySelectorAll('#revlist input[data-act="toggle"]')];
+      const checked = () => boxes().filter((b) => b.checked).map((b) => b.dataset.id).join(',');
+      await openB(); await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); await wait(400); await expandAll(); await wait(200);
+      ok('review: the card with the log line and three rows', !!card() && /Журнал от 03\.11\.2026, записей: 5/.test(card().textContent) && card().querySelectorAll('.child .mono').length === 3);
+      ok('review: asked once, by the operation; no import button after an uninstall', calls('shared_for_op').length === 1 && calls('shared_for_app').length === 0 && !card().querySelector('[data-act="shared-import"]') && !!card().querySelector('[data-act="shared-remove"]'));
+      ok('review: no checkbox, no group box, no group toggle in the card', !card().querySelector('input, [data-group], .group-toggle'));
+      ok('review: the card sits among the report cards, not among the groups', !!document.querySelector('#revlist #sharedlog') && !document.querySelector('.group-toggle[data-group*="hared"], input[data-group*="hared"]'));
+      const before = checked(), n = boxes().length;
+      ok('review: there are candidate checkboxes to compare with', n > 3);
+      const gt = document.querySelector('.group-toggle[data-group="programFiles"]'); gt.focus();
+      gt.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })); await wait(150);
+      const afterGroup = checked();
+      ok('Ctrl+A in a candidate group ticks that group (the control is live)', afterGroup !== before);
+      const fb = card().querySelector('button[data-act="folder"]'); fb.focus();
+      fb.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })); await wait(150);
+      ok('Ctrl+A with the focus in the card ticks nothing', checked() === afterGroup && boxes().length === n);
+      card().querySelector('.child').click(); await wait(100);
+      ok('a click on a card row ticks nothing', checked() === afterGroup);
+      for (const g of ['programFiles', 'registry', 'data']) { const h = document.querySelector('input[data-act="toggle-group"][data-group="' + g + '"]'); if (h) { h.click(); await wait(100); } }
+      ok('the group boxes never reach a card row: the card still has no checkbox and no row became a candidate', !card().querySelector('input') && boxes().every((b) => !/^sl-|shared/.test(b.dataset.id)));
+      ok('nothing undefined', !/undefined|NaN/.test(txt('#main')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (s === 'sharedexportsb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.dialog, #main').slice(0, 700)));
+      const calls = (n) => window.__shCalls.filter((c) => c.name === n);
+      const tk = (id) => document.querySelector('input[data-act="shx-tick"][data-id="' + id + '"]');
+      for (const a of ['trace-open', 'trace-pick', 'trace-begin']) await click('[data-act="' + a + '"]');
+      await wait(300); await click('[data-act="trace-done"]'); for (let i = 0; i < 60 && !document.querySelector('[data-act="shared-export-open"]'); i++) await wait(100);
+      ok('trace done: the export button sits beside "open the program"', !!document.querySelector('[data-act="shared-export-open"]') && !!document.querySelector('[data-act="trace-open-app"]'));
+      await click('[data-act="shared-export-open"]'); await wait(300);
+      ok('dialog: asked by the trace id', calls('shared_export_preview').length === 1 && calls('shared_export_preview')[0].args.traceId === 'tr-1794000000001');
+      ok('dialog: four rows, the unmarked ones ticked, the marked ones not', !!tk('e1') && tk('e1').checked && tk('e2').checked && !tk('e3').checked && !tk('e4').checked);
+      ok('dialog: the marks are said in Russian and the left-out count is shown', /может содержать ваше имя/.test(txt('.dialog')) && /похоже на папку другой программы/.test(txt('.dialog')) && /Не вошло в файл: 7/.test(txt('.dialog')));
+      ok('dialog: the go button counts the ticked rows', /Сохранить \(2\)/.test(txt('[data-act="shared-export-go"]')) && !document.querySelector('[data-act="shared-export-go"]').disabled);
+      tk('e3').click(); await wait(150);
+      ok('a marked row can be ticked on purpose', /Сохранить \(3\)/.test(txt('[data-act="shared-export-go"]')));
+      for (const id of ['e1', 'e2', 'e3']) { tk(id).click(); await wait(100); }
+      ok('nothing ticked: the go button is disabled', document.querySelector('[data-act="shared-export-go"]').disabled);
+      tk('e1').click(); await wait(100);
+      await click('[data-act="shared-export-go"]'); await wait(300);
+      ok('save: only the ticked id goes, with the trace id', JSON.stringify(calls('shared_export_save')[0]?.args.ids) === '["e1"]' && calls('shared_export_save')[0].args.traceId === 'tr-1794000000001');
+      ok('save: the dialog closes and the toast names the file', !document.querySelector('.dialog') && /blue-notes\.json/.test(txt('#toast')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // SHARED-SHOTS-END
     if (['steamcardsb', 'steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) await openB();
     if (['steamwaitsb', 'steamoutsb', 'steamreviewsb'].includes(s)) { await click('[data-act="confirm"]'); await click('[data-act="modal-run"]'); }
     if (s === 'steamreviewsb') { await wait(300); await expandAll(); }

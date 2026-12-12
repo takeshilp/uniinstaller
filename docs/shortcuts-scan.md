@@ -225,3 +225,12 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `main.rs` (`MentionSlot`): every review walks again; only the last report per operation and plan is kept for the session.
 - `main.rs` (`mentions_find`): a cancel that arrives before its find is a no-op; that walk runs until the next find for another key or the deadline and its answer is dropped by the page.
 - `app.js` (`mentionsCard`): shown in the review only, not in the result and history views; no export in the GUI (the measuring protocol uses `uni mentions --csv`).
+
+## Shared install logs (docs/shared-logs.md)
+
+- `shared.rs` (`mismatch`): matching is exact after trim and lowercase: no Unicode normalisation, version ranges or renamed programs, so a log of an older or localised build is refused or stale.
+- `shared.rs` (`rows_of`): only the current user's roots (Roaming, Local, `Local\Programs`, LocalLow, the user's Start menu, HKCU\Software) can be rows; ProgramData, Program Files and HKLM cannot be written in the file. Removal was rejected by the S0a measurement (median 1,016 rows per program without a time rule; 41 of 42 programs still above 3 with every rule) and is a future item that needs a new gate.
+- `shared.rs` (`view`): no provenance and no signature, so the card is a report the reader must judge; our own trusted trace of the program hides the log; a protected-store operation shows no card in an elevated GUI (the store is read only under `ops::store_guard`).
+- `shared.rs` (`list`): one log per program and version in the current user's folder, 200 files at most; the log of an uninstalled program stays until removed by hand.
+- `shared.rs` (`export_preview`): the scrub marks the user name, the profile folder name, the computer name and `S-1-5-21-` only; nicknames and transliterations rely on the user's eyes in the dialog; more than 500 rows export nothing.
+- `app.js` (`sharedCard`): the import button is in the preview only (an uninstalled program has no registry entry to match); the review of an operation shows the card only when a log is stored.

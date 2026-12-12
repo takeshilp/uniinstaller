@@ -328,6 +328,11 @@ fn run() -> Result<(), String> {
                 if env.sandbox { " (sandbox)" } else { "" }
             );
         }
+        "shared-log" => {
+            // a friend's install log as a report (docs/shared-logs.md): writes only the log store and the file the user names
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            println!("{}", uni_cli::shared_log::run(&env, &args[1..])?);
+        }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             if args.iter().any(|a| a == "--out") {
@@ -340,7 +345,7 @@ fn run() -> Result<(), String> {
             println!("{}", json.map_err(|e| e.to_string())?);
         }
         _ => println!(
-            "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
+            "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | shared-log check|export|import|list|remove (see docs/shared-logs.md) | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
              acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-lookalike] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
             env!("CARGO_PKG_VERSION")
         ),

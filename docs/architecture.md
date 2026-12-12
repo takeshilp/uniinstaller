@@ -131,6 +131,9 @@ See docs/force.md.
 
 See docs/lab.md.
 
+## Shared install logs
+`shared.rs` (roadmap 3l, report only, docs/shared-logs.md): the closed file format and its parser, the store `<data_dir>\shared-logs`, exact matching to a program, the report rows (`view`, `for_app`, `for_op`) and the export (`export_preview`, `export_write`). It reads the plan only to drop rows the scan already offers, adds no group, evidence or operation field, and writes only its own store. CLI: `crates/cli/src/shared_log.rs`; GUI: `sharedCard` and the export dialog.
+
 ## Installed together
 `installed_with.rs` reads the trace journals (`trace::journal_ids`, `load`, `consistent`, `trust`) and the program list and answers `InstalledWith` (transient types in `model.rs`, nothing stored): the programs whose Uninstall entry the same traced installer run created, minus drivers, runtimes, Microsoft, the same publisher and the like. Two read-only Tauri commands, `installed_with` and `installed_with_after`; choosing the suggestions goes through the existing batch confirmation. See docs/installed-with.md.
 

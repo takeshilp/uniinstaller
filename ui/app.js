@@ -139,6 +139,7 @@ const state = {
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null, prov: null,
   mentions: null, mopen: new Set(['g:program']),
   force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
+  sh: null, shAsk: null, shx: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
   pick: null, batch: null, batchInterrupted: [],
@@ -1118,9 +1119,9 @@ views.trace = () => {
   if (t.phase === 'done') {
     const sm = t.summary;
     const link = sm.link;
-    const strip = link.type === 'linked' ? `${strip('info', S.traceLinked(link.app.displayName))}`
-      : link.type === 'severalPrograms' ? `${strip('warn', S.traceSeveral(link.names.join(', ')))}`
-      : `${strip('warn', S.traceNoProgram)}`;
+    const linkStrip = link.type === 'linked' ? strip('info', S.traceLinked(link.app.displayName))
+      : link.type === 'severalPrograms' ? strip('warn', S.traceSeveral(link.names.join(', ')))
+      : strip('warn', S.traceNoProgram);
     const row = (k, v) => `<dt>${k}</dt><dd><span>${esc(v)}</span></dd>`;
     const secs = ((sm.beforeMs + sm.afterMs) / 1000).toFixed(1);
     const counts = `<div class="card"><h3 style="margin-bottom:16px">${S.traceCounts}</h3><dl class="kv">
@@ -1129,9 +1130,9 @@ views.trace = () => {
     const lists = listCard(S.tModifiedValues, sm.modifiedValues, S.restorableNote(sm.restorableValues))
       + listCard(S.tModifiedFiles, sm.modifiedFiles) + listCard(S.tDeleted, sm.deleted);
     const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="home">${S.toPrograms}</button>
-      ${link.type === 'linked' ? `<button class="btn primary" data-act="trace-open-app" data-id="${esc(link.app.id)}">${S.traceOpenApp}</button>` : ''}</div>`;
+      ${link.type === 'linked' ? `<button class="btn secondary" data-act="shared-export-open" data-id="${esc(sm.id)}">${S.sharedExport}</button><button class="btn primary" data-act="trace-open-app" data-id="${esc(link.app.id)}">${S.traceOpenApp}</button>` : ''}</div>`;
     return { html: `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head"><div><h1 class="display">${S.traceSaved}</h1></div></div>
-      ${strip}${counts}${lists}${strip('warn', S.traceAttribution)}</div>`, bar };
+      ${linkStrip}${counts}${lists}${strip('warn', S.traceAttribution)}</div>`, bar };
   }
   // pick
   const file = t.picked ? `<span class="mono">${esc(t.picked)}</span>` : `<span class="muted">${S.traceNoFile}</span>`;
@@ -1687,6 +1688,80 @@ function lookalikeCard(plan) {
     <button class="btn secondary" data-act="folder" data-path="${esc(x.path)}">${S.showInFolder}</button></div>`).join('')}</div>`;
 }
 
+// A friend's install log as a report (roadmap 3l, docs/shared-logs.md): rows that exist here, report only. No checkbox, no data-group, no group-toggle anywhere
+// in the card (Ctrl+A and the group checkboxes only know candidate groups), and nothing here reads or changes `state.plan` or `state.selected`.
+// `state.sh` is {key, seq, data}: `key` names the program (preview) or operation (review) the answer is for; a failed read shows no card (it is a hint).
+// shortcut: the import button is in the preview only (an uninstalled program has no registry entry to match), upgrade: import from the card of a leftovers-only row if asked.
+let shSeq = 0, shBusy = false;
+const shKey = () => (state.preview ? (state.appId ? `app:${state.appId}` : '') : state.op ? `op:${state.op.id}` : '');
+function shLoad() {
+  const key = shKey();
+  if (!key) return;
+  const seq = ++shSeq;
+  state.sh = { key, seq, data: null };
+  const [cmd, args] = state.preview ? ['shared_for_app', { id: state.appId }] : ['shared_for_op', { opId: state.op.id }];
+  invoke(cmd, args).then((data) => { if (state.sh?.seq === seq) set({ sh: { ...state.sh, data } }); }).catch(() => {});
+}
+function shEnsure() {
+  if (state.view !== 'review') { if (state.sh) state.sh = null; return; }
+  const key = shKey();
+  if (key && state.sh?.key !== key) shLoad();
+}
+const fmtIso = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? '')); return m ? `${m[3]}.${m[2]}.${m[1]}` : esc(v ?? ''); };
+function sharedErr(e) {
+  const s = String(e), code = /SHARED_[A-Z_]+/.exec(s)?.[0];
+  if (!code) return errText(e);
+  const field = code === 'SHARED_NO_MATCH' ? /SHARED_NO_MATCH: (\w+)/.exec(s)?.[1] : '';
+  const base = S.sharedErrors[code] || errText(e);
+  return field && S.sharedErrNoMatchField[field] ? `${base} (${S.sharedErrNoMatchField[field]})` : base;
+}
+function sharedCard() {
+  const w = state.sh;
+  if (!w || w.key !== shKey() || !w.data) return '';
+  const d = w.data, canImport = state.preview && !state.details?.app.package;
+  if (!d.log && !d.stale.length && !canImport) return '';
+  const rows = d.rows.map((r) => `<div class="child"><span class="grow"><div class="s mono">${pathWbr(r.path)}</div>
+    <div class="s muted">${esc(S.sharedKind[r.kind] || r.kind)}${r.createdMs ? ' · ' + esc(S.sharedCreated(new Date(r.createdMs).toLocaleDateString('ru-RU'))) : ''}</div></span>
+    ${r.kind === 'key' ? '' : `<button class="btn secondary" data-act="folder" data-path="${esc(r.path)}">${S.showInFolder}</button>`}</div>`).join('');
+  const head = d.log ? `<div class="s muted">${esc(S.sharedLog(fmtIso(d.log.traced), d.log.entries))}</div>` : '';
+  const why = d.why === 'ownTrace' ? strip('info', S.sharedOwnTrace) : d.why === 'tooMany' ? strip('warn', S.sharedTooMany) : '';
+  const none = d.log && !d.why && !d.rows.length ? `<div class="muted">${S.sharedNone}</div>` : '';
+  const del = (x) => `<button class="btn secondary" data-act="shared-remove" data-id="${esc(x.id)}">${S.sharedRemove}</button>`;
+  const stale = d.stale.map((x) => `<div class="child"><span class="grow s muted">${esc(S.sharedStale(fmtIso(x.traced)))}</span>${del(x)}</div>`).join('');
+  const ask = state.shAsk ? strip('warn', S.sharedReplaceAsk(fmtIso(state.shAsk.date)), `<button class="btn secondary" data-act="shared-import-replace">${S.sharedReplace}</button> <button class="btn secondary" data-act="shared-ask-no">${S.sharedKeep}</button>`) : '';
+  return `<div class="card" id="sharedlog"><h3 style="margin-bottom:8px">${esc(S.sharedTitle)}</h3><div class="s muted" style="margin-bottom:8px">${esc(S.sharedSub)}</div>
+    ${head}${why}${ask}${rows}${none}${stale}${d.rows.length ? `<div class="s faint" style="margin-top:8px">${esc(S.sharedFootnote)}</div>` : ''}
+    <div class="acts" style="margin-top:12px">${d.log ? del(d.log) : ''}${canImport ? `<button class="btn secondary" data-act="shared-import">${S.sharedImport}</button>` : ''}</div></div>`;
+}
+async function sharedImport(replace) {
+  if (shBusy || !state.preview || !state.appId) return;
+  shBusy = true;
+  try {
+    const r = await invoke('shared_import', { appId: state.appId, replace, title: S.sharedImportTitle, filter: S.sharedFilter });
+    state.shAsk = null; state.sh = null;
+    set({ error: null, toast: r ? { text: S.sharedImported } : state.toast });
+  } catch (e) {
+    const m = /SHARED_EXISTS: (\S+)/.exec(String(e));
+    if (m) set({ shAsk: { date: m[1] }, error: null }); else set({ error: sharedErr(e), shAsk: null });
+  } finally { shBusy = false; }
+}
+async function sharedExportOpen(traceId) {
+  try {
+    const p = await invoke('shared_export_preview', { traceId });
+    set({ shx: { traceId, rows: p.rows, leftOut: p.leftOut, ticked: new Set(p.rows.filter((r) => !r.mark).map((r) => r.id)) }, modal: 'shared-export', error: null });
+  } catch (e) { set({ error: sharedErr(e) }); }
+}
+async function sharedExportGo() {
+  const x = state.shx;
+  if (shBusy || !x || !x.ticked.size) return;
+  shBusy = true;
+  try {
+    const path = await invoke('shared_export_save', { traceId: x.traceId, ids: x.rows.filter((r) => x.ticked.has(r.id)).map((r) => r.id), title: S.sharedExportTitle, filter: S.sharedFilter });
+    if (path) set({ modal: null, shx: null, toast: { text: S.sharedExported(path), path } });
+  } catch (e) { set({ modal: null, shx: null, error: sharedErr(e) }); }
+  finally { shBusy = false; }
+}
+
 // References into the program's folder (docs/references.md): a report only, so no checkbox and no folder button anywhere in the card.
 // shortcut: not shown in the result and history views; records are grouped per kind and file here only (the core keeps one record per registry entry).
 const REF_KINDS = ['firewall', 'handler', 'com', 'eventSource'];
@@ -1882,7 +1957,7 @@ views.review = () => {
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
   const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .mrow">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + lookalikeCard(plan) + savesCard(plan)}</div>`;
+    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + lookalikeCard(plan) + sharedCard() + savesCard(plan)}</div>`;
   const sel = selectedCands();
   const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;
@@ -2253,6 +2328,11 @@ function modalHtml() {
     const rows = sDeletable(), n = rows.filter((e) => state.sdel.has(e.id)).length;
     const row = (e) => `<label class="check sdelrow"><input type="checkbox" data-act="sdel-tick" data-id="${esc(e.id)}" ${state.sdel.has(e.id) ? 'checked' : ''}> <span><span class="name">${esc(e.name)}</span> <span class="muted">${esc(S.startupFlow[e.kind] || '')}</span><div class="muted sline">${esc(e.command)}</div></span></label>`;
     return dialogHtml({ title: esc(S.startupDelTitle), body: `<div class="muted">${S.startupDelText}</div><div class="sdellist">${rows.map(row).join('')}</div>`, goAct: 'startup-del-go', goLabel: `${S.startupDelOk} (${n})`, goOff: !n, danger: true });
+  }
+  if (state.modal === 'shared-export') {
+    const x = state.shx, n = x.rows.filter((r) => x.ticked.has(r.id)).length;
+    const row = (r) => `<label class="check sdelrow"><input type="checkbox" data-act="shx-tick" data-id="${esc(r.id)}" ${x.ticked.has(r.id) ? 'checked' : ''}> <span><span class="mono">${pathWbr(r.path)}</span> <span class="muted">${esc(S.sharedKind[r.kind] || r.kind)}${r.mark ? ' · ' + esc(S.sharedExportMark[r.mark] || '') : ''}</span></span></label>`;
+    return dialogHtml({ title: esc(S.sharedExportTitle), body: `<div class="muted">${esc(S.sharedExportText)}</div>${x.leftOut ? `<div class="muted" style="margin-top:8px">${esc(S.sharedExportLeft(x.leftOut))}</div>` : ''}${x.rows.length ? `<div class="sdellist">${x.rows.map(row).join('')}</div>` : `<div class="muted" style="margin-top:8px">${esc(S.sharedExportEmpty)}</div>`}`, goAct: 'shared-export-go', goLabel: S.sharedExportGo(n), goOff: !n });
   }
   if (state.modal === 'browser-del') {
     const rows = bDeletable(), n = rows.filter((e) => state.bdel.has(e.id)).length, mixed = bMixed();
@@ -2830,6 +2910,7 @@ function render() {
   const v = views[state.view]();
   const main = $('#main');
   const fk = focusKey(document.activeElement);
+  const onHeading = !!document.activeElement?.matches?.('#main h1, #ptitle'); // the heading has no id or data to key on: an answer that redraws the same screen must not drop it
   // the scroll position is kept while the same screen is redrawn; another screen starts at the top
   const screen = [state.view, state.tab, state.trace?.phase, state.force?.phase, state.batch?.phase, state.finder?.phase].join();
   const same = screen === shownScreen, first = shownScreen === undefined;
@@ -2853,6 +2934,7 @@ function render() {
   roveAll();
   renderSidebar(); renderPopover(); renderToast(); renderBanner(); renderDrop();
   if (state.view === 'result') iwAfterEnsure();
+  shEnsure();
   const back = renderModal(fk);
   loadIcons();
   if (state.modal) return;
@@ -2860,6 +2942,7 @@ function render() {
   if (fk && fk.root === '#sidebar' && !state.popover) { refocus(fk); return; }
   if (fromCard) { const row = $(`#list [data-act="open"][data-id="${CSS.escape(state.appId || '')}"]`); if (row) { row.scrollIntoView({ block: 'nearest' }); row.focus({ preventScroll: true }); return; } }
   if (!same && !first) { if (!state.popover) focusHeading(); return; }
+  if (same && onHeading && !state.popover) { focusHeading(); return; }
   if (fk && fk.root !== '#modal' && fk.root !== '#popover' && !(fk.root === '#sidebar' && state.popover)) refocus(fk);
 }
 
@@ -3442,6 +3525,13 @@ const actions = {
   'quiet-recheck': () => quietCheck(),
   'keep-data': (el) => { state.keepData = el.checked; const w = $('#keepoff'); if (w) w.hidden = el.checked; },
   'keep-ack': (el) => { state.keepAck = el.checked; $('#mrun').disabled = pkgGoOff(state.details); },
+  'shared-import': () => sharedImport(false),
+  'shared-import-replace': () => { set({ shAsk: null }); sharedImport(true); },
+  'shared-ask-no': () => set({ shAsk: null }),
+  'shared-remove': (el) => { invoke('shared_remove', { id: el.dataset.id }).then(() => { state.sh = null; set({ toast: { text: S.sharedRemoved } }); }).catch((e) => set({ error: sharedErr(e) })); },
+  'shared-export-open': (el) => sharedExportOpen(el.dataset.id),
+  'shx-tick': (el) => { const n = new Set(state.shx.ticked); if (el.checked) n.add(el.dataset.id); else n.delete(el.dataset.id); set({ shx: { ...state.shx, ticked: n } }); },
+  'shared-export-go': () => sharedExportGo(),
   'modal-cancel': () => set({ modal: null }),
   'modal-cancel-overlay': (el, e) => { if (e.target === el) set({ modal: null }); },
   'modal-run': () => startUninstall(),

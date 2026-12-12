@@ -503,7 +503,7 @@ fn link(env: &Env, changes: &[TraceChange]) -> Result<TraceLink> {
 
 /// The folders a program claims for itself: InstallLocation, the uninstaller's folder, the icon's folder.
 /// A superset of what `scan` can confirm as the install folder, so a value that passes the scan check always carries `previous`.
-fn app_dirs(env: &Env, app: &InstalledApp) -> Vec<PathBuf> {
+pub(crate) fn app_dirs(env: &Env, app: &InstalledApp) -> Vec<PathBuf> {
     let un = app.uninstall_string.as_deref().and_then(|s| parse_uninstall(s, &env.folders.system_dir, app.product_code.as_deref()).ok());
     [app.install_location.clone(), un.and_then(|l| l.exe.parent().map(Path::to_path_buf)), icon_path(app).and_then(|i| i.parent().map(Path::to_path_buf))]
         .into_iter()

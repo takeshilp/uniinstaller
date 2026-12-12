@@ -5,7 +5,7 @@ Windows uninstaller in Rust: runs a program's own uninstaller, waits for its pro
 Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core crate (`uni-core`), CLI (`uni`: read commands, and since roadmap 3r `prepare|uninstall|review|apply|restore|holders|close-retry`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
 
 ## Layout
-- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|provisioned [--json]|startup [--journal]|browser|orphans [--json|--csv] [--days N]|mentions <op>|--app <id> [--json|--csv]|sandbox-seed|sandbox-clean`.
+- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|provisioned [--json]|startup [--journal]|browser|orphans [--json|--csv] [--days N]|mentions <op>|--app <id> [--json|--csv]|sandbox-seed|sandbox-clean|shared-log check|export|import|list|remove`.
 - `src-tauri`: thin Tauri commands plus updater. `ui/`: `index.html`, `styles.css`, `app.js`, `strings.js`.
 - `crates/lab`: `uni-lab`, lab-only driver, never shipped. `lab/`: Windows Sandbox lab (test installers, guest runner, scenarios, host driver).
 
@@ -41,6 +41,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/installed-with.md`: "installed together" (roadmap 3k): programs the same traced installer run installed, offered as a group; the journal rule, exclusions, GUI, and the time rule measured on three machines and rejected.
 - `docs/redirection-guard.md`: RedirectionGuard (roadmap 9): the helper refuses junctions made without rights, the tri-state `Look`, the ban on `Path::exists`, the site table by class, the link resolver, the `RmRestart` decision, tests, lab rule 39.
+- `docs/shared-logs.md`: a friend's install log as a report (roadmap 3l, report only): the closed file format and its limits, exact matching, the store, the card and its filters, export with marks, `uni shared-log`, the S0a numbers that rejected removal, tests, shortcuts.
 - `docs/cli.md`: uninstall from the command line (roadmap 3r): the commands, the two modes, the token file and what it proves, selection, routing and `--elevate`, SYSTEM refusal, exit codes, the queue lock, tests, lab rule 42, shortcuts.
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
 - `docs/inno.md`: Inno Setup uninstall logs as evidence (roadmap 7): the bounded parser of the untrusted `unins###.dat`, the trust tiers by who can write it, the capture checks, section N and the chain rule, measurements, lab `inno-keep` and `inno-user` (rule 38), shortcuts.

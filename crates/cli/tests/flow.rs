@@ -231,3 +231,41 @@ fn a_restore_point_is_attached_to_every_operation_of_the_queue() {
     assert_eq!(uninstalled(&g, &[NOTES], |o| o.restore_point = true), REFUSED);
     assert_eq!(ops_count(&g), 0);
 }
+
+/// `uni shared-log` over the sandbox (roadmap 3l): import needs the matching program and never replaces silently, `check` never prints a string of the file,
+/// export never overwrites, remove takes an id.
+#[test]
+fn shared_log_commands() {
+    use uni_cli::shared_log::run;
+    let fx = Fx::new();
+    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let today = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-Date -Format yyyy-MM-dd"]).output().unwrap();
+    let today = String::from_utf8_lossy(&today.stdout).trim().to_string();
+    let notes = uni_core::inventory::find_app(&fx.env, NOTES).unwrap();
+    let file = fx.dir.join("friend.uni-log.json");
+    let text = serde_json::json!({
+        "format": "uniinstaller-shared-log", "version": 1, "traced": today,
+        "program": { "name": notes.display_name, "publisher": notes.publisher, "version": notes.display_version, "key": "SandboxNotes", "scope": "user" },
+        "entries": [{ "kind": "dir", "root": "localAppData", "rel": ["Some Odd Folder"] }]
+    });
+    std::fs::write(&file, text.to_string()).unwrap();
+    let f = file.to_str().unwrap();
+    let out = run(&fx.env, &args(&["check", f, "--app", NOTES])).unwrap();
+    assert!(out.starts_with("ok: 1 entries") && out.contains("matches the program"), "{out}");
+    assert!(!out.contains("Some Odd Folder") && !out.contains(&notes.display_name), "no string of the file is printed: {out}");
+    assert_eq!(run(&fx.env, &args(&["check", f, "--app", "HKCU64:Nope"])).unwrap_err(), "SHARED_NO_MATCH: program");
+    assert!(run(&fx.env, &args(&["import", f])).is_err(), "--app is needed");
+    let done = run(&fx.env, &args(&["import", f, "--app", NOTES])).unwrap();
+    assert!(done.starts_with("imported sl-"), "{done}");
+    assert!(run(&fx.env, &args(&["import", f, "--app", NOTES])).unwrap_err().starts_with("SHARED_EXISTS"), "a second import asks first");
+    assert!(run(&fx.env, &args(&["import", f, "--app", NOTES, "--replace"])).unwrap().contains("replaced sl-"));
+    let list = run(&fx.env, &args(&["list"])).unwrap();
+    assert!(list.contains(&notes.display_name) && list.contains("1 entries"), "{list}");
+    assert!(run(&fx.env, &args(&["list", "--json"])).unwrap().contains(NOTES));
+    let id = list.split('\t').next().unwrap().to_string();
+    assert!(run(&fx.env, &args(&["remove", "../x"])).is_err());
+    assert_eq!(run(&fx.env, &args(&["remove", &id])).unwrap(), format!("removed {id}"));
+    assert_eq!(run(&fx.env, &args(&["list"])).unwrap(), "");
+    assert!(run(&fx.env, &args(&["check", r"\\.\pipe\x"])).unwrap_err().starts_with("SHARED_NOT_FILE"));
+    assert!(run(&fx.env, &args(&["bogus"])).is_err());
+}
