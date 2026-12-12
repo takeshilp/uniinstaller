@@ -360,8 +360,17 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     let server_pid: u32 = server_pid.parse().map_err(|_| "the server pid is not a number".to_string())?;
     let own = lowtoken::own()?;
     let mut v = serde_json::json!({ "user": token_user() });
-    // the server's RedirectionGuard flags, read under this process's own token (a Medium client cannot open the elevated server) before the impersonation
-    v["helperGuard"] = elevation::redirection_flags(Some(server_pid)).into();
+    // the server's RedirectionGuard flags, read under this process's own token (a Medium client cannot open the elevated server) before the impersonation.
+    // The client starts right after the server, so the guard may not be on yet: wait up to 10 s for the helper's first act (a helper that never sets it stays 0 and fails).
+    let wait = std::time::Instant::now() + Duration::from_secs(10);
+    let flags = loop {
+        let f = elevation::redirection_flags(Some(server_pid));
+        if f.is_some_and(|f| f != 0) || std::time::Instant::now() >= wait {
+            break f;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    v["helperGuard"] = flags.into();
     let (mut error, mut restored): (Option<String>, Option<uni_core::model::Operation>) = (None, None);
     let mut by_item: Option<uni_core::model::Operation> = None;
     let mut prov_facts: Option<uni_core::model::ProvisionFacts> = None;
