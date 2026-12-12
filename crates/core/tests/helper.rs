@@ -514,6 +514,101 @@ fn remove_package_through_the_pipe() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
+// Packages provisioned for new users through the pipe (docs/provisioned.md)
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+
+fn facts_of(r: Reply) -> ProvisionFacts {
+    match r {
+        Reply::Provision { facts } => *facts,
+        other => panic!("expected provision facts, got {other:?}"),
+    }
+}
+
+/// The facts carry account names (transient), the operation and its manifest never do; the whole flow runs in the protected store.
+#[test]
+fn provision_through_the_pipe() {
+    use uni_core::sandbox::{STORE_NOTES_FAMILY, STORE_NOTES_FULL};
+    let f = Fixture::new();
+    uni_core::sandbox::seed_provisioned(&f.env).unwrap();
+    let id = uni_core::msix::app_id(STORE_NOTES_FAMILY);
+    let s = start(&f);
+    let mut c = connect(&s);
+    let facts = facts_of(call(&mut c, Request::ProvisionInfo { app_id: id.clone() }));
+    assert!(facts.rights && facts.provisioned && facts.full_name == STORE_NOTES_FULL && facts.block.is_none());
+    assert!(facts.users.as_ref().is_some_and(|u| u.iter().any(|n| n == "Alice")), "the names are in the reply");
+    // a bound full name that is not the live one is refused
+    let stale = error_of(call(&mut c, Request::Deprovision { app_id: id.clone(), full_name: "Sandbox.StoreNotes_1.3.0.0_x64__sbxtest3d8bbw".into(), hidden_ok: false, loss_ok: false }));
+    assert_eq!(stale, "PKG_CHANGED");
+    let op = op_of(call(&mut c, Request::Deprovision { app_id: id, full_name: STORE_NOTES_FULL.into(), hidden_ok: false, loss_ok: false }));
+    assert_eq!((op.status, op.schema), (OpStatus::Completed, PROVISION_SCHEMA), "{:?}", op.status_detail);
+    let manifest = f.root.join("pstore").join("operations").join(&op.id).join("manifest.json");
+    assert!(manifest.is_file() && !f.env.data_dir.join("operations").join(&op.id).exists(), "a provision operation lives in the protected store only");
+    let text = std::fs::read_to_string(manifest).unwrap();
+    assert!(!text.contains("Alice"), "no account name in the record");
+    // the generic requests refuse it
+    assert!(error_of(call(&mut c, Request::Scan { op_id: op.id.clone() })).contains("PROV_OP"));
+    assert!(error_of(call(&mut c, Request::Restore { op_id: op.id.clone() })).contains("PROV_OP"));
+    // reconcile is one request for both kinds
+    assert_eq!(op_of(call(&mut c, Request::Reconcile { op_id: op.id.clone() })).status, OpStatus::Completed);
+    let back = op_of(call(&mut c, Request::Reprovision { op_id: op.id.clone() }));
+    assert_eq!(back.status, OpStatus::Restored, "{:?}", back.status_detail);
+    assert!(error_of(call(&mut c, Request::Reprovision { op_id: op.id })).contains("cannot be undone"));
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn deprovision_refuses_unknown_fields_and_bad_ids() {
+    for body in [
+        r#"{"type":"deprovision","appId":"msix:A_x","fullName":"A_1.0.0.0_x64__x","hiddenOk":false,"lossOk":false,"family":"B"}"#,
+        r#"{"type":"deprovision","appId":"msix:A_x","fullName":"A_1.0.0.0_x64__x","hiddenOk":false}"#,
+        r#"{"type":"reprovision","opId":"op-1","path":"C:\\x"}"#,
+        r#"{"type":"provisionInfo","appId":"msix:A_x","users":true}"#,
+    ] {
+        assert!(helper::parse_request(body.as_bytes()).is_err(), "{body}");
+    }
+    assert!(helper::parse_request(br#"{"type":"provisionInfo","appId":"msix:A_x"}"#).is_ok());
+    let f = Fixture::new();
+    uni_core::sandbox::seed_provisioned(&f.env).unwrap();
+    let env = store::open(&f.env).unwrap();
+    let mut sess = helper::Session::new(std::path::PathBuf::new());
+    let mut ask = |r: Request| match helper::dispatch(&env, &mut sess, r) {
+        Reply::Error { message } => message,
+        other => panic!("{other:?}"),
+    };
+    let full = uni_core::sandbox::STORE_NOTES_FULL;
+    let dep = |app_id: &str, full: &str| Request::Deprovision { app_id: app_id.into(), full_name: full.into(), hidden_ok: true, loss_ok: true };
+    assert!(ask(dep("", full)).contains("1 to 512"));
+    assert!(ask(dep(&format!("msix:{}", "a".repeat(600)), full)).contains("1 to 512"));
+    assert!(ask(dep("HKCU64:SandboxNotes", full)).contains("msix:"), "a registry program id");
+    assert!(ask(dep("msix:..\\x", full)).contains("not a package id"));
+    assert!(ask(dep("msix:Sandbox.StoreNotes_sbxtest3d8bbw", "..\\..\\x")).contains("invalid"));
+    assert!(ask(Request::ProvisionInfo { app_id: "msix:nope".into() }).contains("not a package id"));
+    assert!(ask(Request::Reprovision { op_id: "../x".into() }).contains("invalid operation id"));
+}
+
+/// An operation that exists only in the user store is not the helper's: it is refused, whatever its kind.
+#[test]
+fn deprovision_of_user_store_op_is_refused() {
+    use uni_core::sandbox::STORE_NOTES_FULL;
+    let f = Fixture::new();
+    uni_core::sandbox::seed_provisioned(&f.env).unwrap();
+    let s = start(&f);
+    let mut c = connect(&s);
+    // a provision-shaped record in the user store (as an older build or another process might leave)
+    let mut op = ops::begin(&f.env, NOTES, false).unwrap();
+    op.provision = Some(Provision { family: "Sandbox.StoreNotes_sbxtest3d8bbw".into(), full_name: STORE_NOTES_FULL.into(), ..Default::default() });
+    op.app.id = "provision:Sandbox.StoreNotes_sbxtest3d8bbw".into();
+    op.schema = PROVISION_SCHEMA;
+    ops::save(&f.env, &op).unwrap();
+    let e = error_of(call(&mut c, Request::Reprovision { op_id: op.id.clone() }));
+    assert!(e.len() > 1 && !e.contains("PROV_OP"), "{e}");
+    assert!(!f.root.join("pstore").join("operations").join(&op.id).exists(), "nothing was created in the protected store");
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
 // The startup manager through the pipe (docs/startup.md)
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 

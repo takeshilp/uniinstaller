@@ -1,4 +1,4 @@
-//! Read-only CLI: list, show, plan, startup, sig (signatures), browser, orphans (folders no program refers to), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
+//! Read-only CLI: list, show, plan, provisioned (packages Windows installs for new users), startup, sig (signatures), browser, orphans (folders no program refers to), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -21,6 +21,7 @@ fn run() -> Result<(), String> {
             let env = sandbox::seed(&dir, "sandbox").map_err(|e| e.0)?;
             sandbox::seed_who(&env).map_err(|e| e.0)?;
             sandbox::seed_packages(&env).map_err(|e| e.0)?;
+            sandbox::seed_provisioned(&env).map_err(|e| e.0)?;
             sandbox::seed_steam(&env).map_err(|e| e.0)?;
             sandbox::seed_startup(&env).map_err(|e| e.0)?;
             sandbox::seed_browser(&env).map_err(|e| e.0)?;
@@ -52,10 +53,52 @@ fn run() -> Result<(), String> {
                         a.display_version.as_deref().unwrap_or("-"),
                         a.publisher.as_deref().unwrap_or("-"),
                         if a.hidden.is_some() { "\thidden" } else { "" },
-                        if a.package.is_some() { "\tmsix" } else { "" }
+                        match a.package.as_ref() {
+                            Some(p) if p.provisioned.is_some() => "\tmsix\tprovisioned",
+                            Some(_) => "\tmsix",
+                            None => "",
+                        }
                     );
                 }
                 eprintln!("{} programs ({} Store or MSIX packages){}{}", apps.len(), apps.iter().filter(|a| a.package.is_some()).count(), if hidden { " (hidden included)" } else { "" }, if env.sandbox { " (sandbox)" } else { "" });
+            }
+        }
+        "provisioned" => {
+            // read only: the packages Windows installs for every new user, whether this user has them, and the families already in `Deprovisioned` (docs/provisioned.md)
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            let read = uni_core::msix::provisioned::read(&env).map_err(|e| e.0)?;
+            let apps = inventory::list_apps(&env, true).map_err(|e| e.0)?;
+            let rows: Vec<_> = read
+                .entries
+                .iter()
+                .map(|e| {
+                    let app = apps.iter().find(|a| a.package.as_ref().is_some_and(|p| p.family_name.eq_ignore_ascii_case(&e.family)));
+                    let info = app.and_then(|a| a.package.as_ref()).and_then(|p| p.provisioned.as_ref());
+                    let only = app.is_some_and(|a| a.hidden == Some(uni_core::model::HiddenReason::ProvisionedOnly));
+                    serde_json::json!({
+                        "state": if only { "provisionedOnly" } else { "installed" },
+                        "family": e.family,
+                        "fullName": e.full_name,
+                        "bundle": e.bundle,
+                        "staged": uni_core::msix::provisioned::staged_by_family(&env, &e.family),
+                        "block": info.and_then(|i| i.block.clone()),
+                        "warn": info.and_then(|i| i.warn.clone()),
+                    })
+                })
+                .collect();
+            if args.iter().any(|a| a == "--json") {
+                let out = serde_json::json!({ "provisioned": rows, "deprovisioned": read.deprovisioned, "dropped": read.dropped });
+                println!("{}", serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?);
+            } else {
+                for r in &rows {
+                    let s = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+                    let staged = match r["staged"].as_bool() { Some(true) => "staged", Some(false) => "not staged", None => "staged: unknown" };
+                    println!("{}\t{}\t{}\t{}\t{}\t{}{}", s("state"), s("family"), s("fullName"), if r["bundle"].as_bool() == Some(true) { "bundle" } else { "package" }, staged, s("block"), r["warn"].as_str().map(|w| format!("\twarn {w}")).unwrap_or_default());
+                }
+                for f in &read.deprovisioned {
+                    println!("deprovisioned\t{f}\tfiles kept: unknown");
+                }
+                eprintln!("{} provisioned ({} provisioned only), {} deprovisioned, {} dropped{}", rows.len(), rows.iter().filter(|r| r["state"] == "provisionedOnly").count(), read.deprovisioned.len(), read.dropped, if env.sandbox { " (sandbox)" } else { "" });
             }
         }
         "show" => {
@@ -197,7 +240,7 @@ fn run() -> Result<(), String> {
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }

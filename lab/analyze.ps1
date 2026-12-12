@@ -406,6 +406,91 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         return (& $finish)
     }
 
+    # Rule 41 (provisioned scenarios, docs/provisioned.md, roadmap 3a2): the lab's bundle and twin were provisioned with DISM; uni-lab listed them, refused a family that is part of
+    # Windows, deprovisioned the twin through the helper and undid it, deprovisioned the bundle nobody has (the loss gate first), killed a deprovision after its intent. The states
+    # are the guest's own reads of the registry and of Windows (prov-state-<step>.json). Judged alone: no uninstall ran. The same-account markers of the re-offer probe and the
+    # staged samples are measurements (recorded, never a verdict): the question "does the user get it back at sign-in" cannot be answered without a second sign-in.
+    if ($sc.provisioned) {
+        $pj = { param($n) if (Test-Path (& $f $n)) { Read-Json (& $f $n) } else { $null } }
+        $errOf = { param($n) if (Test-Path (& $f "$n.err")) { (Get-Content (& $f "$n.err") -Raw -Encoding UTF8) } else { '' } }
+        $setup = & $pj 'prov-setup.json'
+        if (-not $setup) { Add-Reason 'ERROR' 'prov-setup.json is missing: the guest did not get as far as provisioning'; return (& $finish) }
+        $st = @{}
+        foreach ($n in 'p0', 'p2', 'p3', 'p4', 'p5a', 'p5b', 'p5c', 'p5d', 'p6a', 'p6b', 'p6c', 'p7a', 'pend') { $st[$n] = & $pj "prov-state-$n.json" }
+        foreach ($n in 'p0', 'p3', 'p4', 'p6b', 'p6c', 'pend') { if ($null -eq $st[$n]) { Add-Reason 'ERROR' "prov-state-$n.json is missing" } }
+        if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count) { $res['provisioned'] = "setup: $(($setup.setup.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join '; ')"; return (& $finish) }
+        $twinName = $sc.provisioned.twinName; $appName = $sc.provisioned.appName
+        $has = { param($s, $name) @($s.applications | Where-Object { $_ -like "$name`_*" }).Count -gt 0 }
+        foreach ($file in $sc.provisioned.twin, $sc.provisioned.bundle) { if ($setup.setup.$file -ne 'ok') { Add-Reason 'ERROR' "DISM did not provision ${file}: $($setup.setup.$file)" } }
+        if (-not (& $has $st['p0'] $twinName) -or -not (& $has $st['p0'] $appName)) { Add-Reason 'ERROR' "p0: the Applications key lacks the lab packages (twin $(& $has $st['p0'] $twinName), bundle $(& $has $st['p0'] $appName)): provisioning did not work in the guest" }
+        if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count) { return (& $finish) }
+        $ec = $dn.exitCodes
+        # 1. the list: the bundle provisioned only, the twin installed; the registry and Windows' own list agree by family (the names are recorded, the rule is by family)
+        $l0 = & $pj 'prov-list-0.json'
+        $tw = @($l0.provisioned | Where-Object { $_.fullName -like "$twinName`_*" })[0]; $ap = @($l0.provisioned | Where-Object { $_.fullName -like "$appName`_*" })[0]
+        if ($tw.state -ne 'installed') { Add-Reason 'FAIL' "the twin is listed as '$($tw.state)', expected installed" }
+        if ($ap.state -ne 'provisionedOnly') { Add-Reason 'FAIL' "the bundle is listed as '$($ap.state)', expected provisionedOnly" }
+        if ($tw.block -or $ap.block) { Add-Reason 'FAIL' "a lab package is blocked: twin '$($tw.block)', bundle '$($ap.block)'" }
+        if ($ap.displayName -ne 'Lab Prov App') { Add-Reason 'RISK' "the bundle's ms-resource name was not resolved: shown as '$($ap.displayName)' (the fallback is the package name)" }
+        if (-not $ap.bundle) { Add-Reason 'RISK' 'the bundle entry is not marked as a bundle' }
+        $famOf = { param($full) ($full -split '_')[0] + '_' + ($full -split '_')[-1] }
+        $cmd0 = @($st['p0'].cmdletProvisioned | ForEach-Object { & $famOf $_ })
+        foreach ($e in $tw, $ap) { if ($cmd0 -notcontains (& $famOf $e.fullName)) { Add-Reason 'FAIL' "Windows' own provisioned list (Get-AppxProvisionedPackage) lacks the family of $($e.fullName)" } }
+        # 2. the blocks (a refusal exits 1 with the code in the error text; nothing may have been created for it)
+        $sysN = Test-Path (& $f 'prov-block-system.json.err')
+        if ($sysN) { if ((& $errOf 'prov-block-system.json') -notmatch 'PKG_SYSTEM') { Add-Reason 'FAIL' "the Windows family was refused with '$((& $errOf 'prov-block-system.json').Trim())', expected PKG_SYSTEM" } }
+        else { Add-Reason 'RISK' 'no family of the Windows publisher is provisioned in this guest: the PKG_SYSTEM block is unproven here (unit-tested)' }
+        # 3. the twin through the helper
+        $d3 = & $pj 'h-dep-twin\helper-client.json'; $o3 = & $pj 'h-dep-twin\op-deprovision.json'
+        if (-not $o3 -or $o3.status -ne 'completed') { Add-Reason 'FAIL' "the twin's deprovision ended as '$($o3.status)' ($($o3.statusDetail)); client error '$($d3.error)'" }
+        if (& $has $st['p3'] $twinName) { Add-Reason 'FAIL' 'p3: the twin is still in the Applications key after a completed deprovision' }
+        if (-not (& $has $st['p3'] $appName)) { Add-Reason 'FAIL' 'p3: the bundle left the Applications key although only the twin was deprovisioned' }
+        if (@($st['p3'].packages | Where-Object { $_.name -eq $twinName }).Count -eq 0) { Add-Reason 'FAIL' 'p3: the twin is no longer registered for the user: a deprovision must not remove the user''s own copy' }
+        if ($st['p3'].twinData -ne $true) { Add-Reason 'FAIL' 'p3: the twin''s data file is gone' }
+        if (@($st['p3'].windowsApps | Where-Object { $_ -like "$twinName`_*" }).Count -eq 0) { Add-Reason 'FAIL' 'p3: the twin''s files under WindowsApps are gone (the user still has the app)' }
+        if ($st['p3'].otherPackagesHash -ne $st['p0'].otherPackagesHash) { Add-Reason 'FAIL' 'p3: the registrations of other packages changed' }
+        # 4. the undo
+        $o4 = & $pj 'h-reprov-twin\op-reprovision.json'
+        if (-not $o4 -or $o4.status -ne 'restored') { Add-Reason 'FAIL' "the twin's undo ended as '$($o4.status)' ($($o4.statusDetail))" }
+        if (-not (& $has $st['p4'] $twinName)) { Add-Reason 'FAIL' 'p4: the twin is not back in the Applications key after the undo' }
+        # 5. the re-offer probe is a measurement; the twin must be provisioned again by hand afterwards for the steps that follow (Windows deleted its staged files when nobody had it)
+        $re5 = if (Test-Path (& $f 'prov-twin-reprovision.txt')) { (Get-Content (& $f 'prov-twin-reprovision.txt') -Raw).Trim() } else { 'missing' }
+        if ($re5 -ne 'ok') { Add-Reason 'ERROR' "the twin could not be provisioned again after the re-offer probe: $re5" }
+        $reUndoErr = (& $errOf 'prov-reoffer-undo.json').Trim() -replace 'redirection guard: On\s*', ''
+        # 6. the bundle nobody has: the loss gate refuses first and changes nothing; with the confirmation it completes; never Restored while the entry is missing
+        $d6a = & $pj 'h-dep-app-noloss\helper-client.json'
+        if (-not $d6a -or "$($d6a.error)" -notmatch 'PROV_LOSS_UNCONFIRMED') { Add-Reason 'FAIL' "the bundle nobody has was not refused with PROV_LOSS_UNCONFIRMED: '$($d6a.error)'" }
+        if (-not (& $has $st['p6a'] $appName)) { Add-Reason 'FAIL' 'p6a: the bundle left the Applications key although the loss was not confirmed' }
+        $o6 = & $pj 'h-dep-app\op-deprovision-loss.json'
+        if (-not $o6 -or $o6.status -notin 'completed', 'completedWithWarnings') { Add-Reason 'FAIL' "the bundle's confirmed deprovision ended as '$($o6.status)' ($($o6.statusDetail))" }
+        if (& $has $st['p6b'] $appName) { Add-Reason 'FAIL' 'p6b: the bundle is still in the Applications key after a completed deprovision' }
+        $o6r = & $pj 'h-reprov-app\op-reprovision.json'; $d6r = & $pj 'h-reprov-app\helper-client.json'
+        if ($o6r -and $o6r.status -eq 'restored' -and -not (& $has $st['p6c'] $appName)) { Add-Reason 'FAIL' 'p6c: the undo says Restored but the Applications key lacks the bundle' }
+        if ($o6r -and $o6r.status -eq 'restored' -and @($st['p6c'].windowsApps | Where-Object { $_ -like "$appName`_*" }).Count -eq 0) { Add-Reason 'RISK' 'p6c: Restored although no package of the bundle is under WindowsApps' }
+        if ((-not $o6r -or $o6r.status -ne 'restored') -and "$($d6r.error)" -notmatch 'no longer stores') { Add-Reason 'FAIL' "the bundle's undo neither restored nor said Windows no longer stores it: status '$($o6r.status)', error '$($d6r.error)'" }
+        # 7. the crash: the helper's reconcile does not settle a young intent
+        if ($ec.'prov-crash.json' -ne 99) { Add-Reason 'FAIL' "the crashed deprovision exited $($ec.'prov-crash.json'), expected 99" }
+        $o7 = & $pj 'h-reconcile-crash\op-reconcile.json'
+        if (-not $o7 -or $o7.status -ne 'running') { Add-Reason 'FAIL' "the reconcile of a crashed deprovision before the floor answered '$($o7.status)', expected running" }
+        $o72 = & $pj 'h-reprov-twin2\op-reprovision.json'
+        if (-not $o72 -or $o72.status -ne 'restored') { Add-Reason 'FAIL' "the twin's final round trip ended as '$($o72.status)'" }
+        if (-not (& $has $st['pend'] $twinName)) { Add-Reason 'FAIL' 'pend: the twin is not in the Applications key at the end' }
+        if ($st['pend'].otherPackagesHash -ne $st['p0'].otherPackagesHash) { Add-Reason 'FAIL' 'pend: the registrations of other packages changed' }
+        if ($st['pend'].twinData -ne $true) { Add-Reason 'FAIL' 'pend: the twin''s data file is gone' }
+        # no SID and no account name in any operation record of this scenario
+        foreach ($rel in 'h-dep-twin\op-deprovision.json', 'h-reprov-twin\op-reprovision.json', 'h-dep-app\op-deprovision-loss.json', 'h-reprov-app\op-reprovision.json', 'h-reconcile-crash\op-reconcile.json', 'prov-reoffer-dep.json', 'prov-reoffer-undo.json') {
+            if (Test-Path (& $f $rel)) { $txt = [IO.File]::ReadAllText((& $f $rel)); if ($txt -match 'S-1-5-\d' -or $txt -match 'WDAGUtilityAccount') { Add-Reason 'FAIL' "$rel holds a SID or an account name" } }
+        }
+        foreach ($k in $ec.PSObject.Properties) { if ($k.Name -in 'prov-list-0.json', 'prov-state-twin-0.json', 'prov-state-app-0.json' -and $k.Value -ne 0) { Add-Reason 'FAIL' "$($k.Name) exited $($k.Value)" } }
+        # measurements (never a verdict)
+        $stg = & $pj 'prov-staged.json'
+        $stagedText = if ($stg) { (@($stg.samples | ForEach-Object { "$($_.at)s: $(@($_.windowsApps).Count) dir(s)" }) -join ', ') + "; cleanup task before '$($stg.cleanup.before)', ran $($stg.cleanup.ran)$(if ($stg.cleanup.error) { ', error ' + $stg.cleanup.error })" } else { 'missing' }
+        $mark = { param($s) "user markers [" + (($s.perUser.PSObject.Properties | ForEach-Object { $_.Value.PSObject.Properties | ForEach-Object { "$($_.Name)=$(@($_.Value).Count)" } }) -join ',') + "], deprovisioned keys $(@($s.deprovisioned).Count)" }
+        $res['provisioned'] = "Windows $($setup.build): bundle '$($ap.displayName)' ($($ap.fullName)); twin deprovision $($o3.status), undo $($o4.status); bundle nobody has: refused then $($o6.status), undo $(if ($o6r) { $o6r.status } else { 'refused: ' + $d6r.error }); crash exit $($ec.'prov-crash.json'), reconcile $($o7.status). Staged: $stagedText. Re-offer probe (twin removed for the user, then deprovisioned with the loss confirmed): undo $(if ($reUndoErr) { 'refused: ' + $reUndoErr } else { 'accepted' }); markers before $(& $mark $st['p5a']), after deprovision $(& $mark $st['p5b']), after undo $(& $mark $st['p5c'])"
+        $res.gaps = @('whether a user who removed the app gets it back at the next sign-in is not provable here (one account, no second sign-in): the markers above are the measurement', 'the floor and the late path of a crashed deprovision are unit-tested (the test clock is not available in the guest)')
+        return (& $finish)
+    }
+
     $codes = $dn.exitCodes
     # Rule 36 (managers probe, docs/package-managers.md slice 0): no uninstall flow; the summary of the dumps. Judged alone; only a manager that could not be laid out fails.
     if ($sc.managersProbe) {

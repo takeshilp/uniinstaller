@@ -11,7 +11,7 @@
 // on the same store; `ops::lock_op`'s per-operation file lock serialises their changes to one operation.
 // shortcut: the helper has no idle timeout: it ends when the GUI drops the connection or exits, or 60 s after start without a valid Hello.
 use crate::env::Env;
-use crate::model::{Closed, ItemHolders, NativeRun, Operation, RestorePoint, Scope, SeenEntry, SeenItem, StartupList, StartupSet};
+use crate::model::{Closed, ItemHolders, NativeRun, Operation, ProvisionFacts, RestorePoint, Scope, SeenEntry, SeenItem, StartupList, StartupSet};
 use crate::native::RunOptions;
 use crate::{Error, Result, elevation, now_ms, ops, paths, restore_point, rm, settings, startup, store};
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,15 @@ pub enum Request {
     /// the client's to delete); the helper reads every entry again and recomputes the blocks, and it never reads a browser profile. Additive, so
     /// `PROTO` stays 1.
     BeginBrowser { items: Vec<SeenEntry> },
+    /// What the "do not install for new users" dialog needs (`ops::provision_facts`, docs/provisioned.md): a package id `msix:<family>` of 1 to 512 characters.
+    /// The helper reads the registry, Windows' own list and who has the package; the reply carries account names, which are never stored. Additive.
+    ProvisionInfo { app_id: String },
+    /// Stops Windows from installing the family for new users (`ops::deprovision`): the package id, the provisioned full name the user saw, and the two
+    /// confirmations (a hidden component; "Windows may delete the files if nobody has it"). The helper reads the entry itself, recomputes every block and
+    /// binds to `fullName`. Additive.
+    Deprovision { app_id: String, full_name: String, hidden_ok: bool, loss_ok: bool },
+    /// Installs the family for new users again (`ops::reprovision`), for an operation the helper made. Additive.
+    Reprovision { op_id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +126,8 @@ pub enum Reply {
     /// What one startup switch wrote and read back.
     StartupSet { set: Box<StartupSet> },
     Holders { items: Vec<ItemHolders> },
+    /// The facts of a `ProvisionInfo` request.
+    Provision { facts: Box<ProvisionFacts> },
     Closed { closed: Box<Closed> },
     Error { message: String },
 }
@@ -407,6 +418,14 @@ pub fn serve(env: Env, pipe: &str, nonce: &str, own_sid: &str, version: &str, co
     }
 }
 
+/// A package id of 1 to 512 characters with the `msix:` prefix (the core checks the family itself).
+fn prov_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.chars().count() > 512 || !id.starts_with(crate::msix::ID_PREFIX) {
+        return Err(Error("a package id of 1 to 512 characters that starts with msix: is needed".into()));
+    }
+    Ok(())
+}
+
 fn op_reply(r: Result<Operation>) -> Result<Reply> {
     r.map(|op| Reply::Op { op: Box::new(op) })
 }
@@ -434,7 +453,13 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::Purge { op_id } => op_reply(ops::purge(env, &op_id)),
         // shortcut: the helper waits 15 minutes for a package removal and the client cannot stop it; upgrade: a stop request on the pipe.
         Request::RemovePackage { op_id, keep_data } => op_reply(ops::remove_package(env, &op_id, keep_data, &RunOptions { timeout: Duration::from_secs(15 * 60), ..Default::default() })),
-        Request::Reconcile { op_id } => op_reply(ops::reconcile_package(env, &op_id)),
+        Request::Reconcile { op_id } => {
+            // one request for both kinds: a provision operation is settled by its own rules
+            if ops::load(env, &op_id).is_ok_and(|o| ops::is_provision_op(&o)) { op_reply(ops::reconcile_provision(env, &op_id)) } else { op_reply(ops::reconcile_package(env, &op_id)) }
+        }
+        Request::ProvisionInfo { app_id } => prov_id(&app_id).and_then(|()| ops::provision_facts(env, &app_id, true)).map(|facts| Reply::Provision { facts: Box::new(facts) }),
+        Request::Deprovision { app_id, full_name, hidden_ok, loss_ok } => prov_id(&app_id).and_then(|()| ops::deprovision(env, &app_id, &full_name, hidden_ok, loss_ok, &RunOptions { timeout: ops::PROV_TIMEOUT, ..Default::default() })).map(|op| Reply::Op { op: Box::new(op) }),
+        Request::Reprovision { op_id } => op_reply(ops::reprovision(env, &op_id, &RunOptions { timeout: ops::PROV_TIMEOUT, ..Default::default() })),
         Request::Reinstall { op_id, with_data } => op_reply(ops::reinstall_package(env, &op_id, with_data)),
         Request::StartupList {} => startup::list(env, Some(Scope::Machine)).map(|list| Reply::Startup { list }),
         Request::StartupSet { id, seen, on } => startup::set_machine(env, &id, &seen, on).map(|set| Reply::StartupSet { set: Box::new(set) }),

@@ -356,7 +356,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - Status 2026-12-12: built on branch `claude/registry-search` (docs/mentions.md): the walk, `uni mentions`, the review card; report only. The measuring protocol (docs/mentions.md "Measuring protocol") is the condition for any removal.
 
 ## Release 0.9: all users
-- **3a2 Provisioned packages (L).** As the roadmap row says:
+- **3a2 Provisioned packages (L).** Coded on `claude/provisioned` (docs/provisioned.md); the text below is the original plan. As the roadmap row says:
   - deprovisioning through the helper as its own operation kind;
   - `provisionedOnly` hidden kind;
   - the `AppxAllUserStore` read (measure readability without rights first);

@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -61,10 +61,10 @@ fn lab_env() -> Result<Env, String> {
 /// The commands that run the product's own flows with RedirectionGuard on, as the helper does (docs/redirection-guard.md): the guard is turned on right after the
 /// guard of the lab (`lab_env`), before the first path is read. The rest start programs of the guest (uninstallers, installers, tools: children inherit the guard) or
 /// are probes that turn it on themselves or never need it.
-const GUARDED: &[&str] = &["begin", "force", "scan", "apply", "holders", "close-retry", "restore", "restore-items", "purge", "remove-package", "reconcile", "reinstall", "startup"];
+const GUARDED: &[&str] = &["begin", "force", "scan", "apply", "holders", "close-retry", "restore", "restore-items", "purge", "remove-package", "reconcile", "reinstall", "startup", "deprovision", "reprovision", "prov-reconcile"];
 #[cfg(test)]
 const UNGUARDED: &[&str] = &[
-    "check", "list", "trace", "native", "batch", "show", "pkg-state", "sig", "sig-control", "sig-contain", "sig-worker", "sig-probe-worker", "sig-spawn-diag", "sig-container-remove",
+    "check", "list", "trace", "native", "batch", "show", "pkg-state", "provisioned", "prov-state", "sig", "sig-control", "sig-contain", "sig-worker", "sig-probe-worker", "sig-spawn-diag", "sig-container-remove",
     "store-probe", "helper-serve", "helper-client", "policy", "spawn-medium", "plant", "set-aumid", "guard-probe", "guard-child",
 ];
 
@@ -362,6 +362,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     v["helperGuard"] = elevation::redirection_flags(Some(server_pid)).into();
     let (mut error, mut restored): (Option<String>, Option<uni_core::model::Operation>) = (None, None);
     let mut by_item: Option<uni_core::model::Operation> = None;
+    let mut prov_facts: Option<uni_core::model::ProvisionFacts> = None;
     let pkg = kinds.and_then(|k| package_request(k, op));
     let restore_data = kinds == Some("restore-data");
     // `hello`: connect, say Hello and ask for nothing (the helper started through a junction, docs/redirection-guard.md rule 39)
@@ -423,6 +424,7 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                             } else if let Some(req) = &pkg {
                                 match c.call(req) {
                                     Ok(Reply::Op { op }) => by_item = Some(*op),
+                                    Ok(Reply::Provision { facts }) => prov_facts = Some(*facts),
                                     Ok(Reply::Error { message }) => error = Some(message),
                                     Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
                                     Err(e) => error = Some(format!("call: {e}")),
@@ -453,8 +455,11 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
     v["error"] = error.clone().into();
     let out = std::path::Path::new(out_dir);
     if let Some(op) = &by_item {
-        let name = if pkg.is_some() || restore_data { format!("op-{}.json", kinds.unwrap_or("package")) } else { "op-restore-items.json".to_string() };
+        let name = if pkg.is_some() || restore_data { format!("op-{}.json", kinds.map(|k| k.split('=').next().unwrap_or(k)).unwrap_or("package")) } else { "op-restore-items.json".to_string() };
         std::fs::write(out.join(name), pretty(op)?).map_err(|e| e.to_string())?;
+    }
+    if let Some(f) = &prov_facts {
+        std::fs::write(out.join("prov-info.json"), pretty(f)?).map_err(|e| e.to_string())?;
     }
     if let Some(op) = &restored {
         std::fs::write(out.join("op-restore.json"), pretty(op)?).map_err(|e| e.to_string())?;
@@ -480,7 +485,20 @@ fn package_request(kind: &str, op: &str) -> Option<Request> {
         "reconcile" => Request::Reconcile { op_id },
         "reinstall" => Request::Reinstall { op_id, with_data: false },
         "reinstall-data" => Request::Reinstall { op_id, with_data: true },
-        _ => return None,
+        // provisioned packages (docs/provisioned.md): the app id and the full name travel in the kind (`op` is a placeholder id for the first three)
+        "reprovision" => Request::Reprovision { op_id },
+        _ => {
+            if let Some(app_id) = kind.strip_prefix("prov-info=") {
+                return Some(Request::ProvisionInfo { app_id: app_id.to_string() });
+            }
+            let (loss_ok, rest) = match (kind.strip_prefix("deprovision-loss="), kind.strip_prefix("deprovision=")) {
+                (Some(r), _) => (true, r),
+                (None, Some(r)) => (false, r),
+                _ => return None,
+            };
+            let (app_id, full_name) = rest.split_once('=')?;
+            Request::Deprovision { app_id: app_id.to_string(), full_name: full_name.to_string(), hidden_ok: false, loss_ok }
+        }
     })
 }
 
@@ -939,6 +957,62 @@ fn run(args: &[String]) -> Result<i32, String> {
             pretty(&ops::remove_package(&env, id, !args.iter().any(|a| a == "--no-keep-data"), &opts).map_err(core)?)
         }
         "reconcile" => pretty(&ops::reconcile_package(&env, arg(1)?).map_err(core)?),
+        // Packages Windows installs for new users (docs/provisioned.md): `deprovision` as the dialog's go button with the confirmations the flags stand for,
+        // `--crash-after-intent` kills the process (exit 99) right after the intent is saved, before Windows is called.
+        "deprovision" => {
+            let mut opts = RunOptions { timeout: Duration::from_secs(300), ..Default::default() };
+            if args.iter().any(|a| a == "--crash-after-intent") {
+                opts.after_intent = Some(Box::new(|| {
+                    // SAFETY: terminates the current process immediately.
+                    unsafe {
+                        let _ = TerminateProcess(GetCurrentProcess(), CRASH_CODE);
+                    }
+                }));
+            }
+            pretty(&ops::deprovision(&env, arg(1)?, arg(2)?, args.iter().any(|a| a == "--hidden-ok"), args.iter().any(|a| a == "--loss-ok"), &opts).map_err(core)?)
+        }
+        "reprovision" => pretty(&ops::reprovision(&env, arg(1)?, &RunOptions { timeout: Duration::from_secs(300), ..Default::default() }).map_err(core)?),
+        "prov-reconcile" => pretty(&ops::reconcile_provision(&env, arg(1)?).map_err(core)?),
+        "provisioned" => {
+            let read = uni_core::msix::provisioned::read(&env).map_err(core)?;
+            let apps = uni_core::inventory::list_apps(&env, true).map_err(core)?;
+            let rows: Vec<_> = read
+                .entries
+                .iter()
+                .map(|e| {
+                    let app = apps.iter().find(|a| a.package.as_ref().is_some_and(|p| p.family_name.eq_ignore_ascii_case(&e.family)));
+                    let info = app.and_then(|a| a.package.as_ref()).and_then(|p| p.provisioned.as_ref());
+                    serde_json::json!({
+                        "state": if app.is_some_and(|a| a.hidden == Some(uni_core::model::HiddenReason::ProvisionedOnly)) { "provisionedOnly" } else { "installed" },
+                        "family": e.family, "fullName": e.full_name, "bundle": e.bundle,
+                        "displayName": app.map(|a| a.display_name.clone()),
+                        "block": info.and_then(|i| i.block.clone()), "warn": info.and_then(|i| i.warn.clone()),
+                    })
+                })
+                .collect();
+            pretty(&serde_json::json!({ "provisioned": rows, "deprovisioned": read.deprovisioned, "dropped": read.dropped }))
+        }
+        "prov-state" => {
+            let family = arg(1)?;
+            if !uni_core::msix::valid_family(family) {
+                return Err("not a package family name".into());
+            }
+            let (provisioned, deprovisioned) = uni_core::msix::provisioned::live(&env, family).map_err(core)?;
+            let windows = uni_core::msix::provisioned::windows_families(&env).map(|l| l.iter().any(|f| f.eq_ignore_ascii_case(family)));
+            let holders = uni_core::msix::provisioned::holders(&env, family);
+            pretty(&serde_json::json!({
+                "family": family,
+                "provisionedKey": provisioned,
+                "deprovisionedKey": deprovisioned,
+                "windowsList": windows.as_ref().ok(),
+                "windowsListError": windows.as_ref().err().map(|e| e.0.clone()),
+                "registered": uni_core::msix::registered(&env, family).map_err(core)?,
+                "stagedByFamily": uni_core::msix::provisioned::staged_by_family(&env, family),
+                "holders": holders.as_ref().ok().map(|h| &h.users),
+                "holdersUnknown": holders.as_ref().ok().map(|h| h.unknown),
+                "holdersError": holders.as_ref().err().map(|e| e.0.clone()),
+            }))
+        }
         "reinstall" => pretty(&ops::reinstall_package(&env, arg(1)?, args.iter().any(|a| a == "--with-data")).map_err(core)?),
         "pkg-state" => {
             let family = arg(1)?;

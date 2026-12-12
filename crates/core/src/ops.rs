@@ -27,6 +27,8 @@ pub use browser::begin_browser;
 pub(crate) use browser::judge;
 mod package;
 pub use package::*;
+mod provision;
+pub use provision::*;
 mod quiet_run;
 pub use quiet_run::*;
 mod manager_run;
@@ -165,10 +167,17 @@ pub fn load(env: &Env, op_id: &str) -> Result<Operation> {
     if op.id != op_id {
         return Err(Error("manifest id does not match its folder".into()));
     }
-    if op.schema > MANAGER_SCHEMA {
+    if op.schema > PROVISION_SCHEMA {
         return Err(Error("written by a newer version of Uniinstaller".into()));
     }
     Ok(op)
+}
+
+/// `load` for every flow that is not a provision flow: a provision operation (docs/provisioned.md) has no uninstaller, no plan, no backup and no items, so
+/// no generic step may act on it. One check for all of them, so a new generic entry point cannot forget it (`generic_flows_refuse_provision_ops` lists them).
+pub(crate) fn load_generic(env: &Env, op_id: &str) -> Result<Operation> {
+    let op = load(env, op_id)?;
+    if is_provision_op(&op) { Err(Error(PROV_OP.into())) } else { Ok(op) }
 }
 
 /// The code why the launch's manager command may not run in this process, if it has one and it may not.
@@ -179,6 +188,10 @@ fn refused(env: &Env, launch: Option<&Launch>) -> Option<String> {
 
 pub fn describe(env: &Env, app_id: &str) -> Result<AppDetails> {
     let app = find_app(env, app_id)?;
+    // A family only provisioned has no package of the current user: nothing to remove, only to stop installing for new users (docs/provisioned.md).
+    if app.hidden == Some(HiddenReason::ProvisionedOnly) {
+        return Ok(AppDetails { app, launch: None, launch_error: Some(provision::PROV_ONLY.into()), trace: None, manager_refused: None });
+    }
     if let Some(p) = &app.package {
         // A package has no uninstall command: the "launch" only binds the version the user saw (`package_full_name`); a blocked kind is a
         // `launch_error` code (docs/store-apps.md, D3).
@@ -293,6 +306,12 @@ pub const STARTUP_ID: &str = "startup:";
 /// operation re-saved by an older build (which drops `browser`) is still recognised.
 pub fn is_browser_op(op: &Operation) -> bool {
     op.browser.is_some() || op.app.id.starts_with(crate::browser::MANAGER_ID)
+}
+
+/// Whether an operation is a provision operation: Windows stops installing a package for new users (docs/provisioned.md). Derived from the app id too, so an
+/// operation re-saved by an older build is still recognised (such a build refuses the schema-4 manifest in the first place).
+pub fn is_provision_op(op: &Operation) -> bool {
+    op.provision.is_some() || op.app.id.starts_with(provision::PROV_ID)
 }
 
 /// Dry run, read-only.
@@ -503,12 +522,17 @@ pub(crate) fn is_self(app: &InstalledApp) -> bool {
 
 /// Writes the operation record; the id is the first free `op-<ms>`.
 fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, msi: Option<MsiManifest>) -> Result<Operation> {
+    create_with(env, app, launch, forced, msi, |_| {})
+}
+
+/// `create`, with `set` applied to the new record before its first save (a provision operation carries its intent from the start).
+fn create_with(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, msi: Option<MsiManifest>, set: impl FnOnce(&mut Operation)) -> Result<Operation> {
     let mut ms = now_ms();
     while !paths::free(&op_dir(env, &format!("op-{ms}")))? {
         ms += 1;
     }
     let mut op = Operation {
-        schema: if crate::manager::is_manager_id(&app.id) { MANAGER_SCHEMA } else { SCHEMA },
+        schema: if app.id.starts_with(provision::PROV_ID) { PROVISION_SCHEMA } else if crate::manager::is_manager_id(&app.id) { MANAGER_SCHEMA } else { SCHEMA },
         id: format!("op-{ms}"),
         created_ms: ms,
         app,
@@ -536,7 +560,9 @@ fn create(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forced>, 
         ext_ids: vec![],
         aumids: vec![],
         path_forms: None,
+        provision: None,
     };
+    set(&mut op);
     (op.status, op.status_detail) = overall_status(&op);
     save(env, &op)?;
     Ok(op)
@@ -597,7 +623,7 @@ fn forced_in_scope(env: &Env, op: &Operation) -> Result<()> {
 
 /// A forced operation without an uninstaller to run (`launch` is the empty placeholder): it goes straight to the leftover search.
 fn skips_native(op: &Operation) -> bool {
-    (op.forced.is_some() && op.launch.exe.as_os_str().is_empty()) || is_startup_op(op) || is_browser_op(op)
+    (op.forced.is_some() && op.launch.exe.as_os_str().is_empty()) || is_startup_op(op) || is_browser_op(op) || is_provision_op(op)
 }
 
 /// The uninstaller is run once, and only if one was chosen.
@@ -615,7 +641,7 @@ pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     // A package is removed through Windows' package manager, not by running a command (docs/store-apps.md, D11).
     if is_package_op(&op) {
         return package::remove_locked(env, op, opts.keep_data, opts);
@@ -649,7 +675,7 @@ pub fn record_native(env: &Env, op_id: &str, run: NativeRun) -> Result<Operation
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     // The record of a package removal is never a client's word: the removal runs and is recorded in one place (D11).
     if is_package_op(&op) {
         return Err(Error("a package removal is recorded only by the process that runs it".into()));
@@ -752,7 +778,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     store_guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let mut op = load(env, op_id)?;
+    let mut op = load_generic(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
     // An unsettled package removal is worked out first (the data may have to go back before anything is searched).
@@ -920,7 +946,7 @@ fn quarantine_slot(qdir: &Path, items: &[ItemRecord], mut n: usize, name: &str) 
 
 /// `apply` for a caller that already holds `OP_LOCK`.
 fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u64>) -> Result<Operation> {
-    let mut op = load(env, op_id)?;
+    let mut op = load_generic(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
     let plan = op.plan.clone().ok_or_else(|| Error("no plan: search for leftovers first".into()))?;
@@ -1192,7 +1218,7 @@ fn holders_of(op: &Operation) -> Vec<ItemHolders> {
 pub fn lock_holders(env: &Env, op_id: &str) -> Result<Vec<ItemHolders>> {
     store_guard(env)?;
     valid_op_id(op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     forced_in_scope(env, &op)?;
     Ok(holders_of(&op))
 }
@@ -1217,7 +1243,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
     if restore_done(&op) {
@@ -1251,7 +1277,7 @@ pub fn remind_after_reboot(env: &Env, op_id: &str, on: bool) -> Result<Operation
     store_guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let mut op = load(env, op_id)?;
+    let mut op = load_generic(env, op_id)?;
     not_purged(&op)?;
     if on {
         if restore_done(&op) {
@@ -1272,7 +1298,7 @@ pub fn note_restore_point(env: &Env, op_id: &str, point: &RestorePoint) -> Resul
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let mut op = load(env, op_id)?;
+    let mut op = load_generic(env, op_id)?;
     if op.restore_point.is_none() {
         op.restore_point = Some(point.clone());
         save(env, &op)?;
@@ -1337,7 +1363,7 @@ pub fn purge(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     purge_loaded(env, op_id, op)
 }
 
@@ -1509,7 +1535,7 @@ pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     not_purged(&op)?;
     let sel = (0..op.items.len()).filter(|&i| backed_up(&op.items[i]) && op.items[i].restore != Some(RestoreStatus::Restored)).collect();
     restore_locked(env, op, sel, true)
@@ -1522,7 +1548,7 @@ pub fn restore_items(env: &Env, op_id: &str, items: &[SeenItem]) -> Result<Opera
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     not_purged(&op)?;
     if items.is_empty() {
         return Err(Error(RESTORE_NONE.into()));
@@ -1942,6 +1968,9 @@ pub(crate) fn restore_interrupted(i: &ItemRecord) -> bool {
 
 /// Pure status rules, evaluated in order.
 pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
+    if let Some(s) = provision::status(op) {
+        return s;
+    }
     // P1 to P3 (docs/store-apps.md, 8.2): before `restore_done`, so a data item that was put back never turns a failed removal into `Restored`.
     if let Some(s) = package::package_status(op) {
         return s;
@@ -2025,6 +2054,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         package: is_package_op(op),
         startup: is_startup_op(op),
         browser: is_browser_op(op),
+        provision: is_provision_op(op),
         manager: op.native.as_ref().and_then(|n| n.tool.as_ref()).and_then(|t| t.kind),
         retention_from_ms: None,
     }
@@ -2115,6 +2145,7 @@ mod tests {
             ext_ids: vec![],
             aumids: vec![],
             path_forms: None,
+            provision: None,
         }
     }
 

@@ -125,7 +125,10 @@ pub fn list_programs(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp
 pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
     let mut apps = list_programs(env, include_hidden)?;
     if let Ok(read) = crate::msix::read(env) {
-        apps.extend(read.apps.into_iter().filter(|a| include_hidden || a.hidden.is_none()));
+        // the provisioned list is merged only into a package list that was read: a failed read must not turn every package into "provisioned only"
+        let mut pk = read.apps;
+        attach_provisioned(env, &mut pk, None);
+        apps.extend(pk.into_iter().filter(|a| include_hidden || a.hidden.is_none()));
     }
     // shortcut: the manager reads run after the registry and package reads, one after the other, and a Chocolatey read keeps a 60 s per-process cache; upgrade:
     // read them on their own threads if the list gets slower.
@@ -136,12 +139,36 @@ pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
     Ok(apps)
 }
 
+/// Merges the provisioned list (packages Windows installs for every new user, docs/provisioned.md) into a list of the current user's packages: a package
+/// the user has gets its entry (`PackageInfo.provisioned`), a provisioned family the user does not have becomes a hidden row (`provisionedOnly`). `only`
+/// limits it to one family. An unreadable list changes nothing; it never fails the program list.
+// shortcut: the provisioned list is read again for every list and card (4.7 ms measured in PowerShell for 45 entries); upgrade: cache it if the measurement in docs/provisioned.md grows.
+pub(crate) fn attach_provisioned(env: &Env, apps: &mut Vec<InstalledApp>, only: Option<&str>) {
+    use crate::msix::provisioned;
+    let Ok(r) = provisioned::read(env) else { return };
+    for e in r.entries.iter().filter(|e| only.is_none_or(|f| e.family.eq_ignore_ascii_case(f))) {
+        let (block, warn) = provisioned::read_codes(&r, e);
+        let have = apps.iter().position(|a| a.package.as_ref().is_some_and(|p| p.family_name.eq_ignore_ascii_case(&e.family)));
+        match have {
+            Some(i) => {
+                if let Some(p) = apps[i].package.as_mut().filter(|p| p.provisioned.is_none()) {
+                    p.provisioned = Some(ProvisionedInfo { full_name: e.full_name.clone(), manifest: Some(e.manifest.clone()), block, warn });
+                }
+            }
+            None => apps.extend(provisioned::to_app(env, e, block, warn)),
+        }
+    }
+}
+
 /// One program by id. A package id reads only its family; a registry id never reads packages, so `describe` and `begin` of a Win32 program
 /// cost nothing new.
 pub fn find_app(env: &Env, id: &str) -> Result<InstalledApp> {
     let missing = || Error(format!("program not found: {id}"));
     if let Some(family) = id.strip_prefix(crate::msix::ID_PREFIX) {
-        return crate::msix::family(env, family)?.ok_or_else(missing);
+        // an installed family carries its provisioned entry; a family only provisioned is the hidden row `provisionedOnly` (docs/provisioned.md)
+        let mut one: Vec<InstalledApp> = crate::msix::family(env, family)?.into_iter().collect();
+        attach_provisioned(env, &mut one, Some(family));
+        return one.into_iter().next().ok_or_else(missing);
     }
     if id.starts_with(crate::manager::SCOOP_PREFIX) || id.starts_with(crate::manager::SCOOP_GLOBAL_PREFIX) {
         return crate::manager::scoop::find(env, id).ok_or_else(missing);

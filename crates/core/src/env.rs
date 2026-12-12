@@ -350,6 +350,9 @@ pub struct Env {
     /// The sandbox's stand-in for the package manager (`msix`): a key per package full name. `None` on the real system, where packages are
     /// read and changed through `Windows.Management.Deployment`. A sandbox without it, or it without a sandbox, is an error in `msix`.
     pub packages: Option<RegPath>,
+    /// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore` (readable without rights): `Applications`, `InboxApplications` and `Deprovisioned` list the
+    /// packages Windows installs for every new user (docs/provisioned.md). In a sandbox it is a stand-in below the test key, and the only one Uniinstaller writes.
+    pub provisioned: RegPath,
     /// `...\Services\EventLog`: a key per log, a key per event source below it.
     pub event_log: RegPath,
     /// HKCU `...\AppModel\Repository\Packages`: a key per package of this user; `<pkg>\<app>\Capabilities\URLAssociations` lists the schemes it declares
@@ -436,6 +439,7 @@ impl Env {
             steam: RegPath::new(Hkcu, V64, r"Software\Valve\Steam\ActiveProcess"),
             package_repo: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"),
             packages: None,
+            provisioned: RegPath::new(Hklm, V64, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore"),
             browsers,
             menu: MenuPlaces { classes: RegPath::new(Hkcu, V64, r"Software\Classes"), marker: RegPath::new(Hkcu, V64, r"Software\github\Uniinstaller") },
             managers,
@@ -546,6 +550,7 @@ impl Env {
             aumid_classes: k("AumidClasses", View::V64),
             steam: k("SteamActive", View::V64),
             packages: Some(k("Packages", View::V64)),
+            provisioned: k("AllUserStore", View::V64),
             browsers,
             menu: MenuPlaces { classes: k("MenuClasses", View::V64), marker: k("MenuMarker", View::V64) },
             managers,

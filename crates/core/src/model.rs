@@ -9,6 +9,9 @@ pub const SCHEMA: u32 = 2;
 /// The schema of an operation on a package-manager program (`scoop:`, `scoop-global:` and `choco:` ids, docs/package-managers.md): older builds refuse it
 /// instead of judging the program gone from its empty `sources`. Every other manifest keeps `SCHEMA`; `ops::load` accepts both.
 pub const MANAGER_SCHEMA: u32 = 3;
+/// The schema of a provision operation ("do not install for new users", `provision:<family>` ids, docs/provisioned.md): older builds refuse it and list it as
+/// `Broken`, so they never save over it. Written only into the protected store.
+pub const PROVISION_SCHEMA: u32 = 4;
 /// Trace journals (`trace::load` refuses a newer one).
 pub const TRACE_SCHEMA: u32 = 1;
 
@@ -178,6 +181,9 @@ pub enum HiddenReason {
     /// A part of a Chocolatey package that is not a program of its own: `*.extension`, `*.template`, an unmapped dependency. Appended: an older build
     /// lists such an operation as `Broken`.
     ManagerPart,
+    /// A package Windows installs for every new user that the current user does not have (docs/provisioned.md). Appended: an older build lists such an
+    /// operation as `Broken`.
+    ProvisionedOnly,
 }
 
 /// How a package is signed (`PackageSignatureKind`).
@@ -232,6 +238,23 @@ pub struct PackageInfo {
     /// Untrusted text (the App Installer source), at most 2048 characters; shown as plain text only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer_uri: Option<String>,
+    /// The family is also provisioned for every new user (docs/provisioned.md); absent otherwise, so other manifests stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisioned: Option<ProvisionedInfo>,
+}
+
+/// The provisioned entry of a package family: its full name (the bundle's, for a bundle) and manifest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionedInfo {
+    pub full_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PathBuf>,
+    /// The code why it may not be deprovisioned (`PKG_SYSTEM`, `PROV_ESSENTIAL`...) known without administrator rights, and the warning code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1103,6 +1126,145 @@ pub struct Operation {
     /// an older build ignores it and drops it at its next save (the search then uses the long form only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_forms: Option<PathForms>,
+    /// Only on a provision operation (docs/provisioned.md). An older build refuses the schema and lists it as `Broken`; `ops::is_provision_op` also reads the
+    /// app id (`provision:<family>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provision: Option<Provision>,
+}
+
+/// What a provision operation did: Windows stops installing the package for new users (`deprovision`) and, on the undo, installs it for them again.
+/// No SID or account name is stored: the count and two flags only (the names live in the transient `ProvisionFacts`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Provision {
+    pub family: String,
+    pub full_name: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bundle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PathBuf>,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<PackageSignature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn: Option<String>,
+    /// How many users have the package installed (with rights only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users_installed: Option<u32>,
+    /// Nobody has it installed / it could not be read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nobody: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unknown: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub in_deprovisioned_before: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_ok: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub loss_ok: bool,
+    pub started_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprovision: Option<ProvOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<ProvFacts>,
+    /// Settled by reconcile, not seen finishing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupted: bool,
+    /// Windows did it after `PROV_NOT_RUN` was recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub late: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprovision_started_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprovision: Option<ProvOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprovision_after: Option<ProvFacts>,
+    /// The full name that was provisioned again (it differs from `full_name` after a Store update).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisioned_full_name: Option<String>,
+}
+
+/// How one provision call ended.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvOutcome {
+    pub hresult: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_id: Option<String>,
+    pub ended_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timed_out: bool,
+    /// The family was already in the wanted state: Windows was not called.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub already: bool,
+}
+
+/// The live state of a family after a call.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvFacts {
+    pub at_ms: u64,
+    pub provisioned: bool,
+    pub deprovisioned_key: bool,
+    /// Some package of the family is staged (None: not readable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<bool>,
+}
+
+/// What the deprovision dialog needs, read live (`ops::provision_facts`). Never stored: `users` carries account names.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionFacts {
+    pub family: String,
+    pub full_name: String,
+    pub bundle: bool,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_display: Option<String>,
+    /// The package is provisioned right now.
+    pub provisioned: bool,
+    pub in_deprovisioned: bool,
+    /// The current user has the family registered.
+    pub installed_for_me: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<PackageSignature>,
+    /// A code that refuses the deprovision (`PKG_SYSTEM`, `PROV_ESSENTIAL`, `PROV_NEEDED:<name>`, `PROV_UNSURE`...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn: Option<String>,
+    /// The helper read it: who has the package. None without administrator rights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<String>>,
+    pub nobody: bool,
+    pub unknown: bool,
+    /// Some package of the family is staged for any user (None: not readable here).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<bool>,
+    /// The facts were read with administrator rights (the helper or an elevated protected store).
+    pub rights: bool,
+}
+
+/// Whether the undo can work: Windows still stores a package of the family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CanReturn {
+    Yes,
+    No,
+    Unknown,
+}
+
+/// What the result and History of a provision operation need, read live without rights (`ops::provision_options`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionOptions {
+    pub provisioned: bool,
+    pub in_deprovisioned: bool,
+    pub can_return: CanReturn,
 }
 
 /// The spellings of a folder or file path (`of` is the path as given) the registry search looks for.
@@ -1471,6 +1633,9 @@ pub struct OpSummary {
     /// A browser-extension-entries operation (the History list shows its pill).
     #[serde(default, skip_serializing_if = "is_false")]
     pub browser: bool,
+    /// A provision operation (the History list shows its pill).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub provision: bool,
     /// The operation ran a package manager's command (the History list shows its pill).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<ManagerKind>,

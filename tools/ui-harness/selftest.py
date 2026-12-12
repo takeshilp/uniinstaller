@@ -5,7 +5,7 @@ import html, os, re, subprocess, sys, tempfile
 from common import HERE, WORK, EDGE
 
 subprocess.run([sys.executable, str(HERE / 'shoot.py'), 'st', '200', '200', 'list'], capture_output=True, check=True)
-BUDGET = {'findersb': 30000, 'rpsb': 60000, 'steamsb': 40000, 'startupkeyssb': 60000, 'startupsigchecksb': 60000, 'browserkeyssb': 60000, 'quietuac': 60000, 'quietslowsb': 800000, 'mgrsb': 60000, 'iwsb': 60000, 'orphanssb': 60000, 'mentionsself': 60000, 'navsb': 40000, 'progsb': 40000, 'panelsb': 40000, 'finderpanelsb': 40000, 'looksb': 30000}  # virtual ms of the page; a long self-test needs more than the default
+BUDGET = {'findersb': 30000, 'rpsb': 60000, 'steamsb': 40000, 'startupkeyssb': 60000, 'startupsigchecksb': 60000, 'browserkeyssb': 60000, 'quietuac': 60000, 'quietslowsb': 800000, 'mgrsb': 60000, 'iwsb': 60000, 'orphanssb': 60000, 'mentionsself': 60000, 'navsb': 40000, 'progsb': 40000, 'panelsb': 40000, 'finderpanelsb': 40000, 'looksb': 30000, 'provkeyssb': 60000, 'pkgprovkeyssb': 60000}  # virtual ms of the page; a long self-test needs more than the default
 SIZES = {'panelsb': '1180,800', 'panelrailsb': '1000,700', 'navrailsb': '1000,700', 'panelnarrowsb': '780,600'}  # a self-test that needs another window size than 1280x860 (the panel and rail breakpoints are media queries)
 for shot in sys.argv[1:]:
     prof = tempfile.mkdtemp(prefix='edge-', dir=WORK)

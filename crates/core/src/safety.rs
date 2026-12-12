@@ -528,6 +528,75 @@ pub fn canon_if_exists(p: &Path) -> PathBuf {
     if crate::paths::present(p) { canonical(p).unwrap_or_else(|_| p.to_path_buf()) } else { p.to_path_buf() }
 }
 
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// Provisioned packages (docs/provisioned.md, docs/safety.md): which packages Windows may stop installing for new users.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+/// The publisher id of Microsoft's own packages and of Microsoft Windows' (`8wekyb3d8bbwe`, `cw5n1h2txyewy`).
+pub const MS_PUBLISHER: &str = "8wekyb3d8bbwe";
+pub const WINDOWS_PUBLISHER: &str = "cw5n1h2txyewy";
+
+/// Families (`Name_<publisher id>` of Microsoft Corporation) whose deprovisioning is refused: the Store, its purchase helper, App Installer, Windows Security
+/// and Edge. Compared case-insensitively.
+// shortcut: a fixed list in code, not read from Windows; upgrade: when a feature update adds an essential package (docs/provisioned.md).
+pub const PROVISION_KEEP: &[&str] = &["Microsoft.WindowsStore", "Microsoft.StorePurchaseApp", "Microsoft.DesktopAppInstaller", "Microsoft.SecHealthUI", "Microsoft.MicrosoftEdge.Stable"];
+/// Name prefixes of runtimes and frameworks (publisher `8wekyb3d8bbwe`) that are refused too: other packages depend on them.
+pub const PROVISION_KEEP_PREFIX: &[&str] = &[
+    "MicrosoftCorporationII.WinAppRuntime.",
+    "Microsoft.WindowsAppRuntime.",
+    "Microsoft.VCLibs.",
+    "Microsoft.UI.Xaml.",
+    "Microsoft.NET.Native.",
+    "Microsoft.DirectXRuntime",
+    "Microsoft.Services.Store.Engagement",
+];
+pub const PROV_ESSENTIAL: &str = "PROV_ESSENTIAL";
+
+/// Packages that may be deprovisioned but whose absence a new user notices: (family name, warning code). The dialog adds the line of the code.
+pub const PROVISION_WARN: &[(&str, &str)] = &[
+    ("Microsoft.ScreenSketch", "PROV_WARN_SNIP"),
+    ("Microsoft.WindowsTerminal", "PROV_WARN_DEFAULT_APP"),
+    ("Microsoft.WindowsNotepad", "PROV_WARN_DEFAULT_APP"),
+    ("Microsoft.Windows.Photos", "PROV_WARN_DEFAULT_APP"),
+    ("Microsoft.XboxIdentityProvider", "PROV_WARN_XBOX"),
+    ("Microsoft.Xbox.TCUI", "PROV_WARN_XBOX"),
+    ("Microsoft.HEVCVideoExtension", "PROV_WARN_PAID"),
+];
+/// A package laid down by a Win32 installer (not Store-signed): only that installer brings it back.
+pub const PROV_WARN_WIN32: &str = "PROV_WARN_WIN32";
+
+fn split_family(family: &str) -> Option<(&str, &str)> {
+    family.rsplit_once('_')
+}
+
+/// `PROV_ESSENTIAL` for a family on the keep list (the publisher must be Microsoft's), None otherwise.
+pub fn provision_keep(family: &str) -> Option<&'static str> {
+    let (name, publisher) = split_family(family)?;
+    if !publisher.eq_ignore_ascii_case(MS_PUBLISHER) {
+        return None;
+    }
+    let low = name.to_ascii_lowercase();
+    (PROVISION_KEEP.iter().any(|k| k.eq_ignore_ascii_case(name)) || PROVISION_KEEP_PREFIX.iter().any(|p| low.starts_with(&p.to_ascii_lowercase()))).then_some(PROV_ESSENTIAL)
+}
+
+/// The warning code of a family on `PROVISION_WARN`.
+pub fn provision_warn(family: &str) -> Option<&'static str> {
+    let (name, publisher) = split_family(family)?;
+    if !publisher.eq_ignore_ascii_case(MS_PUBLISHER) {
+        return None;
+    }
+    PROVISION_WARN.iter().find(|(f, _)| f.eq_ignore_ascii_case(name)).map(|(_, c)| *c)
+}
+
+/// The block known from the family alone, without rights: the Windows publisher (`cw5n1h2txyewy`: Widgets, Cross Device...) is a part of Windows, then the keep list.
+pub fn provision_read_block(family: &str) -> Option<&'static str> {
+    let (_, publisher) = split_family(family)?;
+    if publisher.eq_ignore_ascii_case(WINDOWS_PUBLISHER) {
+        return Some("PKG_SYSTEM");
+    }
+    provision_keep(family)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -895,7 +895,15 @@ async fn backup_settings_set(
 #[tauri::command]
 async fn packages_reconcile(env: State<'_, Env>) -> Res<Vec<OpSummary>> {
     let env = env.inner().clone();
-    blocking(move || s(ops::reconcile_all(&env))).await
+    // the provision operations of the protected store (an elevated window or the sandbox) are settled by the same sweep
+    blocking(move || {
+        let mut out = s(ops::reconcile_all(&env))?;
+        if env.protected || env.sandbox {
+            out.extend(ops::reconcile_provision_all(&env).unwrap_or_default());
+        }
+        Ok(out)
+    })
+    .await
 }
 
 /// Works out one unsettled package operation now (the "check now" button), in its own store.
@@ -925,6 +933,94 @@ async fn reinstall_options(env: State<'_, Env>, other: State<'_, Other>, op_id: 
     blocking(move || {
         let op = read_op(&env, &other, &op_id)?.0;
         s(ops::reinstall_options(&env, &op))
+    })
+    .await
+}
+
+/// Where a provision call runs (docs/provisioned.md): in this process when it holds the protected store (an elevated window) or is the sandbox, through the helper when it is
+/// connected, nowhere otherwise: a real-system provision operation exists only in the protected store.
+#[derive(Debug, PartialEq)]
+enum ProvRoute {
+    Local,
+    Helper,
+    Needed,
+}
+
+fn prov_route(protected: bool, helper_connected: bool) -> ProvRoute {
+    if protected {
+        ProvRoute::Local
+    } else if helper_connected {
+        ProvRoute::Helper
+    } else {
+        ProvRoute::Needed
+    }
+}
+
+/// What the "do not install for new users" dialog needs: the registry facts without rights, and with the helper (or an elevated window) who has the package,
+/// Windows' own list and the blocks. The names in the answer are never stored.
+#[tauri::command]
+async fn provision_info(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, app_id: String) -> Res<ProvisionFacts> {
+    let (env, helper) = (env.inner().clone(), helper.inner().clone());
+    blocking(move || match prov_route(env.protected || env.sandbox, helper.connected()) {
+        ProvRoute::Local => s(ops::provision_facts(&env, &app_id, true)),
+        ProvRoute::Helper => match helper.call(&app, &Request::ProvisionInfo { app_id })? {
+            Reply::Provision { facts } => Ok(*facts),
+            other => Err(format!("unexpected answer of the helper: {other:?}")),
+        },
+        ProvRoute::Needed => s(ops::provision_facts(&env, &app_id, false)),
+    })
+    .await
+}
+
+/// Stops Windows from installing the package for new users, for the operation this call creates in the protected store.
+#[tauri::command]
+async fn deprovision(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, app_id: String, full_name: String, hidden_ok: bool, loss_ok: bool) -> Res<Operation> {
+    let (env, helper) = (env.inner().clone(), helper.inner().clone());
+    blocking(move || match prov_route(env.protected || env.sandbox, helper.connected()) {
+        ProvRoute::Local => {
+            let progress = app.clone();
+            let opts = RunOptions {
+                timeout: ops::PROV_TIMEOUT,
+                on_progress: Some(Box::new(move |p| {
+                    let _ = progress.emit("package-progress", p);
+                })),
+                ..Default::default()
+            };
+            s(ops::deprovision(&env, &app_id, &full_name, hidden_ok, loss_ok, &opts)).map(|o| mark(o, env.protected))
+        }
+        ProvRoute::Helper => helper.op(&app, &Request::Deprovision { app_id, full_name, hidden_ok, loss_ok }),
+        ProvRoute::Needed => Err(helper::NEEDED.into()),
+    })
+    .await
+}
+
+/// The undo: Windows installs the package for new users again (docs/provisioned.md).
+#[tauri::command]
+async fn reprovision(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::reprovision(&env, &op_id, &RunOptions { timeout: ops::PROV_TIMEOUT, ..Default::default() })).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Reprovision { op_id })).await,
+    }
+}
+
+/// Works out an unknown outcome of a provision operation now ("check again").
+#[tauri::command]
+async fn provision_reconcile(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+    let helper = helper.inner().clone();
+    match dest(&env, &other, &op_id)? {
+        Dest::Local(env, protected) => blocking(move || s(ops::reconcile_provision(&env, &op_id)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Reconcile { op_id })).await,
+    }
+}
+
+/// What the result screen and History need to offer the undo, read live without rights.
+#[tauri::command]
+async fn provision_options(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<ProvisionOptions> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || {
+        let op = read_op(&env, &other, &op_id)?.0;
+        s(ops::provision_options(&env, &op))
     })
     .await
 }
@@ -1971,6 +2067,11 @@ fn main() {
             packages_reconcile,
             package_reconcile,
             package_reinstall,
+            provision_info,
+            deprovision,
+            reprovision,
+            provision_reconcile,
+            provision_options,
             reinstall_options,
             open_store_page,
             package_left,
@@ -2054,6 +2155,15 @@ mod tests {
         let d = e.data_dir.join("operations").join(id);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("manifest.json"), "{}").unwrap();
+    }
+
+    /// A provision call runs in the protected store only: here when this process holds it, through the helper, or nowhere.
+    #[test]
+    fn provision_route_table() {
+        assert_eq!(prov_route(true, false), ProvRoute::Local);
+        assert_eq!(prov_route(true, true), ProvRoute::Local);
+        assert_eq!(prov_route(false, true), ProvRoute::Helper);
+        assert_eq!(prov_route(false, false), ProvRoute::Needed);
     }
 
     /// An operation is changed in the store that holds it; an id in both stores or an invalid id is refused.

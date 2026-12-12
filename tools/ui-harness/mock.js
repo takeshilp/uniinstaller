@@ -46,6 +46,23 @@
   const pkgLaunch = (a) => ({ raw: '', exe: '', args: '', argv: [], msiProduct: null, packageFullName: a.package.fullName });
   const pkgDescribe = (a) => ({ app: a, launch: is('pkgblocked') ? null : pkgLaunch(a), launchError: is('pkgblocked') ? 'PKG_FRAMEWORK' : is('pkgowned') ? 'PKG_OWNED:Contoso Suite' : null, trace: null });
   // PKG-MOCK-END
+  // PROV-MOCK-BEGIN: packages Windows installs for new users (docs/provisioned.md). The shots provcard, provonly... and the self-test provkeyssb; test data only.
+  const isProv = shotName.startsWith('prov');
+  const pvFull = (n) => n + '_1.4.0.0_neutral_~_8wekyb3d8bbwe';
+  const pvDef = (name, display, pub, sig, extra, hidden) => {
+    const x = pk(name, display, pub, sig, { provisioned: { fullName: pvFull(name), manifest: 'C:' + BSL + 'Program Files' + BSL + 'WindowsApps' + BSL + pvFull(name) + BSL + 'AppxMetadata' + BSL + 'AppxBundleManifest.xml', ...(extra || {}) } });
+    x.hidden = hidden || null;
+    return x;
+  };
+  const pvApps = {
+    notes: pvDef('Contoso.Notes', 'Contoso Заметки', 'Contoso Ltd', 'store'),
+    only: pvDef('Fabrikam.Tools', 'Fabrikam Tools', 'Fabrikam, Inc.', 'unknown', null, 'provisionedOnly'),
+    essential: pvDef('Contoso.Essential', 'Contoso Core', 'Contoso Ltd', 'store', { block: 'PROV_ESSENTIAL' }),
+    sketch: pvDef('Microsoft.ScreenSketch', 'Ножницы', 'Microsoft Corporation', 'store', { warn: 'PROV_WARN_SNIP' }),
+  };
+  pvApps.only.package.signature = 'unknown';
+  if (isProv) apps.push(...Object.values(pvApps));
+  // PROV-MOCK-END
   const ev = (code, points) => ({ code, points, detail: '' });
   const c = (id, group, target, tier, score, size, selected, evidence, ident) => ({ id, group, target, tier, score, size, selected, blocks: [], evidence, ident: ident || null });
   const path = (p, kind) => ({ type: 'path', path: p, kind });
@@ -475,6 +492,40 @@
   }
   // PKG-OPS-END
   // PKG-HANDLERS-END
+  // PROV-HANDLERS-BEGIN
+  if (isProv || is('pkgremovedprov', 'pkgremovedeprov', 'pkgprovkeyssb')) {
+    const pvFam = (x) => x.package.familyName;
+    const factsOf = (id) => {
+      const x = Object.values(pvApps).find((q) => q.id === id) || pkgs[0];
+      const pr = x.package.provisioned;
+      const mode = window.__pvMode || (is('provconfirmloss') ? 'loss' : is('provconfirmunknown') ? 'unknown' : is('provrights') ? 'norights' : '');
+      const rights = mode !== 'norights';
+      return { family: pvFam(x), fullName: pr ? pr.fullName : pvFull(x.package.name), bundle: true, displayName: x.displayName, publisherDisplay: x.publisher, provisioned: !is('pkgremovedeprov'), inDeprovisioned: is('pkgremovedeprov'),
+        installedForMe: x.hidden !== 'provisionedOnly', signature: x.package.signature, block: pr ? pr.block || null : null, warn: pr ? pr.warn || null : null,
+        users: rights && mode === '' ? ['Alice', 'Bob'] : rights && mode === 'loss' ? [] : null, nobody: rights && mode === 'loss', unknown: rights && mode === 'unknown', staged: true, rights };
+    };
+    const pvOp = (status, extra, prov) => ({ ...op, id: 'op-pv1', app: { ...pvApps.notes, id: 'provision:' + pvFam(pvApps.notes) }, plan: null, items: [], launch: null, verify: null, native: null, entryAfter: 'present', protected: true, status, statusDetail: null, backupBytes: 0,
+      provision: { family: pvFam(pvApps.notes), fullName: pvFull('Contoso.Notes'), bundle: true, displayName: 'Contoso Заметки', usersInstalled: 2, startedMs: 1795000000000, deprovision: { hresult: 0, endedMs: 1795000003000 }, after: { atMs: 1795000003000, provisioned: false, deprovisionedKey: true, staged: true }, ...(prov || {}) }, ...(extra || {}) });
+    const failedOp = () => pvOp('failed', { statusDetail: 'PROV_NOT_RUN' }, { deprovision: { hresult: 2147965178, errorText: 'Deployment failed with HRESULT: 0x80073CFA', activityId: '6f2c1b0e-8a4d-4c55-9d3b-0a1b2c3d4e5f', endedMs: 1795000003000 }, after: { atMs: 1795000003000, provisioned: true, deprovisionedKey: false, staged: true } });
+    const unknownOp = () => pvOp('running', { statusDetail: 'PROV_UNKNOWN' }, { deprovision: null, after: null });
+    const lateOp = () => pvOp('completed', { statusDetail: 'PROV_LATE' }, { late: true });
+    const restoredOp = () => pvOp('restored', {}, { reprovision: { hresult: 0, endedMs: 1795000009000 }, reprovisionAfter: { atMs: 1795000009000, provisioned: true, deprovisionedKey: false, staged: true }, provisionedFullName: pvFull('Contoso.Notes').replace('1.4.0.0', '1.5.0.0') });
+    window.__pvOp = () => (is('provfailed') ? failedOp() : is('provunknown') ? unknownOp() : is('provlate') ? lateOp() : pvOp('completed'));
+    const origHist = handlers.history, origLoad = handlers.load_op, origDescribe = handlers.describe_app;
+    Object.assign(handlers, {
+      provision_info: (a) => { (window.__pvCalls = window.__pvCalls || []).push({ name: 'provision_info', args: a }); return factsOf(a.appId); },
+      deprovision: (a) => { (window.__pvCalls = window.__pvCalls || []).push({ name: 'deprovision', args: a }); window.__deprovArgs = a; return is('provrunning') ? never() : window.__pvOp(); },
+      provision_options: () => ({ provisioned: false, inDeprovisioned: true, canReturn: is('provnotstored') ? 'no' : is('provundounknown') ? 'unknown' : 'yes' }),
+      reprovision: (a) => { (window.__pvCalls = window.__pvCalls || []).push({ name: 'reprovision', args: a }); window.__reprovArgs = a; return restoredOp(); },
+      provision_reconcile: () => window.__pvOp(),
+      history: () => (isProv ? [{ type: 'ok', op: summary('op-pv1', 'Contoso Заметки', 'completed', { provision: true, itemCount: 0, backupBytes: 0, hasBackup: false, protected: true }) }, ...origHist()] : origHist()),
+      load_op: (a) => (a && a.opId === 'op-pv1' ? window.__pvOp() : origLoad(a)),
+      describe_app: (a) => { const x = apps.find((q) => q.id === (a && a.id)); return x && x.package && isProv ? { app: x, launch: x.hidden === 'provisionedOnly' ? null : pkgLaunch(x), launchError: x.hidden === 'provisionedOnly' ? 'PROV_ONLY' : null, trace: null } : origDescribe(a); },
+    });
+    if (isProv) Object.assign(handlers, { package_running: () => [], package_data: () => null, package_sizes: () => [] });
+    if (is('pkgremovedprov', 'pkgprovkeyssb')) handlers.reinstall_options = () => ({ registered: false, staged: true, installerUri: null, storeUri: null });
+  }
+  // PROV-HANDLERS-END
   // RP-MOCK-BEGIN: restore point before an uninstall (docs/restore-point.md). The mode is `window.__rpMode` (default created; the shot rpfailsb starts as off),
   // `__rpHold` makes the point wait until `__rpRelease()`, `__calls` logs the order of the commands, `__opRp` is the restore point of the operation History opens.
   {
@@ -1515,6 +1566,71 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // PKG-GUI-KEYS-END
+    // PROV-KEYS-BEGIN
+    if (s === 'provkeyssb' || s === 'provkeys') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement;
+      const key = (target, k, extra) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }); target.dispatchEvent(ev); return ev; };
+      const ask = async () => { const b = document.querySelector('[data-act="prov-ask"]'); b.focus(); b.click(); await wait(300); };
+      await click('[data-act="open"][data-id="msix:Contoso.Notes_8wekyb3d8bbwe"]'); await wait(500);
+      ok('list: the row has the "ДЛЯ ВСЕХ" pill', /ДЛЯ ВСЕХ/.test(document.querySelector('[data-act="open"][data-id="msix:Contoso.Notes_8wekyb3d8bbwe"]').textContent));
+      ok('card: the button "Не ставить новым пользователям…" is enabled', !!document.querySelector('[data-act="prov-ask"]') && !document.querySelector('[data-act="prov-ask"]').disabled);
+      await ask();
+      ok('dialog: opens with focus on Cancel', ae() && ae().id === 'mcancel');
+      ok('dialog: names the provisioned full name and the other users', /neutral_~_8wekyb3d8bbwe/.test(document.querySelector('.dialog .cmd').textContent) && /Alice, Bob/.test(document.querySelector('.dialog').textContent));
+      ok('dialog: the loss sentence is there', /вернуть его будет нельзя/.test(document.querySelector('.dialog').textContent));
+      ok('dialog: with users the go button is enabled and there is no loss box', !document.querySelector('#mrun').disabled && !document.querySelector('input[data-act="prov-loss-ok"]'));
+      document.querySelector('#mrun').focus(); key(document, 'Tab');
+      ok('dialog: Tab from the last control wraps to Cancel', ae() && ae().id === 'mcancel');
+      key(document, 'Escape'); await wait(150);
+      ok('dialog: Escape closes it and focus returns to the card button', !document.querySelector('.dialog') && ae() && ae().matches('[data-act="prov-ask"]'));
+      window.__pvMode = 'loss'; await ask();
+      ok('loss: nobody has it: the go button is off and the box is unticked', document.querySelector('#mrun').disabled && !!document.querySelector('input[data-act="prov-loss-ok"]') && !document.querySelector('input[data-act="prov-loss-ok"]').checked);
+      document.querySelector('input[data-act="prov-loss-ok"]').click(); await wait(80);
+      ok('loss: ticking the box turns the go button on', !document.querySelector('#mrun').disabled);
+      key(document, 'Escape'); await wait(150);
+      window.__pvMode = 'unknown'; await ask();
+      ok('unknown holders need the same box', document.querySelector('#mrun').disabled && !!document.querySelector('input[data-act="prov-loss-ok"]') && !document.querySelector('input[data-act="prov-loss-ok"]').checked);
+      key(document, 'Escape'); await wait(150);
+      window.__pvMode = 'norights'; await ask();
+      ok('no rights: the grant button is shown and go is off', document.querySelector('#mrun').disabled && !!document.querySelector('.dialog [data-act="grant"]'));
+      key(document, 'Escape'); await wait(150);
+      window.__pvMode = 'loss'; await ask();
+      document.querySelector('input[data-act="prov-loss-ok"]').click(); await wait(80);
+      document.querySelector('#mrun').click(); await wait(600);
+      ok('run: appId, the seen full name and lossOk=true go to the core', window.__deprovArgs && window.__deprovArgs.appId === 'msix:Contoso.Notes_8wekyb3d8bbwe' && /neutral/.test(window.__deprovArgs.fullName) && window.__deprovArgs.lossOk === true && window.__deprovArgs.hiddenOk === false);
+      ok('result: "Новые пользователи не получат" with the undo button', /Новые пользователи не получат/.test(document.querySelector('h1').textContent) && !!document.querySelector('[data-act="prov-undo-ask"]'));
+      document.querySelector('[data-act="prov-undo-ask"]').focus(); document.querySelector('[data-act="prov-undo-ask"]').click(); await wait(200);
+      ok('undo dialog: focus on Cancel and the sign-in line', ae() && ae().id === 'mcancel' && /при их следующем входе/.test(document.querySelector('.dialog').textContent));
+      key(document, 'Escape'); await wait(150);
+      ok('undo dialog: Escape closes it', !document.querySelector('.dialog'));
+      document.querySelector('[data-act="prov-undo-ask"]').click(); await wait(200);
+      document.querySelector('#mgo').click(); await wait(600);
+      ok('undo: the operation id goes to the core', window.__reprovArgs && window.__reprovArgs.opId === 'op-pv1');
+      ok('undo: the result says it is installed for new users again and shows the other version', /снова ставится/.test(document.querySelector('h1').textContent) && /1\.5\.0\.0/.test(document.body.textContent));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (s === 'pkgprovkeyssb') try {
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const ae = () => document.activeElement;
+      const key = (target, k, extra) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }); target.dispatchEvent(ev); return ev; };
+      window.__pvMode = 'loss';
+      await click('[data-act="tab"][data-tab="history"]'); await wait(200); await click('[data-act="open-op"][data-id="op-p1"]'); await wait(700);
+      const b = document.querySelector('[data-act="prov-ask-op"]');
+      ok('result of a removed package: the strip offers "Не ставить новым пользователям…"', !!b && /Windows по-прежнему ставит/.test(document.body.textContent));
+      b.focus(); b.click(); await wait(300);
+      ok('strip flow: the dialog has the loss block and the go button is off until it is ticked', document.querySelector('#mrun').disabled && !!document.querySelector('input[data-act="prov-loss-ok"]'));
+      document.querySelector('input[data-act="prov-loss-ok"]').click(); await wait(80);
+      ok('strip flow: ticking the box turns the go button on', !document.querySelector('#mrun').disabled);
+      key(document, 'Escape'); await wait(150);
+      ok('strip flow: Escape returns focus to the strip button', !document.querySelector('.dialog') && ae() && ae().matches('[data-act="prov-ask-op"]'));
+      document.querySelector('[data-act="prov-ask-op"]').click(); await wait(300);
+      document.querySelector('input[data-act="prov-loss-ok"]').click(); await wait(80);
+      document.querySelector('#mrun').click(); await wait(600);
+      ok('strip flow: lossOk=true goes to the core for the removed app', window.__deprovArgs && window.__deprovArgs.lossOk === true && window.__deprovArgs.appId === 'msix:Contoso.Notes_8wekyb3d8bbwe');
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // PROV-KEYS-END
     // PKG-KEYS-BEGIN
     if (s === 'pkgkeyssb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
@@ -1844,6 +1960,22 @@
     if (s === 'pkgforce') { await click('[data-act="force-open"]'); await click('[data-act="force-pick-folder"]'); await wait(300); }
     if (s === 'pkgwho') { await click('[data-act="who-open"]'); await type('#whopath', P + BSL + 'Local' + BSL + 'Packages' + BSL + 'Contoso.Notes_8wekyb3d8bbwe' + BSL + 'LocalState' + BSL + 'notes.db'); await click('[data-act="who-find"]'); await wait(300); }
     // PKG-SHOTS-END
+    // PROV-SHOTS-BEGIN: provisioned packages (docs/provisioned.md). Cards, the dialog, the wait, the outcomes, the undo and History.
+    {
+      const pid = (n) => '[data-act="open"][data-id="msix:' + n + '_8wekyb3d8bbwe"]';
+      const openPv = async (n) => { await click(pid(n)); await wait(500); };
+      if (['provcard', 'provconfirm', 'provconfirmloss', 'provconfirmunknown', 'provrights', 'provrunning', 'provresult', 'provfailed', 'provunknown', 'provlate', 'provundo', 'provundounknown', 'provnotstored'].includes(s)) await openPv('Contoso.Notes');
+      if (s === 'provonly') { await click('input[data-act="show-hidden"]'); await wait(300); await openPv('Fabrikam.Tools'); }
+      if (s === 'provblocked') await openPv('Contoso.Essential');
+      if (s === 'provwarn') { await openPv('Microsoft.ScreenSketch'); }
+      if (['provwarn', 'provconfirm', 'provconfirmloss', 'provconfirmunknown', 'provrights', 'provrunning', 'provresult', 'provfailed', 'provunknown', 'provlate', 'provundo', 'provundounknown', 'provnotstored'].includes(s)) { await click('[data-act="prov-ask"]'); await wait(300); }
+      if (['provrunning', 'provresult', 'provfailed', 'provunknown', 'provlate', 'provundo', 'provundounknown', 'provnotstored'].includes(s)) { await click('[data-act="prov-go"]'); await wait(500); }
+      if (['provundo', 'provundounknown'].includes(s)) { await click('[data-act="prov-undo-ask"]'); await wait(200); }
+      if (s === 'provhistory') { await click('[data-act="tab"][data-tab="history"]'); await wait(300); }
+      if (s === 'pkgremovedprov') { await click('[data-act="tab"][data-tab="history"]'); await wait(200); await click('[data-act="open-op"][data-id="op-p1"]'); await wait(600); }
+      if (s === 'pkgremovedeprov') { await click(pid('Contoso.Notes')); await wait(500); await click('[data-act="confirm"]'); await wait(300); }
+    }
+    // PROV-SHOTS-END
     // STARTUP-SHOTS-BEGIN: the startup manager (docs/startup.md). Shots first, then the self-test `startupkeyssb`.
     if (s.startsWith('startup')) { await click('[data-act="tab"][data-tab="startup"]'); await wait(300); }
     if (s === 'startupsyssb') { await click('[data-act="show-system"]'); await wait(150); }

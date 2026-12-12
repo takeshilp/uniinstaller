@@ -716,6 +716,119 @@ pub fn seed_packages(env: &Env) -> Result<()> {
     Ok(())
 }
 
+// ----------------------------------------------------------------------------------------------------------------------------------------
+// Stand-ins for the provisioned list (docs/provisioned.md): `Env.provisioned` holds `Applications`, `InboxApplications` and `Deprovisioned`.
+// ----------------------------------------------------------------------------------------------------------------------------------------
+
+/// A provisioned-only bundle with an `ms-resource` name (its main package is x64, with another version than the bundle), and its main package.
+pub const PROV_TOOLS_BUNDLE: &str = "Sandbox.ProvTools_2026.1005.1447.0_neutral_~_sbxtest3d8bbw";
+pub const PROV_TOOLS_MAIN: &str = "Sandbox.ProvTools_19.2610.35011.0_x64__sbxtest3d8bbw";
+pub const PROV_TOOLS_FAMILY: &str = "Sandbox.ProvTools_sbxtest3d8bbw";
+/// A part of Windows: listed in `InboxApplications` too.
+pub const PROV_INBOX_FULL: &str = "Sandbox.InboxApp_10.0.0.1_x64__sbxtest3d8bbw";
+/// Microsoft Windows' publisher id: a part of Windows (`PKG_SYSTEM`).
+pub const PROV_WINDOWS_FULL: &str = "Sandbox.WinFeature_1.0.0.0_x64__cw5n1h2txyewy";
+pub const PROV_STORE_FULL: &str = "Microsoft.WindowsStore_22601.1401.2.0_x64__8wekyb3d8bbwe";
+pub const PROV_WARN_FULL: &str = "Microsoft.ScreenSketch_2022.2601.1.0_x64__8wekyb3d8bbwe";
+/// `PROV_NEEDS` has `PROV_LIB` as a dependency: `PROV_LIB` may not be deprovisioned.
+pub const PROV_NEEDS_FULL: &str = "Sandbox.NeedsLib_1.0.0.0_x64__sbxtest3d8bbw";
+pub const PROV_LIB_FULL: &str = "Sandbox.SharedLib_1.0.0.0_x64__sbxtest3d8bbw";
+pub const PROV_TWIN_A: &str = "Sandbox.TwoVer_1.0.0.0_x64__sbxtest3d8bbw";
+pub const PROV_TWIN_B: &str = "Sandbox.TwoVer_2.0.0.0_x64__sbxtest3d8bbw";
+/// A plain package (not a bundle) that nobody but the stand-in knows: provisioned and installed for the current user.
+pub const PROV_GONE_FAMILY: &str = "Sandbox.Gone_sbxtest3d8bbw";
+
+/// The stand-in key of one provisioned entry (`Env.provisioned\Applications\<full>`).
+pub fn provisioned_key(env: &Env, full: &str) -> RegPath {
+    env.provisioned.child("Applications").child(full)
+}
+
+fn manifest_xml(full: &str, display: &str) -> String {
+    let f = crate::msix::parse_full_name(full).expect("stand-in full name");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Package><Identity Name=\"{}\" Version=\"{}\" ProcessorArchitecture=\"{}\" Publisher=\"CN=Sandbox Store Vendor\"/><Properties><DisplayName>{display}</DisplayName><PublisherDisplayName>Sandbox Store Vendor</PublisherDisplayName><Logo>Assets\\StoreLogo.png</Logo></Properties></Package>",
+        f.name, f.version, f.arch
+    )
+}
+
+/// One provisioned entry: a key under `Applications` with `Path` and `Regions`, its manifest in `<pf>\WindowsApps\<full>`, and `extra` (name, value) strings,
+/// `dwords` (name, value) and `deps` (dependency full names, as subkeys). A bundle gets a bundle manifest whose main package is `main`.
+pub fn put_provisioned(env: &Env, full: &str, display: &str, extra: &[(&str, &str)], dwords: &[(&str, u32)], deps: &[&str]) -> Result<PathBuf> {
+    if !env.sandbox {
+        return Err(Error("provisioned stand-ins exist only in a sandbox".into()));
+    }
+    let f = crate::msix::parse_full_name(full).ok_or_else(|| Error("bad stand-in package name".into()))?;
+    let dir = package_dir(env, full);
+    let manifest = if f.arch == "neutral" && f.resource == "~" {
+        write(&dir.join(r"AppxMetadata\AppxBundleManifest.xml"), format!(
+            "<?xml version=\"1.0\"?>\n<Bundle xmlns=\"http://schemas.microsoft.com/appx/2013/bundle\"><Identity Name=\"{}\" Publisher=\"CN=Sandbox Store Vendor\" Version=\"{}\"/><Packages><Package Type=\"resource\" Version=\"19.2610.35011.0\" Architecture=\"neutral\" ResourceId=\"de\"/><Package Type=\"application\" Version=\"19.2610.35011.0\" Architecture=\"x64\" FileName=\"main.msix\"/></Packages></Bundle>",
+            f.name, f.version
+        ).as_bytes())?;
+        dir.join(r"AppxMetadata\AppxBundleManifest.xml")
+    } else {
+        write(&dir.join("AppxManifest.xml"), manifest_xml(full, display).as_bytes())?;
+        dir.join("AppxManifest.xml")
+    };
+    let k = registry::create(&provisioned_key(env, full), KEY_ALL_ACCESS)?;
+    set_string(&k, "Path", &manifest.to_string_lossy(), false)?;
+    set_string(&k, "Regions", "all", false)?;
+    for (n, v) in extra {
+        if *n == "Users" {
+            k.set_value(n, &v.split(';').map(str::to_string).collect::<Vec<String>>())?;
+        } else {
+            set_string(&k, n, v, false)?;
+        }
+    }
+    for (n, v) in dwords {
+        set_dword(&k, n, *v)?;
+    }
+    for d in deps {
+        registry::create(&provisioned_key(env, full).child(d), KEY_ALL_ACCESS)?;
+    }
+    Ok(manifest)
+}
+
+/// The main package of `PROV_TOOLS_BUNDLE`: its own folder next to the bundle's, with an `ms-resource` display name that the sandbox cannot resolve.
+fn put_prov_tools_main(env: &Env) -> Result<()> {
+    let dir = package_dir(env, PROV_TOOLS_MAIN);
+    write(&dir.join("AppxManifest.xml"), manifest_xml(PROV_TOOLS_MAIN, "ms-resource:AppName").as_bytes())?;
+    write(&dir.join(r"Assets\StoreLogo.png"), LOGO_PNG)?;
+    Ok(())
+}
+
+/// Stand-ins for the provisioned list: a provisioned-only bundle ("Sandbox Provisioned Tools": the bundle's version differs from its main package's, the
+/// display name is an `ms-resource`), "Sandbox Store Notes" (provisioned and installed for the current user, with another user who has it), a part of Windows
+/// (inbox), a Windows-publisher package, a Store stand-in on the keep list, a warned one, a needed one, two versions of one family, a hostile name, a hostile
+/// path and a `Deprovisioned` family. On request only: tests that count what `seed` made never see them. Refuses a real environment.
+pub fn seed_provisioned(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("provisioned stand-ins exist only in a sandbox".into()));
+    }
+    seed_packages(env)?;
+    put_provisioned(env, PROV_TOOLS_BUNDLE, "Sandbox Provisioned Tools", &[], &[], &[])?;
+    put_prov_tools_main(env)?;
+    put_provisioned(env, STORE_NOTES_FULL, "Sandbox Store Notes", &[("Users", "Alice")], &[], &[])?;
+    // the installed package's own manifest is the stand-in's `<Package/>`: the provisioned entry points at it
+    put_provisioned(env, PROV_INBOX_FULL, "Sandbox Inbox App", &[], &[], &[])?;
+    registry::create(&env.provisioned.child("InboxApplications").child(PROV_INBOX_FULL), KEY_ALL_ACCESS)?;
+    put_provisioned(env, PROV_WINDOWS_FULL, "Sandbox Windows Feature", &[("Users", "Alice")], &[], &[])?;
+    put_provisioned(env, PROV_STORE_FULL, "Microsoft Store", &[("Users", "Alice")], &[], &[])?;
+    put_provisioned(env, PROV_WARN_FULL, "Snipping Tool", &[("Users", "Alice")], &[], &[])?;
+    put_provisioned(env, PROV_LIB_FULL, "Sandbox Shared Library", &[("Users", "Alice")], &[], &[])?;
+    put_provisioned(env, PROV_NEEDS_FULL, "Sandbox Needs Library", &[("Users", "Alice")], &[], &[PROV_LIB_FULL])?;
+    put_provisioned(env, PROV_TWIN_A, "Sandbox Two Versions", &[("Users", "Alice")], &[], &[])?;
+    put_provisioned(env, PROV_TWIN_B, "Sandbox Two Versions", &[("Users", "Alice")], &[], &[])?;
+    // hostile entries: a name that is no package, a path with `..`, a manifest in another package's folder
+    let apps = env.provisioned.child("Applications");
+    set_string(&registry::create(&apps.child("not a package"), KEY_ALL_ACCESS)?, "Path", r"C:\x\AppxManifest.xml", false)?;
+    let dots = "Sandbox.Dots_1.0.0.0_x64__sbxtest3d8bbw";
+    set_string(&registry::create(&apps.child(dots), KEY_ALL_ACCESS)?, "Path", &format!(r"C:\x\..\{dots}\AppxManifest.xml"), false)?;
+    let other = "Sandbox.Other_1.0.0.0_x64__sbxtest3d8bbw";
+    set_string(&registry::create(&apps.child(other), KEY_ALL_ACCESS)?, "Path", &package_dir(env, PROV_TOOLS_MAIN).join("AppxManifest.xml").to_string_lossy(), false)?;
+    registry::create(&env.provisioned.child("Deprovisioned").child(PROV_GONE_FAMILY), KEY_ALL_ACCESS)?;
+    Ok(())
+}
+
 /// Where the startup manager's stand-in programs live (`seed_startup`).
 pub fn startup_dir(env: &Env) -> PathBuf {
     pf(env).join("Sandbox Startup")

@@ -105,7 +105,7 @@ pub fn remove_package(env: &Env, op_id: &str, keep_data: bool, opts: &RunOptions
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     remove_locked(env, op, keep_data, opts)
 }
 
@@ -128,6 +128,8 @@ fn check_live(env: &Env, family: &str, full: &str) -> Result<()> {
 pub(super) fn remove_locked(env: &Env, mut op: Operation, keep_data: bool, opts: &RunOptions) -> Result<Operation> {
     guard(env)?;
     not_purged(&op)?;
+    // a deprovision of any family in this store never overlaps a removal (docs/provisioned.md, shortcut 13: another tool is not covered)
+    let _prov = provision::prov_lock(env)?;
     let family = family_of(&op)?;
     if op.native.is_some() || op.removal_started.is_some() || data_item(&op).is_some() {
         return Err(Error("the removal was already run for this operation".into()));
@@ -408,7 +410,7 @@ pub fn reconcile_package(env: &Env, op_id: &str) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     reconcile_locked(env, op)
 }
 
@@ -517,7 +519,7 @@ pub fn reinstall_package(env: &Env, op_id: &str, with_data: bool) -> Result<Oper
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    let op = load(env, op_id)?;
+    let op = load_generic(env, op_id)?;
     not_purged(&op)?;
     let family = family_of(&op)?;
     let full = op.launch.package_full_name.clone().filter(|f| msix::family_of(f).as_deref() == Some(family.as_str())).ok_or_else(|| Error(PKG_CHANGED.into()))?;

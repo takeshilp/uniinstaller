@@ -876,11 +876,14 @@ fn newer_manifest_schema_is_refused() {
     let op = ops::begin(&f.env, NOTES, false).unwrap();
     let mut o = ops::load(&f.env, &op.id).unwrap();
     assert_eq!(o.schema, SCHEMA, "a registry program keeps the old schema");
-    // Schema 3 belongs to manager-only manifests and is readable; 4 is from a newer version.
+    // Schema 3 belongs to manager-only manifests and 4 to provision operations (docs/provisioned.md): both are readable; 5 is from a newer version.
     o.schema = uni_core::model::MANAGER_SCHEMA;
     ops::save(&f.env, &o).unwrap();
     ops::load(&f.env, &op.id).unwrap();
-    o.schema = uni_core::model::MANAGER_SCHEMA + 1;
+    o.schema = uni_core::model::PROVISION_SCHEMA;
+    ops::save(&f.env, &o).unwrap();
+    ops::load(&f.env, &op.id).unwrap();
+    o.schema = uni_core::model::PROVISION_SCHEMA + 1;
     ops::save(&f.env, &o).unwrap();
     let e = ops::load(&f.env, &op.id).unwrap_err();
     assert!(e.0.contains("newer version"), "{e}");

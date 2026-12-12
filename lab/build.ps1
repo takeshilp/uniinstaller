@@ -119,6 +119,33 @@ foreach ($pkg in @(@{ Name = 'UniinstallerLab.StoreApp'; Display = 'Lab Store Ap
     Invoke-Native "$($sdk.FullName)\signtool.exe" @('sign', '/fd', 'SHA256', '/f', "$sign\labstore.pfx", '/p', $pfxPass, "$build\$($pkg.Out)")
 }
 
+# Provisioned-package stand-ins for the msix-provisioned scenario (docs/provisioned.md): labprovtwin.msix, a plain package, and labprov.msixbundle, a bundle around one x64
+# package whose DisplayName is an ms-resource string (resources.pri from makepri) and whose bundle version (1.1.0.0) differs from the package's (1.0.0.0), like Microsoft's
+# own bundles. Same certificate as above; nothing here is installed or provisioned on this machine.
+$makepri = "$($sdk.FullName)\makepri.exe"
+if (-not (Test-Path $makepri)) { throw 'makepri.exe not found next to makeappx.exe' }
+$provManifest = (Get-Content "$PSScriptRoot\apps\labstore\AppxManifest.xml" -Raw)
+$layout = "$sign\layout-UniinstallerLab.ProvTwin"
+New-Item "$layout\Assets" -ItemType Directory -Force | Out-Null
+Add-Type -Path "$PSScriptRoot\apps\labstore.cs" -OutputAssembly "$layout\labstore.exe" -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms
+New-LabPng "$layout\Assets\StoreLogo.png" 50; New-LabPng "$layout\Assets\Square150x150Logo.png" 150; New-LabPng "$layout\Assets\Square44x44Logo.png" 44
+[IO.File]::WriteAllText("$layout\AppxManifest.xml", $provManifest.Replace('@NAME@', 'UniinstallerLab.ProvTwin').Replace('@DISPLAY@', 'Lab Prov Twin'), (New-Object Text.UTF8Encoding($false)))
+Invoke-Native "$($sdk.FullName)\makeappx.exe" @('pack', '/o', '/d', $layout, '/p', "$build\labprovtwin.msix")
+Invoke-Native "$($sdk.FullName)\signtool.exe" @('sign', '/fd', 'SHA256', '/f', "$sign\labstore.pfx", '/p', $pfxPass, "$build\labprovtwin.msix")
+$layout = "$sign\layout-UniinstallerLab.ProvApp"
+$bundleDir = "$sign\bundle-UniinstallerLab.ProvApp"
+New-Item "$layout\Assets", "$layout\strings\en-us", $bundleDir -ItemType Directory -Force | Out-Null
+Add-Type -Path "$PSScriptRoot\apps\labstore.cs" -OutputAssembly "$layout\labstore.exe" -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms
+New-LabPng "$layout\Assets\StoreLogo.png" 50; New-LabPng "$layout\Assets\Square150x150Logo.png" 150; New-LabPng "$layout\Assets\Square44x44Logo.png" 44
+[IO.File]::WriteAllText("$layout\strings\en-us\Resources.resw", '<?xml version="1.0" encoding="utf-8"?><root><resheader name="resmimetype"><value>text/microsoft-resx</value></resheader><resheader name="version"><value>2.0</value></resheader><resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><data name="AppName" xml:space="preserve"><value>Lab Prov App</value></data></root>', (New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText("$layout\AppxManifest.xml", $provManifest.Replace('@NAME@', 'UniinstallerLab.ProvApp').Replace('@DISPLAY@', 'ms-resource:AppName'), (New-Object Text.UTF8Encoding($false)))
+Invoke-Native $makepri @('createconfig', '/cf', "$sign\priconfig.xml", '/dq', 'en-US', '/o')
+Invoke-Native $makepri @('new', '/pr', $layout, '/cf', "$sign\priconfig.xml", '/of', "$layout\resources.pri", '/o')
+Remove-Item "$layout\strings" -Recurse -Force   # the strings live in resources.pri now
+Invoke-Native "$($sdk.FullName)\makeappx.exe" @('pack', '/o', '/d', $layout, '/p', "$bundleDir\labprovapp.msix")
+Invoke-Native "$($sdk.FullName)\makeappx.exe" @('bundle', '/o', '/d', $bundleDir, '/bv', '1.1.0.0', '/p', "$build\labprov.msixbundle")
+Invoke-Native "$($sdk.FullName)\signtool.exe" @('sign', '/fd', 'SHA256', '/f', "$sign\labstore.pfx", '/p', $pfxPass, "$build\labprov.msixbundle")
+
 # The product's own installer for the own-menu scenario (docs/explorer-menu.md). The updater artifacts are switched off for this build so that no signing key is
 # needed, and any signing key in this process's environment is removed first. This script never reads ~/.tauri and never runs the installer.
 if ($OwnSetup) {

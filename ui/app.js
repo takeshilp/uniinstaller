@@ -136,7 +136,7 @@ const state = {
   trace: null,
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
   source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
-  pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null,
+  pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null, prov: null,
   mentions: null, mopen: new Set(['g:program']),
   force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
   helper: { state: 'off' },
@@ -276,7 +276,7 @@ const blockedText = (d) => { const m = /^(?:blocked: )?([A-Z][A-Za-z]+): /.exec(
 const detailText = (d) => (d && (pkgText(d) || S.statusDetail[d] || (d.startsWith('the firewall stored the rule differently and could not be deleted again') ? S.fwUndoFailed : '') || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
 // A package message is a code: `PKG_X`, `PKG_X:arg` or `PKG_X: arg` (docs/store-apps.md); '' when the text is not one.
 const pkgText = (r) => {
-  const m = /^(PKG_[A-Z_]+)(?::\s*([\s\S]*))?$/.exec(String(r));
+  const m = /^((?:PKG|PROV)_[A-Z_0-9]+)(?::\s*([\s\S]*))?$/.exec(String(r));
   const t = m && S.pkgReasons[m[1]];
   // the reason inside a keep or a rollback refusal is a core text: translated like any detail
   const arg = ['PKG_KEEP_FAILED', 'PKG_ROLLBACK_CONFLICT'].includes(m?.[1]) ? detailText(m[2] || '') : m?.[2] || '';
@@ -300,6 +300,10 @@ const pkgDataItem = (op, i) => isPkgOp(op) && !!i.quarantine && i.target.type ==
 // shortcut: the unsettled check is repeated here from ops::is_unsettled so the purge item can be disabled; the core still refuses, upgrade: the core sends the flag with the operation.
 const pkgUnsettled = (op) => isPkgOp(op) && !op.backupDeleted && op.entryAfter !== 'gone' && op.items.some((i) => pkgDataItem(op, i) && ['removed', 'inProgress'].includes(i.status) && !i.restore);
 // What Windows says now (`reinstall_options`, `package_left`), read when the result opens.
+// Provisioned packages (docs/provisioned.md): Windows installs them for every new user; the card offers "do not install for new users".
+const provOnly = (a) => a?.hidden === 'provisionedOnly';
+const isProvOp = (op) => !!op && op.app.id.startsWith('provision:');
+const provPill = (a) => (provOnly(a) ? `<span class="pill muted" title="${esc(S.provOnlyTitle)}">${S.provOnlyPill}</span>` : a.package?.provisioned ? `<span class="pill muted" title="${esc(S.provPillTitle)}">${S.provPill}</span>` : '');
 const pkgLive = (op) => (state.pkgop?.opId === op.id ? state.pkgop : null);
 const pkgWaits = (op, i) => { const l = pkgLive(op); return !!l?.options && !l.options.registered && pkgDataItem(op, i) && !i.restore; };
 const lockLines = (i) => {
@@ -799,8 +803,8 @@ const historyRow = (h) => {
   return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
     <span class="tile letter sm">${letter(op.appName)}</span>
     <span class="grow"><div class="name">${esc(op.startup ? S.startupOpName : op.browser ? S.browserOpName : op.appName)}</div>
-      <div class="muted">${esc([fmtDate(op.createdMs), S.objects(op.itemCount), backupNote(op), due?.note].filter(Boolean).join(' · '))}</div></span>
-    ${due?.due ? pill(['warn', S.histDuePill]) : ''}${op.package ? pill(['muted', S.srcStore]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
+      <div class="muted">${esc([fmtDate(op.createdMs), op.provision ? '' : S.objects(op.itemCount), backupNote(op), due?.note].filter(Boolean).join(' · '))}</div></span>
+    ${due?.due ? pill(['warn', S.histDuePill]) : ''}${op.package ? pill(['muted', S.srcStore]) : ''}${op.provision ? pill(['muted', S.provHistPill]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
     ${op.forced ? pill(['warn', S.forcedPill]) : ''}${op.startup ? pill(['muted', S.startupOpPill]) : ''}${op.browser ? pill(['muted', S.browserOpPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
 };
 
@@ -840,7 +844,7 @@ function filtered() {
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
 // A game that Steam removes: told from the uninstall command alone (no describe per row), the card reads the launcher's own files.
 const isSteamEntry = (a) => /steam:\/\/uninstall\/\d+/i.test(a.uninstallString || '');
-const hiddenPill = (a) => (isSteamEntry(a) ? `<span class="pill muted">${S.launcherPill}</span>` : '') + (a.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a) + mgrPills(a);
+const hiddenPill = (a) => (isSteamEntry(a) ? `<span class="pill muted">${S.launcherPill}</span>` : '') + (a.hidden && !provOnly(a) ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a) + provPill(a) + mgrPills(a);
 // Scoop and Chocolatey (a program of the list a Chocolatey package owns gets the pill too) and what winget knows: its id and an offered upgrade.
 const mgrPills = (a) => {
   const m = a.manager, w = state.winget?.byApp?.[a.id];
@@ -913,19 +917,19 @@ function panelHtml() {
   return cardPanel(d);
 }
 function cardPanel(d) {
-  const a = d.app, pkg = !!a.package;
+  const a = d.app, pkg = !!a.package, po = provOnly(a);
   const folder = (p) => p ? `<button class="iconbtn" data-act="folder" data-path="${esc(p)}" title="${S.showInFolder}">${ic('\uE838')}</button>` : '';
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
   const path = pkg ? a.package.installedPath : a.installLocation;
-  const sourceName = pkg ? S.srcStoreFull : a.manager ? (S.mgrName[a.manager.kind] || a.manager.kind) : S.srcWindows;
+  const sourceName = pkg ? S.srcStoreFull + (a.package.provisioned && !po ? S.provSrcSuffix : '') : a.manager ? (S.mgrName[a.manager.kind] || a.manager.kind) : S.srcWindows;
   const kv = [[S.kVersion, a.displayVersion ? esc(a.displayVersion) : S.unknown], [S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown],
     [S.kDate, esc(longYmd(a.installDate) || S.unknown)], [S.kAccess, a.perUser ? S.onlyMe : S.forAll], [S.kSource, esc(sourceName)]];
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn() ? strip('warn', S.perMachineWarn, grantBtn()) : '';
-  const err = d.launchError ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
+  const err = d.launchError && !po ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))
       : strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))) : '';
-  const hid = a.hidden ? strip('warn', pkg ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
+  const hid = a.hidden && !po ? strip('warn', pkg ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
   const off = d.launchError || (isMgrOnly(d.launch) && d.managerRefused) || (pkg && state.pkg?.id === a.id && state.pkg.running.length);
   const tech = !state.techOpen ? '' : `<div class="ptech" id="ptech"><dl class="kv">
       ${pkg ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
@@ -939,15 +943,15 @@ function cardPanel(d) {
       ${d.launch ? row(S.kWillRun, esc([d.launch.exe, d.launch.args].filter(Boolean).join(' ')), true) : ''}
       ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${d.launch?.quiet?.from === 'registered' ? S.kQuietUsed : S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}
       ${d.launch?.quiet ? row(S.kQuietRun, esc(quietCmd(d.launch)), true) : ''}`}</dl></div>`;
-  const consq = d.launch?.launcher ? S.consqLauncher : pkg ? S.consqPackage : isMgrOnly(d.launch) ? S.consqManager : S.consqDesktop;
+  const consq = po ? S.consqProv : d.launch?.launcher ? S.consqLauncher : pkg ? S.consqPackage : isMgrOnly(d.launch) ? S.consqManager : S.consqDesktop;
   const inner = `<div class="phd">${appTile(a, 'lg')}<div><h2 id="ptitle" tabindex="-1">${esc(a.displayName)}</h2><div class="pubn">${esc(a.publisher || S.unknown)}</div></div></div>
     <dl class="prows">${kv.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
     <div class="ptools">${path ? `<button class="link" data-act="folder" data-path="${esc(path)}">${ic('\uE838')} ${S.showInFolder}</button>` : '<span></span>'}
       <button class="link" data-act="tech-toggle" aria-expanded="${!!state.techOpen}" aria-controls="ptech">${S.techToggle} ${ic(state.techOpen ? '\uE70E' : '\uE70D')}</button></div>${tech}
     <div style="margin-top:16px">${finderCardStrips(a)}${mgrCardStrips(d, 'info')}${pkgStrips(d, 'info')}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${tr}</div>`;
   const foot = `<div class="pstrips" style="padding-top:12px">${hid}${warn}${mgrCardStrips(d, 'act')}${pkgStrips(d, 'act')}${err}</div><p class="consq">${consq}</p>
-    <div class="pfoot"><button class="btn primary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
-    <button class="btn destructive" data-act="confirm" ${dis()} ${off ? 'disabled' : ''}>${pkg ? S.removePackage : S.removeDesktop}</button></div>`;
+    ${po ? '' : `<div class="pfoot"><button class="btn primary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
+    <button class="btn destructive" data-act="confirm" ${dis()} ${off ? 'disabled' : ''}>${pkg ? S.removePackage : S.removeDesktop}</button></div>`}`;
   return panelRegion(inner, foot);
 }
 function pickPanel() {
@@ -996,14 +1000,24 @@ function mgrRows(a, row) {
 const pkgStrips = (d, part) => {
   if (!d.app.package) return '';
   const run = state.pkg && state.pkg.id === d.app.id ? state.pkg.running : [];
-  const note = strip('info', S.pkgCardNote), act = run.length ? strip('warn', S.pkgReasons.PKG_RUNNING(run.join(', ')), `<button class="btn secondary" data-act="pkg-recheck" ${dis()}>${S.recheck}</button>`) : '';
-  return part === 'act' ? act : part === 'info' ? note : note + act;
+  const note = provOnly(d.app) ? '' : strip('info', S.pkgCardNote), act = run.length ? strip('warn', S.pkgReasons.PKG_RUNNING(run.join(', ')), `<button class="btn secondary" data-act="pkg-recheck" ${dis()}>${S.recheck}</button>`) : '';
+  return part === 'act' ? act : part === 'info' ? note + provStrips(d.app) : note + provStrips(d.app) + act;
+};
+// What the card says about a package Windows installs for new users, and the way to stop it (the reason is shown when the core blocks it).
+const provStrips = (a) => {
+  const p = a.package?.provisioned;
+  if (!p) return '';
+  const why = p.block ? pkgText(p.block) || detailText(p.block) : '';
+  const btn = `<button class="btn ${provOnly(a) ? 'destructive' : 'secondary'}" data-act="prov-ask" data-id="${esc(a.id)}" ${why ? 'disabled' : dis()}>${S.provBtn}</button>`;
+  return strip('info', provOnly(a) ? S.provOnlyCard : S.provCardNote) + (why ? strip('warn', why) : `<div style="margin:8px 0 0">${btn}</div>`);
 };
 const pkgRows = (a, row) => {
   const p = a.package;
   const data = state.pkg && state.pkg.id === a.id ? state.pkg.data : null;
   const others = p.otherUsers != null ? String(p.otherUsers) : S.unknownRights;
   return [row(S.kPackage, esc(p.fullName), true),
+    p.provisioned ? row(S.kProvName, esc(p.provisioned.fullName), true) : '',
+    p.provisioned?.manifest ? row(S.kProvManifest, esc(p.provisioned.manifest), true, p.provisioned.manifest.replace(/[\\/][^\\/]*$/, '')) : '',
     row(S.kSource, esc(S.srcName[p.signature] || S.srcName.unknown)),
     row(S.kAppFolder, p.installedPath ? esc(p.installedPath) : S.unknown, !!p.installedPath, p.installedPath),
     data ? row(S.kAppData, esc(data.path) + (data.size != null ? ` · ${esc(fmtSize(data.size))}` : ''), true, data.path) : '',
@@ -1549,7 +1563,7 @@ function renderDrop() {
 }
 
 // What can be done next after an uninstaller that did not finish the job: the actions are named by the case (afterNative), not guessed here.
-const outcomeBtn = { launcherRecheck: ['launcher-recheck', 'recheck'], recheck: ['pkg-reconcile', 'recheck'], scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
+const outcomeBtn = { launcherRecheck: ['launcher-recheck', 'recheck'], recheck: ['pkg-reconcile', 'recheck'], provRecheck: ['prov-reconcile', 'recheck'], provUndo: ['prov-undo-ask', 'provUndo'], scan: ['scan-op', 'searchLeftovers'], preview: ['outcome-preview', 'outShowLeftovers'], force: ['outcome-force', 'forceStart'], home: ['home', 'toPrograms'] };
 views.outcome = () => {
   const o = state.outcome, name = o.name ?? state.op?.app?.displayName;
   const btns = (o.next || ['home']).map((k, i) => `<button class="btn ${i === 0 ? 'primary' : 'secondary'}" data-act="${outcomeBtn[k][0]}" ${k === 'home' ? '' : dis()}>${S[outcomeBtn[k][1]]}</button>`).join('');
@@ -1558,6 +1572,7 @@ views.outcome = () => {
       ${name ? `<p class="eyebrow">${esc(name)}</p>` : ''}
       <h1 class="display">${esc(o.title)}</h1>
       ${o.sub ? `<p class="subtitle">${esc(o.sub)}</p>` : ''}
+      ${o.strips ? `<div style="align-self:stretch;margin-top:12px">${o.strips}</div>` : ''}
       ${state.op?.restorePoint ? `<div style="align-self:stretch;margin-top:12px">${rpStrip(state.op)}</div>` : ''}
       ${o.detail ? `<div class="card muted pre" style="margin-top:12px">${esc(o.detail)}${moreBlock(o.raw)}</div>` : ''}
       ${o.output ? `<details class="more" style="align-self:stretch;margin-top:12px" open><summary>${esc(o.outputName || S.outOutput)}</summary>${o.dropped ? `<div class="muted">${esc(S.mgrDropped(o.dropped))}</div>` : ''}<pre class="mono muted pre" style="white-space:pre-wrap;word-break:break-all">${esc(o.output)}</pre></details>` : ''}
@@ -1883,6 +1898,8 @@ function pkgStrips2(op) {
       }
     }
   }
+  // Windows still installs the removed app for new users: the same dialog as on the card, with the loss block (the user's own copy is gone)
+  if (op.entryAfter === 'gone' && l?.prov?.provisioned && !l.prov.block) out.push(strip('info', S.provStill, `<button class="btn secondary" data-act="prov-ask-op" ${dis()}>${S.provBtn}</button>`));
   if (l?.left && op.entryAfter === 'gone') out.push(strip('info', S.pkgLeft(l.left), `<button class="btn secondary" data-act="folder" data-path="${esc(l.left)}">${S.showInFolder}</button>`));
   return out.join('');
 }
@@ -2274,6 +2291,11 @@ function modalHtml() {
     const u = state.upg;
     return dialogHtml({ title: esc(S.upgradeTitle(u.name)), body: `<div class="muted">${esc(S.upgradeFromTo(u.from, u.to))}</div><div class="muted" style="margin-top:8px">${S.upgradeWill}</div><div class="cmd">${esc(u.cmd)}</div><div class="muted">${S.upgradeNote}</div>`, goAct: 'upgrade-go', goLabel: S.upgradeBtn, goId: 'mgo' });
   }
+  if (state.modal === 'provision') return provDialog();
+  if (state.modal === 'prov-undo') {
+    const op = state.op;
+    return dialogHtml({ title: esc(S.provUndoTitle(op.app.displayName)), body: `<div class="muted">${S.provUndoNote}</div><div class="muted" style="margin-top:8px">${S.provUndoLine}</div>`, goAct: 'prov-undo-go', goLabel: S.provUndoGo, goId: 'mgo' });
+  }
   const d = state.details;
   if (d.app.package) return pkgDialog(d);
   const mgr = mgrRoute(d), iwOn = iwN() > 0;
@@ -2339,10 +2361,94 @@ function pkgDialog(d) {
   return dialogHtml({
     title: esc(S.pkgConfirmTitle(a.displayName)),
     body: `<div class="muted">${S.pkgWill}</div><div class="cmd">${esc(a.package.fullName)}</div><div class="muted">${S.pkgThen}</div>
-    ${deps.length ? `<div class="muted">${esc(S.pkgDependents(deps.join(', ')))}</div>` : ''}${keep}
+    ${deps.length ? `<div class="muted">${esc(S.pkgDependents(deps.join(', ')))}</div>` : ''}${a.package.provisioned ? `<div class="muted">${S.provStillOnRemove}</div>` : state.pkg?.id === a.id && state.pkg.prov?.inDeprovisioned ? strip('warn', S.provNoMoreOnRemove) : ''}${keep}
     ${a.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
     goAct: 'modal-run', goLabel: S.pkgRun, goId: 'mrun', goOff: pkgGoOff(d), danger: true,
   });
+}
+
+// The dialog "do not install for new users" (docs/provisioned.md): the facts come from the core fresh each time it opens (the helper's, with the names of
+// the users). Nothing is sent that the user did not tick: `lossOk` only from its own box, never from a default.
+const provNeedsLoss = (f) => !!f.rights && (f.nobody || f.unknown);
+const provGoOff = () => {
+  const pr = state.prov, f = pr?.facts;
+  return !f || !!f.block || !f.provisioned || !f.rights || (provNeedsLoss(f) && !pr.lossOk) || (pr.hidden && !pr.hiddenOk) || state.busy;
+};
+function provDialog() {
+  const pr = state.prov, f = pr.facts;
+  const block = f.block ? pkgText(f.block) || detailText(f.block) : '';
+  const users = f.users && f.users.length ? S.provInstalledFor(f.users.join(', ')) : '';
+  const lines = [S.provNew, S.provKeeps + (users ? ` ${users}` : ''), f.publisherDisplay === 'Microsoft Corporation' ? S.provMs : ''].filter(Boolean);
+  const warn = f.warn ? pkgText(f.warn) : '';
+  return dialogHtml({
+    title: esc(S.provConfirmTitle(f.displayName)),
+    body: `<div class="muted">${S.provWill}</div><div class="cmd">${esc(f.fullName)}</div>
+    ${lines.map((t) => `<div class="muted">${esc(t)}</div>`).join('')}
+    ${strip('warn', S.provLoss)}<div class="muted">${S.provBack}</div>
+    ${warn ? strip('warn', warn) : ''}${block ? strip('danger', block) : ''}${!f.provisioned && !block ? strip('info', S.pkgReasons.PROV_NOT_PROVISIONED) : ''}
+    ${f.rights ? '' : strip('warn', S.provRights, grantBtn())}
+    ${provNeedsLoss(f) ? `${strip('warn', S.provNobody)}<label class="check"><input type="checkbox" data-act="prov-loss-ok" ${pr.lossOk ? 'checked' : ''}> ${S.provLossAck}</label>` : ''}
+    ${pr.hidden ? `<label class="check"><input type="checkbox" data-act="prov-hidden-ok" ${pr.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
+    goAct: 'prov-go', goLabel: S.provRun, goId: 'mrun', goOff: provGoOff(), danger: true,
+  });
+}
+let provAsking = false; // no redraw while the facts are read: the button keeps the focus the dialog returns to
+async function provAsk(appId) {
+  if (state.busy || provAsking) return;
+  const app = (state.apps || []).find((x) => x.id === appId) || (state.details?.app.id === appId ? state.details.app : null);
+  provAsking = true;
+  try {
+    const facts = await invoke('provision_info', { appId });
+    set({ modal: 'provision', prov: { appId, facts, lossOk: false, hiddenOk: false, hidden: !!app?.hidden && !provOnly(app), back: state.view } });
+  } catch (e) { fail(e); } finally { provAsking = false; }
+}
+async function provRun() {
+  const pr = state.prov, f = pr.facts;
+  set({ modal: null, busy: true, view: 'working', working: { title: S.provRunning, sub: f.displayName } });
+  try {
+    const op = await invoke('deprovision', { appId: pr.appId, fullName: f.fullName, hiddenOk: pr.hidden && pr.hiddenOk, lossOk: provNeedsLoss(f) && pr.lossOk });
+    set({ prov: null });
+    await showProv(op);
+  } catch (e) {
+    set({ view: pr.back || 'list', busy: false, working: null, error: errText(e), prov: null });
+  }
+}
+// The outcome screen of a provision operation, from the operation and what Windows says now (read without rights; History opens it the same way).
+async function showProv(op) {
+  let opts = null;
+  if (['completed', 'completedWithWarnings', 'restored', 'running'].includes(op.status)) { try { opts = await invoke('provision_options', { opId: op.id }); } catch { /* unknown: the undo is offered and checked when it runs */ } }
+  set({ view: 'outcome', op, plan: op.plan, outcome: provOutcome(op, opts), busy: false, working: null, closeInfo: null });
+}
+function provOutcome(op, opts) {
+  const p = op.provision || {}, name = op.app.displayName, d = p.deprovision, out = [];
+  const o = { next: ['home'], name, title: S.opStatus[op.status] || op.status, strips: '' };
+  const note = op.statusDetail ? detailText(op.statusDetail) : '';
+  const hex = d && d.hresult ? `0x${(d.hresult >>> 0).toString(16).toUpperCase().padStart(8, '0')}` : '';
+  if (op.status === 'running') {
+    o.title = S.provUnknownTitle; o.sub = S.provUnknownSub(note); o.next = ['provRecheck', 'home'];
+  } else if (op.status === 'failed') {
+    o.title = S.provFailedTitle; o.sub = S.provFailedSub;
+    o.detail = [hex && S.hresult(hex), d?.activityId && S.pkgLog(d.activityId), note].filter(Boolean).join('\n');
+  } else if (op.status === 'restored') {
+    o.title = S.provRestoredTitle(name); o.sub = S.provRestoredSub;
+    if (p.provisionedFullName && p.provisionedFullName !== p.fullName) out.push(strip('info', S.provDifferent(p.provisionedFullName)));
+  } else {
+    o.title = S.provDoneTitle(name); o.sub = S.provDoneSub;
+    if (p.late || op.statusDetail === 'PROV_LATE') out.push(strip('info', S.pkgReasons.PROV_LATE));
+    else if (note) out.push(strip(op.status === 'completedWithWarnings' ? 'warn' : 'info', note));
+    if (opts?.canReturn === 'no') out.push(strip('warn', S.provNoReturn));
+    else { o.next = ['provUndo', 'home']; if (opts?.canReturn === 'unknown') out.push(strip('info', S.provUndoUnknown)); }
+  }
+  o.strips = out.join('');
+  return o;
+}
+async function provUndo() {
+  const opId = state.op.id;
+  set({ modal: null, busy: true, view: 'working', working: { title: S.provUndoRunning, sub: state.op.app.displayName } });
+  try { await showProv(await invoke('reprovision', { opId })); } catch (e) {
+    const error = errText(e);
+    try { await showProv(await invoke('load_op', { opId })); set({ error }); } catch { set({ view: 'list', busy: false, working: null, error }); }
+  }
 }
 
 // Everything behind an open dialog is inert (no Tab, no reader reach); focus goes to Cancel when it opens and back to the control that opened it when it closes.
@@ -2440,7 +2546,7 @@ const pickBar = () => {
 };
 // A selection row is a label around its checkbox (no data-act on the label itself, or one click would fire twice).
 // Why a row cannot be ticked, or '': a program needs an uninstall command; a package is blocked when it is a framework or a part of Windows.
-const pickOff = (a) => (a.package ? (a.hidden === 'framework' ? S.pkgReasons.PKG_FRAMEWORK : a.hidden === 'systemPackage' ? S.pkgReasons.PKG_SYSTEM : '') : a.uninstallString ? '' : S.pickNoCommand);
+const pickOff = (a) => (provOnly(a) ? S.pkgReasons.PROV_ONLY : a.package ? (a.hidden === 'framework' ? S.pkgReasons.PKG_FRAMEWORK : a.hidden === 'systemPackage' ? S.pkgReasons.PKG_SYSTEM : '') : a.uninstallString ? '' : S.pickNoCommand);
 const pickRow = (a) => `
   <label class="prow" ${pickOff(a) ? `title="${esc(pickOff(a))}"` : ''}>
     <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${pickOff(a) ? 'disabled' : ''}>
@@ -2762,7 +2868,8 @@ async function loadPackageExtras(apps) {
 async function loadPkgCard(id) {
   try {
     const [running, data] = await Promise.all([invoke('package_running', { id }), invoke('package_data', { id })]);
-    if (state.appId === id) set({ pkg: { id, running: running || [], data: data || null } });
+    const prov = await invoke('provision_info', { appId: id }).catch(() => null); // registry only: whether Windows no longer installs it for new users
+    if (state.appId === id) set({ pkg: { id, running: running || [], data: data || null, prov } });
   } catch (e) { if (state.appId === id) set({ pkg: { id, running: [], data: null } }); }
 }
 
@@ -3023,6 +3130,7 @@ async function loadPkgOp(op) {
   if (!isPkgOp(op)) { if (state.pkgop) set({ pkgop: null }); return; }
   let live = { opId: op.id, options: null, left: null };
   try { live = { opId: op.id, options: await invoke('reinstall_options', { opId: op.id }), left: await invoke('package_left', { opId: op.id }) }; } catch { /* unknown: the strips that need it stay away */ }
+  try { live.prov = await invoke('provision_info', { appId: op.app.id }); } catch { /* unknown: no strip */ }
   if (state.op?.id === op.id) set({ pkgop: live });
 }
 function loadLocks(op) {
@@ -3188,6 +3296,17 @@ const actions = {
     } catch (e) { fail(e); }
   },
   'pkg-reinstall-ask': () => set({ modal: 'reinstall' }),
+  'prov-ask': (el) => provAsk(el.dataset.id),
+  'prov-ask-op': () => provAsk(state.op.app.id),
+  'prov-go': () => provRun(),
+  'prov-loss-ok': (el) => { state.prov.lossOk = el.checked; $('#mrun').disabled = provGoOff(); },
+  'prov-hidden-ok': (el) => { state.prov.hiddenOk = el.checked; $('#mrun').disabled = provGoOff(); },
+  'prov-undo-ask': () => set({ modal: 'prov-undo' }),
+  'prov-undo-go': () => provUndo(),
+  'prov-reconcile': async () => {
+    set({ busy: true });
+    try { await showProv(await invoke('provision_reconcile', { opId: state.op.id })); } catch (e) { fail(e); }
+  },
   'pkg-reinstall-data': () => pkgReinstall(true),
   'pkg-reinstall-only': () => pkgReinstall(false),
   'pkg-restore-data': () => { const i = state.op.items.find((x) => pkgDataItem(state.op, x) && !x.restore); if (i) restoreAsk([i.candidateId]); },
@@ -3234,13 +3353,16 @@ const actions = {
     const seq = ++openSeq;
     try {
       const op = await invoke('load_op', { opId: el.dataset.id });
-      if (seq === openSeq) { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
+      if (seq === openSeq && isProvOp(op)) await showProv(op);
+      else if (seq === openSeq) { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
     } catch (e) { if (seq === openSeq) fail(e); }
   },
   folder: (el) => invoke('open_in_explorer', { path: el.dataset.path }).catch(() => {}),
   grant: async () => {
     set({ helper: { state: 'starting' } });
     try { set({ helper: await invoke('helper_start') }); } catch (e) { set({ helper: { state: 'failed', error: String(e) } }); }
+    // the dialog of a provisioned package needs the helper's facts (who has the app): read them again once the rights are there
+    if (state.modal === 'provision' && helperOn()) { try { set({ prov: { ...state.prov, facts: await invoke('provision_info', { appId: state.prov.appId }), lossOk: false } }); } catch { /* the dialog keeps its facts and the go button stays off */ } }
   },
   drop: () => invoke('helper_stop').then((h) => set({ helper: h })).catch(fail),
   preview: () => doPreview(),

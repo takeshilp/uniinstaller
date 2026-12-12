@@ -111,6 +111,12 @@ the program has an HKLM Uninstall entry (else `OutsideAllowedZone`) and the key 
 `ProtectedRegistry`. Adding a product: one line in `MS_PRODUCTS` (lowercase-unique key, test `ms_products_lowercase_unique`), a measurement of what its
 removal leaves and of what shares the key, and a row in the table above. Tests: `crates/core/tests/microsoft.rs`, `ms_key_rule_table`.
 
+## Provisioned packages (`safety.rs`, docs/provisioned.md)
+- Read-side block, no rights: publisher id `cw5n1h2txyewy` (Microsoft Windows: Widgets, Cross Device) is `PKG_SYSTEM`.
+- `PROVISION_KEEP` (blocks with `PROV_ESSENTIAL`, publisher id `8wekyb3d8bbwe` required): `Microsoft.WindowsStore`, `Microsoft.StorePurchaseApp`, `Microsoft.DesktopAppInstaller`, `Microsoft.SecHealthUI`, `Microsoft.MicrosoftEdge.Stable`, and the runtime prefixes `MicrosoftCorporationII.WinAppRuntime.`, `Microsoft.WindowsAppRuntime.`, `Microsoft.VCLibs.`, `Microsoft.UI.Xaml.`, `Microsoft.NET.Native.`, `Microsoft.DirectXRuntime`, `Microsoft.Services.Store.Engagement`. On the owner's machine 8 of 45 entries are blocked and 37 can be deprovisioned.
+- `PROVISION_WARN` (a dialog line, no block): `Microsoft.ScreenSketch` (`PROV_WARN_SNIP`), `Microsoft.WindowsTerminal`, `Microsoft.WindowsNotepad`, `Microsoft.Windows.Photos` (`PROV_WARN_DEFAULT_APP`), `Microsoft.XboxIdentityProvider`, `Microsoft.Xbox.TCUI` (`PROV_WARN_XBOX`), `Microsoft.HEVCVideoExtension` (`PROV_WARN_PAID`); a package laid down by a Win32 installer (not Store-signed) gets `PROV_WARN_WIN32`.
+- The helper recomputes every block; nobody or unknown holders need the user's explicit `lossOk`.
+
 ## Scoring (calibrations, not measured)
 InInstallDir +45, InstallDirCorroborated +35 (reference candidates only, never install-dir children), RefersToInstallDir +30,
 TargetMissing +15, OwnUninstallEntry +60, ExactAnchor +60, ExactName +20, PublisherMatch +10, UserDataLikely -50, OutsideKnownZones -20.

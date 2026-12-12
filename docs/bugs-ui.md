@@ -76,3 +76,9 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - Fix: `main.rs` `apply_backdrop` calls `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)` itself, only for build 22621 or newer, and reports its real result; the page keeps the root opaque unless `html.backdrop` (glass, a real backdrop, no forced colors, no reduced transparency). The popover focuses the first usable control. `render()` reads `#list.scrollTop` back before it rewrites `#main`; the places that mean "start at the top" call `topList()`.
 - Verified: self-tests `themesb`, `themebackdropsb`, `themeforcedsb` (the root is opaque with the flag in a contrast theme), `navsb` (the settings popover during a running step takes the focus), `progsb` and `panelnarrowsb` (the offset survives a selection and "Назад"). `cargo test --workspace` and clippy for the Rust part. The real Mica look is an owner's check (`docs/manual-checks.md`).
 - Also: the harness `describe_app` answers with the requested program for the redesign shots; the old mock answered `Blue Notes` for every id, which left the panel on "Читаем сведения" for any other row.
+
+## A button that redraws itself while it reads facts loses the focus its dialog returns to (provisioned packages, 2026-12-12)
+- Symptom: after the dialog "Не ставить … новым пользователям?" was closed with Escape, the focus did not return to the card button (found by the self-test `provkeyssb`).
+- Cause: the first version set `busy` while `provision_info` ran; `busy` redraws the card with the button disabled, so the control that had the focus was gone when `renderModal` remembered it (`modalReturn`).
+- Fix: `provAsk` keeps a module flag (`provAsking`) instead of the redraw; the dialog opens in one `set`.
+- Verified: `provkeyssb` ("Escape closes it and focus returns to the card button") and `pkgprovkeyssb` ("Escape returns focus to the strip button"); 448 older PASS lines unchanged.

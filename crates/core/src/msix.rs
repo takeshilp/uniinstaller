@@ -10,6 +10,8 @@ use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 use winreg::enums::*;
 
+pub mod provisioned;
+
 /// The id prefix of a package in the program list: `msix:<PackageFamilyName>`.
 pub const ID_PREFIX: &str = "msix:";
 
@@ -245,6 +247,7 @@ pub(crate) fn to_app(r: &Raw) -> std::result::Result<InstalledApp, Skipped> {
             status,
             other_users: r.other_users,
             installer_uri,
+            provisioned: None,
         }),
     })
 }
@@ -971,34 +974,27 @@ pub fn store_uri(p: &crate::model::PackageInfo) -> Option<String> {
     (p.signature == crate::model::PackageSignature::Store && valid_family(&p.family_name)).then(|| format!("ms-windows-store://pdp/?PFN={}", p.family_name))
 }
 
-/// Removes the package for the current user (`RemovePackageWithOptionsAsync`, no options: never all users, never `PreserveApplicationData`).
-/// Waits on this thread, polling every `opts.poll`; honours `opts.stop` and `opts.timeout` (nothing is cancelled: the deployment goes on in
-/// Windows and the family stays in `in_flight` until it completes); forwards the percent through `opts.on_progress`. The deployment runs on a
-/// worker thread of the multithreaded apartment. A package that is already being removed by this process is refused.
-// shortcut: bundles are removed by the main package's full name; not lab-proven. Upgrade: a bundle lab package.
-pub fn remove(env: &Env, full_name: &str, opts: &crate::native::RunOptions) -> Result<PackageOutcome> {
+/// Runs `job` on a thread of its own, inside the family's in-flight mark, and waits for it as every package call does: polling `opts.poll`, honouring
+/// `opts.stop` and `opts.timeout` (nothing is cancelled: the call goes on in Windows and the family stays in `in_flight` until it completes), forwarding
+/// the percent through `opts.on_progress`. A family that already has a call in flight is refused.
+fn flight(family: &str, opts: &crate::native::RunOptions, job: impl FnOnce(&std::sync::Arc<std::sync::atomic::AtomicU32>) -> PackageOutcome + Send + 'static) -> Result<PackageOutcome> {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-    debug_guard(env)?;
-    let family = family_of(full_name).ok_or_else(|| Error("invalid package full name".into()))?;
-    let stand = stand_in(env)?.cloned();
     {
         let mut set = in_flight_set();
-        if set.iter().any(|f| f.eq_ignore_ascii_case(&family)) {
+        if set.iter().any(|f| f.eq_ignore_ascii_case(family)) {
             return Err(Error("a removal of this package is already running".into()));
         }
-        set.push(family.clone());
+        set.push(family.to_string());
     }
     let pct = Arc::new(AtomicU32::new(0));
     let (tx, rx) = std::sync::mpsc::channel::<PackageOutcome>();
     {
-        let (env, full, fam, pct, guard) = (env.clone(), full_name.to_string(), family.clone(), pct.clone(), FlightGuard(family.clone()));
+        let (pct, guard) = (pct.clone(), FlightGuard(family.to_string()));
         std::thread::spawn(move || {
-            let _guard = guard;
-            let out = match &stand {
-                Some(root) => remove_stand_in(&env, root, &full, &fam, &pct),
-                None => in_mta(|| live_write::remove(&full, &pct)),
-            };
+            let out = job(&pct);
+            // the family leaves the in-flight set before the waiter hears of the outcome: its next check never sees a finished call
+            drop(guard);
             let _ = tx.send(out);
         });
     }
@@ -1030,6 +1026,21 @@ pub fn remove(env: &Env, full_name: &str, opts: &crate::native::RunOptions) -> R
             }
         }
     }
+}
+
+/// Removes the package for the current user (`RemovePackageWithOptionsAsync`, no options: never all users, never `PreserveApplicationData`).
+/// Waits on this thread (`flight`). The deployment runs on a worker thread of the multithreaded apartment. A package that is already being removed by this
+/// process is refused.
+// shortcut: bundles are removed by the main package's full name; not lab-proven. Upgrade: a bundle lab package.
+pub fn remove(env: &Env, full_name: &str, opts: &crate::native::RunOptions) -> Result<PackageOutcome> {
+    debug_guard(env)?;
+    let family = family_of(full_name).ok_or_else(|| Error("invalid package full name".into()))?;
+    let stand = stand_in(env)?.cloned();
+    let (env, full, fam) = (env.clone(), full_name.to_string(), family.clone());
+    flight(&family, opts, move |pct| match &stand {
+        Some(root) => remove_stand_in(&env, root, &full, &fam, pct),
+        None => in_mta(|| live_write::remove(&full, pct)),
+    })
 }
 
 /// Registers a package Windows still stores (`RegisterPackageByFullNameAsync`), for the current user. The stand-in needs the copy a staged
@@ -1164,7 +1175,7 @@ mod tests {
     fn serialization_is_additive() {
         let a = to_app(&Raw { full_name: FULL.into(), family: FAM.into(), name: "Microsoft.WindowsCalculator".into(), version: "11.2502.2.0".into(), arch: "x64".into(), ..Default::default() }).unwrap();
         let j = serde_json::to_string(&a.package.unwrap()).unwrap();
-        for absent in ["framework", "optional", "stub", "devMode", "installedPath", "appIds", "dependsOn", "status", "otherUsers", "installerUri"] {
+        for absent in ["framework", "optional", "stub", "devMode", "installedPath", "appIds", "dependsOn", "status", "otherUsers", "installerUri", "provisioned"] {
             assert!(!j.contains(absent), "{absent} in {j}");
         }
     }

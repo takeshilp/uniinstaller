@@ -293,6 +293,7 @@ mod tests {
             ext_ids: vec![],
             aumids: vec![],
             path_forms: None,
+            provision: None,
         }
     }
 

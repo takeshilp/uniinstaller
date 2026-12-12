@@ -37,6 +37,8 @@ pub struct RunOptions {
     pub on_progress: Option<ProgressCallback>,
     /// Called once the kept data folder is in the backup, before anything else happens (lab and tests: a crash or a race at that exact point).
     pub after_keep: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Called once a provision operation's intent is saved, before Windows is asked (lab and tests: a crash at that exact point, docs/provisioned.md).
+    pub after_intent: Option<Box<dyn Fn() + Send + Sync>>,
     /// Run the program's command without windows (`launch.quiet`, docs/quiet.md); `ops` resolves and checks it, this module only carries the flag.
     pub quiet: bool,
     /// Run the package manager's command instead of the program's own uninstaller (`launch.manager`, docs/package-managers.md). A manager-only program
@@ -48,7 +50,7 @@ pub type ProgressCallback = Box<dyn Fn(u32) + Send + Sync>;
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None, quiet: false, via_manager: false }
+        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None, after_intent: None, quiet: false, via_manager: false }
     }
 }
 

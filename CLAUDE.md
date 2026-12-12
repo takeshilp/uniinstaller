@@ -5,7 +5,7 @@ Windows uninstaller in Rust: runs a program's own uninstaller, waits for its pro
 Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core crate (`uni-core`), read-only CLI (`uni`), Tauri 2 GUI in plain HTML/CSS/JS (`ui/`).
 
 ## Layout
-- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|startup [--journal]|browser|orphans [--json|--csv] [--days N]|mentions <op>|--app <id> [--json|--csv]|sandbox-seed|sandbox-clean`.
+- `crates/core`: all logic, no UI. `crates/cli`: `uni list|show|plan|history [<op>]|provisioned [--json]|startup [--journal]|browser|orphans [--json|--csv] [--days N]|mentions <op>|--app <id> [--json|--csv]|sandbox-seed|sandbox-clean`.
 - `src-tauri`: thin Tauri commands plus updater. `ui/`: `index.html`, `styles.css`, `app.js`, `strings.js`.
 - `crates/lab`: `uni-lab`, lab-only driver, never shipped. `lab/`: Windows Sandbox lab (test installers, guest runner, scenarios, host driver).
 
@@ -71,6 +71,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/quiet.md`: quiet uninstall (roadmap 3e): the model, detection rules, the run and its checks, the quiet batch, GUI, measurements, lab, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
 - `docs/store-apps.md`: Store and MSIX packages (row 3a): the package read, kinds hidden or blocked, the sandbox stand-in, keep data, restore and reinstall, facts and guesses, measurements.
+- `docs/provisioned.md`: packages Windows installs for every new user (row 3a2): the `AppxAllUserStore` read, the provisioned-only hidden kind, "do not install for new users" (deprovision) and its undo, schema 4, the loss gate, the helper requests, the GUI, the lab scenario, the shortcuts.
 - `docs/redesign.md`: the owner's redesign specification (roadmap row R): layout, navigation, detail panel, removal steps, window sizes, three themes, colours, type, checks.
 - `docs/roadmap.md`: the owner's goal (no compromises, 2026-12-04) and every planned item in order, rejected and deferred ones included.
 - `docs/next-plan.md`: the detailed plan after 0.4.1: housekeeping, then releases 0.5 to 1.0 item by item, budget notes, owner decisions.
