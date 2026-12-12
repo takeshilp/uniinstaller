@@ -172,3 +172,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause (the test, not the product): the golden normalizer accepted only the `~1` short name of the sandbox folder; parallel tests create several `.tmp*` folders with the same six-letter prefix, so Windows gives the later ones `~2` and up.
 - Fix: the normalizer takes any `~<digits>` short name of the `TMP*` segment.
 - Verified: before the fix the binary failed on the first run; after it 12 runs out of 12 passed.
+
+## A first draft of the canonical-port rule refused Zoom's own firewall rules (firewall.md, 2026-12-12)
+- Symptom: the uncapped read-only mapping test (`real_system_firewall_mapping`) listed two `airhost.exe` rules of Zoom as refused by the port rules, although they were the very shape the work was meant to remove.
+- Cause: the draft refused "duplicate or overlapping" port values after folding `LPort2_10` into `LPort`; Zoom's rules hold `LPort=8888` next to `LPort2_10=7200-17210`, an overlap that mpssvc itself stores. The earlier mapping run was capped at the first 60 rules and never reached them.
+- Fix: only an exact duplicate value is refused; an overlap is allowed (the lab rule `LabMix` has one: `7400-7410` with `7405`). The mapping test lost its 60 cap, reads string arrays and compares port lists sorted.
+- Verified: the uncapped run on the owner's machine, read only: 155 rules equal, 10 of them with several local ports or a range, 0 refused by the port or size rules; unit test `ports_must_be_canonical`.

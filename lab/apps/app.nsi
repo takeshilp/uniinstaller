@@ -139,6 +139,14 @@ Section
   Pop $0
   nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'UDP Query User{4D1B3A10-0000-4000-8000-00000000F002}$INSTDIR\${EXE}' -DisplayName '${EXE}' -Direction Inbound -Action Allow -Profile Public -EdgeTraversalPolicy DeferToUser -Protocol UDP -Program '$INSTDIR\${EXE}'"`
   Pop $0
+  ; The three Zoom shapes (docs/firewall.md, local port lists and ranges): TCP with a list and a range, UDP with one range, UDP with a list, a range and a port
+  ; inside the range (Zoom's airhost.exe holds 8888 next to 7200-17210). Fixed ids; the port lists are quoted so PowerShell passes an array.
+  nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'LabPorts{4D1B3A10-0000-4000-8000-00000000F003}' -DisplayName '${EXE}' -Direction Inbound -Action Allow -Profile Public -Protocol TCP -LocalPort '5000','7000','7200-7210' -Program '$INSTDIR\${EXE}'"`
+  Pop $0
+  nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'LabRange{4D1B3A10-0000-4000-8000-00000000F004}' -DisplayName '${EXE}' -Direction Inbound -Action Allow -Profile Public -Protocol UDP -LocalPort '7300-7310' -Program '$INSTDIR\${EXE}'"`
+  Pop $0
+  nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'LabMix{4D1B3A10-0000-4000-8000-00000000F005}' -DisplayName '${EXE}' -Direction Inbound -Action Allow -Profile Public -Protocol UDP -LocalPort '5353','7400-7410','7405' -Program '$INSTDIR\${EXE}'"`
+  Pop $0
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="Lab Svc Tool" dir=in action=allow program="$INSTDIR\${EXE}" protocol=TCP'
   Pop $0
   nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'LabControl TCP' -DisplayName 'Lab Svc Tool' -Direction Inbound -Action Allow -Protocol TCP -Program 'C:\LabControl\control.exe'"`

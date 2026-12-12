@@ -320,6 +320,8 @@ pub struct Env {
     pub clsid: Vec<RegPath>,
     /// The firewall's local rule store: one rule string per value.
     pub firewall_rules: RegPath,
+    /// Group Policy and MDM firewall rule stores, read like the local store but never removed: the policy's administrator owns them (docs/firewall.md).
+    pub firewall_policy: Vec<RegPath>,
     /// The sandbox's stand-in for the package manager (`msix`): a key per package full name. `None` on the real system, where packages are
     /// read and changed through `Windows.Management.Deployment`. A sandbox without it, or it without a sandbox, is an error in `msix`.
     pub packages: Option<RegPath>,
@@ -386,6 +388,11 @@ impl Env {
             classes: vec![RegPath::new(Hklm, V64, r"SOFTWARE\Classes"), RegPath::new(Hkcu, V64, r"Software\Classes")],
             clsid: [both(&[(Hklm, V64), (Hklm, V32)], r"SOFTWARE\Classes\CLSID"), both(&[(Hkcu, V64), (Hkcu, V32)], r"Software\Classes\CLSID")].concat(),
             firewall_rules: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"),
+            // shortcut: the MDM path is unverified (absent on the measured machine, which has no MDM rules), upgrade: measure a managed machine.
+            firewall_policy: vec![
+                RegPath::new(Hklm, V64, r"SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules"),
+                RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\Mdm\FirewallRules"),
+            ],
             event_log: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Services\EventLog"),
             mui_cache: RegPath::new(Hkcu, V64, r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"),
             user_assist: RegPath::new(Hkcu, V64, r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"),
@@ -483,6 +490,7 @@ impl Env {
             classes: vec![k("Classes", View::V64)],
             clsid: vec![k(r"Classes\CLSID", View::V64), k("Clsid32", View::V32)],
             firewall_rules: k("FirewallRules", View::V64),
+            firewall_policy: vec![k("FirewallPolicyRules", View::V64), k("FirewallMdmRules", View::V64)],
             event_log: k("EventLog", View::V64),
             package_repo: k("PackageRepo", View::V64),
             mui_cache: k("MuiCache", View::V64),

@@ -1512,12 +1512,13 @@ pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others
 
     // K3. Firewall rules that allow a file of the program that is gone (docs/firewall.md): one row per rule id, never preselected. With
     // `firewall::ENABLED` off the rows are `Unsupported` on the real system.
-    // shortcut: only the local store's rules the references read, seeded by the capped records; a rule whose fields cannot be put back exactly is report only.
+    // shortcut: only the local store's rules the references read, seeded by the capped records; a rule whose fields cannot be put back exactly, and every Group Policy or MDM rule, is report only.
     if ref_dir.is_some()
         && let Some(r) = &references
     {
         let mut rules: Vec<Raw> = vec![];
-        for x in r.found.iter().filter(|x| x.kind == RefKind::Firewall && x.missing) {
+        // a Group Policy or MDM rule is reported (references) but never offered: its administrator owns it
+        for x in r.found.iter().filter(|x| x.kind == RefKind::Firewall && x.missing && x.key == env.firewall_rules) {
             let target = Target::FirewallRule { id: x.value.clone() };
             if !rules.iter().any(|s| target_key(&s.target) == target_key(&target)) {
                 rules.push(Raw { group: Group::Firewall, target, evidence: refers(format!("a firewall rule allows {}", x.path.display()), true) });

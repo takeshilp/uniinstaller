@@ -1,5 +1,5 @@
 //! Firewall rules as leftovers (docs/firewall.md): one rule of the local store, by its id (the registry value name = the WMI `InstanceID`), removed when
-//! it allows a file of the program that is gone, put back with the same id. The unit never is "every rule named X": 63 of 88 names were shared.
+//! it allows a file of the program that is gone, put back with the same id. The unit never is "every rule named X": display names are not unique.
 //! This file holds the pure rule parser, the judgement (`evaluate`, scan and apply alike), the sandbox stand-in (the store is a test key) and the real
 //! system's WMI calls (`wmi`, on since the lab showed delete and create-with-id work: `ENABLED`, docs/firewall.md).
 use crate::env::Env;
@@ -29,9 +29,23 @@ fn enabled() -> bool {
     ENABLED || GUEST.load(Ordering::SeqCst)
 }
 
+// shortcut: rules with several local ports or a port range are removable only after the lab proves the create puts them back (docs/firewall.md);
+// upgrade: flip this to `true` in its own commit once `nsis-machine-svc` passes with the three port rules.
+pub const PORT_LISTS: bool = false;
+
+fn ports_enabled() -> bool {
+    PORT_LISTS || GUEST.load(Ordering::SeqCst)
+}
+
 pub const FW_EXISTS: &str = "a firewall rule with this id exists with other contents now; left untouched";
 pub const FW_DIFFERS: &str = "the firewall stored the rule differently";
 const NOT_ENABLED: &str = "removing firewall rules is not enabled yet";
+const PORTS_OFF: &str = "removing rules with port ranges or several ports is not enabled yet";
+pub const TOO_LONG: &str = "the rule is too long";
+/// Size limits of an untrusted rule text (the backup is user-writable): characters of the text, port values in one rule.
+// shortcut: 4096 characters and 64 port values; a longer rule is report only, upgrade: raise them when a real rule needs it (the longest on the owner's machine is far below).
+const MAX_TEXT: usize = 4096;
+const MAX_PORTS: usize = 64;
 
 /// A rule string normalized: the version prefix and the field order are gone, repeated fields are sorted. Equal rules have equal `Rule`s.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +54,7 @@ pub struct Rule {
 }
 
 /// Fields that may repeat in a rule string.
-const MULTI: &[&str] = &["profile", "lport", "rport", "la4", "la6", "ra4", "ra6", "icmp4", "icmp6"];
+const MULTI: &[&str] = &["profile", "lport", "lport2_10", "rport", "la4", "la6", "ra4", "ra6", "icmp4", "icmp6"];
 const SINGLE: &[&str] = &["action", "active", "dir", "protocol", "app", "name", "desc", "svc", "embedctxt", "edge", "defer"];
 
 impl Rule {
@@ -53,8 +67,16 @@ impl Rule {
     }
 }
 
+/// A canonical port value: `n` or `lo-hi` with lo < hi, decimal, no leading zero, 1..=65535. Keywords (`RPC`, `IPTLSIn`) are not ports.
+fn port_range(v: &str) -> Option<(u32, u32)> {
+    let num = |s: &str| if s.starts_with('0') || s.len() > 5 || !s.bytes().all(|b| b.is_ascii_digit()) { None } else { s.parse::<u32>().ok().filter(|n| *n <= 65535) };
+    match v.split_once('-') {
+        None => num(v).map(|n| (n, n)),
+        Some((a, b)) => Some((num(a)?, num(b)?)).filter(|(a, b)| a < b),
+    }
+}
+
 fn valid_value(field: &str, v: &str) -> bool {
-    let port = |p: &str| p.split('-').count() <= 2 && p.split('-').all(|n| !n.is_empty() && n.len() <= 5 && n.bytes().all(|b| b.is_ascii_digit()));
     let addr = |a: &str| {
         const KEYWORDS: [&str; 5] = ["LocalSubnet", "DNS", "DHCP", "WINS", "DefaultGateway"];
         KEYWORDS.iter().any(|k| k.eq_ignore_ascii_case(a)) || (!a.is_empty() && a.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':' | b'/' | b'-')))
@@ -66,7 +88,7 @@ fn valid_value(field: &str, v: &str) -> bool {
         "protocol" => !v.is_empty() && v.len() <= 3 && v.bytes().all(|b| b.is_ascii_digit()),
         "profile" => ["domain", "private", "public"].iter().any(|x| x.eq_ignore_ascii_case(v)),
         "defer" => ["app", "user"].iter().any(|x| x.eq_ignore_ascii_case(v)),
-        "lport" | "rport" => port(v),
+        "lport" | "lport2_10" | "rport" => port_range(v).is_some(),
         "la4" | "la6" | "ra4" | "ra6" => addr(v),
         "icmp4" | "icmp6" => !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || matches!(b, b':' | b'*' | b',')),
         _ => !v.is_empty(), // app, name, desc, svc, embedctxt: free text, never empty
@@ -76,6 +98,9 @@ fn valid_value(field: &str, v: &str) -> bool {
 /// Parses a rule string (`v2.31|Action=Allow|Active=TRUE|Dir=In|...|`). Any field or value outside the whitelist is `Err(<field>)`: such a rule cannot
 /// be put back exactly (`LUOwn`, `RMauth`, `LPort=RPC`, ...), so it is never removable.
 pub fn parse(text: &str) -> Result<Rule, String> {
+    if text.chars().count() > MAX_TEXT {
+        return Err(TOO_LONG.into());
+    }
     let mut parts = text.split('|');
     let version = parts.next().unwrap_or("");
     let ok = version.strip_prefix('v').and_then(|v| v.split_once('.')).is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()));
@@ -96,12 +121,36 @@ pub fn parse(text: &str) -> Result<Rule, String> {
         }
         slot.push(v.to_string());
     }
+    // mpssvc puts a range into `LPort2_10` and a single port into `LPort`; the create cannot choose, so both fold into `lport`.
+    if let Some(v) = fields.remove("lport2_10") {
+        fields.entry("lport".into()).or_default().extend(v);
+    }
+    let ports: usize = ["lport", "rport"].iter().map(|f| fields.get(*f).map_or(0, Vec::len)).sum();
+    if ports > MAX_PORTS {
+        return Err("LPort".into());
+    }
     for (k, v) in &mut fields {
-        if MULTI.contains(&k.as_str()) {
+        if matches!(k.as_str(), "lport" | "rport") {
+            v.sort_by_key(|x| port_range(x));
+            // no duplicate value; an overlap stays allowed: Zoom's own `airhost.exe` rules hold `8888` next to `7200-17210` (measured on the owner's machine)
+            if v.windows(2).any(|w| w[0] == w[1]) {
+                return Err(if k.as_str() == "lport" { "LPort" } else { "RPort" }.into());
+            }
+        } else if MULTI.contains(&k.as_str()) {
             v.sort_by_key(|x| x.to_ascii_lowercase());
         }
     }
     Ok(Rule { fields })
+}
+
+/// Why `parse` refused a rule, for a person.
+pub fn parse_problem(f: &str) -> String {
+    if f == TOO_LONG { TOO_LONG.to_string() } else { format!("the rule uses {}, which cannot be put back exactly", crate::references::clean(f)) }
+}
+
+/// More than one local port value or any port range: what `PORT_LISTS` gates (on the normalized rule, so the field a range was stored in does not matter).
+fn uses_port_lists(rule: &Rule) -> bool {
+    rule.all("lport").len() > 1 || rule.all("lport").iter().chain(rule.all("rport")).any(|p| p.contains('-'))
 }
 
 fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
@@ -112,6 +161,7 @@ fn blk(code: BlockCode, detail: impl Into<String>) -> Block {
 fn read_rule(env: &Env, id: &str) -> io::Result<Option<String>> {
     let k = registry::open(&env.firewall_rules, KEY_READ)?;
     match k.get_raw_value(id) {
+        Ok(v) if v.bytes.len() > 2 * MAX_TEXT + 2 => Err(io::Error::new(io::ErrorKind::InvalidData, TOO_LONG)),
         Ok(v) if matches!(v.vtype, RegType::REG_SZ | RegType::REG_EXPAND_SZ) => Ok(Some(String::from_utf16_lossy(&v.bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).trim_end_matches('\0').to_string())),
         Ok(_) => Err(io::Error::other("the rule is not text")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -136,6 +186,9 @@ fn static_problem(env: &Env, rule: &Rule) -> Option<Block> {
     }
     if let Err(f) = create_plan(rule) {
         return Some(blk(BlockCode::Unsupported, format!("the rule uses {f}, which cannot be put back exactly")));
+    }
+    if !env.sandbox && uses_port_lists(rule) && !ports_enabled() {
+        return Some(blk(BlockCode::Unsupported, PORTS_OFF));
     }
     let app = match app_of(rule) {
         Ok(Some(a)) => a,
@@ -166,13 +219,14 @@ pub fn evaluate(ctx: &Ctx, id: &str) -> Eval {
     let text = match read_rule(env, id) {
         Ok(Some(t)) => t,
         Ok(None) => return fail(vec![blk(BlockCode::Unverifiable, "the rule is not in the store")]),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return fail(vec![blk(BlockCode::Unsupported, TOO_LONG)]),
         Err(e) => return fail(vec![blk(BlockCode::Unverifiable, format!("cannot read the rule: {e}"))]),
     };
     let ident = Ident::Rule { text: text.clone() };
     let done = |blocks: Vec<Block>| Eval { blocks, ident: ident.clone(), size: 0, user_data: false };
     let rule = match parse(&text) {
         Ok(r) => r,
-        Err(f) => return done(vec![blk(BlockCode::Unsupported, format!("the rule uses {}, which cannot be put back exactly", crate::references::clean(&f)))]),
+        Err(f) => return done(vec![blk(BlockCode::Unsupported, parse_problem(&f))]),
     };
     if let Some(b) = static_problem(env, &rule) {
         return done(vec![b]);
@@ -207,6 +261,9 @@ fn snapshot(env: &Env) -> io::Result<Snapshot> {
 type Hook = Box<dyn Fn(&Env)>;
 
 thread_local! {
+    /// Test hook: runs between the create and the read-back of `restore` on the calling thread (`restore_deletes_a_rule_that_reads_back_differently`).
+    #[doc(hidden)]
+    pub static AFTER_CREATE: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
     /// Test hook: runs between the two snapshots of `remove` on the calling thread (`apply_fails_when_another_rule_changes`).
     #[doc(hidden)]
     pub static BETWEEN: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
@@ -249,7 +306,7 @@ pub fn restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, statu
     // A manifest is user-writable: the backup is judged again, as `restore_system` does for services.
     let rule = match parse(text) {
         Ok(r) => r,
-        Err(f) => return fail(format!("the rule uses {f}")),
+        Err(f) => return fail(if f == TOO_LONG { f } else { format!("the rule uses {f}") }),
     };
     if let Some(b) = static_problem(env, &rule) {
         return fail(b.detail);
@@ -283,10 +340,24 @@ pub fn restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, statu
     if let Err(e) = made {
         return (RestoreStatus::Failed, Some(e.to_string()));
     }
-    // shortcut: a created rule that reads back differently stays in the store and the item is a Conflict (the lab counts how often); upgrade: delete it and report Failed if that ever happens.
+    AFTER_CREATE.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f(env);
+        }
+    });
+    // The id was free and the create was create-only, so a rule now stored under it is ours: one that reads back differently is deleted again
+    // (a broader rule than the one removed must never stay).
+    // shortcut: an equal rule re-created under another id (the program was reinstalled) is not detected, so the old id is created too; a duplicate allow rule is harmless, upgrade: skip it when users report duplicates.
     match read_rule(env, id).map(|t| t.map(|t| parse(&t))) {
         Ok(Some(Ok(n))) if n == rule => (RestoreStatus::Restored, None),
-        Ok(_) => (RestoreStatus::Conflict, Some(FW_DIFFERS.into())),
+        Ok(None) => (RestoreStatus::Failed, Some(FW_DIFFERS.into())),
+        Ok(Some(_)) => {
+            let gone = if env.sandbox { registry::delete_value(&env.firewall_rules, id) } else { wmi::delete(id) };
+            (RestoreStatus::Failed, Some(match gone {
+                Ok(()) => FW_DIFFERS.to_string(),
+                Err(e) => format!("{FW_DIFFERS} and could not be deleted again: {e}"),
+            }))
+        }
         Err(e) => (RestoreStatus::Failed, Some(e.to_string())),
     }
 }
@@ -296,7 +367,7 @@ pub fn restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, statu
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Create {
     pub props: Vec<(&'static str, Prop)>,
-    pub options: Vec<(&'static str, String)>,
+    pub options: Vec<(&'static str, Vec<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,19 +376,17 @@ pub enum Prop {
     Num(i32),
 }
 
-// shortcut: the create sets the rule's own fields, one program, one protocol, at most one local and one remote port and a service; rules with several
-// ports, addresses or ICMP types are not removable (they could not be put back), upgrade: pass the arrays (SAFEARRAY option values) once the lab shows
-// the single-valued create keeps ids and bodies.
+// shortcut: the create sets the rule's own fields: one program, one protocol, local ports (several values and ranges, behind `PORT_LISTS`), at most one
+// remote port without a range and a service; addresses, ICMP types and remote port lists are not removable (they could not be put back), upgrade: map them
+// when the lab shows the create keeps ids and bodies (WMI has one `RemoteAddress` list for both address families, so `RA4` alone would come back as v4 and v6).
 pub fn create_plan(rule: &Rule) -> Result<Create, String> {
     for f in ["la4", "la6", "ra4", "ra6", "icmp4", "icmp6"] {
         if !rule.all(f).is_empty() {
             return Err(f.to_ascii_uppercase());
         }
     }
-    for f in ["lport", "rport"] {
-        if rule.all(f).len() > 1 {
-            return Err(f.to_ascii_uppercase());
-        }
+    if rule.all("rport").len() > 1 || rule.all("rport").iter().any(|p| p.contains('-')) {
+        return Err("RPORT".into());
     }
     let pick = |f: &str, table: &[(&str, i32)]| -> Result<i32, String> {
         let v = rule.one(f).ok_or_else(|| f.to_string())?;
@@ -346,11 +415,13 @@ pub fn create_plan(rule: &Rule) -> Result<Create, String> {
     }
     let mut options = vec![];
     for (name, field) in [("Program", "app"), ("Service", "svc"), ("Protocol", "protocol"), ("LocalPort", "lport"), ("RemotePort", "rport")] {
-        if let Some(v) = rule.all(field).first().map(String::as_str).or_else(|| rule.one(field)) {
-            // WMI reports the protocol by name (measured: 6 reads back as TCP), so the create sends the name as the cmdlet does.
-            let v = if field == "protocol" { match v { "6" => "TCP", "17" => "UDP", "1" => "ICMPv4", "58" => "ICMPv6", n => n } } else { v };
-            options.push((name, v.to_string()));
+        let vals = rule.all(field);
+        if vals.is_empty() {
+            continue;
         }
+        // WMI reports the protocol by name (measured: 6 reads back as TCP), so the create sends the name as the cmdlet does.
+        let one = |v: &str| if field == "protocol" { match v { "6" => "TCP", "17" => "UDP", "1" => "ICMPv4", "58" => "ICMPv6", n => n }.to_string() } else { v.to_string() };
+        options.push((name, if field == "lport" { vals.iter().map(|v| one(v)).collect() } else { vec![one(&vals[0])] }));
     }
     Ok(Create { props, options })
 }
@@ -366,11 +437,11 @@ pub fn wmi_get(env: &Env, id: &str) -> io::Result<Option<Create>> {
 /// The real system's WMI calls (`root\StandardCimv2`, `MSFT_NetFirewallRule`, `PolicyStore = PersistentStore`), through the COM apartment of this
 /// thread. Used only when `enabled()` (the lab guest, or `ENABLED`); the sandbox never reaches this code.
 mod wmi {
-    use super::{Create, Prop, Rule, create_plan};
+    use super::{Create, PORTS_OFF, Prop, Rule, create_plan, ports_enabled, uses_port_lists};
     use crate::shortcuts::ComGuard;
     use std::io;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE};
-    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, CoTaskMemFree, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE};
+    use windows::Win32::System::Variant::{InitVariantFromStringArray, VARIANT, VariantGetElementCount, VariantGetStringElem};
     use windows::Win32::System::Wmi::*;
     use windows::core::{BSTR, PCWSTR};
 
@@ -380,11 +451,40 @@ mod wmi {
             0x8004_1002 => io::ErrorKind::NotFound,                       // WBEM_E_NOT_FOUND
             _ => io::ErrorKind::Other,
         };
-        io::Error::new(kind, e.message())
+        // a WMI error can come with no text (the lab's first range-only create): then the code is all there is
+        let text = e.message();
+        io::Error::new(kind, if text.is_empty() { format!("WMI error 0x{:08X}", e.code().0 as u32) } else { text })
     }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// An option value as the cdxml passes it: `LocalPort` and `RemotePort` are `string[]` properties and always go as a string array (the lab's first
+    /// run: a range alone as a plain BSTR failed to create, lists as arrays worked); every other option is one plain BSTR.
+    pub(super) fn variant(vals: &[String], array: bool) -> io::Result<VARIANT> {
+        if let ([one], false) = (vals, array) {
+            return Ok(VARIANT::from(BSTR::from(one.as_str())));
+        }
+        let w: Vec<Vec<u16>> = vals.iter().map(|v| wide(v)).collect();
+        let p: Vec<PCWSTR> = w.iter().map(|v| PCWSTR(v.as_ptr())).collect();
+        // SAFETY: `p` points into `w`, which outlives the call; the array is copied into the VARIANT.
+        unsafe { InitVariantFromStringArray(&p) }.map_err(err)
+    }
+
+    /// The strings of a VARIANT: a string array (`LocalPort` is `string[]`) or one BSTR. Nothing else is read.
+    pub(super) fn strings(v: &VARIANT) -> Vec<String> {
+        // SAFETY: propsys reads the VARIANT we own; each element is a CoTaskMem string we free.
+        unsafe {
+            (0..VariantGetElementCount(v))
+                .filter_map(|i| {
+                    let p = VariantGetStringElem(v, i).ok()?;
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                })
+                .collect()
+        }
     }
 
     /// The connection with the context every call carries. `_com` is last: it is dropped after the interfaces.
@@ -394,7 +494,7 @@ mod wmi {
         _com: ComGuard,
     }
 
-    fn connect(options: &[(&str, String)]) -> io::Result<Conn> {
+    fn connect(options: &[(&str, Vec<String>)]) -> io::Result<Conn> {
         let com = ComGuard::new();
         // SAFETY: COM calls on interfaces created here, on this thread's apartment; names are NUL-terminated and outlive the calls.
         unsafe {
@@ -402,8 +502,8 @@ mod wmi {
             let svc = loc.ConnectServer(&BSTR::from(r"ROOT\StandardCimv2"), &BSTR::new(), &BSTR::new(), &BSTR::new(), WBEM_FLAG_CONNECT_USE_MAX_WAIT.0, &BSTR::new(), None::<&IWbemContext>).map_err(err)?;
             CoSetProxyBlanket(&svc, 10 /* RPC_C_AUTHN_WINNT */, 0 /* RPC_C_AUTHZ_NONE */, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE).map_err(err)?;
             let ctx: IWbemContext = CoCreateInstance(&WbemContext, None, CLSCTX_INPROC_SERVER).map_err(err)?;
-            let set = |name: &str, value: &str| ctx.SetValue(PCWSTR(wide(name).as_ptr()), 0, &VARIANT::from(BSTR::from(value))).map_err(err);
-            set("PolicyStore", "PersistentStore")?;
+            let set = |name: &str, value: &[String]| ctx.SetValue(PCWSTR(wide(name).as_ptr()), 0, &variant(value, matches!(name, "LocalPort" | "RemotePort"))?).map_err(err);
+            set("PolicyStore", &["PersistentStore".to_string()])?;
             for (n, v) in options {
                 set(n, v)?;
             }
@@ -431,6 +531,19 @@ mod wmi {
             o.Get(PCWSTR(wide(prop).as_ptr()), 0, &mut v, None, None).ok()?;
             BSTR::try_from(&v).ok().map(|b| b.to_string()).filter(|t| !t.is_empty())
         }
+    }
+
+    /// `Get` of a string-array property (`LocalPort`): its elements; a scalar is one element; missing or null is empty.
+    unsafe fn texts(o: &IWbemClassObject, prop: &str) -> Vec<String> {
+        let mut v = VARIANT::default();
+        // SAFETY: the caller guarantees `o` is a live object; the name is NUL-terminated.
+        unsafe {
+            if o.Get(PCWSTR(wide(prop).as_ptr()), 0, &mut v, None, None).is_err() {
+                return vec![];
+            }
+        }
+        let got = strings(&v);
+        if got.is_empty() { BSTR::try_from(&v).ok().map(|b| b.to_string()).filter(|t| !t.is_empty()).into_iter().collect() } else { got }
     }
 
     /// READ ONLY: the rule `id` as the create would have to set it, read back from WMI (its own properties and the first application and protocol-port
@@ -470,17 +583,21 @@ mod wmi {
             if let Some(f) = assoc("MSFT_NetApplicationFilter")?
                 && let Some(t) = text(&f, "AppPath")
             {
-                options.push(("Program", t));
+                options.push(("Program", vec![t]));
             }
             if let Some(f) = assoc("MSFT_NetServiceFilter")?
                 && let Some(t) = text(&f, "ServiceName")
             {
-                options.push(("Service", t));
+                options.push(("Service", vec![t]));
             }
             if let Some(f) = assoc("MSFT_NetProtocolPortFilter")? {
-                for (name, prop) in [("Protocol", "Protocol"), ("LocalPort", "LocalPort"), ("RemotePort", "RemotePort")] {
-                    if let Some(t) = text(&f, prop).filter(|t| !t.eq_ignore_ascii_case("any")) {
-                        options.push((name, t));
+                if let Some(t) = text(&f, "Protocol").filter(|t| !t.eq_ignore_ascii_case("any")) {
+                    options.push(("Protocol", vec![t]));
+                }
+                for (name, prop) in [("LocalPort", "LocalPort"), ("RemotePort", "RemotePort")] {
+                    let ports: Vec<String> = texts(&f, prop).into_iter().filter(|t| !t.eq_ignore_ascii_case("any")).collect();
+                    if !ports.is_empty() {
+                        options.push((name, ports));
                     }
                 }
             }
@@ -489,6 +606,9 @@ mod wmi {
     }
 
     pub fn create(id: &str, rule: &Rule) -> io::Result<()> {
+        if uses_port_lists(rule) && !ports_enabled() {
+            return Err(io::Error::other(PORTS_OFF));
+        }
         let Create { props, options } = create_plan(rule).map_err(|f| io::Error::other(format!("the rule uses {f}, which cannot be put back exactly")))?;
         let c = connect(&options)?;
         // SAFETY: COM calls on the interfaces made above; names are NUL-terminated and outlive the calls.
@@ -540,16 +660,18 @@ mod tests {
             c.props,
             [("ElementName", Prop::Text("termius.exe".into())), ("Direction", Prop::Num(1)), ("Action", Prop::Num(2)), ("Enabled", Prop::Num(1)), ("Profiles", Prop::Num(4)), ("EdgeTraversalPolicy", Prop::Num(2))]
         );
-        assert_eq!(c.options, [("Program", "C:\\Users\\me\\AppData\\Local\\Programs\\Termius\\Termius.exe".to_string()), ("Protocol", "TCP".into())]);
+        assert_eq!(c.options, [("Program", vec!["C:\\Users\\me\\AppData\\Local\\Programs\\Termius\\Termius.exe".to_string()]), ("Protocol", vec!["TCP".to_string()])]);
         let two = create_plan(&parse("v2.10|Action=Block|Active=FALSE|Dir=Out|Profile=Domain|Profile=Private|LPort=80|App=C:\\a.exe|Name=a|Desc=d|").unwrap()).unwrap();
         assert!(two.props.contains(&("Profiles", Prop::Num(3))) && two.props.contains(&("Enabled", Prop::Num(2))) && two.props.contains(&("Description", Prop::Text("d".into()))));
-        assert!(two.options.contains(&("LocalPort", "80".into())));
+        assert!(two.options.contains(&("LocalPort", vec!["80".to_string()])));
     }
 
     #[test]
     fn create_plan_refuses_what_it_cannot_set() {
         let p = |t: &str| create_plan(&parse(t).unwrap());
-        assert_eq!(p("v2.10|Action=Allow|Dir=In|LPort=80|LPort=443|Name=a|App=C:\\a.exe|").unwrap_err(), "LPORT");
+        assert!(p("v2.10|Action=Allow|Dir=In|LPort=80|LPort=443|Name=a|App=C:\\a.exe|").is_ok(), "several local ports are set (behind the gate)");
+        assert_eq!(p("v2.10|Action=Allow|Dir=In|RPort=80|RPort=443|Name=a|App=C:\\a.exe|").unwrap_err(), "RPORT");
+        assert_eq!(p("v2.10|Action=Allow|Dir=In|RPort=80-90|Name=a|App=C:\\a.exe|").unwrap_err(), "RPORT");
         assert_eq!(p("v2.10|Action=Allow|Dir=In|RA4=LocalSubnet|Name=a|App=C:\\a.exe|").unwrap_err(), "RA4");
         assert_eq!(p("v2.10|Action=Allow|Name=a|App=C:\\a.exe|").unwrap_err(), "dir");
         assert_eq!(p("v2.10|Action=Allow|Dir=In|App=C:\\a.exe|").unwrap_err(), "Name");
@@ -561,5 +683,71 @@ mod tests {
         let b = parse("v2.10|Name=a|App=C:\\a.exe|Profile=Private|Profile=Public|Dir=In|Active=TRUE|Action=Allow|").unwrap();
         assert_eq!(a, b);
         assert_ne!(a, parse("v2.10|Name=a|App=C:\\b.exe|Profile=Private|Profile=Public|Dir=In|Active=TRUE|Action=Allow|").unwrap());
+    }
+
+    const AIRHOST: &str = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|LPort=7000|LPort=5000|LPort2_10=7200-17210|App=C:\\z\\airhost.exe|Name=airhost.exe|Defer=User|";
+
+    #[test]
+    fn ranges_fold_into_the_local_ports() {
+        let a = parse(AIRHOST).unwrap();
+        assert_eq!(a.all("lport"), ["5000", "7000", "7200-17210"]);
+        assert!(a.all("lport2_10").is_empty());
+        let b = parse("v2.10|Name=airhost.exe|LPort2_10=7200-17210|LPort=5000|LPort=7000|App=C:\\z\\airhost.exe|Defer=User|Profile=Public|Protocol=6|Dir=In|Active=TRUE|Action=Allow|").unwrap();
+        assert_eq!(a, b, "the field a range was stored in does not matter");
+        let c = parse("v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|LPort=5000|LPort=7000|LPort=7200-17210|App=C:\\z\\airhost.exe|Name=airhost.exe|Defer=User|").unwrap();
+        assert_eq!(a, c);
+        let fewer = parse("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|LPort=7000|LPort=5000|App=C:\\z\\airhost.exe|Name=airhost.exe|Defer=User|").unwrap();
+        assert_ne!(a, fewer);
+    }
+
+    #[test]
+    fn ports_must_be_canonical() {
+        let p = |f: &str| parse(&format!("v2.10|Action=Allow|Dir=In|{f}|Name=a|App=C:\\a.exe|"));
+        for bad in ["LPort=0", "LPort=65536", "LPort=007", "LPort=9-3", "LPort=5-5", "LPort=80|LPort=80", "LPort=1-5|LPort2_10=1-5", "LPort=-5", "LPort=5-", "LPort=1-2-3", "LPort=+5", "LPort2_10=IPTLSIn", "RPort2_10=IPHTTPSOut", "RPort2_10=1-2", "LPort2_20=1", "LPort=RPC", "RPort=80|RPort=80"] {
+            assert!(p(bad).is_err(), "{bad} must be refused");
+        }
+        for good in ["LPort=1", "LPort=65535", "LPort=1-65535", "LPort=80|LPort=443|LPort=8000-8010", "LPort=8888|LPort2_10=7200-17210", "LPort=1-9|LPort2_10=5-12", "LPort2_10=1000-2000", "RPort=443"] {
+            assert!(p(good).is_ok(), "{good} must be accepted");
+        }
+    }
+
+    #[test]
+    fn size_limits_apply_before_parsing() {
+        let long = format!("v2.10|Action=Allow|Dir=In|Name={}|App=C:\\a.exe|", "x".repeat(MAX_TEXT));
+        assert_eq!(parse(&long).unwrap_err(), TOO_LONG);
+        let ports = |n: usize| format!("v2.10|Action=Allow|Dir=In|{}Name=a|App=C:\\a.exe|", (1..=n).map(|i| format!("LPort={i}|")).collect::<String>());
+        assert!(parse(&ports(MAX_PORTS)).is_ok());
+        assert!(parse(&ports(MAX_PORTS + 1)).is_err());
+    }
+
+    #[test]
+    fn create_plan_lists_the_local_ports() {
+        let c = create_plan(&parse(AIRHOST).unwrap()).unwrap();
+        assert!(c.options.contains(&("LocalPort", ["5000", "7000", "7200-17210"].map(String::from).to_vec())), "{:?}", c.options);
+        let one = create_plan(&parse("v2.10|Action=Allow|Dir=In|LPort=80|Name=a|App=C:\\a.exe|").unwrap()).unwrap();
+        assert!(one.options.contains(&("LocalPort", vec!["80".to_string()])));
+        let range = create_plan(&parse("v2.10|Action=Allow|Dir=In|Protocol=17|LPort2_10=7300-7310|Name=a|App=C:\\a.exe|").unwrap()).unwrap();
+        assert!(range.options.contains(&("LocalPort", vec!["7300-7310".to_string()])));
+    }
+
+    #[test]
+    fn the_gate_names_lists_and_ranges_only() {
+        let g = |t: &str| uses_port_lists(&parse(t).unwrap());
+        assert!(!g("v2.10|Action=Allow|Dir=In|Name=a|App=C:\\a.exe|"));
+        assert!(!g("v2.10|Action=Allow|Dir=In|LPort=80|Name=a|App=C:\\a.exe|"));
+        assert!(!g("v2.10|Action=Allow|Dir=In|RPort=443|Name=a|App=C:\\a.exe|"));
+        assert!(g("v2.10|Action=Allow|Dir=In|LPort=80|LPort=443|Name=a|App=C:\\a.exe|"));
+        assert!(g("v2.10|Action=Allow|Dir=In|LPort2_10=7300-7310|Name=a|App=C:\\a.exe|"));
+        assert!(g(AIRHOST));
+    }
+
+    #[test]
+    fn a_string_array_variant_round_trips() {
+        let _com = crate::shortcuts::ComGuard::new();
+        let want = ["5000", "7000", "7200-17210"].map(String::from).to_vec();
+        assert_eq!(wmi::strings(&wmi::variant(&want, true).unwrap()), want);
+        let one = ["80".to_string()];
+        assert_eq!(wmi::strings(&wmi::variant(&one, true).unwrap()), one, "a single port is still an array");
+        assert_eq!(wmi::strings(&wmi::variant(&one, false).unwrap()), one);
     }
 }

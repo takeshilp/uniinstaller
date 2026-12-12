@@ -333,9 +333,9 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - Risks: the transparent theme needs a real Windows backdrop (Mica/acrylic) with a gradient fallback and measured contrast at both limits;
     every screen and the UI harness are touched (largeChange). Its own plan, critic and harness shots at 100-200% scaling.
 - **8 Firewall rules removable (M).**
-  - Rules into a removed program's folder (already reported) become removable through `INetFwPolicy2` in the helper.
-  - The full rule is serialized for restore; rules from group policy are blocked.
-  - **Lab:** a rule added by the test installer, removed and restored.
+  - Status 2026-12-12: built (docs/firewall.md). The removal is WMI by id in the helper, not `INetFwPolicy2` (it has no rule id); the full rule is the backup text.
+    Added now: local port lists and ranges (Zoom), delete-on-mismatch at restore, Group Policy and MDM rules reported and never offered. The `PORT_LISTS` gate flips in its own commit after the lab.
+  - **Lab:** `nsis-machine-svc` removes and restores six rules of the program and keeps the control rule.
 - **9 / 2b RedirectionGuard (S to M).**
   - `ProcessRedirectionTrustPolicy` in the helper and `uni-lab`, with the conditions in docs/research.md section 7.
   - **Risks:** security; it must not break the helper's own file moves (lab `crash-resume` and `force-portable`).

@@ -2,8 +2,8 @@
 //! handlers, COM servers and event log sources. The records themselves are never candidates: keys are opened with KEY_READ and nothing is written,
 //! run, loaded or resolved. `shell_problem` lets the scan offer a handler's whole `shell` key (docs/handlers.md); it only reads too. `find` takes a
 //! target and returns plain records, so the "who references this file" screen (research stage 5b) can reuse it unchanged.
-// shortcut: only handler shells are removable (docs/handlers.md); firewall rules, COM servers and event sources stay report only; the firewall
-// comes next once a lab run shows whether the service picks up a removed rule and how to remove one rule by id.
+// shortcut: only handler shells, protocol and file-type keys and the local firewall rules are removable (docs/handlers.md, docs/firewall.md); COM
+// servers, event sources and the Group Policy and MDM firewall rules stay report only, upgrade: a remover per place when its lab run shows it works.
 // shortcut: the report records (firewall, handler, COM, event source) expand `%VAR%` in the process environment, what this user sees; a removal
 // decision never relies on them (`shell_problem` re-judges a machine-wide command with `expand::expand_agreed`); expand them the way the owner of
 // each record does if the list is ever wrong for another user.
@@ -564,6 +564,9 @@ pub(crate) fn collect_all(env: &Env) -> (Vec<Collected>, usize, References) {
     let mut f = Finder::new(Path::new(""), true, &env.folders.windows_dir, &probe);
     f.collect = Some(vec![]);
     f.firewall(&env.firewall_rules);
+    for r in &env.firewall_policy {
+        f.firewall(r);
+    }
     for r in &env.classes {
         f.handlers(r);
     }
@@ -581,6 +584,10 @@ fn find_with(env: &Env, target: &Path, folder: bool, probe: Probe) -> References
     }
     let mut f = Finder::new(target, folder, &env.folders.windows_dir, probe);
     f.firewall(&env.firewall_rules);
+    // after the local store: the cap is per kind, so a policy rule never crowds out a local one
+    for r in &env.firewall_policy {
+        f.firewall(r);
+    }
     for r in &env.classes {
         f.handlers(r);
     }
@@ -679,9 +686,8 @@ impl<'a> Finder<'a> {
         }
     }
 
-    // shortcut: the firewall's local store only, read as its rule strings (the same 659 rules and 571 program paths INetFwPolicy2 lists on the
-    // owner's machine); the Group Policy, app-isolation and service-hardening stores are not read, `@` resource names are shown raw, and %VAR%
-    // expands with our environment.
+    // shortcut: the firewall's local store and the Group Policy and MDM stores (`firewall_policy`), read as their rule strings; the app-isolation and
+    // service-hardening stores are not read, `@` resource names are shown raw, and %VAR% expands with our environment.
     fn firewall(&mut self, root: &RegPath) {
         let Some(k) = self.open(RefKind::Firewall, root) else { return };
         for (id, v) in k.enum_values().flatten() {

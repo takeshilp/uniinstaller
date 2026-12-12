@@ -204,7 +204,9 @@ const traceOf = (t) => {
 const fwLines = (c) => {
   const f = (k) => new RegExp(`\\|${k}=([^|]*)`, 'i').exec(c.ident?.text || '')?.[1];
   const app = f('App'), proto = f('Protocol'), dir = f('Dir');
-  return { name: [app ? lastPart(app) : c.target.id, proto ? (S.fwProto[proto] || proto) : S.fwAnyProto, dir ? S.fwDir[dir.toLowerCase()] || dir : ''].filter(Boolean).join(', '), where: app || c.target.id };
+  // the local ports, a range as "7200–17210": `LPort` and `LPort2_10` hold them in any order, so sort by the first number
+  const ports = [...(c.ident?.text || '').matchAll(/\|LPort(?:2_10)?=([^|]*)/gi)].map((m) => m[1]).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  return { name: [app ? lastPart(app) : c.target.id, proto ? (S.fwProto[proto] || proto) : S.fwAnyProto, dir ? S.fwDir[dir.toLowerCase()] || dir : '', ports.length ? S.fwPorts(ports.map((p) => p.replace('-', '\u2013'))) : ''].filter(Boolean).join(', '), where: app || c.target.id };
 };
 const candName = (c) => c.target.type === 'firewallRule' ? fwLines(c).name : traceOf(c.target) ? lastPart(traceOf(c.target).path) : isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || (/\\Classes\\\.[^\\]+$/i.test(c.target.key.path) ? S.regDefaultOf(lastPart(c.target.key.path)) : S.regDefault);
 const candWhere = (c) => c.target.type === 'firewallRule' ? fwLines(c).where : traceOf(c.target) ? S.usageWhere(S.usagePlace[traceOf(c.target).place], c.target.name) : isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
@@ -260,7 +262,7 @@ const holderName = (h) => h.name || h.image;
 // core stores these English texts in manifests, so the UI translates them by exact text (unknown texts show as they are)
 // `Code: detail` and `blocked: Code: detail` (ops::first_block) show the block in Russian; the English detail stays in the report
 const blockedText = (d) => { const m = /^(?:blocked: )?([A-Z][A-Za-z]+): /.exec(d); const k = m && m[1][0].toLowerCase() + m[1].slice(1); return k && S.blockCode[k] ? S.blocked(S.blockCode[k]) : ''; };
-const detailText = (d) => (d && (pkgText(d) || S.statusDetail[d] || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
+const detailText = (d) => (d && (pkgText(d) || S.statusDetail[d] || (d.startsWith('the firewall stored the rule differently and could not be deleted again') ? S.fwUndoFailed : '') || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
 // A package message is a code: `PKG_X`, `PKG_X:arg` or `PKG_X: arg` (docs/store-apps.md); '' when the text is not one.
 const pkgText = (r) => {
   const m = /^(PKG_[A-Z_]+)(?::\s*([\s\S]*))?$/.exec(String(r));
@@ -1583,7 +1585,7 @@ function childRow(c) {
   const best = [...c.evidence].sort((a, b) => b.points - a.points)[0];
   const tip = [...c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`), S.score(c.score)].join('\n');
   const why = c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
-  const blockWhy = c.blocks.map((b) => b.detail).filter(Boolean).join('; ');
+  const blockWhy = c.blocks.map((b) => b.detail && (S.statusDetail[b.detail] || b.detail)).filter(Boolean).join('; ');
   const blocked = c.blocks.length
     ? `<div class="bl" title="${esc(blockWhy)}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}${blockWhy ? `<span class="bldetail"> — ${esc(blockWhy)}</span>` : ''}</div>` : '';
   const folder = c.target.type === 'path'
@@ -1638,6 +1640,8 @@ function savesCard(plan) {
 // References into the program's folder (docs/references.md): a report only, so no checkbox and no folder button anywhere in the card.
 // shortcut: not shown in the result and history views; records are grouped per kind and file here only (the core keeps one record per registry entry).
 const REF_KINDS = ['firewall', 'handler', 'com', 'eventSource'];
+// the Group Policy and MDM stores of firewall rules (and the sandbox's stand-ins): reported, never removed
+const FW_POLICY = /\\Policies\\Microsoft\\WindowsFirewall\\|\\FirewallPolicy\\Mdm\\|Firewall(Policy|Mdm)Rules$/i;
 function referencesCard(plan) {
   const r = plan.references;
   if (!r || !(r.found.length || r.unchecked.length || r.droppedKeys || r.error)) return '';
@@ -1672,6 +1676,7 @@ function referencesCard(plan) {
   const notes = [
     ...(plan.candidates.some((c) => c.group === 'handlers') ? [S.refHandlersOffered] : []),
     ...(plan.candidates.some((c) => c.group === 'firewall') ? [S.refFirewallOffered] : []),
+    ...(r.found.some((x) => x.kind === 'firewall' && FW_POLICY.test(x.key.path)) ? [S.refFirewallPolicy] : []),
     ...(r.error ? [S.refFailed] : r.found.length ? [] : [S.refNothing]),
     ...r.unchecked.map((u) => S.refUnchecked(regDisplay(u.key), u.denied ? S.refNoAccess : u.detail)),
     ...(r.dropped ? [S.refDropped(r.dropped)] : []),

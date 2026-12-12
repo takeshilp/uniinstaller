@@ -155,3 +155,9 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause: not found. Windows (a service, not `uni-lab.exe`: CAPI2 shows `svchost` and `appidcertstorecheck` events) restores the root with no request from the process. The cache clear did execute (36 and 8 files removed, `EncodedCtl` present before: True).
 - Fix: none possible from the product side; rule 37 reports the AuthRoot class as a known gap (the verdict stays PASS if every other rule holds) and the UI line claims revocation and issuer certificates only.
 - Verified: raw data of run 044355 (`sig-offline.json` record fields `authrootPresent*`, `clearBefore*`); `lab/analyze.ps1 -RunDir` gives PASS with 1 known gap.
+
+## A lone port range created through WMI failed with an empty message (lab `nsis-machine-svc`, firewall port lists)
+- Symptom: run 20261212-073710 removed six firewall rules and restored five; `LabRange` (UDP, `LocalPort 7300-7310`) was `restore: failed` with an empty detail, "rule ids changed: 1".
+- Cause: the create put every single option value into the WMI context as a plain BSTR, but `LocalPort` and `RemotePort` are `string[]` properties; the lists (string arrays) worked, the one-element value did not. The error had no message text, so the detail was empty.
+- Fix: `LocalPort` and `RemotePort` always go as a string array (`wmi::variant(vals, array)`), and a WMI error without text shows its code (`WMI error 0x...`).
+- Verified: run 20261212-073909 PASS, all six rules restored with their ids and equal bodies.

@@ -63,7 +63,7 @@
     c('7', 'data', path(P + '\\Roaming\\Contoso\\Blue Notes', 'dir'), 'review', 50, 12582912, false, [ev('innoLog', 50)]),
   ] };
   // every group, the two report cards and a trace strip
-  if (is('reviewall', 'reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewallnarrow', 'focussb', 'keyssb')) {
+  if (is('reviewall', 'reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb')) {
     plan.candidates.push(
       c('20', 'services', { type: 'service', name: 'BlueNotesSvc' }, 'review', 65, 0, false, [ev('refersToInstallDir', 60)],
         { node: { name: 'BlueNotesSvc', values: [sz('DisplayName', 'Blue Notes Update Service'), sz('ImagePath', '"C:\\Program Files\\Blue Notes\\svc.exe"'), dw('Start', 2)], keys: [] }, running: true }),
@@ -72,7 +72,7 @@
       c('23', 'revert', { type: 'regRevert', key: key('Software\\Classes\\.txt'), name: '', previous: sz('', 'txtfile') }, 'review', 60, 0, false, [ev('traceModified', 50)], { val: sz('', 'BlueNotes.note') }),
       c('24', 'data', key('Software\\Contoso\\Blue Notes').path ? { type: 'regKey', key: key('Software\\Contoso\\Blue Notes') } : null, 'review', 40, 0, false, [ev('exactName', 20), ev('publisherMatch', 20)]),
     );
-    if (is('reviewall', 'reviewallsb', 'reviewallnarrow')) {
+    if (is('reviewall', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow')) {
       // protocol, ProgID and extension keys (docs/protocols.md) and usage traces (docs/usage-traces.md)
       const mui = key('Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache');
       const exe2 = 'C:\\Program Files\\Blue Notes\\bluenotes.exe';
@@ -82,6 +82,11 @@
         c('27', 'handlers', { type: 'regKey', key: key('Software\\Classes\\.bnote') }, 'safe', 80, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
         c('30', 'firewall', { type: 'firewallRule', id: '{TCP Query User{9F}\\program files\\blue notes\\bluenotes.exe}' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)], { text: 'v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|App=' + exe2 + '|Name=bluenotes.exe|Defer=User|' }),
         c('31', 'firewall', { type: 'firewallRule', id: '{UDP Query User{9F}\\program files\\blue notes\\bluenotes.exe}' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)], { text: 'v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Public|App=' + exe2 + '|Name=bluenotes.exe|Defer=User|' }),
+        ...(is('reviewfwsb') ? [
+          // Zoom's shapes (docs/firewall.md): several local ports plus a range, and a range-only rule that the port gate blocks on the real system
+          c('32', 'firewall', { type: 'firewallRule', id: '{AIRHOST-UDP}' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)], { text: 'v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort=5353|LPort2_10=7200-17210|LPort=8889|App=' + exe2.replace('bluenotes', 'airhost') + '|Name=Airhost service|' }),
+          { ...c('33', 'firewall', { type: 'firewallRule', id: '{ZOOM-RANGE}' }, 'blocked', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)], { text: 'v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort2_10=7300-7310|App=' + exe2.replace('bluenotes', 'zoom') + '|Name=Zoom|' }), blocks: [{ code: 'unsupported', detail: 'removing rules with port ranges or several ports is not enabled yet' }] },
+        ] : []),
         c('28', 'traces', { type: 'regValue', key: mui, name: exe2 + '.FriendlyAppName' }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
         c('29', 'traces', { type: 'regValue', key: key('Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store'), name: exe2 }, 'review', 55, 0, false, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]),
       );
@@ -95,6 +100,7 @@
     plan.references = { found: [
       { kind: 'firewall', path: exe, missing: false, label: 'Blue Notes (TCP-In)', key: key('SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules', 'hklm'), value: '{A1}' },
       { kind: 'firewall', path: exe, missing: false, label: 'Blue Notes (UDP-In)', key: key('SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules', 'hklm'), value: '{A2}' },
+      ...(is('reviewfwsb') ? [{ kind: 'firewall', path: 'C:\\Program Files\\Blue Notes\\bluenotes.exe', missing: true, label: 'Blue Notes (policy)', key: key('SOFTWARE\\Policies\\Microsoft\\WindowsFirewall\\FirewallRules', 'hklm'), value: '{POLICY-1}' }] : []),
       { kind: 'com', path: 'C:\\Program Files\\Blue Notes\\shellext.dll', missing: true, label: '{0000-1111}', key: key('Software\\Classes\\CLSID\\{0000-1111}\\InprocServer32'), value: null },
     ], unchecked: [], droppedKeys: 0, dropped: 0, error: null };
   }
@@ -128,7 +134,7 @@
     plan.saves = ['C:\\Sandbox\\Documents\\My Games\\Sandbox Game', 'C:\\Sandbox\\Steam\\userdata\\777\\4242'];
     plan.installDirStatus = { type: 'confirmed' };
   }
-  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewallnarrow', 'focussb', 'keyssb')) { op.status = 'awaitingReview'; op.items = []; }
+  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb')) { op.status = 'awaitingReview'; op.items = []; }
   if (is('restored')) { op.status = 'restored'; op.items.forEach((i, k) => { i.restore = k === 0 ? 'conflict' : 'restored'; }); }
   if (is('resultlocked', 'modalclose')) {
     op.status = 'partiallyCompleted'; op.statusDetail = 'some items were not removed';
@@ -1711,14 +1717,14 @@
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await openB();
-    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="confirm"]');
-    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="modal-run"]');
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await openB();
+    if (['confirm', 'confirmhidden', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="confirm"]');
+    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
     if (['previewloading', 'bannererror', 'bannerros', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
     if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
     if (s === 'blocked') await click('[data-act="expand"][data-group="data"]');
-    if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
+    if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewfwsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
     if (s === 'rights' || s === 'rightsop' || s === 'rightsopsb') { await wait(300); for (const g of ['registry', 'services', 'handlers']) await click('[data-act="expand"][data-group="' + g + '"]'); }
     if (s === 'applying') { await wait(300); await click('[data-act="apply"]'); }
     if (s === 'modalsb') { await wait(300); await click('[data-act="toggle-group"][data-group="services"]'); await click('[data-act="apply"]'); }

@@ -95,37 +95,48 @@ fn real_system_type_keys() {
     println!("offered by kind: {kinds:?}");
 }
 
-/// READ ONLY (docs/firewall.md): for the first 60 rules of the real store that parse and that the create could set, the rule as WMI reports it must equal
-/// what `create_plan` would send. Proves the field mapping without writing a rule. Counts are printed; a difference is listed.
+/// READ ONLY (docs/firewall.md): for every non-Windows rule of the real store that parses and that the create could set (the local port lists and ranges
+/// included), the rule as WMI reports it must equal what `create_plan` would send. Proves the field mapping without writing a rule. Counts are printed;
+/// a difference is listed, and so is every rule with a program that the port or size rules refuse (to see what the canonical-port rule newly costs).
 #[test]
 #[ignore = "reads the real firewall store and WMI"]
 fn real_system_firewall_mapping() {
     use uni_core::firewall::{create_plan, parse, wmi_get};
     let env = Env::system().unwrap();
     let k = registry::open(&env.firewall_rules, KEY_READ).unwrap();
-    let (mut total, mut unparsed, mut unsettable, mut equal, mut differ, mut missing) = (0, 0, 0, 0, 0, 0);
+    let (mut total, mut unparsed, mut unsettable, mut equal, mut differ, mut missing, mut lists) = (0, 0, 0, 0, 0, 0, 0);
     for (id, v) in k.enum_values().flatten() {
         total += 1;
         let Some(text) = registry::val_text(&RegVal { name: id.clone(), kind: v.vtype as u32, data: v.bytes.to_vec() }) else { continue };
         let Ok(rule) = parse(&text) else {
             unparsed += 1;
+            if let Err(f) = parse(&text) {
+                let own = text.contains("|App=") && !text.contains("Name=@") && !text.contains("EmbedCtxt=@");
+                if own && (matches!(f.as_str(), "LPort" | "RPort" | "LPort2_10" | "RPort2_10") || f == uni_core::firewall::TOO_LONG) {
+                    println!("REFUSED by the port or size rules ({f}) {id}: {text}");
+                }
+            }
             continue;
         };
         if rule.one("name").is_some_and(|n| n.starts_with('@')) {
             continue; // Windows' own rules: WMI shows their localized texts, they are never removable
         }
+        if rule.one("app").is_some_and(|a| a.to_ascii_lowercase().starts_with(r"c:\windows\")) {
+            continue; // WMI reports `%SystemRoot%` for these; never removable (ProtectedPath)
+        }
         let Ok(want) = create_plan(&rule) else {
             unsettable += 1;
             continue;
         };
-        if equal + differ + missing >= 60 {
-            continue;
-        }
+        lists += usize::from(rule.all("lport").len() > 1 || rule.all("lport").iter().any(|p| p.contains('-')));
         match wmi_get(&env, &id) {
             Ok(Some(mut got)) => {
                 let mut want = want;
                 want.props.sort_by_key(|p| p.0);
                 got.props.sort_by_key(|p| p.0);
+                for o in want.options.iter_mut().chain(got.options.iter_mut()) {
+                    o.1.sort();
+                }
                 want.options.sort();
                 got.options.sort();
                 if want == got {
@@ -139,5 +150,5 @@ fn real_system_firewall_mapping() {
             Err(e) => panic!("WMI read failed: {e}"),
         }
     }
-    println!("{total} rules: {unparsed} not parsed, {unsettable} not settable by the create; of the first 60 non-Windows rules checked: {equal} equal, {differ} different, {missing} not in WMI");
+    println!("{total} rules: {unparsed} not parsed, {unsettable} not settable by the create; non-Windows rules checked: {equal} equal ({lists} with several local ports or a range), {differ} different, {missing} not in WMI");
 }

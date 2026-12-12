@@ -35,7 +35,7 @@ Counts are references / programs on the owner's machine, 2026-11-27, for the 64 
 | WINEVT publishers | 2,074, 0 | no hit |
 | TypeLib `win32`/`win64` | 576, 23 / 5 (21 files, 15 missing) | a candidate for a later slice next to COM |
 | COM `CodeBase` | 17, 0 | no hit |
-| Group Policy firewall store (`SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules`) | absent here | managed by policy |
+| Group Policy firewall store (`SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules`) and the MDM store (`...\FirewallPolicy\Mdm\FirewallRules`, path unverified) | both absent here (2026-12-12) | read after the local store and reported, never a candidate (docs/firewall.md) |
 | The `Security` event log | not readable without rights | see "Rights" |
 
 ## Matching
@@ -75,7 +75,7 @@ Lexical, on parsed paths.
   helper's scan. Nothing is run, loaded, resolved through COM or `SHLoadIndirectString`, and no icon is extracted: `@dll,-123` names are shown raw.
   Labels lose control characters and are cut at 200 characters.
 - **Firewall: registry, not `INetFwPolicy2`.** Both list 659 rules, 571 with a program path (PowerShell `HNetCfg.FwPolicy2`: 27 ms to enumerate and
-  17 ms to filter; the registry read takes 2 ms and needs no COM or service). Removal in stage 6 goes through `INetFwPolicy2`.
+  17 ms to filter; the registry read takes 2 ms and needs no COM or service). Removal is not through `INetFwPolicy2` (it has no rule id: no delete by id, no create with the old id): it is WMI `MSFT_NetFirewallRule` by `InstanceID` in the helper (docs/firewall.md).
 - **Cost and the second thread.** The read takes about 0.3 s, mostly the 13,301 COM class keys (opening `<class>\<server>` relative to the root was
   the fastest of three ways: 114 / 110 ms for the HKLM views). It runs on a second thread started next to the tasks thread and is joined at the end
   of the scan. No cache. A panic in the thread becomes `References.error` and the scan goes on (a report must never cost the user the review). If
@@ -203,7 +203,7 @@ Each is a `// shortcut:` comment in the code.
 5. Hosts: only rundll32 and msiexec; other arguments are not matched; msiexec's unquoted package path is cut at the first space (`references.rs`).
 6. `wow32` redirects only two variables and System32; Sysnative and bare names are not resolved (`references.rs`).
 7. The target is matched as written; 5b resolves its input itself and searches 8.3 and bare-name spellings only in its own places, so here 8.3, bare names and a host's own exe are still not found (`references.rs`, `find`).
-8. Firewall: the local store only, raw resource names, `%VAR%` expanded with our environment (`references.rs`).
+8. Firewall: the local store, then the Group Policy and MDM stores (report only), raw resource names, `%VAR%` expanded with our environment (`references.rs`).
 9. Handler places not read: DelegateExecute verbs, DefaultIcon, OpenWithProgids, UserChoice, extension keys (`references.rs`).
 10. COM values not read: CodeBase, InprocHandler32, AppID, TypeLib (`references.rs`).
 11. Event sources: classic ones only, no manifest publishers (`references.rs`).

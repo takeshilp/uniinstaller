@@ -203,3 +203,86 @@ fn made_up_firewall_id_is_ignored() {
     assert!(applied.items.is_empty() || applied.items.iter().all(|i| i.status == ItemStatus::Blocked), "{:?}", applied.items);
     assert!(registry::read_value(&f.env.firewall_rules, "{SANDBOX-SUITE}").is_ok());
 }
+
+const ZOOM: &str = "firewall:{sandbox-zoom}";
+
+fn zoom_rule(f: &Fixture) -> String {
+    format!("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Public|LPort=5353|LPort=7000|LPort2_10=7200-17210|App={}|Name=airhost.exe|Defer=User|", notes_dir(&f.env).join("airhost.exe").display())
+}
+
+/// Parse, judgement and backup of a rule with several local ports and a range. The sandbox writes the raw text back and never runs the create:
+/// the lab (`nsis-machine-svc`) is the only proof of the create (docs/firewall.md).
+#[test]
+fn a_rule_with_several_ports_and_a_range_is_removed_and_restored() {
+    let f = Fixture::new();
+    put(&f, "{SANDBOX-ZOOM}", &zoom_rule(&f));
+    let before = stored(&f);
+    let op = flow(&f);
+    let c = rules(&op).into_iter().find(|c| c.id == ZOOM).expect("offered");
+    assert!(c.blocks.is_empty() && !c.selected, "{c:?}");
+    let applied = ops::apply(&f.env, &op.id, &[ZOOM.to_string()]).unwrap();
+    assert_eq!(item(&applied, ZOOM).status, ItemStatus::Removed, "{:?}", applied.items);
+    assert!(registry::read_value(&f.env.firewall_rules, "{SANDBOX-ZOOM}").is_err());
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    assert_eq!(item(&restored, ZOOM).restore, Some(RestoreStatus::Restored), "{:?}", item(&restored, ZOOM));
+    assert_eq!(stored(&f), before, "the same id, the same text");
+}
+
+#[test]
+fn an_invalid_port_list_stays_report_only() {
+    let f = Fixture::new();
+    put(&f, "{SANDBOX-ZOOM}", &zoom_rule(&f).replace("LPort=7000", "LPort=7000|LPort=7000"));
+    let op = flow(&f);
+    let c = rules(&op).into_iter().find(|c| c.id == ZOOM).expect("listed, blocked");
+    assert_eq!(c.blocks.iter().map(|b| b.code).collect::<Vec<_>>(), [BlockCode::Unsupported], "{:?}", c.blocks);
+}
+
+#[test]
+fn restore_deletes_a_rule_that_reads_back_differently() {
+    let f = Fixture::new();
+    let op = flow(&f);
+    ops::apply(&f.env, &op.id, &[IN.to_string()]).unwrap();
+    let removed = stored(&f);
+    // the firewall "stores" a broader rule than the one backed up: no program any more
+    firewall::AFTER_CREATE.with(|h| *h.borrow_mut() = Some(Box::new(|env| registry::set_string(&registry::create(&env.firewall_rules, KEY_ALL_ACCESS).unwrap(), "{SANDBOX-NOTES-IN}", "v2.31|Action=Allow|Active=TRUE|Dir=In|Name=Sandbox Notes|", false).unwrap())));
+    let r = ops::restore(&f.env, &op.id).unwrap();
+    firewall::AFTER_CREATE.with(|h| *h.borrow_mut() = None);
+    let i = item(&r, IN);
+    assert_eq!(i.restore, Some(RestoreStatus::Failed), "{i:?}");
+    assert_eq!(i.restore_detail.as_deref(), Some(firewall::FW_DIFFERS));
+    assert_eq!(stored(&f), removed, "the mismatched rule was deleted again; the rest of the store is unchanged");
+}
+
+#[test]
+fn restore_fails_when_the_created_rule_vanishes() {
+    let f = Fixture::new();
+    let op = flow(&f);
+    ops::apply(&f.env, &op.id, &[IN.to_string()]).unwrap();
+    // the rule vanishes between the create and the read back: nothing to delete, still a Failed item
+    firewall::AFTER_CREATE.with(|h| *h.borrow_mut() = Some(Box::new(|env| registry::delete_value(&env.firewall_rules, "{SANDBOX-NOTES-IN}").unwrap())));
+    let r = ops::restore(&f.env, &op.id).unwrap();
+    firewall::AFTER_CREATE.with(|h| *h.borrow_mut() = None);
+    assert_eq!(item(&r, IN).restore, Some(RestoreStatus::Failed), "{:?}", item(&r, IN));
+    assert_eq!(item(&r, IN).restore_detail.as_deref(), Some(firewall::FW_DIFFERS));
+}
+
+#[test]
+fn group_policy_rules_are_reported_never_offered() {
+    let f = Fixture::new();
+    let text = rule(&notes_dir(&f.env).join("Sandbox Notes.exe"), "Policy rule");
+    for (n, root) in f.env.firewall_policy.iter().enumerate() {
+        registry::set_string(&registry::create(root, KEY_ALL_ACCESS).unwrap(), &format!("{{POLICY-{n}}}"), &text, false).unwrap();
+    }
+    let before: Vec<RegNode> = f.env.firewall_policy.iter().map(|r| registry::capture(r).unwrap()).collect();
+    let op = flow(&f);
+    let refs = op.plan.as_ref().unwrap().references.as_ref().expect("references");
+    for root in &f.env.firewall_policy {
+        assert!(refs.found.iter().any(|x| x.kind == RefKind::Firewall && &x.key == root), "{root:?} is reported: {:?}", refs.found);
+    }
+    assert!(rules(&op).iter().all(|c| !c.id.contains("policy")), "never a candidate");
+    let ids: Vec<String> = rules(&op).iter().map(|c| c.id.clone()).collect();
+    ops::apply(&f.env, &op.id, &ids).unwrap();
+    ops::restore(&f.env, &op.id).unwrap();
+    let after: Vec<RegNode> = f.env.firewall_policy.iter().map(|r| registry::capture(r).unwrap()).collect();
+    assert_eq!(before, after, "the policy stores are untouched");
+}
