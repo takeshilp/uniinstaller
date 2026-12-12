@@ -775,3 +775,39 @@ fn a_quiet_run_reported_through_the_pipe_is_recorded_as_quiet() {
     assert!(json.contains("\"quiet\":true"), "{json}");
     assert!(!serde_json::to_string(&NativeRun::default()).unwrap().contains("quiet"), "absent when false");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Windows components through the pipe (docs/windows-components.md)
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn components_reads_through_the_pipe_use_the_fake() {
+    use uni_core::wincomp::{ComponentKind, Source};
+    let f = Fixture::new();
+    uni_core::sandbox::seed_components(&f.env).unwrap();
+    let s = start(&f);
+    let mut c = connect(&s);
+    match call(&mut c, Request::ComponentsList {}) {
+        Reply::Components { list } => {
+            assert_eq!(list.source, Source::Fake);
+            assert!(list.features.iter().any(|x| x.name == "TelnetClient") && !list.updates.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    // the live spelling comes back whatever case the request used
+    match call(&mut c, Request::ComponentDetails { kind: ComponentKind::Feature, name: "printing-foundation-internetprinting-client".into() }) {
+        Reply::ComponentDetails { details } => {
+            assert_eq!(details.name, "Printing-Foundation-InternetPrinting-Client");
+            assert_eq!(details.parents, ["Printing-Foundation-Features"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    // a name outside the charset, an empty one and an unknown one are normal errors; the session goes on
+    for bad in ["", "a b", "a;b", "..\\x"] {
+        assert!(error_of(call(&mut c, Request::ComponentDetails { kind: ComponentKind::Update, name: bad.into() })).contains("not valid"), "{bad:?}");
+    }
+    assert!(error_of(call(&mut c, Request::ComponentDetails { kind: ComponentKind::Feature, name: "NoSuchFeature".into() })).contains("no such"));
+    assert!(matches!(call(&mut c, Request::ComponentsList {}), Reply::Components { .. }));
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}

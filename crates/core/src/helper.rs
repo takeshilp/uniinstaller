@@ -11,6 +11,7 @@
 // on the same store; `ops::lock_op`'s per-operation file lock serialises their changes to one operation.
 // shortcut: the helper has no idle timeout: it ends when the GUI drops the connection or exits, or 60 s after start without a valid Hello.
 use crate::env::Env;
+use crate::wincomp::{self, ComponentKind, ComponentList, Details};
 use crate::model::{Closed, ItemHolders, NativeRun, Operation, ProvisionFacts, RestorePoint, Scope, SeenEntry, SeenItem, StartupList, StartupSet};
 use crate::native::RunOptions;
 use crate::{Error, Result, elevation, now_ms, ops, paths, restore_point, rm, settings, startup, store};
@@ -110,6 +111,10 @@ pub enum Request {
     Deprovision { app_id: String, full_name: String, hidden_ok: bool, loss_ok: bool },
     /// Installs the family for new users again (`ops::reprovision`), for an operation the helper made. Additive.
     Reprovision { op_id: String },
+    /// The Windows features and updates as the DISM API lists them (`wincomp::list`, docs/windows-components.md): nothing to send. Additive, so `PROTO` stays 1.
+    ComponentsList {},
+    /// The lazy facts of one feature or update package (`wincomp::details`): the kind and a name of 1 to 256 characters of `[A-Za-z0-9._~-]`. Additive.
+    ComponentDetails { kind: ComponentKind, name: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +134,10 @@ pub enum Reply {
     /// The facts of a `ProvisionInfo` request.
     Provision { facts: Box<ProvisionFacts> },
     Closed { closed: Box<Closed> },
+    /// The features and updates DISM lists.
+    Components { list: Box<ComponentList> },
+    /// The facts of one component.
+    ComponentDetails { details: Box<Details> },
     Error { message: String },
 }
 
@@ -461,6 +470,8 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::Deprovision { app_id, full_name, hidden_ok, loss_ok } => prov_id(&app_id).and_then(|()| ops::deprovision(env, &app_id, &full_name, hidden_ok, loss_ok, &RunOptions { timeout: ops::PROV_TIMEOUT, ..Default::default() })).map(|op| Reply::Op { op: Box::new(op) }),
         Request::Reprovision { op_id } => op_reply(ops::reprovision(env, &op_id, &RunOptions { timeout: ops::PROV_TIMEOUT, ..Default::default() })),
         Request::Reinstall { op_id, with_data } => op_reply(ops::reinstall_package(env, &op_id, with_data)),
+        Request::ComponentsList {} => wincomp::list(env).map(|list| Reply::Components { list: Box::new(list) }),
+        Request::ComponentDetails { kind, name } => wincomp::details(env, kind, &name).map(|details| Reply::ComponentDetails { details: Box::new(details) }),
         Request::StartupList {} => startup::list(env, Some(Scope::Machine)).map(|list| Reply::Startup { list }),
         Request::StartupSet { id, seen, on } => startup::set_machine(env, &id, &seen, on).map(|set| Reply::StartupSet { set: Box::new(set) }),
         Request::BeginStartup { items } => op_reply(ops::begin_startup(env, &items)),
@@ -772,6 +783,20 @@ mod tests {
             r#"{"type":"restorePoint","appIds":["a"],"seq":3}"#,
             r#"{"type":"restorePoint"}"#,
             r#"{"type":"restorePoint","appIds":"a"}"#,
+        ] {
+            assert!(parse_request(body.as_bytes()).is_err(), "{body}");
+        }
+        // the components reads take a kind and a name, nothing else
+        assert_eq!(parse_request(br#"{"type":"componentsList"}"#).unwrap(), Request::ComponentsList {});
+        assert_eq!(
+            parse_request(br#"{"type":"componentDetails","kind":"feature","name":"TelnetClient"}"#).unwrap(),
+            Request::ComponentDetails { kind: ComponentKind::Feature, name: "TelnetClient".into() }
+        );
+        for body in [
+            r#"{"type":"componentsList","path":"C:\x"}"#,
+            r#"{"type":"componentDetails","kind":"feature"}"#,
+            r#"{"type":"componentDetails","kind":"driver","name":"x"}"#,
+            r#"{"type":"componentDetails","kind":"update","name":"x","image":"C:\x"}"#,
         ] {
             assert!(parse_request(body.as_bytes()).is_err(), "{body}");
         }

@@ -1354,3 +1354,18 @@ fn real_system_mentions() {
 }
 
 const REDIRECTED: [&str; 5] = ["clsid", "directshow", "interface", "media type", "mediafoundation"];
+
+/// Read-only and unelevated: the documented sources of the components page (WMI features, hot fixes, the update history), with timings. Writes nothing.
+#[test]
+#[ignore = "reads the real WMI and Windows Update history"]
+fn real_system_components() {
+    let t = Instant::now();
+    let l = uni_core::wincomp::read::list();
+    println!("{} features, {} updates, errors {:?}, {} ms", l.features.len(), l.updates.len(), l.errors, t.elapsed().as_millis());
+    assert!(l.errors.is_empty(), "{:?}", l.errors);
+    assert!(!l.features.is_empty());
+    assert!(l.features.iter().all(|f| uni_core::wincomp::valid_name(&f.name)), "a real feature name outside the accepted set");
+    for u in l.updates.iter().take(5) {
+        println!("{} | {}", u.kb.as_deref().unwrap_or("-"), u.title);
+    }
+}

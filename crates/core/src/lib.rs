@@ -45,6 +45,7 @@ pub mod sysobj;
 pub mod trace;
 pub mod usage;
 pub mod who;
+pub mod wincomp;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

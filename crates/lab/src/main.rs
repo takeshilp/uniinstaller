@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -425,6 +425,8 @@ fn helper_client(pipe: &str, nonce: &str, server_pid: &str, op: &str, out_dir: &
                                 match c.call(req) {
                                     Ok(Reply::Op { op }) => by_item = Some(*op),
                                     Ok(Reply::Provision { facts }) => prov_facts = Some(*facts),
+                                    Ok(Reply::Components { list }) => v["components"] = serde_json::to_value(&*list).map_err(|e| e.to_string())?,
+                                    Ok(Reply::ComponentDetails { details }) => v["componentDetails"] = serde_json::to_value(&*details).map_err(|e| e.to_string())?,
                                     Ok(Reply::Error { message }) => error = Some(message),
                                     Ok(other) => error = Some(format!("unexpected answer: {other:?}")),
                                     Err(e) => error = Some(format!("call: {e}")),
@@ -487,7 +489,18 @@ fn package_request(kind: &str, op: &str) -> Option<Request> {
         "reinstall-data" => Request::Reinstall { op_id, with_data: true },
         // provisioned packages (docs/provisioned.md): the app id and the full name travel in the kind (`op` is a placeholder id for the first three)
         "reprovision" => Request::Reprovision { op_id },
+        // Windows components (docs/windows-components.md): the list, or the facts of one row (`component-details=feature=<name>` or `=update=<package>`)
+        "components-list" => Request::ComponentsList {},
         _ => {
+            if let Some(rest) = kind.strip_prefix("component-details=") {
+                let (k, name) = rest.split_once('=')?;
+                let kind = match k {
+                    "feature" => uni_core::wincomp::ComponentKind::Feature,
+                    "update" => uni_core::wincomp::ComponentKind::Update,
+                    _ => return None,
+                };
+                return Some(Request::ComponentDetails { kind, name: name.to_string() });
+            }
             if let Some(app_id) = kind.strip_prefix("prov-info=") {
                 return Some(Request::ProvisionInfo { app_id: app_id.to_string() });
             }

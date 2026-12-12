@@ -542,6 +542,89 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         return (& $finish)
     }
 
+    # Rule 43 (wincomp probe, docs/windows-components.md S0): no uninstall flow; the summary of the dumps and of the restart. Judged alone; only a missing dump fails.
+    if ($sc.wincompProbe) {
+        foreach ($n in 'wc-phase1.json', 'wc-phase2.json', 'wc-features-ps.json', 'wc-packages-ps.json') { if (-not (Test-Path (& $f $n))) { Add-Reason 'FAIL' "$n is missing" } }
+        if (Test-Path (& $f 'wc-phase1.json')) {
+            $p1 = Read-Json (& $f 'wc-phase1.json')
+            $p2 = if (Test-Path (& $f 'wc-phase2.json')) { Read-Json (& $f 'wc-phase2.json') } else { $null }
+            $res['wincompProbe'] = "build $($p1.build).$($p1.ubr), $($p1.featureCount) features ($($p1.featureListMs -join '/') ms), $($p1.packageCount) packages ($($p1.packageListMs -join '/') ms), DismHost from '$(@($p1.dismHost | ForEach-Object { $_.path }) -join ';')', restart: $(if ($p2) { "survived, rebooted=$($p2.rebooted), packages after $(($p2.packagesAfter | ConvertTo-Json -Compress))" } else { 'guest did not come back' })"
+        }
+        return (& $finish)
+    }
+
+    # Rule 44 (wincomp-list gate, docs/windows-components.md S3): the product's helper listed features and packages through the DISM API under System32-only DLLs,
+    # RedirectionGuard and the process-wide COM security. Judged alone: no uninstall flow ran. The API's per-package facts must equal PowerShell's DISM module (names, states,
+    # release types), the features list must equal it too, or fail with the same code; DismHost.exe ran from System32\Dism and nothing new is in the temp folders.
+    if ($sc.wincompList) {
+        foreach ($n in 'wcl-ps.json', 'wcl-temp.json', 'h-comp\helper-client.json') { if (-not (Test-Path (& $f $n))) { Add-Reason 'ERROR' "$n is missing"; return (& $finish) } }
+        $ps = Read-Json (& $f 'wcl-ps.json'); $tmp = Read-Json (& $f 'wcl-temp.json'); $hc = Read-Json (& $f 'h-comp\helper-client.json')
+        $notes = New-Object System.Collections.Generic.List[string]
+        if ($hc.error) { Add-Reason 'FAIL' "components-list through the helper failed: $($hc.error)"; return (& $finish) }
+        if ($hc.helperGuard -ne 1) { Add-Reason 'FAIL' "the helper's RedirectionGuard flags are '$($hc.helperGuard)', expected 1" }
+        $list = $hc.components
+        if (-not $list -or $list.source -ne 'dism') { Add-Reason 'FAIL' "the helper's list is not from DISM (source '$($list.source)')"; return (& $finish) }
+        $stateMap = @{ Enabled = 'installed'; Disabled = 'staged'; DisabledWithPayloadRemoved = 'removed'; EnablePending = 'installPending'; DisablePending = 'uninstallPending' }
+        # features: equal lists, or the same failure
+        if ($ps.featuresError) {
+            $hex = [regex]::Match($ps.featuresError, '0x[0-9A-Fa-f]{8}').Value.ToUpper()
+            if (@($list.errors | Where-Object { $_ -match $hex.Substring(2) }).Count -eq 0) { Add-Reason 'FAIL' "PowerShell cannot list features ($hex) but the API list does not report that code: $(@($list.errors) -join ' | ')" }
+            else { $notes.Add("features: both fail with $hex (the guest's store), decoding of features is not proven here") }
+        } else {
+            $api = @{}; foreach ($x in @($list.features)) { $api[$x.name.ToLower()] = $x.state }
+            $miss = 0; $diff = 0
+            foreach ($x in @($ps.features)) {
+                $k = $x.name.ToLower()
+                if (-not $api.ContainsKey($k)) { $miss++; continue }
+                if ($stateMap[$x.state] -ne $api[$k]) { $diff++; Add-Reason 'FAIL' "feature $($x.name): PowerShell '$($x.state)', API '$($api[$k])'" }
+            }
+            if ($miss) { Add-Reason 'FAIL' "$miss feature(s) PowerShell lists are missing from the API list" }
+            if (@($ps.features).Count -ne @($list.features).Count) { Add-Reason 'FAIL' "feature count: PowerShell $(@($ps.features).Count), API $(@($list.features).Count)" }
+            $notes.Add("features: $(@($ps.features).Count) equal by name, $diff state difference(s)")
+        }
+        # packages: the details request of each PowerShell package must find it with the same state and release type
+        if ($ps.packagesError) { Add-Reason 'ERROR' "PowerShell cannot list packages: $($ps.packagesError)" }
+        $i = 0; $okPk = 0
+        foreach ($p in @($ps.packages)) {
+            $i++
+            $fn = "h-comp-pkg$i\helper-client.json"
+            if (-not (Test-Path (& $f $fn))) { Add-Reason 'FAIL' "no details answer for package $($p.name)"; continue }
+            $hj = Read-Json (& $f $fn); $d = $hj.componentDetails
+            $pd = $ps.details.($p.name)
+            if ($pd -and -not $pd.ok) {
+                # Windows refuses this package's info for PowerShell too: the API must refuse with the same code
+                $hex = [regex]::Match($pd.error, '0x[0-9A-Fa-f]{8}').Value.ToUpper().Substring(2)
+                if ($d -or $hj.error -notmatch $hex) { Add-Reason 'FAIL' "package $($p.name): PowerShell refuses with $hex, the API answered '$($hj.error)'" } else { $notes.Add("package $($p.name.Split('~')[0]): both refuse with $hex") }
+                continue
+            }
+            if (-not $d) { Add-Reason 'FAIL' "package $($p.name): no details ($($hj.error))"; continue }
+            if ($d.name -ne $p.name) { Add-Reason 'FAIL' "package name: PowerShell '$($p.name)', API '$($d.name)'"; continue }
+            $want = $p.state.Substring(0, 1).ToLower() + $p.state.Substring(1)
+            if ($d.state -ne $want) { Add-Reason 'FAIL' "package $($p.name): PowerShell state '$($p.state)', API '$($d.state)'"; continue }
+            if ($d.release -ne $p.release) { Add-Reason 'FAIL' "package $($p.name): PowerShell release '$($p.release)', API '$($d.release)'"; continue }
+            if ($pd -and $pd.restart -and $d.restart -ne $pd.restart.ToLower()) { Add-Reason 'FAIL' "package $($p.name): PowerShell restart '$($pd.restart)', API '$($d.restart)'"; continue }
+            $okPk++
+        }
+        $notes.Add("packages: $okPk of $(@($ps.packages).Count) equal by name, state, release type and restart type")
+        # the refusals of the other requests
+        $bad = Read-Json (& $f 'h-comp-bad\helper-client.json')
+        if ($bad.error -notmatch 'not valid') { Add-Reason 'FAIL' "a bad name was not refused as invalid: '$($bad.error)'" }
+        $feat = Read-Json (& $f 'h-comp-feat\helper-client.json')
+        $notes.Add("feature details: $(if ($feat.error) { 'error ' + $feat.error } else { 'ok ' + $feat.componentDetails.name })")
+        $again = Read-Json (& $f 'h-comp-again\helper-client.json')
+        if ($again.error -or $again.components.source -ne 'dism') { Add-Reason 'FAIL' "the second list in a new session failed: $($again.error)" }
+        # where DismHost ran from, and the temp folders
+        $hostFile = & $f 'wcl-dismhost.txt'
+        $hosts = if (Test-Path $hostFile) { @(Get-Content $hostFile -Encoding UTF8) } else { @() }
+        $paths = @($hosts | ForEach-Object { ($_ -split '\|')[1] } | Sort-Object -Unique)
+        $notes.Add("DismHost image(s): $($paths -join '; ') ($($hosts.Count) process(es))")
+        if ($hosts.Count -eq 0) { Add-Reason 'FAIL' 'no DismHost.exe was seen while the helper worked' }
+        foreach ($pp in $paths) { if ($pp -notmatch '^C:\\Windows\\System32\\Dism\\dismhost\.exe$') { Add-Reason 'FAIL' "DismHost.exe ran from '$pp'" } }
+        if (@($tmp.tempNew).Count -or @($tmp.windowsTempNew).Count) { Add-Reason 'FAIL' "new entries in the temp folders: $(@($tmp.tempNew) -join ', ') / $(@($tmp.windowsTempNew) -join ', ')" }
+        $res['wincompList'] = ($notes -join ' / ') + " / list errors: $(@($list.errors) -join ' | ')"
+        return (& $finish)
+    }
+
     # Rule 36 (managers probe, docs/package-managers.md slice 0): no uninstall flow; the summary of the dumps. Judged alone; only a manager that could not be laid out fails.
     if ($sc.managersProbe) {
         if (-not (Test-Path (& $f 'managers-probe.json'))) { Add-Reason 'ERROR' 'managers-probe.json is missing'; return (& $finish) }
@@ -1421,7 +1504,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'managers', 'inno') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

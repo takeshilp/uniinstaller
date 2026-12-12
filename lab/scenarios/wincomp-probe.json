@@ -1,0 +1,3 @@
+{ "about": "Windows components probe (docs/windows-components.md, S0). No product code: plain PowerShell and the DISM module dump the guest's features and packages with per-call times, the unelevated sources (WMI, QFE, Windows Update history), where DismHost.exe runs from, then the destructive probes (a feature on and off, an undo before a restart, the SSU, .NET rollup and LCU removal) and an in-guest restart whose phase 2 reads the same state again (wc-*.json, wc-*.txt). The analyzer prints the summary; only a missing dump fails.",
+  "install": [], "after_install": [], "wincompProbe": true,
+  "owned": [], "userdoc": [], "control": [], "gap": [] }

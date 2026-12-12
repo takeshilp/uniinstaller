@@ -829,6 +829,16 @@ pub fn seed_provisioned(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// The stand-in for Windows' features and updates (docs/windows-components.md): `<root>\wincomp.json`, with one row of every kind (a feature with a dependent, a
+/// feature with no files, the cumulative update, the servicing stack, a .NET rollup, a security update, an enablement package, a plain and a permanent
+/// update). On request only. Refuses a real environment.
+pub fn seed_components(env: &Env) -> Result<()> {
+    if !env.sandbox {
+        return Err(Error("the components stand-in exists only in a sandbox".into()));
+    }
+    crate::wincomp::fake::save(env, &crate::wincomp::fake::sample())
+}
+
 /// Where the startup manager's stand-in programs live (`seed_startup`).
 pub fn startup_dir(env: &Env) -> PathBuf {
     pf(env).join("Sandbox Startup")

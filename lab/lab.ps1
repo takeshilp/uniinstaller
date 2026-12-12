@@ -37,10 +37,16 @@ function Wait-Guest([string]$Dir) {
         Start-Sleep 1
     }
     # Only once started.txt exists can "no sandbox" mean the guest exited early.
-    $missing = 0
+    $missing = 0; $rebootSeen = $null
     while (-not (Test-Path "$Dir\done.json")) {
         if (((Get-Date) - $start).TotalMinutes -gt $TimeoutMin) { return 'timeout' }
         if (Test-SandboxRunning) { $missing = 0 } else { $missing++ }
+        # An in-guest restart (wincomp scenarios): the guest may vanish for a while and must run its logon command again; bounded wait, then 'reboot-lost'.
+        if ((Test-Path "$Dir\reboot-requested.txt") -and -not (Test-Path "$Dir\phase2-started.txt")) {
+            if (-not $rebootSeen) { $rebootSeen = Get-Date }
+            if (((Get-Date) - $rebootSeen).TotalMinutes -gt 8) { return 'reboot-lost' }
+            $missing = 0
+        }
         if ($missing -ge 3) { return 'exited' }
         Start-Sleep 10
     }

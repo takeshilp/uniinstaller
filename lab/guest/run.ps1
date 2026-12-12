@@ -142,6 +142,9 @@ try {
 
     # Explorer menu probe (docs/explorer-menu.md S0): no install, no snapshots, its own file; return runs the finally block below.
     if ($sc.menuProbe) { . "$lab\guest\menu-probe.ps1"; Invoke-MenuProbe; $done.ok = $true; return }
+    # Windows components probe (docs/windows-components.md S0): phase 1 ends with an in-guest restart; the logon command runs this script again and phase 2 finishes the run.
+    if ($sc.wincompProbe) { . "$lab\guest\wincomp-probe.ps1"; Invoke-WincompProbe; $done.ok = $true; return }
+    if ($sc.wincompList) { . "$lab\guest\wincomp-list.ps1"; Invoke-WincompList; $done.ok = $true; return }
     if ($sc.managersProbe) { . "$lab\guest\managers.ps1"; Invoke-ManagersProbe; $done.ok = $true; return }
     if ($sc.sigOffline) { . "$lab\guest\sig-offline.ps1"; Invoke-SigOffline; $done.ok = $true; return }
     if ($sc.sigContainer) { . "$lab\guest\sig-offline.ps1"; . "$lab\guest\sig-container.ps1"; Invoke-SigContainer; $done.ok = $true; return }
@@ -480,6 +483,8 @@ try {
     Step "error: $_ ($($_.InvocationInfo.ScriptName):$($_.InvocationInfo.ScriptLineNumber) $($_.InvocationInfo.Line.Trim()))"
 } finally {
     if ($bobProc -and -not $bobProc.HasExited) { Stop-Process -Id $bobProc.Id -Force -ErrorAction SilentlyContinue }
-    $done | ConvertTo-Json -Depth 10 | Set-Content "$out\done.json" -Encoding UTF8
-    if (Test-Guest) { shutdown.exe /s /t 5 }   # a timeout above 0 implies /f
+    if (-not $script:Rebooting) {   # a restart in progress (wincomp-probe phase 1) writes no verdict and no shutdown: the next run of this script does
+        $done | ConvertTo-Json -Depth 10 | Set-Content "$out\done.json" -Encoding UTF8
+        if (Test-Guest) { shutdown.exe /s /t 5 }
+    }   # a timeout above 0 implies /f
 }

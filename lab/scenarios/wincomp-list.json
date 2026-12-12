@@ -1,0 +1,3 @@
+{ "about": "Windows components list gate (docs/windows-components.md, S3). The product's helper lists features and packages through the DISM API under System32-only DLLs, RedirectionGuard and the process-wide COM security; the guest first records what PowerShell's DISM module says about the same Windows (wcl-ps.json) and where DismHost.exe runs from. The analyzer (rule 44) compares names, states and release types, and checks that DismHost ran from System32\\Dism and left nothing in the temp folders. Nothing here changes the guest or touches the host.",
+  "install": [], "after_install": [], "wincompList": true,
+  "owned": [], "userdoc": [], "control": [], "gap": [] }
