@@ -141,7 +141,7 @@ const state = {
   details: null, detailsError: null,
   history: null, historyError: null,
   browser: null, browserError: null, bquery: '', bclosed: new Set(), bdel: null, bbusy: false, busage: [],
-  startup: null, startupError: null, squery: '', sshowSystem: false, sclosed: new Set(), sbusy: null, sdenied: null, sdel: null, sask: null,
+  startup: null, startupError: null, squery: '', sshowSystem: false, sclosed: new Set(), sbusy: null, sdenied: null, sdel: null, sask: null, sigs: new Map(), sigBusy: false, sigFail: false,
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
   selected: new Set(), expanded: new Set(),
@@ -508,13 +508,28 @@ const sEntry = (id) => state.startup?.entries.find((e) => e.id === id);
 const sLacksRights = (e) => e.scope === 'machine' && !state.info.elevated && !helperOn();
 // What the row shows instead of a switch: why it is only shown (a report-only reason, or a block of the core).
 const sNoSwitch = (e) => (e.reportOnly ? S.startupReadOnly[e.reportOnly] || S.startupPills.readonly : e.blocks.length ? S.startupBlock[e.blocks[0].code] || S.startupPills.protected : e.state === 'unknown' ? S.startupReadOnly.flags : '');
-const sVisible = (e) => state.sshowSystem || !e.system;
-const sMatch = (e, q) => !q || [e.name, e.command, e.owner?.name || ''].some((t) => t.toLowerCase().includes(q));
+// Signatures (docs/signatures.md): display only, never a block or a permission. `SIG_OFFLINE_BUILD` is the Windows build of the lab run `sig-offline` that proved
+// the no-network claim; the page never says "без сети" about the check before it passes.
+// shortcut: the lab did not demonstrate the download of a missing Microsoft root (Windows never attempted it in the guest), so the line claims only revocation and issuer certificates, upgrade: a control that fires on a real machine or a newer build.
+const SIG_OFFLINE_BUILD = '26100.10075'; // run 20261212-044355, docs/lab-scenarios.md
+const looksMs = (g) => !g.microsoft && /microsoft/i.test(visRaw(g.name));
+const sigLine = (g) => (g.state === 'valid' ? S.sigValid(visRaw(g.name)) : g.state === 'none' ? S.sigNone : g.state === 'bad' ? S.sigBad[g.why] || S.sigBad.malformed : g.state === 'untrusted' ? S.sigUntrusted[g.why] || S.sigUntrusted.other : S.sigSkip[g.why] || S.sigSkip.failed);
+const sigKey = (p) => String(p).toLowerCase();
+const sigOf = (e) => (e.file ? state.sigs.get(sigKey(e.file)) : undefined);
+// A row of the Windows folder stays visible with system rows hidden when its file is unsigned, badly signed, untrusted or signed by a non-Microsoft
+// certificate; `unchecked` never unhides a row. The check looks at the host of a service or a task, not at its DLL (docs/signatures.md).
+const sysOdd = (e) => { const g = sigOf(e); return !!g && (['none', 'bad', 'untrusted'].includes(g.state) || (g.state === 'valid' && !g.microsoft)); };
+const sVisible = (e) => state.sshowSystem || !e.system || sysOdd(e);
+const sMatch = (e, q) => !q || [e.name, e.command, e.owner?.name || '', sigOf(e)?.name || ''].some((t) => t.toLowerCase().includes(q));
 function sPills(e) {
   const P = S.startupPills, out = [];
   if (e.fileState === 'gone') out.push(['danger', P.broken]);
   if (e.fileState === 'unavailable') out.push(['warn', P.unavailable]);
   if (e.system) out.push(['muted', P.system]);
+  const g = sigOf(e);
+  if (g?.state === 'none') out.push(['warn', P.unsigned]);
+  if (g?.state === 'bad') out.push(['danger', P.sigBad]);
+  if (g?.state === 'untrusted' && g.why === 'distrusted') out.push(['danger', P.distrusted]);
   if (e.kind === 'runOnce') out.push(['muted', P.once]);
   if (e.kind === 'policy') out.push(['muted', P.policy]);
   if (e.kind === 'package') out.push(['muted', S.pkgState[e.pkgState] || S.pkgState.unknown]);
@@ -531,10 +546,14 @@ function sSecond(e) {
   if (e.kind === 'service' && e.start?.delayed) bits.push(S.startupServiceDelayed);
   if (e.lastRunMs) bits.push(S.startupLastRun(fmtDate(e.lastRunMs)));
   if (e.disabledMs && e.state === 'off') bits.push(S.startupDisabledAt(fmtDate(e.disabledMs)));
+  const g = sigOf(e);
+  if (g?.state === 'valid') bits.push(looksMs(g) ? S.sigLooksMs : S.startupSigner(visRaw(g.name)));
+  if (g?.state === 'untrusted' && g.why !== 'distrusted') bits.push(S.startupSigUntrusted);
+  if (e.system && sysOdd(e) && !state.sshowSystem) bits.push(S.startupSysShown);
   return bits.filter(Boolean).join(' · ');
 }
 function startupRow(e) {
-  const why = sNoSwitch(e), tip = why || e.command;
+  const why = sNoSwitch(e), g = sigOf(e), tip = [why || e.command, g && sigLine(g)].filter(Boolean).join('\n');
   const owner = e.owner ? `<span class="muted sowner" title="${esc(e.owner.name)}">${esc(e.owner.name)}</span>` : '<span class="sowner"></span>';
   const head = `<span class="grow"><div class="nameline"><span class="name">${esc(e.name)}</span>${sPills(e)}</div><div class="muted hideshort sline" title="${esc(tip)}">${esc(why && e.reportOnly ? `${why} · ${sSecond(e)}` : sSecond(e))}</div></span>${owner}`;
   if (why) return `<div class="card row srow ro" data-act="sro" data-id="${esc(e.id)}" tabindex="-1" aria-label="${esc(`${e.name}: ${why}`)}">${head}<span class="chkgap"></span></div>`;
@@ -554,7 +573,7 @@ function viewStartup() {
     const unread = st.unread.length ? strip('warn', [S.startupUnread(st.unread.length), st.unread.join('\n')]) : '';
     const rights = st.entries.some((e) => sLacksRights(e) && !e.reportOnly && sVisible(e)) ? strip('info', S.startupRights, grantBtn()) : '';
     const denied = state.sdenied ? strip('warn', S.startupDenied, `${grantBtn()}${helperOn() ? `<button class="btn secondary" data-act="startup-retry" ${dis()}>${S.startupRetry}</button>` : ''}`) : '';
-    body = `${unread}${rights}${denied}<p class="count" id="scount" role="status"></p><div id="slist" data-rove=".group-toggle, button[role=switch], .srow.ro" data-before="#sq"></div>`;
+    body = `${unread}${rights}${denied}<p class="count" id="scount" role="status"></p><div class="fine" id="ssig" role="status"></div><div id="slist" data-rove=".group-toggle, button[role=switch], .srow.ro" data-before="#sq"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${tool}${body}</div>`, bar: '' };
 }
@@ -564,6 +583,10 @@ function renderStartupList() {
   const q = state.squery.trim().toLowerCase(), all = state.startup.entries;
   const shown = all.filter((e) => sVisible(e) && sMatch(e, q)), hiddenSys = all.filter((e) => !sVisible(e)).length;
   $('#scount').textContent = S.startupCount(shown.length, state.sshowSystem ? 0 : hiddenSys);
+  const files = [...new Set(all.filter((e) => e.fileState === 'present' && e.file).map((e) => sigKey(e.file)))];
+  const unc = files.map((f) => state.sigs.get(f)).filter((g) => g?.state === 'unchecked');
+  setHtml($('#ssig'), [state.sigBusy && S.startupSigChecking, state.sigFail && S.startupSigFailed, unc.length && S.startupSigUnchecked(unc.length), unc.some((g) => g.why === 'catalogUnavailable') && S.startupSigCatalog]
+    .filter(Boolean).map((t) => `<div>${esc(t)}</div>`).join(''));
   const groups = SGROUPS.map((g) => [g, shown.filter((e) => sgroupOf(e) === g)]).filter(([, v]) => v.length);
   list.innerHTML = !all.length ? `<div class="card muted">${S.startupEmpty}</div>` : !groups.length ? `<div class="card muted">${S.nothingFound}</div>` : groups.map(([g, rows]) => {
     const open = !state.sclosed.has(g);
@@ -572,8 +595,28 @@ function renderStartupList() {
   roveApply(list);
 }
 async function loadStartup() {
+  sigSeq++; // a check still running belongs to the old list: its answer is dropped and a new one follows
   set({ startup: null, startupError: null });
-  try { set({ startup: await invoke('startup_list') }); } catch (e) { set({ startupError: errText(e) }); }
+  try { set({ startup: await invoke('startup_list') }); } catch (e) { set({ startupError: errText(e) }); return; }
+  loadSigs();
+}
+// The signatures of the list's present files, one call at a time: a reload while a check runs waits for it (`sigAgain`); an answer of an older call is dropped.
+// After a switch the rows keep the signer of their file (a switch does not change the file), so no new call.
+let sigSeq = 0, sigAgain = false;
+async function loadSigs() {
+  if (state.sigBusy) { sigAgain = true; return; }
+  const want = [...new Set((state.startup?.entries || []).filter((e) => e.fileState === 'present' && e.file).map((e) => e.file))];
+  if (!want.length) return;
+  const n = ++sigSeq;
+  set({ sigBusy: true, sigFail: false });
+  let got = null;
+  try { got = await invoke('startup_sigs', { paths: want }); } catch { got = null; }
+  if (n === sigSeq) {
+    const m = new Map(state.sigs);
+    for (const [p, g] of got || []) m.set(sigKey(p), g);
+    set({ sigs: m, sigFail: !got, sigBusy: false });
+  } else set({ sigBusy: false });
+  if (sigAgain || n !== sigSeq) { sigAgain = false; loadSigs(); }
 }
 // What a failed switch means to the page: a stale binding reloads the list, "access denied" offers the rights, anything else is the usual error banner.
 function startupFail(e, entry, on) {
@@ -1121,6 +1164,17 @@ function whoHit(h) {
     + `${h.text ? `<div class="s mono">${vis(h.text)}</div>` : ''}</span>${pills}</div>`;
 }
 
+// The signature row of "О файле" (docs/signatures.md): the state sentence, for a valid one how and when it was signed, the Windows code behind it and the two
+// honest limits (no revocation check, a valid signature is not a safety verdict). The warning strip for a Microsoft-like name goes below the table.
+function whoSig(g) {
+  const lines = [`<span>${vis(sigLine(g))}</span>`];
+  if (g.state === 'valid') lines.push(`<span class="fine">${esc([S.sigKind[g.kind], g.signedMs ? S.sigWhen(fmtDate(g.signedMs)) : S.sigNoTime, g.microsoft && S.sigMicrosoft].filter(Boolean).join(' · '))}</span>`);
+  if (g.code) lines.push(`<span class="fine mono">${esc(S.sigCode(g.code))}</span>`);
+  if (['valid', 'bad', 'untrusted'].includes(g.state)) lines.push(`<span class="fine">${esc(S.sigRevocation)}</span>`);
+  if (['valid', 'bad', 'untrusted'].includes(g.state) && SIG_OFFLINE_BUILD) lines.push(`<span class="fine">${esc(S.sigOffline(SIG_OFFLINE_BUILD))}</span>`);
+  return `<dt>${S.kWhoSig}</dt><dd><span>${lines.join('<br>')}</span></dd>`;
+}
+
 function whoFacts(r) {
   const f = r.facts;
   const row = (k, v) => `<dt>${k}</dt><dd><span>${v}</span></dd>`;
@@ -1134,9 +1188,11 @@ function whoFacts(r) {
   const hash = f.sha256
     ? `<dt>${S.kWhoHash}</dt><dd><span><input type="text" class="mono" id="whohash" readonly value="${esc(f.sha256)}"></span><button class="btn secondary" data-act="who-copy">${S.whoCopy}</button></dd>`
     : row(S.kWhoHash, vis(`${S.whoHashSkip[f.hashSkipped] || ''}${f.hashDetail ? ` (${f.hashDetail})` : ''}`));
+  const sig = f.signature ? whoSig(f.signature) : '';
+  const sigNotes = f.signature?.state === 'valid' && looksMs(f.signature) ? `<div class="strip warn" style="margin:16px 0 0"><span>${esc(S.sigLooksMs)}</span></div>` : '';
   const hashNotes = f.sha256 ? `<div class="fine" style="margin-top:10px">${S.whoHashLocal}</div><div class="fine">${S.whoHashAv}</div>` : '';
   const notes = r.notes.map((n) => `<div class="strip info" style="margin:16px 0 0"><span>${esc(S.whoNotes[n] || n)}</span></div>`).join('');
-  return `<div class="card"><h3 style="margin-bottom:16px">${r.folder ? S.whoFolderTitle : S.whoFileTitle}</h3><dl class="kv">${rows.join('')}${hash}</dl>${hashNotes}${notes}
+  return `<div class="card"><h3 style="margin-bottom:16px">${r.folder ? S.whoFolderTitle : S.whoFileTitle}</h3><dl class="kv">${rows.join('')}${hash}${sig}</dl>${hashNotes}${sigNotes}${notes}
     <div class="fine" style="margin-top:10px">${esc(S.whoWhen(fmtDate(r.createdMs)))}</div></div>`;
 }
 
@@ -1168,7 +1224,7 @@ views.who = () => {
     : w.report ? whoResult(w.report) : '';
   const bar = w.report && !w.busy ? `<div></div><div class="acts"><button class="btn primary" data-act="who-export">${S.whoExport}</button></div>` : '';
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.whoTitle}</h1><p class="subtitle">${S.whoSub}</p></div><span class="badge call">${S.refsBadge}</span></div>
-    ${strip('warn', S.whoNote)}${form}${body}</div>`, bar };
+    ${strip('warn', w.report?.facts?.signature?.state === 'valid' ? [S.whoNote[0], `${S.whoNote[1]} ${S.whoSigNotSafe}`] : S.whoNote)}${form}${body}</div>`, bar };
 };
 
 

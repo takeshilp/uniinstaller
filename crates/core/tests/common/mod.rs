@@ -80,3 +80,12 @@ pub fn snapshot(f: &Fixture) -> (Vec<(String, u64)>, RegNode) {
     let key = RegPath::new(Hive::Hkcu, View::V64, format!(r"Software\uniinstaller-tests\{}", f.tag));
     (files, registry::capture(&key).unwrap())
 }
+
+/// How a test binary starts itself as a signature worker (docs/signatures.md): the test binary must hold a test named `sig_worker_entry` that calls
+/// `uni_core::sig::worker_main` when `UNIINSTALLER_SIG_WORKER` is set (the pipe name travels in the environment: libtest would take an argument for a filter).
+pub fn sig_cmd() -> uni_core::sig::WorkerCmd {
+    let mut c = uni_core::sig::WorkerCmd::own(&["--exact", "sig_worker_entry", "--nocapture"]).unwrap();
+    c.args.pop();
+    c.env = vec![("UNIINSTALLER_SIG_WORKER".into(), "{pipe}".into()), ("UNIINSTALLER_SIG_TEST".into(), "1".into())];
+    c
+}

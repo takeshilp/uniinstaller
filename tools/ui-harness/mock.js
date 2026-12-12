@@ -217,6 +217,15 @@
       { source: 'task', name: 'Blue Helper Update', place: '\\Blue Helper Update', text: 'powershell -enc ...', byName: false, decoded: true, disabled: false },
       { source: 'process', name: 'helper.exe', place: 'PID 4242', text: null, byName: false, decoded: false, disabled: false },
     ], unchecked: [{ source: 'task', why: 'rights', count: 3, place: null, detail: null }], dropped: 0, droppedUnchecked: 0 };
+  // SIG-WHO-MOCK: the signature row of "О файле" (docs/signatures.md); one report per shot.
+  const sgd = { name: 'Microsoft Windows', microsoft: true, state: 'valid', kind: 'catalog', signedMs: 1794207984797 };
+  const whoSigs = {
+    whosig: sgd,
+    whosigbad: { name: 'Zip Works Ltd', microsoft: false, state: 'bad', kind: 'embedded', why: 'digest', code: 2148073488 },
+    whosignone: { name: '', microsoft: false, state: 'none' },
+    whosigskip: { name: '', microsoft: false, state: 'unchecked', why: 'cloud' },
+    whosigfakems: { name: 'Microsoft Windows', microsoft: false, state: 'valid', kind: 'embedded', signedMs: 1794207984797 },
+  };
   const batchRecord = { id: 'b-1', endedMs: 1795000100000, stopped: null, items: [
     { appId: 'HKCU64:b', name: 'Blue Notes', opId: 'op-1', status: 'completed' },
     { appId: 'HKCU64:a', name: 'Audio Studio', opId: 'op-2', status: 'awaitingReview' },
@@ -278,7 +287,7 @@
     force_pick: () => fpath,
     force_check: forceCheck,
     force_run: () => op,
-    who_find: () => (is('whobusy') ? never() : is('whoerr') ? Promise.reject('who: not a local absolute path') : whoReport),
+    who_find: () => (is('whobusy') ? never() : is('whoerr') ? Promise.reject('who: not a local absolute path') : whoSigs[shotName] ? { ...whoReport, facts: { ...whoReport.facts, signature: whoSigs[shotName] } } : whoReport),
     retention_run: () => {
       const row = (n, name, bytes) => summary('op-' + n, name, 'completed', { backupBytes: bytes });
       const names = ['Audio Studio', 'Diagram Maker Professional Edition', 'Cloud Sync Client', 'Fast Zip', 'Game Launcher'];
@@ -529,7 +538,8 @@
   const sx = window.__sx = { mode: 'ok', calls: [] };
   if (shotName.startsWith('startup')) {
     let n = 0;
-    const se = (kind, scope, name, extra) => ({ id: kind + ':' + (++n), kind, scope, name, place: '', command: '"C:' + BSL + 'Program Files' + BSL + name + BSL + name + '.exe" --background', file: null, fileState: 'present', state: 'on', pkgState: null, disabledMs: null, lastRunMs: null,
+    const sigShot = shotName.startsWith('startupsig'), sigFiles = {}, sigDef = (kind, name) => { if (!sigShot || kind === 'package') return null; const f = 'C:' + BSL + 'Apps' + BSL + name.replace(/[^A-Za-z0-9]+/g, '') + '.exe'; sigFiles[f] = name; return f; };
+    const se = (kind, scope, name, extra) => ({ id: kind + ':' + (++n), kind, scope, name, place: '', command: '"C:' + BSL + 'Program Files' + BSL + name + BSL + name + '.exe" --background', file: sigDef(kind, name), fileState: 'present', state: 'on', pkgState: null, disabledMs: null, lastRunMs: null,
       owner: null, signer: null, system: false, reportOnly: null, trigger: null, start: null, blocks: [], deletable: false, byUs: null, seen: String(n).padStart(64, '0'), seenDelete: String(n + 100).padStart(64, '0'), ...extra });
     const gone = { fileState: 'gone', deletable: true };
     const entries = is('startupemptysb') ? [] : [
@@ -555,9 +565,26 @@
       se('service', 'machine', 'Gone Service', { start: { delayed: false, triggered: false }, ...gone }),
       se('service', 'machine', 'Protected Service', { start: { delayed: false, triggered: false }, blocks: [{ code: 'protectedPath', detail: 'launch-protected' }] }),
     ];
+    // SIG-STARTUP-MOCK: what the worker would answer per file (docs/signatures.md); a shot named startupsig* gives the rows a file.
+    const sg = (name, ms, extra) => ({ name, microsoft: ms, state: 'valid', kind: 'embedded', signedMs: 1794207984797, ...extra });
+    const msOk = sg('Microsoft Windows', true, { kind: 'catalog' });
+    const sigByName = {
+      'Cloud Sync Client': sg('Cloud Sync Inc', false),
+      'Fast Zip Tray': { name: '', microsoft: false, state: 'none' },
+      'Audio Studio Helper': { name: 'Audio Studio GmbH', microsoft: false, state: 'bad', kind: 'embedded', why: 'digest', code: 2148098052 },
+      'Blue Notes.lnk': { name: 'Blue Notes Ltd', microsoft: false, state: 'untrusted', kind: 'embedded', why: 'root', code: 2148204809 },
+      'Cloud Sync Logon': { name: 'Shady Software', microsoft: false, state: 'untrusted', kind: 'embedded', why: 'distrusted', code: 2148204811 },
+      'Update Check': sg('Microsoft Windows', false),
+      'Windows Security Notification': msOk,
+      'Windows Maintenance': msOk,
+    };
+    if (is('startupsigsyssb')) sigByName['Windows Security Notification'] = { name: '', microsoft: false, state: 'none' };
+    if (is('startupsigunchecksb')) { sigByName['Windows Security Notification'] = { name: '', microsoft: false, state: 'unchecked', why: 'denied' }; sigByName['Windows Maintenance'] = { name: '', microsoft: false, state: 'unchecked', why: 'denied' }; }
+    if (is('startupsigcatsb')) sigByName['Windows Maintenance'] = { name: '', microsoft: false, state: 'unchecked', why: 'catalogUnavailable', code: 2164260864 };
     const list = () => ({ entries: entries.map((e) => ({ ...e })), unread: is('startupunreadsb') ? ['HKLM Run: Access is denied. (os error 5)', 'scheduled tasks: Access is denied. (os error 5)'] : [], elevated: false, viaHelper: false });
     Object.assign(handlers, {
       startup_list: () => (sx.lists = (sx.lists || 0) + 1, is('startuploadsb') ? never() : sx.slow ? new Promise((r) => setTimeout(() => r(list()), sx.slow)) : list()),
+      startup_sigs: (a) => (sx.sigCalls = (sx.sigCalls || 0) + 1, sx.sigPaths = a.paths, is('startupsigloadsb') ? never() : a.paths.filter((f) => sigFiles[f] && sigByName[sigFiles[f]]).map((f) => [f, sigByName[sigFiles[f]]])),
       startup_set: (a) => {
         sx.calls.push(a);
         const e = entries.find((x) => x.id === a.id);
@@ -1511,7 +1538,7 @@
     if (['forcechecking', 'forcerefused', 'forcelisted', 'forceconfirm', 'forceready'].includes(s)) await click('[data-act="force-pick-folder"]');
     if (s === 'forceready') { await wait(200); await click('[data-act="force-un"][data-i="0"]'); }
     if (s.startsWith('who')) await click('[data-act="who-open"]');
-    if (['whobusy', 'whoerr', 'whoresult'].includes(s)) { await type('#whopath', whoReport.target); await click('[data-act="who-find"]'); }
+    if (['whobusy', 'whoerr', 'whoresult', 'whosig', 'whosigbad', 'whosignone', 'whosigskip', 'whosigfakems'].includes(s)) { await type('#whopath', whoReport.target); await click('[data-act="who-find"]'); }
     if (s.startsWith('trace')) await click('[data-act="trace-open"]');
     if (['tracepicked', 'tracebefore', 'tracerunning', 'tracelaunch', 'tracedone'].includes(s)) await click('[data-act="trace-pick"]');
     if (['tracebefore', 'tracerunning', 'tracelaunch', 'tracedone'].includes(s)) await click('[data-act="trace-begin"]');
@@ -1654,6 +1681,29 @@
       ok('history: the row is named and has the АВТОЗАГРУЗКА pill', /Автозагрузка: битые записи/.test(txt('#hlist')) && /АВТОЗАГРУЗКА/.test(txt('#hlist')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // The signature column of the startup tab: shots startupsigsb, startupsigloadsb, startupsigsyssb, startupsigunchecksb, startupsigcatsb and the self-test.
+    if (s === 'startupsigchecksb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 500)));
+      const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
+      const rowOf = (name) => qa('.srow').find((r) => r.querySelector('.name')?.textContent === name);
+      await wait(300);
+      ok('one startup_sigs call with the present files only', sx.sigCalls === 1 && sx.sigPaths.length > 5 && sx.sigPaths.every((f) => /^C:\\Apps\\/.test(f)) && new Set(sx.sigPaths).size === sx.sigPaths.length);
+      ok('unsigned row has the БЕЗ ПОДПИСИ pill', /БЕЗ ПОДПИСИ/.test(rowOf('Fast Zip Tray')?.textContent || ''));
+      ok('bad signature has the ПОДПИСЬ ПОВРЕЖДЕНА pill', /ПОДПИСЬ ПОВРЕЖДЕНА/.test(rowOf('Audio Studio Helper')?.textContent || ''));
+      ok('distrusted certificate has its pill, a plain unknown root does not', /ЗАПРЕЩЁННЫЙ СЕРТИФИКАТ/.test(rowOf('Cloud Sync Logon')?.textContent || '') && !/ЗАПРЕЩЁННЫЙ/.test(rowOf('Blue Notes.lnk')?.textContent || ''));
+      ok('valid signer shown in the second line', /подписано: Cloud Sync Inc/.test(rowOf('Cloud Sync Client')?.textContent || ''));
+      ok('Microsoft-looking name without the Microsoft flag is called out', /Имя похоже на Microsoft/.test(rowOf('Update Check')?.textContent || ''));
+      ok('valid Microsoft system rows stay hidden', !rowOf('Windows Security Notification') && !rowOf('Windows Maintenance'));
+      ok('no unchecked line when nothing is unchecked', !/не проверена/.test(txt('#ssig')) && !/Проверяем/.test(txt('#ssig')));
+      const sb = q('#sq'); sb.value = 'cloud sync inc'; sb.dispatchEvent(new Event('input', { bubbles: true })); await wait(100);
+      ok('search finds a row by its signer', !!rowOf('Cloud Sync Client') && !rowOf('Fast Zip Tray'));
+      sb.value = ''; sb.dispatchEvent(new Event('input', { bubbles: true })); await wait(100);
+      q('[data-act="show-system"]').click(); await wait(150);
+      ok('show system lists the Microsoft rows', !!rowOf('Windows Security Notification') && !!rowOf('Windows Maintenance'));
+      ok('no second startup_sigs call for a filter change', sx.sigCalls === 1);
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
     // STARTUP-SHOTS-END
     // BROWSER-SHOTS-BEGIN: the browser extension manager (docs/browser-extensions.md). Shots first, then the self-test `browserkeyssb`.
     if (s.startsWith('browser')) { await click('[role=tab][data-tab="browser"]'); await wait(300); }

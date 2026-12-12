@@ -4,7 +4,7 @@
 //! Manager reads each holder's version resource, the shell reads `.lnk` files (`shortcuts::link_command`), WMI and the Task Scheduler run in their
 //! services.
 // shortcut: report only: no remove, kill or quarantine; each would need its own blocks, backup, restore and lab scenario (docs/who-references.md).
-// shortcut: no signature check: it parses the file's bytes in our process and its network behaviour is not measured; stage 5c, the owner's decision.
+// The target's signature is read by `sig` (a worker process, never in this one) and only when the caller passes `find_with` a closure (docs/signatures.md).
 use crate::env::Env;
 use crate::model::*;
 use crate::native::ft;
@@ -15,7 +15,7 @@ use crate::shortcuts::ComGuard;
 use crate::{Result, elevation, now_ms, rm, shortcuts, sysobj};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::c_void;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use crate::wide;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -56,14 +56,14 @@ thread_local! { static LOOKS: std::cell::RefCell<Vec<PathBuf>> = const { std::ce
 
 /// Every path this module hands to the file system goes through here, so a test can list them (`only_the_target_and_startup_are_looked_at`) and
 /// scan this file for calls that do not (`every_disk_call_goes_through_look`).
-fn look(p: &Path) -> &Path {
+pub(crate) fn look(p: &Path) -> &Path {
     #[cfg(test)]
     LOOKS.with(|l| l.borrow_mut().push(p.to_path_buf()));
     p
 }
 
 /// The literal `\\?\` form used for every disk call here: no device names, no trailing-dot stripping, long paths.
-fn verbatim(p: &Path) -> PathBuf {
+pub(crate) fn verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     if s.starts_with(r"\\?\") { p.to_path_buf() } else { PathBuf::from(format!(r"\\?\{s}")) }
 }
@@ -436,23 +436,23 @@ pub(crate) fn walk(p: &Path) -> Walked {
 }
 
 /// What `find` knows about the target before any place is read.
-struct Subject {
-    long: PathBuf,
-    short: PathBuf,
+pub(crate) struct Subject {
+    pub(crate) long: PathBuf,
+    pub(crate) short: PathBuf,
     /// The long path as typed on a SUBST drive, when it differs.
-    typed: Option<PathBuf>,
-    folder: bool,
-    exists: bool,
+    pub(crate) typed: Option<PathBuf>,
+    pub(crate) folder: bool,
+    pub(crate) exists: bool,
     /// A local disk, an existing file, no link or cloud placeholder on the way: its bytes may be hashed and the Restart Manager asked.
-    readable: bool,
-    local: bool,
-    notes: Vec<WhoNote>,
+    pub(crate) readable: bool,
+    pub(crate) local: bool,
+    pub(crate) notes: Vec<WhoNote>,
     info: Option<Info>,
 }
 
 /// The path as typed (already cleaned) -> where it really is. Drive: a network drive is refused, a SUBST drive is followed as text, anything but a
 /// local disk is not touched at all.
-fn resolve(typed: &Path, ended: bool, dev_of: &dyn Fn(char) -> Option<String>) -> Result<Subject> {
+pub(crate) fn resolve(typed: &Path, ended: bool, dev_of: &dyn Fn(char) -> Option<String>) -> Result<Subject> {
     let (cur, local, hops) = drive_resolve(&typed.to_string_lossy(), dev_of)?;
     let mut notes = if hops.is_empty() { vec![] } else { vec![WhoNote::Subst] };
     let w = if local {
@@ -490,7 +490,7 @@ fn filetime_ms(ft: u64) -> Option<u64> {
 
 // ---------- hash ----------
 
-fn skip_of(e: &io::Error) -> (HashSkip, Option<String>) {
+pub(crate) fn skip_of(e: &io::Error) -> (HashSkip, Option<String>) {
     match e.raw_os_error() {
         Some(32 | 33) => (HashSkip::InUse, None),
         Some(5) => (HashSkip::Denied, None),
@@ -514,7 +514,17 @@ impl Drop for HashGuard {
 /// the final path of the handle must still be the path asked for, or a link was put in the way after the walk (`Changed`).
 // shortcut: a folder swapped for a junction after the walk is followed by Windows when the file is opened (the hash then ends `Changed` by the final-path
 // check, after the fact); only a program already running as this user can win that race.
+#[cfg(test)]
 fn hash(p: &Path, cap: u64) -> std::result::Result<String, (HashSkip, Option<String>)> {
+    hash_with(p, cap, None).map(|r| r.0)
+}
+
+/// What `find_with` calls right after the hash, with the hashed handle and the walked path, before the handle closes: the signature check
+/// (`sig::check_after_hash`).
+pub type AfterHash<'a> = &'a dyn Fn(&File, &Path) -> Signer;
+
+/// `hash`, and the answer of `after` on the file just hashed.
+fn hash_with(p: &Path, cap: u64, after: Option<AfterHash>) -> std::result::Result<(String, Option<Signer>), (HashSkip, Option<String>)> {
     let mut f = OpenOptions::new().read(true).share_mode(1 | 4 /* READ | DELETE */).custom_flags(0x0800_0000 | 0x0010_0000 /* SEQUENTIAL_SCAN | OPEN_NO_RECALL */).open(look(&verbatim(p))).map_err(|e| skip_of(&e))?;
     match crate::paths::final_path(&f) {
         Ok(fp) if norm(&fp) == norm(p) => {}
@@ -561,7 +571,7 @@ fn hash(p: &Path, cap: u64) -> std::result::Result<String, (HashSkip, Option<Str
     if st.is_err() {
         return Err(bad("BCryptFinishHash", st));
     }
-    Ok(out.iter().map(|x| format!("{x:02x}")).collect())
+    Ok((out.iter().map(|x| format!("{x:02x}")).collect(), after.map(|a| a(&f, p))))
 }
 
 // ---------- the collector ----------
@@ -1088,6 +1098,12 @@ fn real_consumers(ns: &str) -> io::Result<Vec<Consumer>> {
 // LSA and print providers, `RunOnceEx`, `StartupApproved` (the disabled flags), BAM, MuiCache, UserAssist and task COM-handler actions; each is a few lines
 // to add (docs/who-references.md, next steps).
 pub fn find(env: &Env, input: &str) -> Result<WhoReport> {
+    find_with(env, input, None)
+}
+
+/// `find`, and the signature of the target (docs/signatures.md): `after` is called right after the hash with the hashed handle and the walked path, only
+/// when the target was hashed.
+pub fn find_with(env: &Env, input: &str, after: Option<AfterHash>) -> Result<WhoReport> {
     let (typed, ended) = clean_input(input)?;
     let s = resolve(&typed, ended, &dos_device)?;
     let mut needles = vec![Needle { text: squash(&s.long.to_string_lossy()), bare: false }];
@@ -1139,8 +1155,8 @@ pub fn find(env: &Env, input: &str) -> Result<WhoReport> {
         facts.system = i.attrs & 0x4 != 0;
     }
     if s.readable {
-        match hash(&s.long, MAX_HASH) {
-            Ok(h) => facts.sha256 = Some(h),
+        match hash_with(&s.long, MAX_HASH, after) {
+            Ok((h, sig)) => (facts.sha256, facts.signature) = (Some(h), sig),
             Err((why, detail)) => (facts.hash_skipped, facts.hash_detail) = (Some(why), detail),
         }
     } else {

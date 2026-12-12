@@ -19,7 +19,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>...";
+const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--fresh] <file>... | sig-control <file>... | sig-worker <pipe>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -417,6 +417,61 @@ fn pretty(v: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string_pretty(v).map_err(|e| e.to_string())
 }
 
+/// `uni-lab sig [--fresh] <file>...` (rule 37, docs/signatures.md): the product's `sig::check` through its own worker (`uni-lab sig-worker`), from this process's own
+/// rights (the elevated guest). Prints each path with its answer. The worker's hello is checked by the product before any answer is believed
+/// (Low, not elevated, every mitigation on), so a non-`failed` answer means a Low worker ran.
+fn sig_run(args: &[String]) -> Result<i32, String> {
+    let fresh = args.iter().any(|a| a == "--fresh");
+    let paths: Vec<PathBuf> = args.iter().filter(|a| *a != "--fresh").map(PathBuf::from).collect();
+    if paths.is_empty() {
+        return Err(USAGE.to_string());
+    }
+    let cmd = uni_core::sig::WorkerCmd::own(&["sig-worker"]).map_err(|e| e.0)?;
+    let mut checker = uni_core::sig::Checker::new(cmd);
+    let got = checker.check(&paths, fresh);
+    let rows: Vec<_> = paths.iter().zip(&got).map(|(p, s)| serde_json::json!({ "path": p, "signature": s })).collect();
+    let v = serde_json::json!({ "elevated": elevation::is_elevated(), "workers": checker.pids().len(), "lastError": checker.last_error(), "files": rows });
+    println!("{}", pretty(&v)?);
+    Ok(0)
+}
+
+/// Lab-only positive control (never in the product): the same files through WinVerifyTrust in this process with full chain revocation and URL retrieval
+/// allowed, to prove that each observer of the `sig-offline` scenario can see the traffic the product must not cause. Prints the result code per file.
+fn sig_control(files: &[String]) -> Result<i32, String> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{GetLastError, HWND, INVALID_HANDLE_VALUE};
+    use windows::Win32::Security::WinTrust::*;
+    use windows::core::PCWSTR;
+    let mut rows = vec![];
+    for f in files {
+        let wide: Vec<u16> = f.encode_utf16().chain(Some(0)).collect();
+        let mut info = WINTRUST_FILE_INFO { cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: PCWSTR(wide.as_ptr()), ..Default::default() };
+        let mut data = WINTRUST_DATA {
+            cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+            dwUIChoice: WTD_UI_NONE,
+            fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
+            dwUnionChoice: WTD_CHOICE_FILE,
+            dwStateAction: WTD_STATEACTION_VERIFY,
+            dwUIContext: WTD_UICONTEXT_EXECUTE,
+            ..Default::default()
+        };
+        data.Anonymous.pFile = &mut info;
+        let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        let hwnd = HWND(INVALID_HANDLE_VALUE.0);
+        // SAFETY: `info` and `wide` outlive both calls; the state is closed right after the verify.
+        let (code, last) = unsafe {
+            let r = WinVerifyTrust(hwnd, &mut action, &mut data as *mut _ as *mut c_void) as u32;
+            let last = GetLastError().0;
+            data.dwStateAction = WTD_STATEACTION_CLOSE;
+            WinVerifyTrust(hwnd, &mut action, &mut data as *mut _ as *mut c_void);
+            (r, last)
+        };
+        rows.push(serde_json::json!({ "path": f, "code": code, "lastError": last }));
+    }
+    println!("{}", pretty(&serde_json::json!({ "files": rows }))?);
+    Ok(0)
+}
+
 fn run(args: &[String]) -> Result<i32, String> {
     let arg = |i: usize| args.get(i).map(String::as_str).ok_or_else(|| USAGE.to_string());
     let cmd = arg(0)?;
@@ -429,8 +484,12 @@ fn run(args: &[String]) -> Result<i32, String> {
         println!("{v}");
         return Ok(if guest { 0 } else { REFUSED });
     }
+    // The signature worker (docs/signatures.md) is the product's own: it verifies the file handle it is given and does nothing else, so it carries no guest check.
+    if cmd == "sig-worker" {
+        return Ok(uni_core::sig::worker_main(arg(1)?));
+    }
     // The commands that never go through `lab_env`: the same refusal outside the guest, before anything else happens.
-    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client") {
+    if matches!(cmd, "store-probe" | "helper-serve" | "helper-client" | "sig" | "sig-control") {
         if let Err(e) = check_guest(&token_user(), std::env::var_os(LAB_VAR)) {
             eprintln!("refused: {e}");
             return Ok(REFUSED);
@@ -440,6 +499,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         return match cmd {
             "store-probe" => store_probe(arg(1)?, arg(2)?),
             "helper-serve" => helper_serve(arg(1)?, arg(2)?),
+            "sig" => sig_run(&args[1..]),
+            "sig-control" => sig_control(&args[1..]),
             _ => {
                 // after the five fixed arguments: item types for `RestoreItems` or a package kind, and `--point=<app id>`, in any order
                 let rest = &args[6.min(args.len())..];

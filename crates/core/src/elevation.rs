@@ -8,13 +8,15 @@ use crate::{Error, Result};
 use crate::wide;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
-use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSID, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenIntegrityLevel, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
+    CheckTokenMembership, CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetLengthSid, GetTokenInformation, IsTokenRestricted, LUA_TOKEN, PSID, RevertToSelf,
+    SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenImpersonation, TokenIntegrityLevel, TokenPrimary, TokenPrivileges, TokenSessionId, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadToken,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -164,6 +166,100 @@ pub fn admin_enabled() -> bool {
     }
 }
 
+/// A token handle, closed on drop.
+pub struct OwnedToken(pub HANDLE);
+
+// SAFETY: a token handle may be used from any thread.
+unsafe impl Send for OwnedToken {}
+unsafe impl Sync for OwnedToken {}
+
+impl Drop for OwnedToken {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours and closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The integrity RID of the low level (a process the user started may always lower itself).
+pub const LOW_RID: u32 = 4096;
+
+/// A primary token for the signature worker (docs/signatures.md), derived from this process's own token: Low integrity and a filtered token as UAC makes it
+/// (Administrators deny-only, no privileges but the bypass of traverse checking). `CreateProcessAsUserW` accepts it without a privilege because it is a
+/// restricted version of the caller's token. The result is read back: Low, not elevated, not restricted. Never raises rights.
+// shortcut: no restricting SIDs: with Everyone, Users and RESTRICTED (also with Authenticated Users, Interactive, Local, Service and the logon SID) a native
+// worker starts and verifies embedded signatures but the catalog lookup fails (the call to the cryptographic service gets error 1062), so a Low worker can
+// still read the user's own files; upgrade: the AppContainer worker (roadmap 6b).
+pub fn worker_token() -> Result<OwnedToken> {
+    let step = |what: &str, e: windows::core::Error| Error(format!("{what}: {e}"));
+    let mut admin = [0u32; 17]; // SECURITY_MAX_SID_SIZE is 68 bytes
+    let mut size = 68u32;
+    let (mut own, mut restricted, mut primary) = (HANDLE::default(), HANDLE::default(), HANDLE::default());
+    // SAFETY: every buffer outlives its call; each handle is wrapped in `OwnedToken` right away; the label SID is freed with LocalFree.
+    unsafe {
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(PSID(admin.as_mut_ptr() as *mut _)), &mut size).map_err(|e| step("CreateWellKnownSid", e))?;
+        let disable = [SID_AND_ATTRIBUTES { Sid: PSID(admin.as_mut_ptr() as *mut _), Attributes: 0 }];
+        OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &mut own).map_err(|e| step("OpenProcessToken", e))?;
+        let own = OwnedToken(own);
+        // LUA_TOKEN makes a filtered token like UAC's: DISABLE_MAX_PRIVILEGE alone keeps the source's elevated flag (measured in the lab)
+        CreateRestrictedToken(own.0, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, Some(&disable), None, None, &mut restricted).map_err(|e| step("CreateRestrictedToken", e))?;
+        let restricted = OwnedToken(restricted);
+        DuplicateTokenEx(restricted.0, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, None, SecurityImpersonation, TokenPrimary, &mut primary)
+            .map_err(|e| step("DuplicateTokenEx", e))?;
+        let primary = OwnedToken(primary);
+        let text: Vec<u16> = format!("S-1-16-{LOW_RID}").encode_utf16().chain(Some(0)).collect();
+        let mut label_sid = PSID::default();
+        ConvertStringSidToSidW(PCWSTR(text.as_ptr()), &mut label_sid).map_err(|e| step("ConvertStringSidToSidW", e))?;
+        let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: label_sid, Attributes: 0x20 } }; // SE_GROUP_INTEGRITY
+        let len = std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(label_sid);
+        let r = SetTokenInformation(primary.0, TokenIntegrityLevel, &label as *const _ as *const _, len);
+        let _ = LocalFree(Some(HLOCAL(label_sid.0)));
+        r.map_err(|e| step("SetTokenInformation(integrity)", e))?;
+        let (rid, was) = (integrity_rid(primary.0)?, integrity_rid(own.0)?);
+        if rid != LOW_RID || rid > was || token_elevated(primary.0) || IsTokenRestricted(primary.0).is_ok() {
+            return Err(Error(format!("the worker token is not what was asked for (integrity {rid}, source {was})")));
+        }
+        Ok(primary)
+    }
+}
+
+/// An impersonation copy of `t` (for `Impersonating`).
+pub fn impersonation_copy(t: &OwnedToken) -> Result<OwnedToken> {
+    let mut out = HANDLE::default();
+    // SAFETY: the out handle is wrapped at once.
+    unsafe { DuplicateTokenEx(t.0, TOKEN_QUERY | TOKEN_IMPERSONATE, None, SecurityImpersonation, TokenImpersonation, &mut out) }.map_err(|e| Error(format!("DuplicateTokenEx: {e}")))?;
+    Ok(OwnedToken(out))
+}
+
+/// The calling thread runs as token `t` until the guard is dropped (every file call of this thread then runs with its rights). Not `Send`: it ends on the
+/// thread that started it.
+pub struct Impersonating(std::marker::PhantomData<*const ()>);
+
+impl Impersonating {
+    pub fn start(t: &OwnedToken) -> Result<Impersonating> {
+        // SAFETY: a null thread means the calling thread; the token is an impersonation token.
+        unsafe { SetThreadToken(None, Some(t.0)) }.map_err(|e| Error(format!("SetThreadToken: {e}")))?;
+        Ok(Impersonating(std::marker::PhantomData))
+    }
+}
+
+impl Drop for Impersonating {
+    fn drop(&mut self) {
+        // SAFETY: no arguments.
+        let _ = unsafe { RevertToSelf() };
+    }
+}
+
+/// How many privileges of `token` are enabled besides the bypass of traverse checking (a unit test's probe).
+pub fn enabled_privileges(token: HANDLE) -> Result<usize> {
+    let buf = token_info(token, TokenPrivileges)?;
+    // SAFETY: the buffer holds a TOKEN_PRIVILEGES written by GetTokenInformation: a count and that many entries.
+    let tp = unsafe { &*(buf.as_ptr() as *const TOKEN_PRIVILEGES) };
+    // SAFETY: `PrivilegeCount` entries follow the header in the same buffer.
+    let all = unsafe { std::slice::from_raw_parts(tp.Privileges.as_ptr(), tp.PrivilegeCount as usize) };
+    // SE_PRIVILEGE_ENABLED is 2; SeChangeNotifyPrivilege has the LUID 23
+    Ok(all.iter().filter(|p| p.Attributes.0 & 2 != 0 && p.Luid.LowPart != 23).count())
+}
+
 /// A process started with the `runas` verb.
 pub struct Elevated(HANDLE);
 
@@ -239,6 +335,26 @@ mod tests {
         assert!(rid >= 8192, "{rid}");
         if is_elevated() {
             assert!(rid >= 12288, "an elevated token has high integrity: {rid}");
+        }
+    }
+
+    /// The worker token (docs/signatures.md): Low, filtered, no privileges, Administrators deny-only, restricted exactly when asked; an impersonating
+    /// thread really runs as it and reverts on drop.
+    #[test]
+    fn worker_token_is_low_and_impersonation_reverts() {
+        {
+            let t = worker_token().unwrap();
+            assert_eq!(integrity_rid(t.0).unwrap(), LOW_RID);
+            assert!(!token_elevated(t.0));
+            assert_eq!(enabled_privileges(t.0).unwrap(), 0);
+            assert_eq!(token_sid(t.0).unwrap(), user_sid().unwrap());
+            let imp = impersonation_copy(&t).unwrap();
+            let before = admin_enabled();
+            {
+                let _g = Impersonating::start(&imp).unwrap();
+                assert!(!admin_enabled(), "Administrators is deny-only under the worker token");
+            }
+            assert_eq!(admin_enabled(), before, "the thread is back on the process token");
         }
     }
 

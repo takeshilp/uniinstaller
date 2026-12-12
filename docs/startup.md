@@ -47,7 +47,7 @@ file is back (no longer confirmed `Gone`). Services and tasks without a stored p
 
 ## System entries
 `system` is a place rule only (`windows_place`): a command inside the Windows folder or a Windows security place. Store packages and Microsoft apps outside Windows stay visible.
-Signatures are not read in this release (roadmap 5c).
+Signatures (roadmap 5c, docs/signatures.md): after the list arrives the page asks `startup_sigs(paths)` once and shows a signer line, the pills `БЕЗ ПОДПИСИ`, `ПОДПИСЬ ПОВРЕЖДЕНА`, `ЗАПРЕЩЁННЫЙ СЕРТИФИКАТ` and the unchecked count. A system row whose file is unsigned, badly signed, untrusted or signed by a non-Microsoft certificate stays visible with the system rows hidden (`sysOdd`, a page rule); `uni startup` still keeps `system` by place with `signer: null`. Display only: no signature blocks or permits a switch.
 
 ## GUI
 Tab order: Программы, Автозагрузка, История. The list is grouped (Реестр, Папка «Автозагрузка», Приложения из Microsoft Store, Задачи при входе и запуске, Службы) with collapsible groups (`h3 > button[aria-expanded]`).

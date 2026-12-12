@@ -74,7 +74,7 @@ try {
         $xml = @"
 <Configuration>
   <vGPU>$(if ($VGpu) { 'Enable' } else { 'Disable' })</vGPU>
-  <Networking>Disable</Networking>
+  <Networking>$(if ((Get-Content "$dir\scenario.json" -Raw | ConvertFrom-Json).network) { 'Default' } else { 'Disable' })</Networking>
   <ClipboardRedirection>Disable</ClipboardRedirection>
   <AudioInput>Disable</AudioInput>
   <MappedFolders>

@@ -33,6 +33,7 @@ pub mod rm;
 pub mod sandbox;
 pub mod safety;
 pub mod settings;
+pub mod sig;
 pub mod shortcuts;
 pub mod startup;
 pub mod store;

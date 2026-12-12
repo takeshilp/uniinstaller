@@ -830,6 +830,9 @@ pub struct FileFacts {
     /// Windows' error text for `HashSkip::Error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash_detail: Option<String>,
+    /// The Authenticode signature of the file (docs/signatures.md), only after a hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1784,24 +1787,84 @@ pub enum PkgState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What the signature check of a file found (docs/signatures.md). Display only: never evidence, a block or a permission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SigState {
     Valid,
     None,
     Bad,
+    /// A signature Windows does not trust on this machine without the network (unknown root, broken chain, expired, distrusted).
+    Untrusted,
     Unchecked,
     #[serde(other)]
     Unknown,
 }
 
-/// The signature of an entry's file (`sig`, only computed by a non-elevated GUI process).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SigKind {
+    Embedded,
+    Catalog,
+}
+
+/// Why a signature is `bad`, `untrusted` or `unchecked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SigWhy {
+    // bad
+    Digest,
+    Malformed,
+    // untrusted
+    Distrusted,
+    Root,
+    Chain,
+    Expired,
+    Other,
+    // unchecked
+    NotPe,
+    Packaged,
+    TooBig,
+    Cloud,
+    Link,
+    InUse,
+    Denied,
+    Antivirus,
+    Missing,
+    NoDisk,
+    Changed,
+    CatalogUnavailable,
+    Timeout,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The signature of a file (`sig`). `name` is the signer's display name from the certificate; `microsoft` means the chain passed the Microsoft
+/// root policy (a name alone proves nothing).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Signer {
     pub name: String,
     pub microsoft: bool,
     pub state: SigState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SigKind>,
+    /// Signing time from the timestamp, ms since 1970; only when a timestamp exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<SigWhy>,
+    /// The HRESULT behind the state, for "Подробнее".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<u32>,
+}
+
+impl Signer {
+    /// A result with no signature facts: `state`, an optional reason.
+    pub fn bare(state: SigState, why: Option<SigWhy>) -> Signer {
+        Signer { name: String::new(), microsoft: false, state, kind: None, signed_ms: None, why, code: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

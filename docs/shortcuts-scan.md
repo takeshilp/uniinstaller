@@ -158,3 +158,22 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `orphans.rs`: excluded rows are kept up to 2,000 and the rest counted per reason.
 - `rules.rs`: the group A demotion knows moves by exe basename and renames by listed names only; a program moved and renamed at once and never run again stays A ("Похоже").
 - `orphans.rs`: the deadline is 60 s per pass, fixed (Q10); upgrade when a measured machine nears it.
+
+## Signatures (docs/signatures.md)
+- `sig.rs`: revocation is never checked; a stolen, later revoked certificate shows valid; upgrade: an online check on an explicit click, after the owner's word.
+- `elevation.rs` (`worker_token`): no restricting SIDs (the catalog lookup fails with 1062 under every set tried), so a compromised worker can read the user's files and use the network; upgrade: the AppContainer worker (roadmap 6b).
+- `sig.rs`: a rare CA's root that Windows would download on first sight shows as `root` ("нет на этом компьютере"); upgrade: none while no network is the rule.
+- `sig/verify.rs`: only the primary signature; nested signatures are not listed; upgrade: `WSS_VERIFY_SPECIFIC` per index.
+- `sig/verify.rs`: PE files only through the in-box PE SIP; scripts, MSI, CAB and MSIX are not checked; upgrade: the SIP GUID per extension after a measurement.
+- `sig/verify.rs`: catalog member hashes are SHA-256 only (0 SHA-1-only files in System32); upgrade: `catalog_with(h, "SHA1")` when a measurement shows some.
+- `sig.rs` (`packaged`): files under `WindowsApps` are `unchecked/packaged`; upgrade: open them under `Program Files\WindowsApps` (ACL-protected) and check the package signature.
+- `sig.rs` (`prepare`): app execution aliases and links (Scoop `current`, `All Users`) are `unchecked/link`; upgrade: resolve the alias or the junction target as who would.
+- `sig.rs` (`Cache`): the cache lives for the window, on NTFS and ReFS only, keyed by volume serial, file id, size, last write and change time; a file rewritten with its times put back is shown from the cache on the Startup tab (who always checks fresh); upgrade: the file's USN.
+- `sig.rs` (`Checker::check`): one worker per call, files one after another (cold pass of 123 files 1.1 s on this machine); upgrade: two workers past 3 s.
+- `sig.rs` (`Limits`): 4 GiB per file, 5 s + 1 s per 64 MiB per file, a call deadline up to 5 minutes, 1,000 paths per call, 512 MiB per worker.
+- `sig/verify.rs` (`microsoft`): "Microsoft" is the Microsoft root policy, either flag; WHQL-signed third-party drivers count as Microsoft.
+- `sig/proc.rs`: the worker is created `DETACHED_PROCESS`, not `CREATE_NO_WINDOW` (the console host is a child process that the child policy refuses, 0xC0000142).
+- `app.js` (`sysOdd`): for svchost services and rundll32 tasks the host is checked, not the DLL, so the system-row rule shows more rows; it is not a protection. The rule lives in the page; `uni startup` keeps `system` by place and `signer: null`.
+- `app.js`: the uninstaller's signature is not on the program card (20 % of uninstallers are unsigned); upgrade: after the owner's decision.
+- `sig.rs`: the lab proves the elevated parent only; the unelevated parent is covered by the host tests (`sig` tests run unelevated); no `pipe_peer_checked` test (the pid comparison is inline in `Worker::start`).
+- `app.js` (`SIG_OFFLINE_BUILD`) and lab rule 37: the download of a missing Microsoft root by Windows was never seen in the guest even with the root, the cryptnet caches and `EncodedCtl` removed (the root came back with no request from the process), so the AuthRoot class is a known gap and the "no network" line claims revocation and issuer certificates only; upgrade: a control that fires on another build or machine.

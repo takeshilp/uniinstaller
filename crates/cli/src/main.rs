@@ -1,4 +1,4 @@
-//! Read-only CLI: list, show, plan, startup, browser, orphans (folders no program refers to), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
+//! Read-only CLI: list, show, plan, startup, sig (signatures), browser, orphans (folders no program refers to), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only).
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
 use uni_core::{inventory, sandbox};
@@ -72,8 +72,25 @@ fn run() -> Result<(), String> {
         "refs" => {
             let p = args.get(1).ok_or("usage: uni refs <path>")?;
             let env = Env::from_process_env().map_err(|e| e.0)?;
-            let report = uni_core::who::find(&env, p).map_err(|e| e.0)?;
+            // the target's signature is read by a worker process (this exe's hidden `sig-worker`), never in this one (docs/signatures.md)
+            let cmd = uni_core::sig::WorkerCmd::own(&["sig-worker"]).map_err(|e| e.0)?;
+            let report = uni_core::who::find_with(&env, p, Some(&|f, path| uni_core::sig::check_after_hash(&cmd, f, path))).map_err(|e| e.0)?;
             println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        }
+        "sig" => {
+            // read only: the Authenticode signature of each file, through a worker process (docs/signatures.md)
+            if args.len() < 2 {
+                return Err("usage: uni sig <path>...".into());
+            }
+            let cmd = uni_core::sig::WorkerCmd::own(&["sig-worker"]).map_err(|e| e.0)?;
+            let paths: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();
+            let rows: Vec<_> = paths.iter().zip(uni_core::sig::check(&cmd, &paths, true)).map(|(p, s)| serde_json::json!({ "path": p, "signature": s })).collect();
+            println!("{}", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?);
+        }
+        "sig-worker" => {
+            // the worker itself, started by `uni sig` and `uni refs` at Low integrity; it exits when its pipe ends
+            let pipe = args.get(1).ok_or("usage: uni sig-worker <pipe>")?;
+            std::process::exit(uni_core::sig::worker_main(pipe));
         }
         "startup" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
@@ -132,7 +149,7 @@ fn run() -> Result<(), String> {
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }
-        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | startup [--journal] | browser | orphans [--json|--csv] [--days N] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
+        _ => println!("uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | history [<op-id>] | sandbox-seed | sandbox-clean", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }

@@ -16,10 +16,11 @@ Keep lab runs to a minimum (owner's rule, 2026-11-28). Prove everything that fix
 ## Lab (`crates/lab`, `lab/`)
 The lab runs real installers and the real `uni_core::ops` flow inside Windows Sandbox. Nothing in `crates/core` changed for it.
 - `uni-lab` commands: `check`, `list`, `begin <app>`, `native <op>`, `scan <op>`, `apply <op> default|unblocked [--crash-after-first-move]`,
-  `holders <op>`, `close-retry <op>`, `restore <op>`, `purge <op>`, `show <op>`, `startup list|set <id> on|off|delete <id>...` (docs/startup.md). Exit codes: 2 = refused by the guard, 99 = the deliberate kill of `--crash-after-first-move`, 1 = error.
+  `holders <op>`, `close-retry <op>`, `restore <op>`, `purge <op>`, `show <op>`, `startup list|set <id> on|off|delete <id>...` (docs/startup.md), `sig [--fresh] <file>...` (the product's signature check through its own worker, docs/signatures.md), `sig-control <file>...` (lab-only in-process WinVerifyTrust with revocation and the network allowed, the positive control of `sig-offline`) and `sig-worker <pipe>` (the worker; no guest check, it only verifies a handle it is given). Exit codes: 2 = refused by the guard, 99 = the deliberate kill of `--crash-after-first-move`, 1 = error.
   `apply` policies: `default` is the product's preselection; `default+reverts` and `default+system` add every unblocked revert or every unblocked service, task and handler shell
   (the groups the product never preselects); `unblocked` ticks every candidate without a hard block and without
   `UserDataLikely`, like a user who ticks everything the product does not warn about.
+- A scenario with `"network": true` gets `<Networking>Default</Networking>` in its `.wsb` (every other scenario has networking disabled). Only `sig-offline` uses it: Windows skips every URL retrieval when it believes it is offline, so no positive control could fire; every lab name in that scenario maps to 127.0.0.1.
 - Guard: every command except `check` needs `UNIINSTALLER_SANDBOX` (the fixture sandbox, as in the GUI and `uni`) or a Windows Sandbox
   guest: the process token user (`GetUserNameW`, never `%USERNAME%`) is `WDAGUtilityAccount` AND `UNIINSTALLER_LAB` names a local absolute
   folder holding `.uniinstaller-lab`. The first is the proof (the account exists disabled on a normal host), the second is explicit intent.

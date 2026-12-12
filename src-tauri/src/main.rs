@@ -20,7 +20,7 @@ use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, Reply, Request};
-use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, restore_point, settings, startup, store, trace};
+use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, restore_point, settings, sig, startup, store, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -400,6 +400,10 @@ impl ForceSlot {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+/// One signature check of the Startup tab at a time.
+#[derive(Clone, Default)]
+struct SigSlot(Arc<Mutex<()>>);
 
 /// The last "who references this file" report (docs/who-references.md), kept only for the export; the UI never sends a report back.
 // shortcut: one report is kept, a new search replaces it; compare two exports for a before/after.
@@ -1351,9 +1355,28 @@ async fn force_check(env: State<'_, Env>, slot: State<'_, ForceSlot>) -> Res<For
 #[tauri::command]
 async fn who_find(env: State<'_, Env>, slot: State<'_, WhoSlot>, path: String) -> Res<WhoReport> {
     let env = env.inner().clone();
-    let r = blocking(move || s(uni_core::who::find(&env, &path))).await?;
+    // the signature of the target is read by a worker process started from this exe, never in this one (docs/signatures.md)
+    let r = blocking(move || {
+        let cmd = s(sig::WorkerCmd::own(&["--sig-worker"]))?;
+        s(uni_core::who::find_with(&env, &path, Some(&|f, p| sig::check_after_hash(&cmd, f, p))))
+    })
+    .await?;
     *slot.get() = Some(r.clone());
     Ok(r)
+}
+
+/// The signatures of the files the Startup tab shows (docs/signatures.md), one list at a time: a second call waits for the first. Read only; a worker process
+/// parses the files, never this one. Every path goes through the same rules as who's target (a local drive, no link, no network).
+#[tauri::command]
+async fn startup_sigs(slot: State<'_, SigSlot>, paths: Vec<PathBuf>) -> Res<Vec<(PathBuf, Signer)>> {
+    let slot = slot.inner().clone();
+    blocking(move || {
+        let _one = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let cmd = s(sig::WorkerCmd::own(&["--sig-worker"]))?;
+        let done = sig::check(&cmd, &paths, false);
+        Ok(paths.into_iter().zip(done).collect())
+    })
+    .await
 }
 
 /// Writes the last report (`ops::export_who`).
@@ -1712,6 +1735,11 @@ fn main() {
     // The elevated helper is this same exe: it must not build a window, so it is dispatched before Tauri.
     // `args_os`, not `args`: a path from the Explorer menu may not be valid Unicode and `args` would panic on it.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // The signature worker (docs/signatures.md) is this same exe too: it parses a file's bytes at Low integrity and must not build a window or touch any state,
+    // so it is the very first thing dispatched. A non-Unicode pipe name fails closed.
+    if args.get(1).is_some_and(|a| a == "--sig-worker") {
+        std::process::exit(args.get(2).and_then(|a| a.to_str()).map_or(4, uni_core::sig::worker_main));
+    }
     if args.get(1).is_some_and(|a| a == "--helper") {
         // A non-Unicode helper argument fails closed, like any bad one.
         let Some(rest) = args[2..].iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<String>>>() else { std::process::exit(helper::exit::REFUSED) };
@@ -1768,6 +1796,7 @@ fn main() {
         .manage(finder::OpenPending(open_pending))
         .manage(finder::FinderBusy::default())
         .manage(WhoSlot(Mutex::new(None)))
+        .manage(SigSlot::default())
         .manage(OrphanSlot::default())
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
@@ -1847,6 +1876,7 @@ fn main() {
             restore_links,
             history,
             startup_list,
+            startup_sigs,
             startup_set,
             startup_begin,
             browser_list,

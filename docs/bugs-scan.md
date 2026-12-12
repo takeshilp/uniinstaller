@@ -130,3 +130,21 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: the stem of a name starting with a dot was squashed to the part after the dot; .NET's `Path.GetFileNameWithoutExtension` returns an empty stem there, which the script uses.
 - Fix: `rules::run_parts` mirrors .NET (a leading-dot name has an empty stem).
 - Verified: the real-machine run matches the script's A set; unit test in `rules.rs`.
+
+## 5c: the signature worker died at start with 0xC0000142 (2026-12-12)
+- Symptom: the Low worker exited at once with `STATUS_DLL_INIT_FAILED` under the child-process policy.
+- Cause: `CREATE_NO_WINDOW` gives a console exe a console host, which is a child process, and the policy refuses it.
+- Fix: `DETACHED_PROCESS` (`sig/proc.rs`); the worker needs no console.
+- Verified: found by toggling the creation-time policies one at a time; `tests/sig.rs` starts the test exe, `uniinstaller.exe` and `uni.exe` as workers under all of them.
+
+## 5c: catalog signatures failed under restricting SIDs (2026-12-12)
+- Symptom: with restricting SIDs the worker verified embedded signatures but `cmd.exe` and every other catalog-signed file came back as no signature (`CryptCATAdminEnumCatalogFromHash` 1062, `ERROR_SERVICE_NOT_ACTIVE`).
+- Cause: the catalog lookup talks to the cryptographic service, which a restricted token cannot reach, for every SID set tried (Everyone/Users/RESTRICTED, plus Authenticated Users, Interactive/Local/Service, the logon SID).
+- Fix: no restricting SIDs (cut order item 4); the canary turns a missing catalog into `unchecked/catalogUnavailable`, never `none`. The threat model says the worker can read the user's files until the AppContainer worker.
+- Verified: measured on the owner's machine; the canary test in `tests/sig.rs`.
+
+## 5c: the Microsoft flag by one root policy missed half the files (2026-12-12)
+- Symptom: with `CERT_CHAIN_POLICY_MICROSOFT_ROOT` and the application-root flag, every Windows file was untrusted; with flag 0 Edge and PowerToys (Microsoft Corporation, 2011 root) were not Microsoft.
+- Cause: the two flags cover different Microsoft roots.
+- Fix: the policy runs twice (0 and `CHECK_APPLICATION_ROOT`); either passing counts.
+- Verified: on 117 valid startup files 79 are Microsoft and no file with a Microsoft name lacks the flag.

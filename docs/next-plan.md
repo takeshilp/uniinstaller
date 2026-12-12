@@ -307,11 +307,15 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 - **Risks:** this is the false-positive risk the roadmap rules guard against. A measured false-positive rate is a ship condition.
 
 ## Release 0.8: security and evidence depth
-- **6 / 5c Authenticode (M).**
-  - `WinVerifyTrust` with `WTD_REVOKE_NONE` (no network) on the file in "who references" and later in 3c.
-  - Signer name, timestamp, "подпись повреждена" or "нет подписи".
-  - Cache by file id and size.
-  - **Risks:** security (untrusted files, run on a thread with a timeout).
+- **6 / 5c Authenticode (M). Built 2026-12-12** (branch `claude/authenticode`, docs/signatures.md).
+  - A Low-integrity worker in a job with creation-time mitigations verifies the file handle the parent opened under the worker's own token; no network, no revocation.
+  - Shown as a row in "Кто ссылается на файл" and as pills and a signer line on the Startup tab; the cache is per window, keyed by file id, size and times.
+  - Cut: the window picker's signer, restricting SIDs (the catalog service answers 1062 under them), the SHA-1 catalog fallback (0 extra hits in System32).
+  - Lab `sig-offline` (rule 37): PASS with one known gap on 2026-12-12 (the download of a missing Microsoft root not demonstrated); `SIG_OFFLINE_BUILD` is set.
+- **6b AppContainer signature worker (M; next).**
+  - The residual of 6: a compromised worker still reads the user's files and uses the network. An AppContainer worker without capabilities removes both.
+  - First measure inside a container: the catalog lookup (the catalog service) and the duplicated file handle; keep the Low worker as the fallback if either fails.
+  - Creating the container profile changes system state: decide where it lives (per user, removed on uninstall) before building.
 - **7 Stage 4: Inno uninstall logs (M).**
   - Our own parser for `unins000.dat` records: a bounded reader, a fuzz-style hostile-input test set, no allocation from file lengths
     without limits.

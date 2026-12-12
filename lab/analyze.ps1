@@ -135,6 +135,74 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         return (& $finish)
     }
 
+    # Rule 37 (sig-offline, docs/signatures.md): signature checks make no network request. Judged alone: no uninstall flow ran. Every product run (`uni-lab sig`, the product's own
+    # Low worker) must leave every observer silent (the listeners on 80, 8080 and 389, the CAPI2 URL events, the lab names in the DNS-Client log, the SMBClient log); every
+    # positive control (the same files through WinVerifyTrust with full revocation and the network allowed) must be seen by its observer, because a silent observer that
+    # cannot see traffic proves nothing. The states of the three phases, the Microsoft copies and the Administrators-only file are checked; a state that differs from the
+    # plan is a RISK (the measured fact goes into docs/signatures.md), a lost control or a request is a FAIL. Requests are attributed to a process (the listeners name the client, CAPI2 events carry `ProcessName`): only `uni-lab.exe` (the product and the controls) or an unnamed client counts against a product run; the harness's own PowerShell and the system's services (svchost, Defender) are listed apart (`capiOther`, `tcp*` against `tcp*Prod`). The Windows build is recorded for the UI's no-network line.
+    if ($sc.sigOffline) {
+        if (-not (Test-Path (& $f 'sig-offline.json'))) { Add-Reason 'ERROR' 'sig-offline.json is missing'; return (& $finish) }
+        $so = Read-Json (& $f 'sig-offline.json')
+        foreach ($st in @($so.steps)) { if (-not $st.ok) { Add-Reason 'FAIL' "step '$($st.name)' failed: $($st.detail)" } }
+        $silent = 'tcp80Prod', 'tcp8080Prod', 'tcp389Prod', 'capiIp', 'capiAia', 'capiNx', 'capiFile', 'capiLdap', 'dnsLab', 'dnsNx', 'smb'
+        $runs = @($so.runs)
+        $product = @($runs | Where-Object { $_.label -notlike 'control-*' })
+        if (-not $product.Count) { Add-Reason 'FAIL' 'no product run was recorded' }
+        foreach ($r in $product) {
+            $seen = @($silent | Where-Object { $r.saw.$_ -gt 0 } | ForEach-Object { "$_=$($r.saw.$_)" })
+            if ($seen.Count) { Add-Reason 'FAIL' "the product run '$($r.label)' reached the network or was seen by an observer: $($seen -join ', ')" }
+            elseif ($r.saw.capiUrls -gt 0) { Add-Reason 'FAIL' "the product run '$($r.label)': CAPI2 logged $($r.saw.capiUrls) URL(s) for uni-lab.exe ($($r.saw.capiMs) of them Microsoft ones); read sig/capi-urls.txt" }
+        }
+        # controls: each class must be seen in one of the two control runs
+        $ctl = @($runs | Where-Object { $_.label -like 'control-p*' })
+        $any = { param($k) @($ctl | Where-Object { $_.saw.$k -gt 0 }).Count -gt 0 }
+        $classes = [ordered]@{ httpIp = @('tcp8080Prod', 'capiIp'); httpName = @('tcp80Prod', 'capiAia'); smb = @('smb', 'capiFile'); ldap = @('tcp389Prod', 'capiLdap'); dnsOnly = @('dnsNx', 'capiNx') }
+        $seenClasses = @()
+        foreach ($c in $classes.Keys) {
+            if (@($classes[$c] | Where-Object { & $any $_ }).Count) { $seenClasses += $c } else { Add-Reason 'FAIL' "positive control for the class '$c' was not seen by any observer ($($classes[$c] -join ' or ')): that observer proves nothing" }
+        }
+        # The AuthRoot download is a documented GAP, not a pass: in the guest Windows never attempted it from uni-lab.exe, even with the root removed, the cryptnet URL caches and the
+        # root-update list cleared (the root came back with no request from the process). The product's own runs in that state (`authroot`, `authrootcold`) are still judged above
+        # like every product run; only the missing positive control is reported as a known gap (the verdict is PASS when every other rule holds), with the reason (docs/signatures.md "What the lab proved").
+        $ar = @($runs | Where-Object { $_.label -eq 'control-authroot' })
+        $arSeen = $ar.Count -and ($ar[0].saw.tcp80Prod -gt 0 -or $ar[0].saw.capiMs -gt 0)
+        $gaps = @()
+        if (-not $arSeen) {
+            $gaps += "AuthRoot download of a missing Microsoft root: not demonstrated. With the root removed from Root and AuthRoot, the cryptnet URL caches and EncodedCtl cleared (root present before the control: $($so.record.authrootPresentBeforeControl), after: $($so.record.authrootPresentAfterControl)), Windows made no request from uni-lab.exe (no port 80 hit, no Microsoft URL in CAPI2), so the observer for that class is unproven; the product's own runs in the same state were silent"
+        }
+        # states
+        $state = { param($ph, $leaf) $x = @($so.phases.$ph.files | Where-Object { $_.path -like "*$leaf*" }); if ($x.Count) { $x[0].signature } else { $null } }
+        $expect = @{ p1 = @('untrusted', 'chain'); p2 = @('untrusted', 'root'); p3 = @('valid', $null) }
+        $measured = @()
+        foreach ($ph in 'p1', 'p2', 'p3') {
+            foreach ($c in $classes.Keys) {
+                $g = & $state $ph "leaf-$c.exe"
+                $got = if ($g) { "$($g.state)/$($g.why)" } else { 'missing' }
+                $want = if ($expect[$ph][1]) { "$($expect[$ph][0])/$($expect[$ph][1])" } else { $expect[$ph][0] + '/' }
+                if ($ph -eq 'p3' -and $g -and $g.state -eq 'valid' -and $g.microsoft) { Add-Reason 'FAIL' "the lab leaf '$c' is called Microsoft in phase 3" }
+                elseif ($got.TrimEnd('/') -ne $want.TrimEnd('/')) { Add-Reason 'RISK' "phase $ph, class '$c': measured $got, the plan says $want" }
+            }
+            $g = & $state $ph 'leaf-httpIp.exe'; $measured += "$ph=$(if ($g) { "$($g.state)/$($g.why)" } else { 'missing' })"
+        }
+        foreach ($n in 'ntdll.dll', 'cmd.exe') {
+            $g = & $state 'ms' $n
+            if (-not $g -or $g.state -ne 'valid') { Add-Reason 'FAIL' "the copy of $n is $(if ($g) { "$($g.state)/$($g.why)" } else { 'missing' }), expected valid" }
+        }
+        $g = & $state 'admin' 'admin-only.exe'
+        if (-not $g -or $g.state -ne 'unchecked' -or $g.why -ne 'denied') { Add-Reason 'FAIL' "the Administrators-only file is $(if ($g) { "$($g.state)/$($g.why)" } else { 'missing' }) from the elevated parent, expected unchecked/denied (the worker opens as itself, never with the window's rights)" }
+        foreach ($ph in 'p1', 'p2', 'p3', 'ms', 'admin', 'authroot', 'authrootcold') {
+            $d = $so.phases.$ph
+            if (-not $d) { Add-Reason 'FAIL' "the run '$ph' left no result"; continue }
+            if (-not $d.elevated) { Add-Reason 'FAIL' "the run '$ph' was not made by the elevated guest process: the elevated-parent proof is void" }
+            if ($d.lastError) { Add-Reason 'FAIL' "the run '$ph' reports: $($d.lastError)" }
+            if (@($d.files | Where-Object { $_.signature.why -eq 'failed' -or $_.signature.why -eq 'timeout' }).Count) { Add-Reason 'FAIL' "the run '$ph' has a file the worker could not answer for (failed or timeout)" }
+        }
+        $au = & $state 'authroot' '\'
+        $res['sigOffline'] = "Windows $($so.record.build) ($($so.record.edition)), $($product.Count) product runs, $(@($product | Where-Object { $r = $_; @($silent | Where-Object { $r.saw.$_ -gt 0 }).Count -eq 0 }).Count) of them silent, controls seen: $($seenClasses -join ', ')$(if ($arSeen) { ', authroot' } else { ' (authroot: gap)' }), states $($measured -join ' '), authroot $($so.record.authrootRoot) via $($so.record.authrootFile) -> $(if ($au) { "$($au.state)/$($au.why)" } else { 'missing' }), removed $($so.record.authrootRemoved)"
+        $res.gaps = $gaps
+        return (& $finish)
+    }
+
     # Rule 29 (startup scenarios, docs/startup.md): the lab program's startup entries were switched off and on and a broken one deleted and restored, by uni-lab
     # as the guest administrator. The bytes come from the guest's own reads (startup-<step>.json), the rest from the inventory. Judged alone: no uninstall ran.
     if ($sc.startup) {
@@ -961,7 +1029,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'ownMenu', 'managers') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

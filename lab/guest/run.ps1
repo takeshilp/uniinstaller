@@ -131,6 +131,7 @@ try {
     # Explorer menu probe (docs/explorer-menu.md S0): no install, no snapshots, its own file; return runs the finally block below.
     if ($sc.menuProbe) { . "$lab\guest\menu-probe.ps1"; Invoke-MenuProbe; $done.ok = $true; return }
     if ($sc.managersProbe) { . "$lab\guest\managers.ps1"; Invoke-ManagersProbe; $done.ok = $true; return }
+    if ($sc.sigOffline) { . "$lab\guest\sig-offline.ps1"; Invoke-SigOffline; $done.ok = $true; return }
     if ($sc.ownMenu) { . "$lab\guest\own-menu.ps1"; Invoke-OwnMenu; $done.ok = $true; return }
 
     # State that must exist before the baseline (a trace scenario overwrites it during the install).

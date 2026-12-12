@@ -234,3 +234,36 @@ fn who_find_unchanged_on_seed_who() {
     let want = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
     assert_eq!(got.trim(), want.trim(), "who::find changed");
 }
+
+/// The worker's entry (see `common::sig_cmd`).
+#[test]
+fn sig_worker_entry() {
+    let Ok(pipe) = std::env::var("UNIINSTALLER_SIG_WORKER") else { return };
+    std::process::exit(uni_core::sig::worker_main(&pipe));
+}
+
+/// The signature is read right after the hash, from the hashed file (docs/signatures.md): the seeded `agent.exe` is unsigned, a System32 file is valid
+/// from a catalog; `find` without the closure is the same report with no signature.
+#[test]
+fn the_signature_comes_with_the_hash_and_only_when_asked() {
+    let f = seeded();
+    let cmd = common::sig_cmd();
+    let after = |file: &std::fs::File, p: &Path| uni_core::sig::check_after_hash(&cmd, file, p);
+    let agent = suspect_dir(&f.env).join("agent.exe");
+    let r = who::find_with(&f.env, &agent.to_string_lossy(), Some(&after)).unwrap();
+    let s = r.facts.signature.clone().expect("hashed, so checked");
+    assert_eq!((s.state, s.why), (SigState::None, None), "the seeded agent.exe starts with MZ and carries no signature: {s:?}");
+    assert_eq!(r.facts.sha256.as_deref(), Some(AGENT_SHA));
+    let cmd_exe = Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    let r = who::find_with(&f.env, &cmd_exe.to_string_lossy(), Some(&after)).unwrap();
+    let s = r.facts.signature.expect("signature");
+    assert_eq!((s.state, s.kind, s.microsoft), (SigState::Valid, Some(SigKind::Catalog), true), "{s:?}");
+    let plain = find(&f, &agent);
+    assert!(plain.facts.signature.is_none());
+    let mut with = who::find_with(&f.env, &agent.to_string_lossy(), None).unwrap();
+    with.created_ms = plain.created_ms;
+    assert_eq!(with, plain, "no closure, the same report as `find`");
+    // a target that was not hashed has no signature either
+    let folder = who::find_with(&f.env, &format!("{}\\", suspect_dir(&f.env).display()), Some(&after)).unwrap();
+    assert!(folder.facts.signature.is_none());
+}

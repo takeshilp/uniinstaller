@@ -60,6 +60,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/usage-traces.md`: usage traces (MuiCache, Compatibility Assistant, Layers, UserAssist) by exact path: places, rules, measurements, shortcuts.
 - `docs/backups.md`: deleting an operation's backup, by hand and automatically after 90 days: what goes, the checks, the order and states, the helper request, retention, GUI, lab, shortcuts.
 - `docs/restore-point.md`: the optional Windows restore point before an uninstall (roadmap 3h): the API and why, outcomes and the skip rule, the helper request and its COM security, the bounded wait, rate limit, pending record, sandbox fake, GUI, lab, shortcuts.
+- `docs/signatures.md`: Authenticode signatures (roadmap 6): the Low worker and why, the checker and cache, where it is shown, the threat model, measurements, the lab scenario `sig-offline`, tests.
 - `docs/who-references.md`: "who references this file" (report only): input and path resolution, the places read, matching, file facts, threat model, GUI, measurements, shortcuts.
 - `docs/orphans.md`: leftovers with no program (roadmap 3j, report only): the pass, the exclusions in order, the groups, complete or not, the GUI and `uni orphans`, the measurements, the ship condition and the owner's measuring protocol (`docs/measure/orphans.ps1`), tests, shortcuts.
 - `docs/restore.md`: per-item restore: the bound request, needs and uses, the journal and interrupted restores, statuses, the GUI and its keyboard model, checks, measurements, shortcuts.

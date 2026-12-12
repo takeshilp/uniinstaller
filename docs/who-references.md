@@ -8,7 +8,7 @@ changed, and "nothing found" never means "clean". Code: `crates/core/src/who.rs`
 `uni refs <path>` (prints the JSON), GUI view "Кто ссылается на файл" (see "GUI"). Stage 5's `references::find_no_disk` is reused for the
 firewall, handler, COM and event-source places (docs/references.md).
 
-Not in this stage: the file's digital signature (stage 5c, below).
+The file's digital signature (stage 5c) is read by a separate worker and shown as one row: docs/signatures.md.
 
 ## Input and path resolution
 `who::clean_input` takes a **pasted path only** (no file dialog: it resolves shortcuts itself and loads shell extensions into our process). After
@@ -87,7 +87,7 @@ opened with share `READ | DELETE`, `SEQUENTIAL_SCAN | OPEN_NO_RECALL`, no `OPEN_
 stream), and the handle's final path must equal the walked path or the hash ends `changed` (a folder swapped for a link after the walk). No hash
 for: a folder, a missing file, a link, a cloud placeholder, a path that is not a local disk, access denied, a file open for writing (`inUse`),
 the antivirus (error 225/226), more than 4 GiB, an error (`HashSkip`, with Windows' text for `error`). Nothing is loaded, executed, parsed,
-verified or extracted: no `LoadLibrary`, no `SHGetFileInfo`, no icon or version resource, no signature check.
+verified or extracted in the GUI process: no `LoadLibrary`, no `SHGetFileInfo`, no icon or version resource; the signature is read by the Low worker (docs/signatures.md) on a handle the parent opened and duplicated, right after the hash.
 
 ## Threat model
 - **The input file may be malicious.** Our code reads its bytes into BCrypt for the hash (no parsing) and nothing else. The hash read comes last
@@ -121,7 +121,7 @@ nothing, the hash and the report are sent nowhere"), a card with one text field 
 below it either the spinner, a danger strip with the Russian text of a refused input (`S.errors`, keyed by the core's exact text), or the result:
 1. "О файле" / "О папке": the path, the other spellings searched, size, created and modified, hidden/system, the SHA-256 in a read-only field with
    "Копировать" (the clipboard, else the field is selected and a toast says "нажмите Ctrl+C"), why there is no hash otherwise, one info strip per note,
-   the report time. No signature row (stage 5c).
+   the signature row ("Подпись", docs/signatures.md; never a block, revocation not checked), the report time.
 2. The summary ("Найдено N ссылок в K местах" or "В проверенных местах ссылок нет. Это не значит, что компьютер чист.").
 3. One card per source with hits, in the order of `WhoSource`: title, count, description, and per hit its name, place and text with the pills
    "ПО ИМЕНИ", "РАСШИФРОВАНО ИЗ BASE64", "ОТКЛЮЧЕНО". **No checkbox, no folder button, no action of any kind.**
@@ -207,7 +207,7 @@ the documentation); what Malwarebytes writes in its reports (final paths or path
 ## Shortcuts
 Each is a `// shortcut:` comment in the code.
 1. Report only: no remove, kill or quarantine (`who.rs`).
-2. No signature check (stage 5c, the owner's decision) (`who.rs`).
+2. The signature is a display row only; the limits are in docs/shortcuts-scan.md, "Signatures" (`who.rs`, `sig.rs`).
 3. The walk stops at every junction, mount point and symbolic link and searches the rest as typed; reading the link's target (a `\??\X:\`
    substitute name on a local drive) would let it go on (`who.rs`, `walk`).
 4. Caps: 64 KiB per text, 300 hits per source, 50 unchecked entries, 1,000 Startup entries, 4 GiB for the hash, 1,000 WMI consumers per namespace
@@ -229,23 +229,13 @@ Each is a `// shortcut:` comment in the code.
 Also commented in the code: a folder swapped for a junction after the walk (`hash`), AppCompat keys (`app_compat`), no `CoInitializeSecurity` and
 the 5 s WMI wait (`real_consumers`).
 
-## Stage 5c: the signature check (not built; the owner decides)
-Moved out because the check parses attacker bytes (PE headers, the certificate table, PKCS#7, X.509) in our process, and whether
-`WinVerifyTrust` can be kept off the network is not measured: `WTD_CACHE_ONLY_URL_RETRIEVAL` is documented for revocation; whether it also stops AIA
-fetches of missing intermediates (a URL the file's author chooses: `http://` or `file://\\host\` = SMB) and AuthRoot/disallowed CTL updates is not
-verified, and `CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE` is not reachable through `WinVerifyTrust`. Revocation is off, and malware is often signed
-with stolen certificates that were later revoked. If the owner wants it, the safe form is:
-- opt-in only: a button "Проверить подпись" on the view; never automatic; never in an elevated process; PE files only through the in-box PE SIP
-  (`pgKnownSubject` = `{C689AAB8-8E78-11D0-8C47-00C04FC295EE}`), on the handle that was hashed;
-- flags: `WTD_UI_NONE`, `hwnd` = `INVALID_HANDLE_VALUE`, `WTD_REVOKE_NONE`, `WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL |
-  WTD_DISABLE_MD2_MD4`, `WTD_STATEACTION_VERIFY` then `CLOSE`, `WINTRUST_ACTION_GENERIC_VERIFY_V2`; feature `Win32_Security_WinTrust`;
-- the status text itself says "отзыв сертификата не проверялся"; no "без сети" anywhere until measured; catalog signatures stay unchecked;
-- measurement before any network claim, one of: a self-made CA and leaf with an AIA of `127.0.0.1` and a loopback listener that must see no
-  request; a child process in an AppContainer without network capabilities (about 200 lines; creating the profile changes system state); a one-time
-  lab run with `pktmon`.
+## Stage 5c: the signature check
+Built in roadmap 6 (release 0.8): `who::find_with(env, input, after_hash)` calls a closure right after the hash with the hashed file and the walked path; `who::find` is
+`find_with(.., None)` and its golden test is unchanged. The GUI, `uni refs` and `uni sig` pass `sig::check_after_hash`, which opens the path again as the Low worker could and
+refuses a different file (`changed`). Design, threat model, measurements and the lab proof: docs/signatures.md.
 
 ## Next steps
-Stage 5c (signature, if the owner wants it); following a local junction by reading its substitute name; catalog signatures; the places in
+Following a local junction by reading its substitute name; the places in
 shortcut 7 (Active Setup, AutoRun and BootExecute are about 3 lines each); other users' autoruns (read-only HKU of signed-in users, as
 docs/profiles.md does); reading more through the helper (protocol change, needs a critic); an automatic before/after diff.
 
