@@ -4279,6 +4279,7 @@ version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
+ "static_vcruntime",
  "tempfile",
  "uni-core",
  "windows",

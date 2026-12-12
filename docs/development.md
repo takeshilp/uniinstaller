@@ -126,7 +126,7 @@ result with an independent inventory (recall, false deletions, restore, resume a
 
 ## Release
 1. Bump `version` in `src-tauri/Cargo.toml`, `crates/cli/Cargo.toml` (a literal: `uni.exe` is shipped with the app and the test `version_is_the_windows` fails when they differ), `tauri.conf.json`, `package.json` and `package-lock.json`; write the Russian release text into
-   `.github/release-notes.md` (it becomes the release page; the updater shows only the version); commit.
+   `.github/release-notes.md` (it becomes the release page; the updater shows only the version); commit. After the release build, check that neither shipped exe names `vcruntime140.dll` (the CLI gets it through `crates/cli/build.rs`).
 2. Push `main` first and wait for the `ci` workflow (`gh run watch`): it runs the tests on a GitHub runner, whose environment differs from this
    machine (an 8.3 `TEMP`, docs/bugs-operations.md). Only when it passes: `git tag vX.Y.Z && git push origin vX.Y.Z`. A tag pushed with a
    failing commit cannot be moved (published history); the fix ships as the next patch version, as 0.4.0 did as 0.4.1.
