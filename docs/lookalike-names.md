@@ -100,6 +100,8 @@ stay Weak and ticked like every unblocked row (D1), and their removal goes to th
 
 **A sixth machine (M6, 0.9.1, 2026-12-13).** 15 rows, all true; weak 11, report 4, blocked 0. No offered row belongs to another program. 0.9.1 warned four of them (a game's saves, OBS settings, two games' folders); two `LocalLow` rows were unwarned (`miHoYo\Genshin Impact` and `ZeekerssRBLX\Lethal Company`, the latter holds the game's saves) and are warned since 0.11 by the `LocalLow` rule above. Pooled over six machines, `otherVendor` and `squashed` stay at 100% true on every re-measured machine.
 
+**A seventh machine (M7, 0.9.1, 2026-12-13).** 18 rows, all true; weak 13 (7 with the data warning), report 2, blocked 3 (Epic's `ProgramData` and `Local` folders as siblings of the Prerequisites entry, `Roaming\ModrinthApp` over 10,000 entries). No offered row belongs to another program. Two `LocalLow` rows unwarned in 0.9.1 (Petit Planet, Pyromaniac) are warned since 0.11. `Local\Yandex\YandexBrowser` (8,457 entries, the browser profile) is offered Weak with the data warning, so under D1 it is pre-ticked once the browser is uninstalled; the 10,000-entry `TooLarge` block is what stopped the same folder on M3.
+
 ## Removal (S2b, switched on in 0.11)
 **The switch.** `lookalike::OFFER` is `true` (it was `false` until the owner's decision of 2026-12-13). `offering(env)` is `OFFER || env.sandbox || ON`; `ON` is set only by `lookalike::allow_in_guest()` (`uni-lab`, after its guest check, like the
 firewall switch) and `lookalike::measure_only()` (read-only callers: `uni lookalikes`, the second pass of the real dump). A test greps `src-tauri/src/*.rs` and `crates/cli/src/flow.rs`
