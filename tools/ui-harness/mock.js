@@ -45,7 +45,7 @@
   if (isPkg) { apps.push(...pkgs, ...pkgHidden); }
   const pkgSizes = { [pkgs[0].id]: 48234496, [pkgs[1].id]: 9437184, [pkgs[2].id]: 212860928, [pkgs[3].id]: 1572864 };
   const pkgLaunch = (a) => ({ raw: '', exe: '', args: '', argv: [], msiProduct: null, packageFullName: a.package.fullName });
-  const pkgDescribe = (a) => ({ app: a, launch: is('pkgblocked') ? null : pkgLaunch(a), launchError: is('pkgblocked') ? 'PKG_FRAMEWORK' : is('pkgowned') ? 'PKG_OWNED:Contoso Suite' : null, trace: null });
+  const pkgDescribe = (a) => ({ app: a, launch: is('pkgblocked') ? null : pkgLaunch(a), launchError: is('pkgblocked') ? 'PKG_FRAMEWORK' : is('pkgowned') ? 'PKG_OWNED:Contoso Suite' : null, trace: null, pkgNonRemovable: is('pkgnonrem', 'pkgnonremdlg') });
   // PKG-MOCK-END
   // PROV-MOCK-BEGIN: packages Windows installs for new users (docs/provisioned.md). The shots provcard, provonly... and the self-test provkeyssb; test data only.
   const isProv = shotName.startsWith('prov');
@@ -335,7 +335,7 @@
     update_check: () => { (window.__calls = window.__calls || []).push({ name: 'update_check' }); return is('bannerupdate', 'bannerstack') ? '0.4.0' : null; },
     describe_app: (a) => (is('cardloading') ? never() : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
       : is('cardmachine') ? { app: apps[0], launch: { exe: 'C:\\Program Files\\Audio Studio\\unins000.exe', args: '/SILENT' }, launchError: null, trace: null }
-      : is('cardhidden', 'confirmhidden', 'cardnoremove') ? { app: is('cardnoremove') ? { ...apps[1], hidden: 'noRemove' } : apps[8], launch: { exe: 'MsiExec.exe', args: '/X{00000000-1111-2222-3333-444444444444}' }, launchError: null, trace: null }
+      : is('cardhidden', 'confirmhidden', 'cardnoremove') ? { app: { ...apps[1], hidden: is('cardnoremove') ? 'noRemove' : 'systemComponent' }, launch: { exe: 'MsiExec.exe', args: '/X{00000000-1111-2222-3333-444444444444}' }, launchError: null, trace: null }
       : { app: is('looksb', 'progsb', 'panelsb', 'panelrailsb', 'panelnarrowsb') && a && apps.find((q) => q.id === a.id) || apps[1], launch: { exe, args: '' }, launchError: null, trace: is('cardtrace') ? { trusted: true, createdMs: 1794000000000 } : null }),
     preview_plan: () => (is('previewloading') ? never() : is('bannerros') ? Promise.reject('cannot read the plan: Access is denied. (os error 5)') : is('bannererror') ? Promise.reject('the plan changed since it was shown; look at it again') : plan),
     scan_leftovers: () => op,
@@ -2264,11 +2264,11 @@
     // PKG-SHOTS-BEGIN
     if (['pkglist', 'pkgfilter', 'pkgunread'].includes(s) && s === 'pkgfilter') { await srcPick('store'); await wait(300); }
     if (s === 'pkgblocked') { await click('input[data-act="show-hidden"]'); await wait(300); }
-    if (['pkgcard', 'pkgblocked', 'pkgrunning', 'pkgowned', 'pkgbroken'].includes(s)) { await click('[data-act="open"][data-id="msix:' + (s === 'pkgbroken' ? 'Adventure.Works' : s === 'pkgblocked' ? 'Contoso.Runtime' : 'Contoso.Notes') + '_8wekyb3d8bbwe"]'); await wait(500); }
+    if (['pkgcard', 'pkgblocked', 'pkgrunning', 'pkgowned', 'pkgbroken', 'pkgnonrem'].includes(s)) { await click('[data-act="open"][data-id="msix:' + (s === 'pkgbroken' ? 'Adventure.Works' : s === 'pkgblocked' ? 'Contoso.Runtime' : 'Contoso.Notes') + '_8wekyb3d8bbwe"]'); await wait(500); }
     {
       const ids = (n) => '[data-act="open"][data-id="msix:' + n + '_8wekyb3d8bbwe"]';
       const open = async () => { await click(ids('Contoso.Notes')); await wait(500); };
-      if (['pkgconfirm', 'pkgconfirmcant', 'pkgprogress', 'pkgprogressh', 'pkgfailed', 'pkgunsettled', 'pkgreview', 'pkgrevunread', 'pkgrunerr', 'pkgconfirmhidden'].includes(s)) {
+      if (['pkgconfirm', 'pkgconfirmcant', 'pkgprogress', 'pkgprogressh', 'pkgfailed', 'pkgunsettled', 'pkgreview', 'pkgrevunread', 'pkgrunerr', 'pkgconfirmhidden', 'pkgnonremdlg'].includes(s)) {
         await open(); await click('[data-act="confirm"]'); await wait(200);
       }
       if (s === 'pkgconfirmhidden') { /* dialog of a hidden package: Contoso Runtime is blocked on the card, so only the sparse one is tried */ }

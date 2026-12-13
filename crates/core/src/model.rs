@@ -406,6 +406,9 @@ pub struct AppDetails {
     /// or when the launch has no manager command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_refused: Option<String>,
+    /// A package Windows most likely refuses to remove (`msix::likely_non_removable`): a warning before the click, never a block. Display only; not stored in a manifest.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pkg_non_removable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

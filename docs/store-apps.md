@@ -10,7 +10,7 @@ Verified in the `windows` 0.62 crate source (2026-12-04): `PackageManager::{Find
 FindPackagesByUserSecurityIdPackageFamilyName, RemovePackageWithOptionsAsync, RegisterPackageByFullNameAsync, IsPackageRemovalPending, FindUsers}`,
 `RemovalOptions::{PreserveApplicationData, PreserveRoamableApplicationData, RemoveForAllUsers}`, `Package::{Id, DisplayName, PublisherDisplayName,
 InstalledPath, MutablePath, EffectiveExternalPath, InstalledDate, IsFramework, IsResourcePackage, IsBundle, IsOptional, IsStub, IsDevelopmentMode,
-SignatureKind, Status, Logo, Dependencies, GetAppListEntries, GetAppInstallerInfo}`. `NonRemovable` does not exist in WinRT.
+SignatureKind, Status, Logo, Dependencies, GetAppListEntries, GetAppInstallerInfo}`. `NonRemovable` does not exist in WinRT (the PowerShell `Get-AppxPackage` has it; see D3 for the warning).
 Documented: `PreserveApplicationData` only for development-mode packages; `RemoveForAllUsers` (1809+); `ms-windows-store://pdp/?PFN=`;
 AppData and HKCU writes of packaged desktop apps are virtualized into the package's data folder.
 Guesses, each settled by a check (written down here when it is): sideloading a guest-trusted package works in Windows Sandbox (lab
@@ -30,6 +30,12 @@ runs (lab rule 26g); "staged" = `<InstalledPath>\AppxManifest.xml` exists and is
   the hidden confirmation once it is gone. `IsOptional`, `IsStub`, no app list entry: hidden `optional`, `stub`, `noAppEntry`, after the hidden
   confirmation. A servicing package is blocked `PKG_SERVICING`. A package with another failing status is visible with a warn pill and removable;
   development mode is visible with a pill. A blocked kind is a `launch_error` code from `describe`, enforced again in `begin`.
+  Non-removable packages (roadmap 14 round 3, U3): Windows refuses to remove packages it marks `NonRemovable` (here `Microsoft.SecHealthUI` and `Microsoft.DesktopAppInstaller`,
+  both Store-signed; the System-signed ones are blocked above). `msix::likely_non_removable` (the two names, publisher id `8wekyb3d8bbwe`) sets `AppDetails.pkg_non_removable`
+  (JSON `pkgNonRemovable`, absent when false, display only, never stored in a manifest, in `uni show --json`): a warning on the card and in the removal dialog, never a
+  block; the attempt stays allowed and Windows' own text shows after a failure. The measurer is two-sided: `real_system_packages` compares Windows' `NonRemovable`
+  families (not frameworks) with the Store-signed families we warn about and prints both differences (both empty on build 26300), and the lab's rule 41 prints the
+  same two lists as a RISK (docs/lab-scenarios-managers.md). The guest runs the host's build, so the lab shows drift when the owner's Windows build changes, not on other builds.
 - D4 to D14: see "Next slices" until the slice that implements them writes its section here.
 
 ## Data model (S1)

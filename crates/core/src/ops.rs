@@ -225,7 +225,7 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
     };
     // A family only provisioned has no package of the current user: nothing to remove, only to stop installing for new users (docs/provisioned.md).
     if app.hidden == Some(HiddenReason::ProvisionedOnly) {
-        return Ok(AppDetails { app, launch: None, launch_error: Some(provision::PROV_ONLY.into()), trace: None, manager_refused: None });
+        return Ok(AppDetails { app, launch: None, launch_error: Some(provision::PROV_ONLY.into()), trace: None, manager_refused: None, pkg_non_removable: false });
     }
     if let Some(p) = &app.package {
         // A package has no uninstall command: the "launch" only binds the version the user saw (`package_full_name`); a blocked kind is a
@@ -240,7 +240,8 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
             package_full_name: Some(p.full_name.clone()),
             ..Default::default()
         });
-        return Ok(AppDetails { app, launch, launch_error: blocked, trace: None, manager_refused: None });
+        let pkg_non_removable = crate::msix::likely_non_removable(p);
+        return Ok(AppDetails { app, launch, launch_error: blocked, trace: None, manager_refused: None, pkg_non_removable });
     }
     // A Scoop or Chocolatey program without an Uninstall entry: the manager's command is its launch (docs/package-managers.md).
     if crate::manager::is_manager_id(&app.id) {
@@ -249,7 +250,7 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
             Err(e) => (None, Some(e)),
         };
         let manager_refused = refused(env, launch.as_ref());
-        return Ok(AppDetails { app, launch, launch_error, trace: None, manager_refused });
+        return Ok(AppDetails { app, launch, launch_error, trace: None, manager_refused, pkg_non_removable: false });
     }
     let (launch, launch_error) = match app.uninstall_string.as_deref() {
         None => (None, Some("no uninstall command".to_string())),
@@ -275,7 +276,7 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
     };
     let trace = trace::find_for(env, &app, false).map(|x| x.1);
     let manager_refused = refused(env, launch.as_ref());
-    Ok(AppDetails { app, launch, launch_error, trace, manager_refused })
+    Ok(AppDetails { app, launch, launch_error, trace, manager_refused, pkg_non_removable: false })
 }
 
 /// Every other listed program, hidden ones included (an entry Apps & Features hides is still installed software that may own what we

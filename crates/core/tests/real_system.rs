@@ -1005,6 +1005,26 @@ fn real_system_packages() {
     let regs = uni_core::inventory::list_programs(&env, true).unwrap().len();
     let all = uni_core::inventory::list_apps(&env, true).unwrap().len();
     println!("list_programs {regs} in {} ms; list_apps (with hidden) {all} in total ({} ms with both)", t.elapsed().as_millis(), t.elapsed().as_millis());
+    // Two-sided measurer of `msix::NON_REMOVABLE` (roadmap 14 round 3, U3): Windows' own NonRemovable flag against the warned families. Both lists must be empty.
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Get-AppxPackage | ? { $_.NonRemovable -and -not $_.IsFramework } | % PackageFamilyName"])
+        .output()
+        .expect("powershell");
+    let windows: std::collections::BTreeSet<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let warned: std::collections::BTreeSet<String> =
+        read.apps.iter().map(|a| a.package.as_ref().unwrap()).filter(|p| uni_core::msix::likely_non_removable(p)).map(|p| p.family_name.clone()).collect();
+    let store_signed: std::collections::BTreeSet<String> = read
+        .apps
+        .iter()
+        .map(|a| a.package.as_ref().unwrap())
+        .filter(|p| p.signature == uni_core::model::PackageSignature::Store)
+        .map(|p| p.family_name.clone())
+        .collect();
+    let missed: Vec<_> = windows.iter().filter(|f| store_signed.contains(*f) && !warned.contains(*f)).collect();
+    let needless: Vec<_> = warned.iter().filter(|f| !windows.contains(*f)).collect();
+    println!("NonRemovable by Windows (not frameworks): {windows:?}; we warn about {warned:?}");
+    println!("Store-signed families Windows marks that we do not warn about (must be empty): {missed:?}");
+    println!("families we warn about that Windows calls removable (must be empty): {needless:?}");
 }
 
 /// Read-only: every `Steam App <id>` entry with a name goes through `describe` (docs/launchers.md): a launcher game or a `STEAM_*` code, never a

@@ -1886,7 +1886,7 @@ mod tests {
         let notes = apps.iter().find(|a| a.display_name == "Sandbox Notes").cloned().expect("the seeded program");
         apps.push(InstalledApp { id: "HKCU64:same-folder".into(), key_name: "same-folder".into(), sources: vec![], display_name: "Same Folder".into(), ..notes });
         let plan_of = |a: &InstalledApp, empty: bool| {
-            let d = crate::ops::describe(&env, &a.id).unwrap_or_else(|_| crate::model::AppDetails { app: a.clone(), launch: None, launch_error: None, trace: None, manager_refused: None });
+            let d = crate::ops::describe(&env, &a.id).unwrap_or_else(|_| crate::model::AppDetails { app: a.clone(), launch: None, launch_error: None, trace: None, manager_refused: None, pkg_non_removable: false });
             let others = crate::ops::others(&env, &d.app).unwrap().0;
             let pre = if empty { Prefetch::default() } else { prefetch(&env, &d.app, d.launch.as_ref(), None, None) };
             let mut p = scan_pre(&env, &d.app, d.launch.as_ref(), &others, true, None, None, None, None, &[], &[], &[], pre).unwrap();

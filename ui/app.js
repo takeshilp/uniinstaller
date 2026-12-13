@@ -1024,7 +1024,7 @@ function mgrRows(a, row) {
 const pkgStrips = (d, part) => {
   if (!d.app.package) return '';
   const run = state.pkg && state.pkg.id === d.app.id ? state.pkg.running : [];
-  const note = provOnly(d.app) ? '' : strip('info', S.pkgCardNote), act = run.length ? strip('warn', S.pkgReasons.PKG_RUNNING(run.join(', ')), `<button class="btn secondary" data-act="pkg-recheck" ${dis()}>${S.recheck}</button>`) : '';
+  const note = provOnly(d.app) ? '' : strip('info', S.pkgCardNote) + (d.pkgNonRemovable ? strip('warn', S.pkgNonRemovable) : ''), act = run.length ? strip('warn', S.pkgReasons.PKG_RUNNING(run.join(', ')), `<button class="btn secondary" data-act="pkg-recheck" ${dis()}>${S.recheck}</button>`) : '';
   return part === 'act' ? act : part === 'info' ? note + provStrips(d.app) : note + provStrips(d.app) + act;
 };
 // What the card says about a package Windows installs for new users, and the way to stop it (the reason is shown when the core blocks it).
@@ -2526,7 +2526,7 @@ function pkgDialog(d) {
   return dialogHtml({
     title: esc(S.pkgConfirmTitle(a.displayName)),
     body: `<div class="muted">${S.pkgWill}</div><div class="cmd">${esc(a.package.fullName)}</div><div class="muted">${S.pkgThen}</div>
-    ${deps.length ? `<div class="muted">${esc(S.pkgDependents(deps.join(', ')))}</div>` : ''}${a.package.provisioned ? `<div class="muted">${S.provStillOnRemove}</div>` : state.pkg?.id === a.id && state.pkg.prov?.inDeprovisioned ? strip('warn', S.provNoMoreOnRemove) : ''}${keep}
+    ${d.pkgNonRemovable ? strip('warn', S.pkgNonRemovable) : ''}${deps.length ? `<div class="muted">${esc(S.pkgDependents(deps.join(', ')))}</div>` : ''}${a.package.provisioned ? `<div class="muted">${S.provStillOnRemove}</div>` : state.pkg?.id === a.id && state.pkg.prov?.inDeprovisioned ? strip('warn', S.provNoMoreOnRemove) : ''}${keep}
     ${a.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
     goAct: 'modal-run', goLabel: S.pkgRun, goId: 'mrun', goOff: pkgGoOff(d), danger: true,
   });

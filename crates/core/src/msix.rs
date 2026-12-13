@@ -799,7 +799,6 @@ pub fn block_code(env: &Env, app: &InstalledApp) -> Result<Option<String>> {
     if p.framework {
         return Ok(Some(PKG_FRAMEWORK.into()));
     }
-    // shortcut: NonRemovable is not in WinRT; such packages are listed and their removal fails with Windows' own text, which the result screen shows. Upgrade: if users meet it often.
     // cannot look: counts as there, so its owner is looked for
     if let Some(ext) = p.external_path.as_deref()
         && crate::paths::present(ext)
@@ -815,6 +814,17 @@ pub fn block_code(env: &Env, app: &InstalledApp) -> Result<Option<String>> {
         return Ok(Some(PKG_SERVICING.into()));
     }
     Ok(None)
+}
+
+/// Store-signed Microsoft families Windows marks `NonRemovable` on build 26300 (docs/store-apps.md); the publisher id is required.
+// shortcut: NonRemovable is not in WinRT: System-signed packages are blocked by their signature; these two Store-signed families (measured on build 26300) get a warning only, so a build or a policy (`Set-NonRemovableAppsPolicy`) that differs shows a needless warning or none; upgrade: add or drop a family when the measurer (`real_system_packages`, lab rule 41) prints it.
+pub const NON_REMOVABLE: &[&str] = &["Microsoft.SecHealthUI", "Microsoft.DesktopAppInstaller"];
+
+/// Windows most likely refuses to remove this package (a warning before the click, never a block; the attempt stays allowed and Windows' own text shows after a failure).
+pub fn likely_non_removable(p: &PackageInfo) -> bool {
+    p.family_name.rsplit_once('_').is_some_and(|(name, publisher)| {
+        publisher.eq_ignore_ascii_case(crate::safety::MS_PUBLISHER) && NON_REMOVABLE.iter().any(|n| n.eq_ignore_ascii_case(name))
+    })
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------------
@@ -1108,6 +1118,33 @@ mod tests {
         assert_eq!(family_of_id("msix:Microsoft.WindowsCalculator_8wekyb3d8bbwe"), Some(FAM));
         assert_eq!(family_of_id("msix:..\\x"), None);
         assert_eq!(family_of_id("HKLM64:x"), None);
+    }
+
+    #[test]
+    fn likely_non_removable_needs_the_name_and_the_publisher_id() {
+        let info = |name: &str, publisher: &str| {
+            let family = format!("{name}_{publisher}");
+            let raw = Raw {
+                full_name: format!("{name}_1.0.0.0_x64__{publisher}"),
+                family,
+                name: name.into(),
+                version: "1.0.0.0".into(),
+                arch: "x64".into(),
+                display_name: "X".into(),
+                publisher: "CN=Microsoft Corporation".into(),
+                signature: Some(PackageSignature::Store),
+                installed_path: r"C:\Program Files\WindowsApps\x".into(),
+                entries_known: true,
+                app_ids: vec!["App".into()],
+                ..Default::default()
+            };
+            to_app(&raw).unwrap().package.unwrap()
+        };
+        assert!(likely_non_removable(&info("Microsoft.SecHealthUI", "8wekyb3d8bbwe")));
+        assert!(likely_non_removable(&info("microsoft.desktopappinstaller", "8wekyb3d8bbwe")));
+        assert!(!likely_non_removable(&info("Microsoft.SecHealthUI", "sbxtest3d8bbw")), "another publisher id");
+        assert!(!likely_non_removable(&info("Microsoft.WindowsCalculator", "8wekyb3d8bbwe")), "an ordinary package");
+        assert!(!likely_non_removable(&info("Microsoft.SecHealthUIExtra", "8wekyb3d8bbwe")), "the whole name, not a prefix");
     }
 
     #[test]

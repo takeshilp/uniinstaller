@@ -461,6 +461,16 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $famOf = { param($full) ($full -split '_')[0] + '_' + ($full -split '_')[-1] }
         $cmd0 = @($st['p0'].cmdletProvisioned | ForEach-Object { & $famOf $_ })
         foreach ($e in $tw, $ap) { if ($cmd0 -notcontains (& $famOf $e.fullName)) { Add-Reason 'FAIL' "Windows' own provisioned list (Get-AppxProvisionedPackage) lacks the family of $($e.fullName)" } }
+        # 1b. drift of msix::NON_REMOVABLE (docs/lab-scenarios-managers.md): Windows' NonRemovable families against the ones the product warns about; a RISK, never a FAIL.
+        # The guest runs the host's build, so this shows drift when the owner's Windows build changes, not on other builds.
+        $nrWin = & $pj 'nonremovable.json'; $nrUni = & $pj 'nonremovable-uni.json'
+        if ($nrWin -and $nrUni) {
+            $nrW = @($nrWin.families); $nrS = @($nrUni.storeSigned); $nrA = @($nrUni.warned)
+            $missed = @($nrW | Where-Object { $nrS -contains $_ -and $nrA -notcontains $_ })
+            $needless = @($nrA | Where-Object { $nrW -notcontains $_ })
+            if ($missed.Count) { Add-Reason 'RISK' "Windows marks Store-signed families NonRemovable that the product does not warn about: $($missed -join ', ')" }
+            if ($needless.Count) { Add-Reason 'RISK' "the product warns about families Windows calls removable: $($needless -join ', ')" }
+        } else { Add-Reason 'RISK' 'the NonRemovable drift check did not run (nonremovable.json or nonremovable-uni.json is missing)' }
         # 2. the blocks (a refusal exits 1 with the code in the error text; nothing may have been created for it)
         $sysN = Test-Path (& $f 'prov-block-system.json.err')
         if ($sysN) { if ((& $errOf 'prov-block-system.json') -notmatch 'PKG_SYSTEM') { Add-Reason 'FAIL' "the Windows family was refused with '$((& $errOf 'prov-block-system.json').Trim())', expected PKG_SYSTEM" } }

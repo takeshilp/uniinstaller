@@ -64,6 +64,22 @@ fn listing_kinds() {
     assert!(d.launch_error.is_none() && d.launch.is_some() && d.app.hidden == Some(HiddenReason::Sparse), "an orphaned identity can be removed after the hidden confirmation");
 }
 
+/// A package Windows most likely refuses to remove carries the warning flag; the removal is still allowed (a warning, never a block).
+#[test]
+fn non_removable_package_warns_but_is_not_blocked() {
+    let f = with_packages();
+    let full = "Microsoft.SecHealthUI_10.0.1.0_x64__8wekyb3d8bbwe";
+    sandbox::put_package(&f.env, full, "Windows Security", "store", &[], &[("AppIds", &["App"])]).unwrap();
+    let id = msix::app_id(&msix::family_of(full).unwrap());
+    let d = ops::describe(&f.env, &id).unwrap();
+    assert!(d.pkg_non_removable && d.launch_error.is_none() && d.launch.is_some());
+    assert_eq!(serde_json::to_value(&d).unwrap()["pkgNonRemovable"], true);
+    assert!(ops::begin(&f.env, &id, false).is_ok(), "the attempt stays allowed");
+    let notes = ops::describe(&f.env, &format!("msix:{STORE_NOTES_FAMILY}")).unwrap();
+    assert!(!notes.pkg_non_removable);
+    assert!(serde_json::to_value(&notes).unwrap().get("pkgNonRemovable").is_none(), "absent when false");
+}
+
 #[test]
 fn optional_stub_and_no_entry_kinds_are_hidden_and_confirmable() {
     let f = Fixture::new();
