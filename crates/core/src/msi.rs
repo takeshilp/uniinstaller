@@ -115,6 +115,17 @@ pub(crate) fn unsquish(s: &str) -> Option<String> {
     Some(format!("{{{}-{}-{}-{}{}-{}}}", groups[0], groups[1], groups[2], groups[3], groups[4], groups[5..].concat()).to_uppercase())
 }
 
+/// The squished form of `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` (the key name Windows Installer uses under `Installer\Products`), or None for any other text.
+/// The same digit shuffle as `unsquish`, so it is its own inverse.
+pub(crate) fn squish(guid: &str) -> Option<String> {
+    let groups: Vec<&str> = guid.strip_prefix('{')?.strip_suffix('}')?.split('-').collect();
+    if groups.iter().map(|g| g.len()).collect::<Vec<_>>() != [8, 4, 4, 4, 12] {
+        return None;
+    }
+    // `unsquish` checks the hex digits; its output holds the shuffled digits
+    Some(unsquish(&groups.concat())?.chars().filter(char::is_ascii_hexdigit).collect())
+}
+
 /// The all-zero client name marks a permanent component.
 fn permanent(client: &str) -> bool {
     client.bytes().all(|b| b == b'0')
@@ -364,6 +375,21 @@ mod tests {
         assert_eq!(unsquish("87654321CBA90FED21436587A9CBED0FF"), None, "33 digits");
         assert_eq!(unsquish("87654321CBA90FED21436587A9CBED0G"), None, "not hex");
         assert_eq!(unsquish(""), None);
+    }
+
+    #[test]
+    fn squish_is_the_inverse_of_unsquish() {
+        for (sq, guid) in [
+            ("BDC6334C04C08B84F92B32335DE85C5C", "{C4336CDB-0C40-48B8-9FB2-2333D58EC5C5}"),
+            ("87654321CBA90FED21436587A9CBED0F", "{12345678-9ABC-DEF0-1234-56789ABCDEF0}"),
+        ] {
+            assert_eq!(squish(guid).as_deref(), Some(sq));
+            assert_eq!(squish(&guid.to_lowercase()).as_deref(), Some(sq), "case does not matter");
+            assert_eq!(unsquish(&squish(guid).unwrap()).as_deref(), Some(guid));
+        }
+        for bad in ["", "SandboxNotes", "C4336CDB-0C40-48B8-9FB2-2333D58EC5C5", "{C4336CDB-0C40-48B8-9FB2-2333D58EC5C}", "{C4336CDB0C4048B89FB22333D58EC5C5}", "{C4336CDB-0C40-48B8-9FB2-2333D58EC5CG}"] {
+            assert_eq!(squish(bad), None, "{bad}");
+        }
     }
 
     #[test]

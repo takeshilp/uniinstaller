@@ -222,7 +222,12 @@ pub fn entry_state(app: &InstalledApp, launch: &Launch, exit_code: Option<u32>, 
 
 /// The DisplayIcon file path: expanded, unquoted, without the trailing `,<index>`.
 pub fn icon_path(app: &InstalledApp) -> Option<PathBuf> {
-    let raw = registry::expand_env(app.display_icon.as_deref()?.trim());
+    icon_path_of(app.display_icon.as_deref()?)
+}
+
+/// `icon_path` for the text of an icon value (`DisplayIcon`, `ProductIcon`).
+pub fn icon_path_of(value: &str) -> Option<PathBuf> {
+    let raw = registry::expand_env(value.trim());
     let s = raw.trim();
     let s = match s.rsplit_once(',') {
         Some((a, b)) if b.trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) => a,

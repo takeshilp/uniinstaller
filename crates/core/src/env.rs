@@ -379,6 +379,9 @@ pub struct Env {
     pub managers: crate::manager::Inputs,
     /// The orphans report's own places.
     pub orphans: OrphanPlaces,
+    /// Windows Installer's per-product keys, named by the squished product code (`msi::squish`): `[0]` the machine's (`HKLM\SOFTWARE\Classes\Installer\Products`), `[1]` the
+    /// user's (`HKCU\Software\Microsoft\Installer\Products`), never the merged `HKCR` view. Read for `ProductIcon` only (`icon.rs`).
+    pub installer_products: [RegPath; 2],
     /// `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager`: `PendingFileRenameOperations` and `...2` list the files Windows deletes or renames at the next
     /// restart (docs/locked.md, `pending.rs`). The key is 64-bit by nature (WOW64 does not redirect it): do not "fix" the view.
     pub pending_renames: RegPath,
@@ -451,6 +454,7 @@ impl Env {
             browsers,
             menu: MenuPlaces { classes: RegPath::new(Hkcu, V64, r"Software\Classes"), marker: RegPath::new(Hkcu, V64, r"Software\github\Uniinstaller") },
             managers,
+            installer_products: [RegPath::new(Hklm, V64, r"SOFTWARE\Classes\Installer\Products"), RegPath::new(Hkcu, V64, r"Software\Microsoft\Installer\Products")],
             pending_renames: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Control\Session Manager"),
             orphans: OrphanPlaces {
                 env_vars: vec![RegPath::new(Hkcu, V64, "Environment"), RegPath::new(Hklm, V64, SYSTEM_ENV)],
@@ -564,6 +568,7 @@ impl Env {
             browsers,
             menu: MenuPlaces { classes: k("MenuClasses", View::V64), marker: k("MenuMarker", View::V64) },
             managers,
+            installer_products: [k("InstallerProductsMachine", View::V64), k("InstallerProductsUser", View::V64)],
             pending_renames: k("SessionManager", View::V64),
             orphans: OrphanPlaces {
                 env_vars: vec![k("EnvUser", View::V64), k("EnvMachine", View::V64)],

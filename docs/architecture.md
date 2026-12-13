@@ -111,7 +111,7 @@ Registry restore (`ops::restore_registry`, `registry::restore_value`) compares b
   shortcut in `ops.rs`).
 
 ## Program icons
-- `icon::source(app, env)`: the DisplayIcon file and index (`path[,index]`, negative = resource id) when it is a local existing file, else the uninstaller when it is an `.exe`
+- `icon::source(app, env)`: the DisplayIcon file and index (`path[,index]`, negative = resource id) when it is a local existing file, else (Windows Installer programs) the `ProductIcon` of `Installer\Products\<squished product code>` (`msi::squish`, `Env.installer_products`: the machine's key, or the user's for a per-user program; the same local-file checks), else the uninstaller when it is an `.exe`
   outside the Windows folder (never msiexec, rundll32 or another system binary); otherwise None and the GUI keeps the letter tile. UNC values are skipped so the list never
   touches a network share. `inventory::icon_path` is not changed (scan, force and trace use it).
 - `icon::extract(path, index)`: `SHDefExtractIconW` (64 px, loads the file as data, never runs it, no COM) then `GetIconInfo` + `GetDIBits` to BGRA, alpha from the AND mask

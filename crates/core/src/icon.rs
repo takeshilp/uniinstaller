@@ -17,16 +17,32 @@ const SIZE: u32 = 64;
 
 /// The file and icon index to show for a program: the DisplayIcon file (`path[,index]`, a negative index is a resource id) when it is
 /// a local file, else the uninstaller when it is an `.exe` outside the Windows folder (never msiexec, rundll32 or another system binary).
-// shortcut: MSI entries without DisplayIcon keep the letter; Apps & Features also reads `Installer\Products\<packed code>\ProductIcon`
-// (5 of the 16 such visible entries on the owner's machine, 2026-11-19), read it if users miss those icons.
+/// An MSI entry without a `DisplayIcon` takes the `ProductIcon` Windows Installer registered (`product_icon`), as Apps & Features does; it is read as data only.
 pub fn source(app: &InstalledApp, env: &Env) -> Option<(PathBuf, i32)> {
     // Local files only: a UNC DisplayIcon would make the program list connect to a network share.
     if let Some(p) = icon_path(app).filter(|p| is_local_abs(p) && crate::paths::look(p) == crate::paths::Look::File) {
         return Some((p, index(app.display_icon.as_deref()?)));
     }
+    if let Some(found) = product_icon(app, env) {
+        return Some(found);
+    }
     let l = parse_uninstall(app.uninstall_string.as_deref()?, &env.folders.system_dir, app.product_code.as_deref()).ok()?;
     let exe = l.exe.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"));
     (exe && l.msi_product.is_none() && !is_inside(&l.exe, &env.folders.windows_dir)).then_some((l.exe, 0))
+}
+
+/// `Installer\Products\<squished product code>\ProductIcon` of a Windows Installer program (the machine's key for a per-machine program, the user's for a per-user
+/// one), under the same local-file checks as `DisplayIcon`. The value may be an extensionless file (`ARPIcon`, `NodeIcon`); the shell reads it by content.
+fn product_icon(app: &InstalledApp, env: &Env) -> Option<(PathBuf, i32)> {
+    if !app.windows_installer {
+        return None;
+    }
+    let sq = crate::msi::squish(app.product_code.as_deref()?)?;
+    let root = &env.installer_products[usize::from(app.per_user)];
+    let key = crate::registry::open(&root.child(&sq), winreg::enums::KEY_READ).ok()?;
+    let raw = crate::registry::read_string(&key, "ProductIcon", false)?;
+    let p = crate::inventory::icon_path_of(&raw).filter(|p| is_local_abs(p) && crate::paths::look(p) == crate::paths::Look::File)?;
+    Some((p, index(&raw)))
 }
 
 /// The number after the last comma of a DisplayIcon value, 0 when there is none.
@@ -148,6 +164,44 @@ mod tests {
         assert_eq!(source(&app(None, Some(rundll)), &env), None);
         for (s, i) in [(r#""C:\A B\app.exe",1"#, 1), (r"C:\x\app.exe,-101", -101), (r"C:\x\app.exe, 2 ", 2), (r"C:\x\a.ico", 0), (r"C:\App, Inc\app.exe", 0)] {
             assert_eq!(index(s), i, "{s}");
+        }
+    }
+
+    /// A Windows Installer program without `DisplayIcon` shows its `ProductIcon`, also an extensionless file; UNC, missing and wrong-scope values give the old answer.
+    #[test]
+    fn product_icon_of_a_windows_installer_program() {
+        use winreg::enums::KEY_ALL_ACCESS;
+        let d = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(d.path(), "icon-msi");
+        let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\src-tauri\icons\icon.ico");
+        let bare = d.path().join("ProductIcon"); // no extension, like Windows Installer's own copies
+        std::fs::copy(&ico, &bare).unwrap();
+        let code = "{C4336CDB-0C40-48B8-9FB2-2333D58EC5C5}";
+        let mut a = app(None, Some(format!("MsiExec.exe /X{code}")));
+        (a.windows_installer, a.product_code, a.per_user) = (true, Some(code.into()), false);
+        let put = |root: &crate::model::RegPath, value: &str| {
+            let k = registry::create(&root.child("BDC6334C04C08B84F92B32335DE85C5C"), KEY_ALL_ACCESS).unwrap();
+            registry::set_string(&k, "ProductIcon", value, false).unwrap();
+        };
+        assert_eq!(source(&a, &env), None, "no product key: the letter");
+        put(&env.installer_products[0], &bare.display().to_string());
+        let (p, i) = source(&a, &env).expect("the product icon");
+        assert_eq!((p.as_path(), i), (bare.as_path(), 0));
+        let png = extract(&p, i).expect("an extensionless icon decodes");
+        decode(&png);
+        a.per_user = true;
+        assert_eq!(source(&a, &env), None, "a per-user program reads the user's key, not the machine's");
+        put(&env.installer_products[1], &format!("{},0", bare.display()));
+        assert_eq!(source(&a, &env), Some((bare.clone(), 0)));
+        put(&env.installer_products[1], r"\\server\share\ARPIcon");
+        assert_eq!(source(&a, &env), None, "a UNC path is never touched");
+        put(&env.installer_products[1], r"C:\missing\ARPIcon");
+        assert_eq!(source(&a, &env), None);
+        a.windows_installer = false;
+        a.per_user = false;
+        assert_eq!(source(&a, &env), None, "only Windows Installer programs");
+        for r in &env.installer_products {
+            let _ = registry::delete_key(r);
         }
     }
 
