@@ -123,6 +123,10 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   3. M3, a FAT32 or exFAT stick: the copy starts from the stick (read-only boxes aside), and "Выдать права администратора" is unavailable with "Диск без прав доступа (FAT/exFAT): права администратора недоступны.".
   4. M4, a network share: the copy shows the native box "Переносная версия не запускается из сетевой папки..." and exits.
   5. M5, a machine without the WebView2 runtime (a clean VM, if you have one): the copy shows the box "Окно не открылось: ...", not a silent exit. Also try a folder like `C:\Tools` or `D:\Tools\Uni`: the copy starts, the rights row says "Папку программы могут изменить другие учётные записи (...). Скопируйте папку в свой профиль...".
+- Restart-time deletions (owner, docs/locked.md "A restart scheduled by the uninstaller"; on the owner's machine, never an agent):
+  1. Uninstall a program with a shell extension or a DLL that Explorer holds (an archiver, a cloud drive client) with the window, then with "без окон". Check: the outcome or the review shows "Windows удалит ещё N объектов программы только после перезагрузки"; the search button still works and offers the rest.
+  2. Choose "Завершение работы" and power on (Fast Startup): the deletions do not run, the strip is right to say "Перезагрузка". Then use "Перезагрузка": the files are gone and a new search finds nothing of them.
+  3. Uninstall a program that schedules nothing: no strip. `uni review <op>` prints the `note:` line only in the first case.
 - Controlled folder access and the rights probe (owner, docs/elevation.md "Rows that need rights"; on the owner's machine, never an agent): the scan opens each offered path outside your profile for deleting, to mark rows this window cannot remove.
   1. Turn on Windows Security > Virus & threat protection > Ransomware protection > Controlled folder access, and add a folder outside the profile (for example `D:\Docs`) to the protected folders.
   2. Put a plain copy of a test program's leftover folder there (or point a forced removal at a folder in it), start the window without administrator rights and open the review.

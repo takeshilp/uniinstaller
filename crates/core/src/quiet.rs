@@ -73,8 +73,8 @@ pub fn burn_args(tail: &str) -> String {
     add_missing(tail, &["/quiet", "/norestart"], true)
 }
 
-// shortcut: a restart request of an NSIS or Inno uninstaller is not in its exit code and a `MessageBox` without `/SD` in a silent NSIS script still shows;
-// upgrade: a `PendingFileRenameOperations` diff around the run, and a visible-window hint while it runs.
+// shortcut: a `MessageBox` without `/SD` in a silent NSIS script still shows; upgrade: a visible-window hint while it runs. (A restart that an NSIS or Inno
+// uninstaller schedules is not in its exit code either; `pending.rs` diffs `PendingFileRenameOperations` around the run and `ops::restart_finishes` has its limits.)
 /// NSIS: `/S` (case-sensitive in NSIS) goes first, so a `_?=<dir>` that the registered command ends with stays last, as NSIS requires.
 pub fn nsis_args(tail: &str) -> String {
     if argv_of(tail).iter().any(|t| t == "/S") {

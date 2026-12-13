@@ -1227,3 +1227,73 @@ fn new_variants_round_trip() {
     assert_eq!(serde_json::to_string(&Group::Traces).unwrap(), "\"traces\"");
     assert_eq!(ops::target_key(&t), "firewall:{id-1}");
 }
+
+// ---------- files Windows deletes at the next restart (docs/locked.md, `pending.rs`) ----------
+
+/// A REG_MULTI_SZ of (source, destination) pairs, written the way Windows writes it (every item NUL-terminated, then one more NUL).
+fn put_pending(env: &uni_core::env::Env, name: &str, items: &[&str]) {
+    use winreg::{RegValue, enums::*};
+    let mut u: Vec<u16> = Vec::new();
+    for i in items {
+        u.extend(i.encode_utf16());
+        u.push(0);
+    }
+    u.push(0);
+    let bytes: Vec<u8> = u.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let key = registry::create(&env.pending_renames, KEY_ALL_ACCESS).unwrap();
+    key.set_raw_value(name, &RegValue { bytes: std::borrow::Cow::Owned(bytes), vtype: REG_MULTI_SZ }).unwrap();
+}
+
+/// The uninstaller schedules deletions during its run (the value is written while its process lives); an entry that was there before is not its.
+#[test]
+fn a_restart_scheduled_during_the_run_is_noted() {
+    let f = Fixture::new();
+    let op = ops::begin(&f.env, NOTES, false).unwrap();
+    let dir = op.app.install_location.clone().expect("the sandbox program has an install folder");
+    let d = dir.display().to_string();
+    let (old, inside, outside, dest) = (format!(r"\??\{d}\old.dll"), format!(r"\??\{d}\leftover.dll"), r"\??\C:\Elsewhere\driver.sys".to_string(), format!(r"\??\{d}\keep.tmp"));
+    put_pending(&f.env, "PendingFileRenameOperations", &[&old, ""]);
+    // the second value exists too, and a destination inside the folder is never a source
+    let (env, written) = (f.env.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let (inside2, outside2, old2, dest2) = (inside.clone(), outside.clone(), old.clone(), dest.clone());
+    let o = RunOptions {
+        on_poll: Some(Box::new(move |_| {
+            if !written.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                put_pending(&env, "PendingFileRenameOperations", &[&old2, "", &inside2, "", &outside2, ""]);
+                put_pending(&env, "PendingFileRenameOperations2", &[r"\??\C:\Other\x.tmp", &dest2]);
+            }
+        })),
+        ..opts()
+    };
+    let mut launch = op.launch.clone();
+    launch.exe = std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+    launch.args = "/c ping -n 4 127.0.0.1 >nul".into();
+    let run = ops::run_launch(&f.env, &launch, &o).unwrap();
+    assert!(run.launch_error.is_none(), "{run:?}");
+    assert_eq!(run.pending_renames, vec![inside.trim_start_matches(r"\??\").to_string(), r"C:\Elsewhere\driver.sys".to_string(), r"C:\Other\x.tmp".to_string()], "new sources only, destinations never");
+    let rec = ops::record_native(&f.env, &op.id, NativeRun { restart_finishes: 99, ..run }).unwrap();
+    let n = rec.native.unwrap();
+    assert_eq!(n.restart_finishes, 1, "only the file in the program's folder counts, and a client's number is never kept");
+    // the stand-in command removes nothing, so the program is still installed; what matters is that no pending entry makes the status wait for a restart
+    assert_ne!(rec.status, OpStatus::PendingReboot, "the scan is not gated by the entries (only an exit code of 3010 waits)");
+}
+
+/// A run with no scheduled deletion leaves the manifest as it was; a client's list is bounded.
+#[test]
+fn the_pending_fields_stay_out_of_a_plain_manifest_and_a_clients_list_is_bounded() {
+    let f = Fixture::new();
+    let op = ops::begin(&f.env, NOTES, false).unwrap();
+    let op = ops::run_native(&f.env, &op.id, &opts()).unwrap();
+    let text = fs::read_to_string(ops_dir(&f).join(&op.id).join("manifest.json")).unwrap();
+    assert!(!text.contains("pendingRenames") && !text.contains("restartFinishes"), "byte-identical for an ordinary run");
+    let g = Fixture::new();
+    let op = ops::begin(&g.env, NOTES, false).unwrap();
+    let dir = op.app.install_location.clone().unwrap();
+    let mut list: Vec<String> = (0..150).map(|i| format!(r"{}\f{i}.dll", dir.display())).collect();
+    list.insert(0, format!(r"C:\{}", "a".repeat(40_000)));
+    let run = NativeRun { exit_code: Some(0), pending_renames: list, ..Default::default() };
+    let rec = ops::record_native(&g.env, &op.id, run).unwrap().native.unwrap();
+    assert_eq!(rec.pending_renames.len(), 100);
+    assert!(rec.pending_renames.iter().all(|p| p.len() < 300), "the over-long path is dropped");
+    assert_eq!(rec.restart_finishes, 100);
+}

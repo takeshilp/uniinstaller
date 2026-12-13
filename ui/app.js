@@ -411,6 +411,8 @@ const helperRow = () => {
     : ['off', 'refused', 'lost', 'failed', 'otherAccount'].includes(h.state) ? grantBtn() : '';
   return `<dt>${S.helperRow}</dt><dd><span>${esc(text)}</span>${btn}</dd>`;
 };
+// The uninstaller left files for Windows to delete at the next restart (`native.restartFinishes`, docs/locked.md); not shown when the exit code already asked for a restart.
+const restartStrip = (op) => ((op.native?.restartFinishes || 0) > 0 && !op.native.rebootRequired && op.status !== 'pendingReboot' ? strip('info', S.rebootFinishes(op.native.restartFinishes)) : '');
 const locksStrip = (op) => {
   const out = [];
   const L = state.locks?.opId === op.id ? state.locks : null;
@@ -1983,6 +1985,7 @@ views.review = () => {
     if (!op.forced.searchNames.length) strips.push(strip('warn', S.forceNoNameSearch(op.app.displayName)));
   }
   strips.push(...rightsStrips(op, plan.candidates.some(candNeedsRights)));
+  if (op && !state.preview) strips.push(restartStrip(op));
   if (state.busage?.length) strips.push(strip('info', S.browserUsage(state.busage)));
   if (plan.packagesUnread) strips.push(strip('warn', S.packagesUnread));
   const nNoCopy = plan.candidates.filter((c) => c.noCopy).length;
@@ -2102,7 +2105,7 @@ views.result = () => {
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
+    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${restartStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 
@@ -3189,6 +3192,7 @@ async function afterNative(op) {
   else if (op.status === 'running') { o.title = n.timedOut ? S.outTimeout : S.outRunning; o.next = ['scan', 'home']; }
   else if (op.status === 'failed') { o.title = S.outStillInstalled; o.sub = S.outStillInstalledSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else o.title = S.opStatus[op.status] || op.status;
+  if (!n.launchError && op.status !== 'pendingReboot' && restartStrip(op)) o.sub = [o.sub, S.rebootFinishes(n.restartFinishes)].filter(Boolean).join(' ');
   set({ view: 'outcome', outcome: o, op, busy: false });
 }
 

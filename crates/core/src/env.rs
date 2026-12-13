@@ -379,6 +379,9 @@ pub struct Env {
     pub managers: crate::manager::Inputs,
     /// The orphans report's own places.
     pub orphans: OrphanPlaces,
+    /// `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager`: `PendingFileRenameOperations` and `...2` list the files Windows deletes or renames at the next
+    /// restart (docs/locked.md, `pending.rs`). The key is 64-bit by nature (WOW64 does not redirect it): do not "fix" the view.
+    pub pending_renames: RegPath,
     /// Where the registry search walks (docs/mentions.md).
     pub mention_roots: Vec<MentionRoot>,
     pub data_dir: PathBuf,
@@ -448,6 +451,7 @@ impl Env {
             browsers,
             menu: MenuPlaces { classes: RegPath::new(Hkcu, V64, r"Software\Classes"), marker: RegPath::new(Hkcu, V64, r"Software\github\Uniinstaller") },
             managers,
+            pending_renames: RegPath::new(Hklm, V64, r"SYSTEM\CurrentControlSet\Control\Session Manager"),
             orphans: OrphanPlaces {
                 env_vars: vec![RegPath::new(Hkcu, V64, "Environment"), RegPath::new(Hklm, V64, SYSTEM_ENV)],
                 installer_folders: RegPath::new(Hklm, V64, INSTALLER_FOLDERS),
@@ -560,6 +564,7 @@ impl Env {
             browsers,
             menu: MenuPlaces { classes: k("MenuClasses", View::V64), marker: k("MenuMarker", View::V64) },
             managers,
+            pending_renames: k("SessionManager", View::V64),
             orphans: OrphanPlaces {
                 env_vars: vec![k("EnvUser", View::V64), k("EnvMachine", View::V64)],
                 installer_folders: k("InstallerFolders", View::V64),

@@ -63,6 +63,22 @@ item exist. `reboot_continuations` returns the operations whose marker is older 
 Не напоминать. Why not `MoveFileEx(DELAY_UNTIL_REBOOT)`: it needs admin, cannot move across volumes into quarantine, runs at boot without revalidating identity or blocks, cannot be journalled, and would move a file
 that was reinstalled meanwhile. Why not a RunOnce key: it writes an autostart entry and launches the app unasked. Fast Startup: a shutdown with it is not a restart by uptime, so the texts say "Перезагрузка".
 
+## A restart scheduled by the uninstaller (`pending.rs`, R2 of shortcuts round 2)
+An uninstaller whose shell extension or DLL is in use schedules it for deletion at the next restart (`MoveFileEx` delay-until-reboot, NSIS `Delete /REBOOTOK`) and
+often exits 0, always so in a quiet run; only exit codes 3010 and 1641 set `NativeRun.reboot_required`. `ops::watching_pending` reads
+`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager` `PendingFileRenameOperations` and `PendingFileRenameOperations2` (`Env.pending_renames`; the key is not
+redirected by WOW64; the sandbox has an HKCU stand-in) before and after every native run (`run_native` for the uninstaller, quiet and manager runs; `run_launch` and
+`run_launch_op` for the GUI's runs for the helper). The sources that were not there before are stored as `NativeRun.pendingRenames` (text, at most 100; absent
+when none, so other manifests stay byte-identical). The parser (`parse_pairs`) reads the raw `REG_MULTI_SZ` bytes: UTF-16, split on NUL keeping empty strings (a
+delete is `source\0\0`), taken by position as (source, destination) pairs, `\??\` stripped; a destination is never a source; a value that is not `REG_MULTI_SZ`
+or is over 4 MiB, or a failed read on either side, notes nothing. `record_native` bounds a client's list like `tool.output` (100 entries, 32,767 UTF-16 units each,
+no NUL). `ops::record_locked` always sets `NativeRun.restartFinishes` (never taken from a client): how many of the entries lie in the program's own folder
+(`scan::own_folder_raw` passing `scan::dir_problem`, as `captures` does), by long path, case-insensitive.
+**The scan is not gated.** Unlike exit code 3010 this is our heuristic, `boot_ms` is not reset by a Fast Startup shutdown, and the old path (locked rows, close and
+retry, the restart reminder) still works. When `restartFinishes` is above 0 and the run did not end 3010 the outcome, the review and the result show one strip
+(`S.rebootFinishes`), and `uni uninstall` and `uni review` print one English `note:` line; exit codes are unchanged. The search button stays. A batch is not stopped
+by it (docs/batch.md). Checks: the owner's, docs/manual-checks.md "Restart-time deletions".
+
 ## GUI (`ui/app.js`, `ui/strings.js`)
 `state.locks` is loaded after every apply, retry, History open and close (`loadLocks`; a sequence counter drops stale answers). Rows show the holder lines (`lockLines`), the strip `locksStrip` offers the close
 button only when every item is closable. The modal renders the frozen `closeList` and sends its PIDs. The result bar offers "Искать остатки" also for an item that ended `Changed`. Manual walk and screenshots:

@@ -731,18 +731,43 @@ pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation
     native_runnable(&op)?;
     // A package manager's command, a quiet run and the program's own uninstaller are refused before anything starts (the operation then stays begun and
     // never run), see `manager_run` and `quiet_run`; the manager's command wins over `quiet`.
-    let run = if is_manager_launch(&op.launch) || opts.via_manager {
-        manager_run::run_manager(env, Some(&op.app), &op.launch, opts)?
-    } else if opts.quiet {
-        quiet_run::run_quiet(env, &op.app, &op.launch, opts)?
-    } else {
-        run_uninstaller(&op.launch, opts)
-    };
+    let run = watching_pending(env, || {
+        if is_manager_launch(&op.launch) || opts.via_manager {
+            manager_run::run_manager(env, Some(&op.app), &op.launch, opts)
+        } else if opts.quiet {
+            quiet_run::run_quiet(env, &op.app, &op.launch, opts)
+        } else {
+            Ok(run_uninstaller(&op.launch, opts))
+        }
+    })?;
     record_locked(env, op, run)
 }
 
+/// Runs `f` (a native run) and notes on its result the restart-time file operations that appeared while it ran (`pending.rs`). A failed read on either side
+/// notes none.
+fn watching_pending(env: &Env, f: impl FnOnce() -> Result<NativeRun>) -> Result<NativeRun> {
+    let before = crate::pending::sources(env);
+    let mut run = f()?;
+    run.pending_renames = crate::pending::new_since(before.as_deref(), crate::pending::sources(env).as_deref());
+    Ok(run)
+}
+
+/// How many of the run's restart-time file operations lie in the program's own folder (the InstallLocation, else the uninstaller's and icon's folder, once it
+/// passes the same gate as `captures`): the restart finishes that many objects of the removal.
+// shortcut: a pending entry is matched by its long path inside the program's folder only (an 8.3 spelling, or a file outside the folder such as a driver in
+// System32, is not counted, and an entry another program added inside the folder during the run is not told apart); the scan is not gated and there is no
+// reminder after the restart; upgrade: match the MSI manifest's paths, and reuse `continue_after_reboot`, if a measured uninstall shows a need.
+fn restart_finishes(env: &Env, app: &InstalledApp, run: &NativeRun) -> usize {
+    if run.pending_renames.is_empty() {
+        return 0;
+    }
+    let Some(dir) = crate::scan::own_folder_raw(env, app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none()) else { return 0 };
+    run.pending_renames.iter().filter(|p| paths::same_or_inside(Path::new(p), &dir)).count()
+}
+
 /// Stores the result of the uninstaller run: the live entry state, the run, the status and the restart marker. `OP_LOCK` is held.
-fn record_locked(env: &Env, mut op: Operation, run: NativeRun) -> Result<Operation> {
+fn record_locked(env: &Env, mut op: Operation, mut run: NativeRun) -> Result<Operation> {
+    run.restart_finishes = restart_finishes(env, &op.app, &run);
     op.entry_after = Some(live_entry_of(env, &op.app, &op.launch, run.exit_code));
     op.native = Some(run);
     (op.status, op.status_detail) = overall_status(&op);
@@ -765,6 +790,7 @@ pub fn record_native(env: &Env, op_id: &str, run: NativeRun) -> Result<Operation
     native_runnable(&op)?;
     // a tool's output is the client's word: kept within the size a run keeps itself
     let mut run = run;
+    run.pending_renames = crate::pending::bound(std::mem::take(&mut run.pending_renames));
     if let Some(t) = run.tool.as_mut() {
         t.output = t.output.chars().take(crate::native::TOOL_OUTPUT_MAX).collect();
     }
@@ -779,10 +805,13 @@ pub fn run_launch(env: &Env, launch: &Launch, opts: &RunOptions) -> Result<Nativ
         return Err(Error("no uninstaller was chosen for this operation".into()));
     }
     let _g = lock();
-    if is_manager_launch(launch) || opts.via_manager {
-        return manager_run::run_manager(env, None, launch, opts);
-    }
-    Ok(run_uninstaller(launch, opts))
+    watching_pending(env, || {
+        if is_manager_launch(launch) || opts.via_manager {
+            manager_run::run_manager(env, None, launch, opts)
+        } else {
+            Ok(run_uninstaller(launch, opts))
+        }
+    })
 }
 
 /// `run_launch` for the operation's own launch: with `opts.quiet` it runs the stored quiet command after the checks of `quiet_run` (the helper route: the
@@ -796,10 +825,13 @@ pub fn run_launch_op(env: &Env, op: &Operation, opts: &RunOptions) -> Result<Nat
         return Err(Error("no uninstaller was chosen for this operation".into()));
     }
     let _g = lock();
-    if is_manager_launch(&op.launch) || opts.via_manager {
-        return manager_run::run_manager(env, Some(&op.app), &op.launch, opts);
-    }
-    quiet_run::run_quiet(env, &op.app, &op.launch, opts)
+    watching_pending(env, || {
+        if is_manager_launch(&op.launch) || opts.via_manager {
+            manager_run::run_manager(env, Some(&op.app), &op.launch, opts)
+        } else {
+            quiet_run::run_quiet(env, &op.app, &op.launch, opts)
+        }
+    })
 }
 
 /// The holders a close may act on: the stored list for `op_id`, and only if the PIDs the UI confirmed (the modal's) are exactly its PIDs.

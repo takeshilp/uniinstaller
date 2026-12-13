@@ -425,7 +425,11 @@ pub fn uninstall(ctx: &mut Ctx, o: &Opts) -> R<i32> {
                 format!("{}: skipped: {why}", it.name)
             }
             (None, Some(s), Some(op)) => {
-                let still = ctx.read_op(op).ok().is_some_and(|x| x.entry_after == Some(EntryState::Present));
+                let read = ctx.read_op(op).ok();
+                let still = read.as_ref().is_some_and(|x| x.entry_after == Some(EntryState::Present));
+                if let Some(n) = read.as_ref().and_then(restart_note) {
+                    ctx.note(n);
+                }
                 code = worst(code, if still { ATTENTION } else { of_status(s) });
                 format!("{}: {s:?}{} ({op})", it.name, if still { ", the program is still installed" } else { "" })
             }
@@ -506,6 +510,12 @@ fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool) -> Vec<Str
     notes
 }
 
+/// One line when the uninstaller left files for Windows to delete at the next restart (`NativeRun.restart_finishes`) and its exit code did not ask for one.
+fn restart_note(op: &Operation) -> Option<String> {
+    let n = op.native.as_ref().filter(|n| n.restart_finishes > 0 && !n.reboot_required)?.restart_finishes;
+    Some(format!("note: Windows deletes {n} more object(s) of the program only at the next restart; restart the computer (Restart, not Shut down), then search again, or they will show as locked"))
+}
+
 fn print_plan(ctx: &Ctx, op: &Operation) {
     let Some(plan) = &op.plan else {
         ctx.say("no plan");
@@ -514,6 +524,9 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
     let missing = ctx.rights_missing(op);
     let default = select::default_rows(plan, missing, &Confirms { system: false, reverts: false, no_copy: false });
     ctx.say(format!("{} ({}): {:?}; plan {} with {} rows, {} preselected", op.app.display_name, op.id, op.status, plan.created_ms, plan.candidates.len(), default.len()));
+    if let Some(n) = restart_note(op) {
+        ctx.say(n);
+    }
     if let Some(w) = &plan.packages_unread {
         ctx.say(format!("note: Store packages could not be read ({w}); nothing is preselected"));
     }

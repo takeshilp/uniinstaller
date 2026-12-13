@@ -439,6 +439,15 @@ pub struct NativeRun {
     /// The output of a package manager's tool (docs/package-managers.md); absent for every other run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolRun>,
+    /// Sources of the `PendingFileRenameOperations` entries (files Windows deletes or renames at the next restart) that appeared while the run was
+    /// going, at most 100 (docs/locked.md, `pending.rs`). Absent when none, so other manifests stay byte-identical; text, not a path, so a name that
+    /// is not valid Unicode can never fail a save.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_renames: Vec<String>,
+    /// How many of `pending_renames` lie in the program's own folder: the restart finishes that many objects of the removal. Always computed by
+    /// `ops::record_locked`, never taken from a client. Absent when 0.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub restart_finishes: usize,
 }
 
 /// What a package manager's command printed: the first and last 32 KB (`native::run_tool`), decoded and cleaned.
@@ -1104,6 +1113,10 @@ pub struct Verify {
     /// How many rows the removed files freed (blocked "still there" rows and handler commands): a rescan may now offer them. 0 when none, and after a rescan.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub rescan_may_find: u32,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
 }
 
 fn is_zero_u32(n: &u32) -> bool {

@@ -74,7 +74,7 @@ registered string 3/3; 201 hidden entries have a quiet command. Preview dump (`r
 `Launch` literals also exist in `ops/browser.rs` (3d): `..Default::default()`. 3g (`--open-path`, finder, watchdog) does not overlap. `quiet_running` takes
 `(env, app, launch)` (the helper route and the batch have no operation yet); `run_launch_op` is new instead of a new `run_launch` signature; `seed_quiet` is separate from
 `seed` (CLI `sandbox-seed` calls both; seed-based counts do not move); the single dialog got the command `quiet_running(id)` instead of begin-then-check. Cut:
-`PendingFileRenameOperations` diff, visible-window hint, the History "без окон" pill (`OpSummary` has no `native`; the batch summary pill stays).
+visible-window hint (the `PendingFileRenameOperations` diff came later, docs/locked.md "A restart scheduled by the uninstaller"), the History "без окон" pill (`OpSummary` has no `native`; the batch summary pill stays).
 
 ## Lab (`docs/lab-scenarios.md`)
 `quiet-nsis` (Lab Quiet, NSIS with `UIUNINST`: a question and a window unless `/S`; `uni-lab native <op> --quiet`) and `batch-quiet` (Lab Quiet, Lab Inno built by ISCC, Lab Ask
@@ -88,7 +88,7 @@ The GUI cannot run in the guest, so the confirmation is covered by the harness o
 1. `quiet.rs` header: five types only; Chromium `--force-uninstall`, Squirrel without a quiet string, Visual Studio Installer and OneDrive show their window. Upgrade: a measured vendor table.
 2. `quiet.rs` `registered`: a quiet string naming another exe is ignored (0 of 48 measured). Upgrade: a vendor table of wrappers.
 3. `quiet.rs` header: the NSIS marker is searched in 64 KB after the last section. Upgrade: a walk of the whole overlay.
-4. `quiet.rs` `nsis_args`: NSIS and Inno restart needs are not in their exit codes, and a `MessageBox` without `/SD` still shows. Upgrade: a `PendingFileRenameOperations` diff, a visible-window hint.
+4. `quiet.rs` `nsis_args`: a `MessageBox` without `/SD` still shows. Upgrade: a visible-window hint. (NSIS and Inno restart needs are not in their exit codes; files they schedule for deletion at the restart are noted from a `PendingFileRenameOperations` diff, docs/locked.md "A restart scheduled by the uninstaller".)
 5. `quiet.rs` `MSI_QUIET`: a progress window per product and a UAC prompt per per-machine product. Upgrade: `/qn` from an elevated GUI.
 6. InstallShield is never quiet (`quiet.rs` header).
 7. `app.js` `QUIET_SLOW_S`: the 10-minute hint is UI only; the box is not remembered.
