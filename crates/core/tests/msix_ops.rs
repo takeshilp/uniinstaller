@@ -268,6 +268,7 @@ fn crashed_after_move(f: &Fixture, op: &mut Operation, mark: Option<u64>) {
         displaced: None,
         no_copy: None,
         unblocked_ms: None,
+        task_folder: None,
     });
     std::fs::rename(data(f), &slot).unwrap();
     op.removal_started = mark;
@@ -295,6 +296,7 @@ fn crash_points() {
         displaced: None,
         no_copy: None,
         unblocked_ms: None,
+        task_folder: None,
     });
     ops::save(&f.env, &op).unwrap();
     let r = ops::reconcile_package(&f.env, &op.id).unwrap();

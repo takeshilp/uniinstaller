@@ -81,7 +81,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   5. A service the SCM only marked for deletion ends `Removed` with a detail; there is no per-item PendingReboot status.
   6. Restore sets only the `CreateServiceW` fields and delayed start through the API; the other values (description, failure actions, triggers, parameters, security descriptor) are written into the key and apply at the latest after a restart. Account passwords are not restored.
   7. Tasks with a stored password cannot be recreated, and a task's security descriptor is not backed up.
-  8. Emptied task folders, the `TaskCache` tree entry and the svchost group list entries stay.
+  8. Only the direct parent folder of a removed task goes (an emptied vendor folder above it stays), the History row does not show that a folder went, the restored folder has its DACL but not its owner; the `TaskCache` tree entry and the svchost group list entries stay.
   9. Non-exec task actions are not matched, and a task that has one is Unsupported. The working directory is not matched.
   10. Indirect display names show the key name.
   11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable (9 of 38 third-party services on the owner's machine) and tasks the user cannot read are not seen. The fix is to restart as administrator before removing anything; an operation made without rights cannot be continued with rights, but "Удалить остальное по пути" starts a forced removal of its folder, which can be run with rights.

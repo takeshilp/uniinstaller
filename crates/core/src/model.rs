@@ -1066,6 +1066,19 @@ pub struct ItemRecord {
     /// Restore relaxes its zone checks for such an item. Absent on every other item; an older build ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unblocked_ms: Option<u64>,
+    /// A scheduled task's emptied folder that the apply removed after the task (docs/services.md): its path and its DACL, so a restore creates the folder
+    /// again as it was. Absent on every other item and in older records, so other manifests stay byte-identical; an older build ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_folder: Option<TaskFolder>,
+}
+
+/// A Task Scheduler folder the apply removed (`sysobj::delete_task`): its path (`\Vendor`) and its security descriptor as SDDL text (the DACL only; the owner is
+/// not kept, the creator owns the folder again).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskFolder {
+    pub path: String,
+    pub sddl: String,
 }
 
 /// What a no-copy delete needs to be finished or closed after a crash: the identity it was bound to, and the short name the folder was renamed to

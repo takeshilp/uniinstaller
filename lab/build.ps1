@@ -32,7 +32,7 @@ $nsis = @(
     @{ Out = 'labmany.exe';    D = @('NAME=Lab Many', 'KEY=LabMany', 'EXE=labmany.exe', 'USER', 'LINKS') },
     @{ Out = 'labbroken.exe';  D = @('NAME=Lab Broken', 'KEY=LabBroken', 'EXE=labbroken.exe', 'USER') },
     @{ Out = 'labportable.exe'; D = @('NAME=Lab Portable', 'KEY=LabPortable', 'EXE=labportable.exe', 'USER', 'NOARP') },
-    @{ Out = 'labsvc.exe';     D = @('NAME=Lab Service Tool', 'KEY=LabServiceTool', 'EXE=labsvc.exe', 'SERVICE') },
+    @{ Out = 'labsvc.exe';     D = @('NAME=Lab Service Tool', 'KEY=LabServiceTool', 'EXE=labsvc.exe', 'SERVICE', 'FOLDERS') },
     @{ Out = 'labstartup.exe'; D = @('NAME=Lab Startup Tool', 'KEY=LabStartup', 'EXE=labstartup.exe', 'SERVICE', 'STARTUP') },
     @{ Out = 'labbrowser.exe'; D = @('NAME=Lab Browser Tool', 'KEY=LabBrowser', 'EXE=labbrowser.exe', 'BROWSER') },
     @{ Out = 'labmachine.exe'; D = @('NAME=Lab Machine', 'KEY=LabMachine', 'EXE=labmachine.exe') },

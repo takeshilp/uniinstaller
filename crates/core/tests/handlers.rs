@@ -387,6 +387,7 @@ fn shell_needs_an_absent_file_type() {
         displaced: None,
         no_copy: None,
         unblocked_ms: None,
+        task_folder: None,
     });
     ops::save(&f.env, &stored).unwrap();
     let seen = vec![SeenItem { id: id(&f.env, NOTE), at_ms: item(&applied, &id(&f.env, NOTE)).at_ms }];

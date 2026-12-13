@@ -407,6 +407,7 @@ fn interrupted_service_item_recovers() {
         displaced: None,
         no_copy: None,
         unblocked_ms: None,
+        task_folder: None,
         at_ms: 0,
     });
     ops::save(&f.env, &o).unwrap();
@@ -514,4 +515,84 @@ fn services_and_tasks_expand_by_their_principal() {
     registry::delete_key(&f.env.profile_list.child(&sid)).unwrap();
     let p = ops::preview(&f.env, NOTES).unwrap();
     assert!(find(&p, r"task:\lab\mine").is_none(), "no trusted profile, no per-user expansion");
+}
+
+// ---------- emptied task folders (docs/services.md item 8) ----------
+
+fn folder_key(f: &Fixture, path: &str) -> RegPath {
+    path.split('\\').filter(|c| !c.is_empty()).fold(f.env.tasks.clone().unwrap(), |k, c| k.child(c))
+}
+
+fn task_xml(f: &Fixture, path: &str) -> (String, Vec<String>) {
+    let (t, xml) = sysobj::task(&f.env, path).unwrap().unwrap();
+    (xml, t.actions)
+}
+
+#[test]
+fn the_last_task_takes_its_emptied_folder_and_a_restore_brings_both_back() {
+    let f = Fixture::new();
+    let (solo, other) = (r"\Vendor\Solo", r"\Vendor\Sub\Deep");
+    task(&f, solo, &["a.exe".into()], 0);
+    registry::set_string(&registry::open(&folder_key(&f, r"\Vendor"), KEY_ALL_ACCESS).unwrap(), "Sddl", "D:(A;;GA;;;WD)custom", false).unwrap();
+    let (xml, actions) = task_xml(&f, solo);
+    // a folder that still has a subfolder stays
+    task(&f, other, &["b.exe".into()], 0);
+    assert_eq!(sysobj::delete_task(&f.env, solo).unwrap(), None);
+    assert!(registry::exists(&folder_key(&f, r"\Vendor")));
+    // only the direct parent goes: `\Vendor\Sub` with its task, and the emptied `\Vendor` above it stays
+    let sub = sysobj::delete_task(&f.env, other).unwrap().expect("the direct parent went");
+    assert_eq!(sub.path, r"\Vendor\Sub");
+    assert!(registry::exists(&folder_key(&f, r"\Vendor")), "nothing higher than the direct parent");
+    task(&f, solo, &["a.exe".into()], 0);
+    // the only task of its folder: the folder goes with its DACL
+    let gone = sysobj::delete_task(&f.env, solo).unwrap().expect("the emptied folder went");
+    assert_eq!((gone.path.as_str(), gone.sddl.as_str()), (r"\Vendor", "D:(A;;GA;;;WD)custom"));
+    assert!(!registry::exists(&folder_key(&f, r"\Vendor")));
+    // restore: task and folder with the recorded DACL
+    let (status, detail) = sysobj::recreate_task(&f.env, solo, &xml, &actions, true, Some(&gone));
+    assert_eq!((status, detail), (RestoreStatus::Restored, None));
+    let k = registry::open(&folder_key(&f, r"\Vendor"), KEY_ALL_ACCESS).unwrap();
+    assert_eq!(registry::read_string(&k, "Sddl", false).as_deref(), Some("D:(A;;GA;;;WD)custom"));
+    // a record of an older build (no folder) restores as before; another folder's record is never applied
+    sysobj::delete_task(&f.env, solo).unwrap();
+    let other_folder = TaskFolder { path: r"\Elsewhere".into(), sddl: "D:(x)".into() };
+    assert_eq!(sysobj::recreate_task(&f.env, solo, &xml, &actions, true, Some(&other_folder)).0, RestoreStatus::Restored);
+    let k = registry::open(&folder_key(&f, r"\Vendor"), KEY_ALL_ACCESS).unwrap();
+    assert_eq!(registry::read_string(&k, "Sddl", false), None);
+    assert!(!registry::exists(&folder_key(&f, r"\Elsewhere")));
+}
+
+#[test]
+fn a_folder_with_another_task_the_root_and_microsoft_stay() {
+    let f = Fixture::new();
+    task(&f, r"\Vendor\One", &["a.exe".into()], 0);
+    task(&f, r"\Vendor\Two", &["b.exe".into()], 0);
+    assert_eq!(sysobj::delete_task(&f.env, r"\Vendor\One").unwrap(), None);
+    assert!(registry::exists(&folder_key(&f, r"\Vendor")), "one of two tasks keeps the folder");
+    task(&f, r"\Rooted", &["c.exe".into()], 0);
+    assert_eq!(sysobj::delete_task(&f.env, r"\Rooted").unwrap(), None, "a task in the root has no folder to remove");
+    assert!(registry::exists(f.env.tasks.as_ref().unwrap()), "the root is never touched");
+    for p in [r"\Microsoft\X", r"\microsoft\Windows\Y"] {
+        task(&f, p, &["d.exe".into()], 0);
+        assert_eq!(sysobj::delete_task(&f.env, p).unwrap(), None, "{p}");
+    }
+    assert!(registry::exists(&folder_key(&f, r"\Microsoft")) && registry::exists(&folder_key(&f, r"\microsoft\Windows")));
+}
+
+/// The apply records the folder on the item; the restore brings the whole sandbox tree back; an item without a folder writes no new field.
+#[test]
+fn apply_records_the_folder_and_restore_returns_the_tree() {
+    let f = Fixture::new();
+    let scanned = uninstalled(&f);
+    let before = reg_tree(&f);
+    let op = ops::apply(&f.env, &scanned.id, &selectable(&scanned)).unwrap();
+    let t = item(&op, NOTES_TASK);
+    assert_eq!(t.task_folder.as_ref().map(|x| x.path.as_str()), Some(r"\Sandbox Soft"));
+    assert!(item(&op, NOTES_SVC).task_folder.is_none());
+    assert!(!serde_json::to_string(item(&op, NOTES_SVC)).unwrap().contains("taskFolder"), "other items stay byte-identical");
+    assert!(serde_json::to_string(t).unwrap().contains("taskFolder"));
+    assert!(!registry::exists(&folder_key(&f, r"\Sandbox Soft")));
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    assert_eq!(restored.status, OpStatus::Restored);
+    assert_eq!(before, reg_tree(&f), "the tree is as it was before the apply");
 }

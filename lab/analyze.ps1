@@ -970,7 +970,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
 
     # Rule 8: consistency and losses.
     $A = @($s3.Keys | Where-Object { -not $s4.ContainsKey($_) })
-    $emptied = @($app.emptyDirsRemoved | ForEach-Object { 'path:' + (([string]$_) -replace '^\\\\\?\\', '').ToLower().TrimEnd('\') })
+    $emptied = @($app.emptyDirsRemoved | ForEach-Object { 'path:' + (([string]$_) -replace '^\\\\\?\\', '').ToLower().TrimEnd('\') }) + @($items | Where-Object { $_.taskFolder } | ForEach-Object { 'task:' + ([string]$_.taskFolder.path).ToLower() })   # a task folder the apply removed (rule 48)
     $reported = @($s3.Keys | Where-Object { $id = $_; ($emptied -ccontains $id) -or [bool]($R | Where-Object { Test-Contains $_.nid $id } | Select-Object -First 1) })
     $aSet = @{}; foreach ($x in $A) { $aSet[$x] = 1 }
     $rSet = @{}; foreach ($x in $reported) { $rSet[$x] = 1 }
@@ -1552,6 +1552,43 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             $c67 = Compare-Maps $snap['s6'] $snap['s7']
             if (-not $c67.Equal) { Add-Reason 'FAIL' "the purge changed something outside the protected store ($($c67.Count) differences): $(($c67.Diffs | Select-Object -First 5) -join '; ')" }
             $res['purge'] = "payloads $($q2.Count), q removed $(-not $pg.qExists), outside unchanged $($c67.Equal)"
+        }
+    }
+
+    # Rule 48 (taskFolders scenarios, docs/services.md item 8): the emptied folder of a removed task goes with it, and nothing else does. (a) The probe: DeleteFolder on a folder
+    # that holds tasks is refused and leaves them (the guard the product relies on; ERROR when the probe did not run, FAIL when the guard does not hold). (b) The program's second task
+    # alone in `\Lab Vendor Solo` (a custom DACL set after the install): at s4 the task and its folder are gone, the item records the folder with its DACL, and at s5 both are back
+    # with the same folder hash (rule 11 compares the whole map; this names the objects). (c) The program's first task shares `\Lab Vendor` with a control task of no program of
+    # ours: the item records no folder, and the folder and the control task are still there at s4 and unchanged (rule 9).
+    if ($sc.taskFolders) {
+        $pr49 = if (Test-Path -LiteralPath (& $f 'task-folder-probe.json')) { Read-Json (& $f 'task-folder-probe.json') } else { $null }
+        $su49 = if (Test-Path -LiteralPath (& $f 'task-folder-setup.json')) { Read-Json (& $f 'task-folder-setup.json') } else { $null }
+        if (-not $pr49) { Add-Reason 'ERROR' 'task-folder-probe.json is missing' }
+        elseif ($pr49.error -or -not $pr49.created -or [int]$pr49.tasksBefore -ne 2) { Add-Reason 'ERROR' "the task folder probe did not run: created $($pr49.created), tasks $($pr49.tasksBefore), error '$($pr49.error)'" }
+        else {
+            if (-not $pr49.deleteError -or $pr49.deleteError -ceq 'none' -or -not $pr49.folderStill -or [int]$pr49.tasksAfter -ne 2) { Add-Reason 'FAIL' "DeleteFolder on a folder with tasks is not refused (error '$($pr49.deleteError)', folder still there $($pr49.folderStill), tasks after $($pr49.tasksAfter)): the guard of the product's folder removal does not hold" }
+            if (-not $pr49.cleaned) { Add-Reason 'RISK' 'the probe folder could not be removed after the probe: later snapshots may show it' }
+        }
+        if (-not $su49) { Add-Reason 'ERROR' 'task-folder-setup.json is missing' }
+        elseif (-not $su49.changed) { Add-Reason 'RISK' 'the custom DACL of the solo task folder was not applied: the DACL check below proves less' }
+        $solo = 'task:\lab vendor solo'; $soloTask = 'task:\lab vendor solo\lab service tool solo update'
+        $shared = 'task:\lab vendor'; $ctlTask = 'task:\lab vendor\lab control task'; $mainTask = 'task:\lab vendor\lab service tool update'
+        foreach ($id in $solo, $soloTask, $shared, $ctlTask) { if (-not $s3.ContainsKey($id)) { Add-Reason 'ERROR' "$id is not there at s3: the fixture did not make it" } }
+        if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count -eq 0) {
+            foreach ($id in $solo, $soloTask) {
+                if ($s4.ContainsKey($id)) { Add-Reason 'FAIL' "$id is still there after the apply: the emptied task folder was not removed" }
+                if (-not $s5.ContainsKey($id)) { Add-Reason 'FAIL' "$id is not back after the restore" }
+                elseif ($s3[$id] -cne $s5[$id]) { Add-Reason 'FAIL' "$id differs after the restore (the folder's DACL or the task definition): $($s3[$id]) vs $($s5[$id])" }
+            }
+            foreach ($id in $shared, $ctlTask) { if (-not $s4.ContainsKey($id)) { Add-Reason 'FAIL' "$id was removed by the apply: a folder with another task, or that task, must stay" } }
+            if ($s4.ContainsKey($mainTask)) { Add-Reason 'FAIL' "$mainTask is still there after the apply" }
+            $it49 = @($items | Where-Object { $_.nid -ceq $soloTask })
+            $im49 = @($items | Where-Object { $_.nid -ceq $mainTask })
+            if (-not $it49.Count -or $it49[0].status -ne 'removed') { Add-Reason 'FAIL' 'the solo task is not a removed item' }
+            elseif (-not $it49[0].taskFolder -or [string]$it49[0].taskFolder.path -ne '\Lab Vendor Solo') { Add-Reason 'FAIL' "the solo task's item does not record its folder: $($it49[0].taskFolder | ConvertTo-Json -Compress)" }
+            elseif ($su49 -and [string]$it49[0].taskFolder.sddl -cne [string]$su49.after) { Add-Reason 'RISK' "the recorded DACL differs from the one the guest set: '$($it49[0].taskFolder.sddl)' vs '$($su49.after)'" }
+            if ($im49.Count -and $im49[0].taskFolder) { Add-Reason 'FAIL' 'the first task shares its folder with a control task, yet its item records a removed folder' }
+            $res['taskFolders'] = "solo folder gone at s4 $(-not $s4.ContainsKey($solo)), back at s5 $($s5.ContainsKey($solo)), shared folder kept $($s4.ContainsKey($shared)), probe refused '$($pr49.deleteCode)'"
         }
     }
 

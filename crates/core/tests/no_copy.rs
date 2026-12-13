@@ -171,6 +171,7 @@ fn interrupted(f: &Fixture, op: &mut Operation, c: &Candidate, tomb: &str) -> Pa
         displaced: None,
         no_copy: Some(NoCopy { id, tomb: Some(tomb.into()) }),
         unblocked_ms: None,
+        task_folder: None,
     });
     ops::save(&f.env, op).unwrap();
     dir

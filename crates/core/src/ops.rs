@@ -1299,6 +1299,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             displaced: None,
             no_copy: None,
             unblocked_ms: None,
+            task_folder: None,
         };
         // Revalidate right before acting; fail closed.
         let refuse = |rec: &mut ItemRecord, status: ItemStatus, detail: String| {
@@ -1411,7 +1412,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 }
             },
             Target::Service { name } => sysobj::remove_service(env, name).map(|d| deferred = d),
-            Target::Task { path } => sysobj::delete_task(env, path),
+            Target::Task { path } => sysobj::delete_task(env, path).map(|f| rec.task_folder = f),
             // The judged text must still be the stored one; the store is snapshotted around the delete (`firewall::remove`).
             Target::FirewallRule { id } => match &ident {
                 Ident::Rule { text } => crate::firewall::remove(env, id, text).map(|same| changed = !same),
@@ -2034,7 +2035,7 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
                 }
             }
         },
-        Target::Service { .. } | Target::Task { .. } => item.reg_backup.as_ref().map(|b| restore_system(env, &item.target, b)),
+        Target::Service { .. } | Target::Task { .. } => item.reg_backup.as_ref().map(|b| restore_system(env, &item.target, b, item.task_folder.as_ref())),
         Target::FirewallRule { .. } => item.reg_backup.as_ref().map(|b| crate::firewall::restore(env, op, &item.target, b, item.status)),
         t => match &item.reg_backup {
             None => None,
@@ -2249,7 +2250,7 @@ pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks 
 // shortcut: a service restored while its program file is still in quarantine skips the TrustedInstaller owner check (`program_protected` checks
 // only an existing file); not reachable from user-writable data (an elevated restore reads only the protected store, and a user-store
 // operation cannot create a service without rights); upgrade: keep the owner SID in the backup and check it at restore.
-fn restore_system(env: &Env, t: &Target, backup: &Ident) -> (RestoreStatus, Option<String>) {
+fn restore_system(env: &Env, t: &Target, backup: &Ident, folder: Option<&TaskFolder>) -> (RestoreStatus, Option<String>) {
     let blocked = |bs: Vec<Block>| (RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&bs))));
     match (t, backup) {
         (Target::Service { name }, Ident::Service { node, .. }) => {
@@ -2268,7 +2269,7 @@ fn restore_system(env: &Env, t: &Target, backup: &Ident) -> (RestoreStatus, Opti
             if !bs.is_empty() {
                 return blocked(bs);
             }
-            sysobj::recreate_task(env, path, xml, actions, *enabled)
+            sysobj::recreate_task(env, path, xml, actions, *enabled, folder)
         }
         _ => (RestoreStatus::Failed, Some("backup does not match the target".into())),
     }
@@ -2655,6 +2656,7 @@ mod tests {
             displaced: None,
             no_copy: None,
             unblocked_ms: None,
+            task_folder: None,
         }
     }
 

@@ -528,17 +528,47 @@ pub fn remove_service(env: &Env, name: &str) -> io::Result<bool> {
     real::remove_service(name, &env.services.child(name))
 }
 
-/// Deletes the task through the Task Scheduler (its emptied folder stays).
-// shortcut: emptied task folders, the TaskCache tree entry and the svchost group list entries stay.
-pub fn delete_task(env: &Env, path: &str) -> io::Result<()> {
+/// The "DACL" of a sandbox task folder that carries no `Sddl` value.
+pub(crate) const STAND_IN_SDDL: &str = "D:(stand-in)";
+
+/// Whether the folder that held a removed task may go with it: not the root, and not `\Microsoft` or anything below it (whole segments, any case:
+/// `\MicrosoftEdgeUpdate` is another folder). Pure. Only the direct parent is ever considered.
+pub(crate) fn folder_may_go(parent: &str) -> bool {
+    let first = parent.split('\\').find(|s| !s.is_empty());
+    first.is_some_and(|f| !f.eq_ignore_ascii_case("Microsoft"))
+}
+
+/// Deletes the task through the Task Scheduler, then its direct parent folder when that is now empty and not the root or `\Microsoft` (`folder_may_go`).
+/// Returns the folder that went (its path and DACL, for the restore); any problem with the folder keeps it and never fails the task's deletion.
+// shortcut: the TaskCache tree entry and the svchost group list entries stay; only the direct parent folder goes, so an emptied vendor folder above it
+// stays (`\GoogleSystem` after `\GoogleSystem\GoogleUpdater`); History does not show that a folder went (the record has it).
+pub fn delete_task(env: &Env, path: &str) -> io::Result<Option<TaskFolder>> {
     check_path(path)?;
+    let parent = path.rsplit_once('\\').map_or("", |(p, _)| p);
     match &env.tasks {
-        Some(root) if env.sandbox => registry::delete_key(&stand_in_key(root, path)),
+        Some(root) if env.sandbox => {
+            registry::delete_key(&stand_in_key(root, path))?;
+            Ok(folder_may_go(parent).then(|| stand_in_folder_go(root, parent)).flatten())
+        }
         _ => {
             real_guard()?;
-            real::delete_task(path).map_err(io_err)
+            real::delete_task(path).map_err(io_err)?;
+            Ok(folder_may_go(parent).then(|| real::delete_folder_if_empty(parent)).flatten())
         }
     }
+}
+
+/// The sandbox's stand-in for the emptied folder: the key with no subkey goes, with the `Sddl` value it carries (or the fixed stand-in text).
+fn stand_in_folder_go(root: &RegPath, parent: &str) -> Option<TaskFolder> {
+    let key = stand_in_key(root, parent);
+    let k = registry::open(&key, KEY_ALL_ACCESS).ok()?;
+    if k.enum_keys().next().is_some() || k.get_raw_value("Xml").is_ok() {
+        return None; // a folder with a subfolder, or not a folder at all
+    }
+    let sddl = registry::read_string(&k, "Sddl", false).unwrap_or_else(|| STAND_IN_SDDL.to_string());
+    drop(k);
+    registry::delete_key(&key).ok()?;
+    Some(TaskFolder { path: parent.to_string(), sddl })
 }
 
 /// Enables or disables a task (the startup manager, docs/startup.md): the stand-in's `Enabled` value, or `IRegisteredTask::put_Enabled`. Nothing else
@@ -652,10 +682,15 @@ fn first_diff(a: &str, b: &str) -> String {
     }
 }
 
+/// The detail of a restored task whose folder came back with the default permissions.
+pub const FOLDER_DACL_NOTE: &str = "the task folder was created again with default permissions, not the ones it had";
+
 /// Recreates a task from its backup XML through `RegisterTask` (the XML is registered as it is). A task that ran with a stored
-/// password cannot be recreated. The live definition is compared with the backup afterwards.
-// shortcut: tasks with a stored password cannot be recreated, and a task's security descriptor is not backed up.
-pub fn recreate_task(env: &Env, path: &str, xml: &str, actions: &[String], enabled: bool) -> Restored {
+/// password cannot be recreated. The live definition is compared with the backup afterwards. A missing folder is created again with the DACL the apply
+/// recorded (`folder`, only when it is the task's own parent); when that DACL is refused the folder gets the default one and the detail says so.
+// shortcut: tasks with a stored password cannot be recreated, a task's security descriptor is not backed up, and a recreated folder's owner is not restored
+// (the creator owns it; setting another owner needs a privilege); upgrade: back up the task's descriptor, and the folder's owner if a measured case needs it.
+pub fn recreate_task(env: &Env, path: &str, xml: &str, actions: &[String], enabled: bool, folder: Option<&TaskFolder>) -> Restored {
     let fail = |m: String| (RestoreStatus::Failed, Some(m));
     if let Err(e) = check_path(path) {
         return fail(e.to_string());
@@ -667,21 +702,28 @@ pub fn recreate_task(env: &Env, path: &str, xml: &str, actions: &[String], enabl
         Err(e) => return fail(e.to_string()),
     }
     let conflict = || (RestoreStatus::Conflict, Some("a task with this name exists again; it was not changed".into()));
+    let parent = path.rsplit_once('\\').map_or("", |(p, _)| p);
+    let folder = folder.filter(|f| f.path.eq_ignore_ascii_case(parent));
+    let mut note = None;
     match &env.tasks {
         Some(root) if env.sandbox => {
-            if let Err(e) = write_stand_in(root, path, xml, actions, 0, enabled).and_then(|()| restore_stand_in_extras(root, path, xml)) {
+            let made = write_stand_in(root, path, xml, actions, 0, enabled).and_then(|()| restore_stand_in_extras(root, path, xml));
+            // a folder that had no `Sddl` value is recreated without one (`stand_in_folder_go` named it with the fixed text)
+            let sddl = folder.filter(|f| f.sddl != STAND_IN_SDDL).map(|f| registry::open(&stand_in_key(root, parent), KEY_ALL_ACCESS).and_then(|k| registry::set_string(&k, "Sddl", &f.sddl, false)));
+            if let Err(e) = made.and(sddl.unwrap_or(Ok(()))) {
                 return fail(e.to_string());
             }
         }
-        _ => match real_guard().and_then(|()| real::create_task(path, xml).map_err(io_err)) {
+        _ => match real_guard().and_then(|()| real::create_task(path, xml, folder).map_err(io_err)) {
             Ok(real::Made::Done) => {}
+            Ok(real::Made::DoneDefaultFolder) => note = Some(FOLDER_DACL_NOTE.to_string()),
             Ok(real::Made::Password) => return fail("the task runs with a stored password; recreate it by hand from the backup in the operation's manifest".into()),
             Ok(real::Made::Exists) => return conflict(),
             Err(e) => return fail(e.to_string()),
         },
     }
     match task(env, path) {
-        Ok(Some((_, live))) if live == xml => (RestoreStatus::Restored, None),
+        Ok(Some((_, live))) if live == xml => (RestoreStatus::Restored, note),
         Ok(Some((_, live))) => (RestoreStatus::Conflict, Some(format!("recreated, but its definition differs from the backup: {}", first_diff(xml, &live)))),
         Ok(None) => fail("the task was not found after it was created".into()),
         Err(e) => fail(e.to_string()),
@@ -695,7 +737,7 @@ mod real {
     use crate::shortcuts::ComGuard;
     use crate::wide;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::Win32::Security::{LookupAccountNameW, PSID};
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, LookupAccountNameW, PSID};
     use windows::Win32::System::Services::*;
     use windows::Win32::System::TaskScheduler::*;
     use windows::Win32::System::Variant::VARIANT;
@@ -1109,15 +1151,37 @@ mod real {
         unsafe { svc.GetFolder(&BSTR::from(parent))?.DeleteTask(&BSTR::from(leaf), 0) }
     }
 
+    /// Removes the folder `parent` (a direct parent of a task just deleted) when it holds nothing, and returns it with its DACL. The enumeration is an
+    /// optimisation only (an unelevated caller does not see every task): the guard is `DeleteFolder`, which the Task Scheduler refuses for a folder that
+    /// is not empty (proved in the lab, rule 48). Any error keeps the folder.
+    pub fn delete_folder_if_empty(parent: &str) -> Option<TaskFolder> {
+        let _com = ComGuard::new();
+        let svc = scheduler().ok()?;
+        let (grand, leaf) = parent.rsplit_once('\\')?;
+        let grand = if grand.is_empty() { "\\" } else { grand };
+        // SAFETY: COM calls on live interfaces owned by this thread's apartment.
+        unsafe {
+            let folder = svc.GetFolder(&BSTR::from(parent)).ok()?;
+            let sddl = folder.GetSecurityDescriptor(DACL_SECURITY_INFORMATION.0 as i32).ok()?.to_string();
+            if folder.GetTasks(TASK_ENUM_HIDDEN.0).ok()?.Count().ok()? != 0 || folder.GetFolders(0).ok()?.Count().ok()? != 0 {
+                return None;
+            }
+            svc.GetFolder(&BSTR::from(grand)).ok()?.DeleteFolder(&BSTR::from(leaf), 0).ok()?;
+            Some(TaskFolder { path: parent.to_string(), sddl })
+        }
+    }
+
     pub enum Made {
         Done,
+        /// Done, but the folder it needed was created with the default permissions: the recorded ones were refused.
+        DoneDefaultFolder,
         /// The task runs with a stored password (logon type 1 or 6): it cannot be recreated without it.
         Password,
         Exists,
     }
 
     /// Registers the XML as it is (`TASK_CREATE`: never overwrites). `NewTask` + `SetXmlText` are used only to read the logon type.
-    pub fn create_task(path: &str, xml: &str) -> windows::core::Result<Made> {
+    pub fn create_task(path: &str, xml: &str, folder: Option<&TaskFolder>) -> windows::core::Result<Made> {
         let _com = ComGuard::new();
         let svc = scheduler()?;
         let (parent, leaf) = path.rsplit_once('\\').unwrap_or(("", path));
@@ -1131,12 +1195,24 @@ mod real {
             if lt == TASK_LOGON_PASSWORD || lt == TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD {
                 return Ok(Made::Password);
             }
-            let folder = match svc.GetFolder(&BSTR::from(parent)) {
+            let mut default_folder = false;
+            let made = match svc.GetFolder(&BSTR::from(parent)) {
                 Ok(f) => f,
-                Err(e) if e.code().0 as u32 == 0x8007_0002 => svc.GetFolder(&BSTR::from("\\"))?.CreateFolder(&BSTR::from(parent.trim_start_matches('\\')), &VARIANT::default())?,
+                Err(e) if e.code().0 as u32 == 0x8007_0002 => {
+                    let (root, name) = (svc.GetFolder(&BSTR::from("\\"))?, BSTR::from(parent.trim_start_matches('\\')));
+                    match folder.map(|f| root.CreateFolder(&name, &VARIANT::from(BSTR::from(f.sddl.as_str())))) {
+                        Some(Ok(f)) => f,
+                        // the recorded DACL is refused (or there is none): the default one, said in the detail
+                        other => {
+                            default_folder = other.is_some();
+                            root.CreateFolder(&name, &VARIANT::default())?
+                        }
+                    }
+                }
                 Err(e) => return Err(e),
             };
-            match folder.RegisterTask(&BSTR::from(leaf), &BSTR::from(xml), TASK_CREATE.0, &VARIANT::default(), &VARIANT::default(), lt, &VARIANT::default()) {
+            match made.RegisterTask(&BSTR::from(leaf), &BSTR::from(xml), TASK_CREATE.0, &VARIANT::default(), &VARIANT::default(), lt, &VARIANT::default()) {
+                Ok(_) if default_folder => Ok(Made::DoneDefaultFolder),
                 Ok(_) => Ok(Made::Done),
                 Err(e) if e.code().0 as u32 == 0x8007_00B7 => Ok(Made::Exists),
                 Err(e) => Err(e),
@@ -1172,6 +1248,22 @@ mod tests {
 
     fn svc(image: &str, dll: Option<&str>, group: Option<&str>, depends: &[&str]) -> Svc {
         Svc { name: "S".into(), kind: 0x10, image: image.into(), dll: dll.map(str::to_string), group: group.map(str::to_string), depends: depends.iter().map(|d| d.to_string()).collect(), marked: false }
+    }
+
+    #[test]
+    fn folders_that_may_go_with_a_task() {
+        for (p, ok) in [
+            ("", false),
+            (r"\Microsoft", false),
+            (r"\microsoft", false),
+            (r"\Microsoft\Windows\Defrag", false),
+            (r"\MicrosoftEdgeUpdate", true),
+            (r"\Vendor", true),
+            (r"\Vendor\Sub", true),
+            (r"\Vendor\Microsoft", true),
+        ] {
+            assert_eq!(folder_may_go(p), ok, "{p}");
+        }
     }
 
     #[test]

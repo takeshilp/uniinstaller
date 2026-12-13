@@ -156,7 +156,10 @@ function Add-Tasks($Lines) {
     $stack.Push($svc.GetFolder('\'))
     while ($stack.Count -gt 0) {
         $f = $stack.Pop()
-        if ($f.Path -ne '\') { $Lines.Add("n`ttask:$($f.Path.ToLower())`t") }
+        # a folder carries a hash of its DACL (SDDL, the owner left out): a folder the product removes and restores must come back with the same one (rule 48)
+        $sd = 'unreadable'
+        try { $sd = [string]$f.GetSecurityDescriptor(4) } catch { }
+        if ($f.Path -ne '\') { $Lines.Add("n`ttask:$($f.Path.ToLower())`t$(Get-Hash $sd)") }
         try { foreach ($t in $f.GetTasks(1)) { $Lines.Add("t`ttask:$($t.Path.ToLower())`t$(Get-Hash $t.Xml)") } }
         catch { $Lines.Add("e`ttask:$($f.Path.ToLower())`t$($_.Exception.GetType().Name)") }
         foreach ($sub in $f.GetFolders(0)) { if ($sub.Path -ne '\Microsoft') { $stack.Push($sub) } }

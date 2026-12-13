@@ -153,6 +153,7 @@ try {
 
     # State that must exist before the baseline (a trace scenario overwrites it during the install).
     if ($sc.before_install) { foreach ($act in $sc.before_install) { Invoke-Action $act; Step "before_install $($act | ConvertTo-Json -Compress)" } }
+    if ($sc.taskFolders) { . "$lab\guest\taskfolders.ps1"; Invoke-TaskFolderProbe }   # before s0: the folder it makes is gone again (docs/services.md item 8)
     $t0 = Get-Date   # the start of the scenario: the RedirectionGuard events (docs/redirection-guard.md) are read from here
     Save-Inventory $out 's0' $T; Step 's0'
     $n = 0
@@ -185,6 +186,7 @@ try {
         $envj | ConvertTo-Json -Depth 10 | Set-Content "$out\env.json" -Encoding UTF8
     }
     foreach ($act in $sc.after_install) { Invoke-Action $act; Step "after_install $($act | ConvertTo-Json -Compress)" }
+    if ($sc.taskFolders) { Invoke-TaskFolderSetup }   # a custom DACL on the folder of the program's second task
     # The Inno Setup log is deleted by its own uninstaller: keep a copy for the fixture of tests/fixtures/inno (docs/inno.md; only sandbox names inside).
     if ($sc.innoLog) { Copy-Item -LiteralPath (X $sc.innoLog) "$out\inno-log.dat" -Force; Step 'copied the Inno log' }
     if ($sc.msix) {

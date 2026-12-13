@@ -154,6 +154,14 @@ Section
   nsExec::Exec `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "New-NetFirewallRule -Name 'LabControl TCP' -DisplayName 'Lab Svc Tool' -Direction Inbound -Action Allow -Protocol TCP -Program 'C:\LabControl\control.exe'"`
   Pop $0
 !endif
+!ifdef FOLDERS
+  ; Task folders (docs/services.md item 8): a second task of the program alone in its own folder (the guest gives that folder a custom DACL after the install),
+  ; and a control task of no program of ours in the program's own task folder, which must keep that folder.
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /create /f /tn "Lab Vendor Solo\${NAME} Solo Update" /tr "\"$INSTDIR\${EXE}\"" /sc onlogon'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /create /f /tn "Lab Vendor\Lab Control Task" /tr "$SYSDIR\whoami.exe" /sc onlogon'
+  Pop $0
+!endif
 !ifdef STARTUP
   ; Startup manager places (docs/startup.md), next to the SERVICE ones (the HKLM Run value ${KEY} and the logon task are written above and by SERVICE):
   ; a 32-bit Run value, a Run value of the current user, a common Startup shortcut, a Run value whose file is not there, a delayed-auto service.
