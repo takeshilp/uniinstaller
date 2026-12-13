@@ -59,6 +59,7 @@ fn apply_backdrop(hwnd: Option<isize>) -> bool {
 /// The theme of the page reaches the frame: the Mica material and the caption follow it (dark only for Тёмная), and the window colour behind the page
 /// (what a resize gap shows) is the theme's base, so a light theme never flashes the dark first-frame colour. Window layer only: the web layer stays
 /// transparent, which Mica needs.
+// shortcut: the window layer has the dark `backgroundColor` of tauri.conf.json until the page applies the stored theme, so a dark first frame is possible before a light theme; upgrade: write the theme into a small file the shell reads before it creates the window, after the owner's check (docs/manual-checks.md).
 #[tauri::command]
 fn window_theme(app: AppHandle, theme: String) {
     use windows::Win32::Graphics::Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE;

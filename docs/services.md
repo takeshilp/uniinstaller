@@ -97,7 +97,7 @@ Each is also a `// shortcut:` comment in the code; the list is in `docs/shortcut
 8. Emptied task folders, the `TaskCache` entry and the svchost group list entries stay.
 9. Non-exec task actions are not matched (such a task is Unsupported); the working directory is not matched.
 10. Indirect display names show the key name.
-11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable and tasks the user cannot read are not seen; grant administrator rights before removing anything (an operation made without rights cannot be continued with rights).
+11. Non-elevated, a service with an unreadable `Security` subkey is Unverifiable and tasks the user cannot read are not seen; grant administrator rights before removing anything (an operation made without rights cannot be continued with rights, but "Удалить остальное по пути" starts a forced removal of its folder, which can be run with rights).
 12. Drivers and per-user services are report-only.
 13. Backups made with rights live in the protected store (docs/elevation.md); an elevated process never restores from the user store, so a tampered user-store backup cannot recreate a LocalSystem service. `restore_system` still re-checks the blocks.
 14. Closed (2026-12-04): machine-wide text is expanded in the system environment and a task by its principal (see "Which environment"). What stays: a per-user variable in a task of a principal that is not the current user is not expanded, so that task is not found (`sysobj.rs`; no task on the owner's machine needs it, 14 of 172 are the user's own); the system environment is read once per process (`expand.rs`; restart after a machine variable changes); the report records of docs/references.md still expand in the process environment.

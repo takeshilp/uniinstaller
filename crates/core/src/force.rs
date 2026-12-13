@@ -220,7 +220,7 @@ fn unlisted_owner(env: &Env, apps: &[InstalledApp], folder: Option<&Path>, ancho
 }
 
 /// A registered Windows service (a driver too) whose command line or `ServiceDll` runs from the pick.
-// shortcut: scheduled tasks are not checked: the scan offers them (never Safe, never preselected) instead of refusing the pick.
+// shortcut: scheduled tasks are not checked: the scan offers them (never Safe, pre-ticked like every unblocked row) instead of refusing the pick.
 fn service_in(env: &Env, folder: Option<&Path>, anchor: &Path) -> Result<Option<String>> {
     let all = crate::sysobj::services(env).map_err(|e| Error(e.to_string()))?;
     Ok(all.iter().find_map(|s| {

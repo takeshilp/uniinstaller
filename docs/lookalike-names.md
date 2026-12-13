@@ -129,9 +129,8 @@ named like the program)"). `likely_data` sets `UserDataLikely` for every offered
 (their labels carry no `data` column), and `squashed` **fails it on M1** (`SouthOfMidnight` holds `Saved\SaveSystem` and `userData` did not mark it); `UserDataLikely` now marks it, which is
 why the offered row can warn.
 
-**Never pre-checked.** The GUI group `lookalike` is collapsed and unticked, `okAlone` refuses Weak rows (so the group box and Ctrl+A never tick them) and the row shows the rule and the
-data warning in words instead of "слабое совпадение". The CLI: `select::is_lookalike`, `--confirm-lookalike` (without it a selected look-alike row is refused, exit 2; `--select default`
-never includes one; the retry flow and the interactive review never pass it). `docs/cli.md`.
+**Pre-ticked like every unblocked row (D1).** The row is Weak, so it shows the rule and the
+data warning in words instead of "слабое совпадение". The CLI: `--confirm-lookalike` is accepted and ignored (no longer needed), and `--select default` includes the row like any other (`docs/cli.md`).
 
 **Apply and restore.** Apply judges again from the stored row (the sibling registered after the scan blocks it); a changed folder is `Changed`; a tampered row (depth 3, Program Files)
 is `Blocked`. The folder goes to the quarantine like any other path and is restored whole; **restore ignores the anchors** (`tests/lookalike.rs`).

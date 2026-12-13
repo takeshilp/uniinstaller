@@ -156,7 +156,7 @@ Each is a `// shortcut:` comment unless marked "doc only".
 2. A failed read at begin leaves the operation without a manifest: no evidence and no rule (`ops.rs`).
 3. At most `MAX_PATHS` key paths per product (`msi.rs`).
 4. Per-user registrations count only inside the user's own profile; a per-user program that installs elsewhere gets no evidence (`msi.rs`).
-5. A component folder of another name that holds an unlisted program or user data is still offered, Weak, ticked one by one (`scan.rs`).
+5. A component folder of another name that holds an unlisted program or user data is still offered, Weak, pre-ticked like every unblocked row (`scan.rs`).
 6. 8.3 spellings (`~`) are resolved, junction and SUBST spellings are not (`msi.rs`).
 7. SharedDLLs is unbounded: a huge list slows an elevated scan, it can only add blocks (`msi.rs`).
 8. Every scan and apply of an MSI operation reads all registrations (`msi.rs`, together with forced removal, docs/force.md).

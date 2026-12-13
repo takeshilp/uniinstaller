@@ -486,28 +486,28 @@ pub enum Group {
     Shortcuts,
     Registry,
     Data,
-    /// Previous values of registry values an install changed (trace only), never preselected.
+    /// Previous values of registry values an install changed (trace only), pre-ticked like every unblocked row (D1).
     Revert,
-    /// Windows services and scheduled tasks that run the program, never preselected. Appended last: it sorts after every other group.
+    /// Windows services and scheduled tasks that run the program, pre-ticked like every unblocked row (D1). Appended last: it sorts after every other group.
     Services,
-    /// The command shell of a file type whose every command runs a file of the program that is gone (docs/handlers.md); never preselected.
+    /// The command shell of a file type whose every command runs a file of the program that is gone (docs/handlers.md); pre-ticked like every unblocked row (D1).
     /// Appended last: it sorts after every other group.
     Handlers,
-    /// The exact data folder `%LOCALAPPDATA%\Packages\<family>` of a removed Store or MSIX package (docs/store-apps.md, D9); never preselected.
+    /// The exact data folder `%LOCALAPPDATA%\Packages\<family>` of a removed Store or MSIX package (docs/store-apps.md, D9); pre-ticked like every unblocked row (D1).
     /// Appended last: it sorts after every other group.
     Package,
-    /// Values Windows wrote about the program's removed files (MuiCache, Compatibility Assistant, UserAssist; docs/usage-traces.md); never preselected.
+    /// Values Windows wrote about the program's removed files (MuiCache, Compatibility Assistant, UserAssist; docs/usage-traces.md); pre-ticked like every unblocked row (D1).
     /// Appended last: it sorts after every other group.
     Traces,
-    /// Firewall rules that allow a file of the program that is gone (docs/firewall.md); never preselected, administrator rights.
+    /// Firewall rules that allow a file of the program that is gone (docs/firewall.md); pre-ticked like every unblocked row (D1), administrator rights.
     /// Appended last: it sorts after every other group.
     Firewall,
     /// Browser extensions the program installed by registry: external-extension keys and Firefox sideload values (docs/browser-extensions.md). Removing
-    /// one makes a browser uninstall the extension and its data, so it is never preselected, whatever the score. Appended last.
+    /// one makes a browser uninstall the extension and its data, so the window and the CLI ask before they act (D1: pre-ticked like every unblocked row). Appended last.
     Browser,
-    /// Extension force-install policy values (docs/browser-extensions.md); never preselected, administrator rights. Appended last.
+    /// Extension force-install policy values (docs/browser-extensions.md); pre-ticked like every unblocked row (D1), administrator rights. Appended last.
     Policies,
-    /// A folder named like the program (`otherVendor` or `squashed` rule only, docs/lookalike-names.md "Removal"); Weak by construction, never preselected,
+    /// A folder named like the program (`otherVendor` or `squashed` rule only, docs/lookalike-names.md "Removal"); Weak by construction, pre-ticked like every unblocked row (D1),
     /// offered only while `lookalike::offering`. Appended last.
     Lookalike,
 }

@@ -687,7 +687,7 @@ fn eval_service(ctx: &Ctx, name: &str) -> Eval {
         }
         // shortcut: non-elevated, a service with an unreadable Security subkey is Unverifiable (9 of 38 third-party services on the owner's
         // machine) and tasks the user cannot read are not seen. The fix is to restart as administrator before removing anything (an operation
-        // made without rights cannot be continued with rights).
+        // made without rights cannot be continued with rights, but "Удалить остальное по пути" starts a forced removal of its folder that can run with rights).
         Err(e) if e.raw_os_error() == Some(5) => unverifiable(blocks, "access denied: run as administrator to read the service's settings"),
         Err(e) => unverifiable(blocks, e),
     }
@@ -1191,7 +1191,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
 
     // B2. Browser extensions the program registered (docs/browser-extensions.md): external-extension keys and Firefox sideload values that point into the folder or
     // whose id the program's own files named at `begin`, native messaging host keys that point to its manifest or program, and force-install policy values of
-    // those ids. Extensions and policies are never preselected (`default_selected`); a host key is an ordinary registry entry. No profile is read.
+    // those ids. Extensions and policies are pre-ticked like every unblocked row (`default_selected`); a host key is an ordinary registry entry. No profile is read.
     if let Some(d) = &refs {
         for t in crate::browser::leftovers(env, d, ext_ids) {
             raw.push(Raw { group: t.shape.group(), target: t.target, evidence: refers(t.detail, t.missing) });
@@ -1199,7 +1199,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     }
 
     // H. Windows services and scheduled tasks that run something from the install folder (or the picked file): by reference only
-    // (nothing is traced for them), never preselected (`default_selected`); drivers, per-user services and `\Microsoft` tasks are emitted
+    // (nothing is traced for them), pre-ticked like every unblocked row (`default_selected`); drivers, per-user services and `\Microsoft` tasks are emitted
     // as well and reported as Blocked. A read failure offers nothing, as for Run values.
     // shortcut: detection is by reference only (image, ServiceDll or an exec action into the confirmed folder or picked file): no trace
     // evidence, no name match, and an app without a confirmed folder gets none; capture service names and task paths in the trace
@@ -1229,7 +1229,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         }
     }
 
-    // E and F. Settings and user data by exact name (Data group, never preselected).
+    // E and F. Settings and user data by exact name (Data group, pre-ticked like every unblocked row).
     let pairs = match forced {
         Some(f) => pairs_of(&f.search_names, app.publisher.as_deref()),
         None => name_pairs(app),
@@ -1291,7 +1291,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
 
     // P. A Store or MSIX package (docs/store-apps.md, section 7): the shortcuts that open its app by name (`shell:AppsFolder\<family>!<app>`; the file
     // shortcuts into its folder are section C), and its data folder when it still exists after the removal (keep-data off and Windows failed to delete
-    // it); never preselected, and blocked `AppStillInstalled` while the family is registered.
+    // it); pre-ticked like every unblocked row, and blocked `AppStillInstalled` while the family is registered.
     // shortcut: Start and taskbar pins, execution aliases, AppX ProgIDs and protocols, AppContainer firewall rules and packaged services and tasks are
     // not scanned (Windows owns them and removes them with the package); a shortcut is found by the family name only, so one made for another
     // package of the same family is the same package, and the data folder is the only package place offered (`MutablePath` is report only); upgrade:
@@ -1330,7 +1330,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     }
 
     // G. A trusted trace journal: objects the traced install created and left unchanged (+100 near the install folder or with other
-    // evidence, +50 elsewhere), and previous values it overwrote with a reference to this program (never preselected).
+    // evidence, +50 elsewhere), and previous values it overwrote with a reference to this program (pre-ticked like every unblocked row).
     if let Some(j) = trace {
         let created = trace::created(j);
         let mut topmost: Vec<&TraceChange> = created.values().copied().filter(|c| !c.noise && trace::parent_id(&c.target).is_none_or(|p| !created.contains_key(p.as_str()))).collect();
@@ -1384,7 +1384,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     // J. What Windows Installer registered for the program before its uninstaller ran (`Operation.msi`, docs/msi.md): each registered file
     // and each component folder that still exists, outside the confirmed install folder (section A covers it), once per path. A folder named
     // like the publisher, or one that holds a path candidate sections A to G found, is never offered: a vendor folder must not swallow them.
-    // shortcut: a component folder of another name that holds an unlisted program or user data is still offered (Weak, ticked one by one).
+    // shortcut: a component folder of another name that holds an unlisted program or user data is still offered (Weak, pre-ticked like every unblocked row).
     if let Some(m) = msi {
         let before = raw.len();
         // `tried`: each path is filtered once per kind (a component folder repeats for each of its files and the zone checks are the
@@ -1421,7 +1421,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
 
     // L. A launcher game's own places outside its folder (docs/launchers.md): the library's shader cache, Workshop items and record, unfinished
     // download and temporary files, and the signed-in account's `userdata\<id>` (other accounts' folders are report only). Exact paths, each only
-    // when it exists; the evidence is the game's own id in the path, plus "Steam no longer lists the game" once it is gone. Never preselected
+    // when it exists; the evidence is the game's own id in the path, plus "Steam no longer lists the game" once it is gone. Pre-ticked like every unblocked row
     // (score 75 at most, `userdata` is group Data); the exemption from the zone rule is `launcher::is_place`.
     // shortcut: Steam's `.url` shortcuts (none belongs to a removed game on the owner's machine), `compatdata` (Proton, Linux only) and other
     // games' stale empty Uninstall keys (roadmap 3j) are not offered; add them if a lab or owner run shows them left behind.
@@ -1441,7 +1441,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     }
 
     // M. A package manager's places (docs/package-managers.md): Scoop's persist folder and cache files, Chocolatey's record of a package whose own
-    // uninstaller ran. Exact paths, each only when it exists, Data group (never preselected); the Chocolatey record is one choice (`together`).
+    // uninstaller ran. Exact paths, each only when it exists, Data group (pre-ticked like every unblocked row); the Chocolatey record is one choice (`together`).
     let mut together: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     if forced.is_none() {
         for p in crate::manager::places::place_paths(env, app) {
@@ -1463,7 +1463,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     // exists elsewhere (another edition's shortcut), a folder named like the publisher, a folder that holds a candidate of sections A to G, and a folder
     // that holds another logged folder unless it is named like the program or the AppId (the inner folders are considered instead, so a vendor folder made by
     // the first product never swallows a second product's data).
-    // shortcut: a logged folder of another name that later holds user data is offered (Weak 35, ticked one by one); a `.url` file in the Common Start Menu
+    // shortcut: a logged folder of another name that later holds user data is offered (Weak 35, pre-ticked); a `.url` file in the Common Start Menu
     // is not offered (it lies in the protected `ProgramData\Microsoft`).
     if let Some(m) = inno {
         let before = raw.len();
@@ -1595,7 +1595,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     });
 
     // K2. The command shell of a file type whose every command runs a file of the program that is gone (docs/handlers.md): seeded by the
-    // handler records the uninstall left dangling, judged by `evaluate` like every candidate, never preselected (group Handlers).
+    // handler records the uninstall left dangling, judged by `evaluate` like every candidate, pre-ticked like every unblocked row (group Handlers).
     // shortcut: only dangling commands are offered: a verb whose file still exists (a leftover this apply removes) is offered by a rescan
     // only, and a file-only forced target (no confirmed folder) gets none; seeds come from the capped, nested-filtered records. The result counts
     // the shells this apply freed (`ops::rescan_may_find`, `Verify.rescan_may_find`) and offers the rescan first.
@@ -1665,7 +1665,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         candidates.extend(shells.into_iter().map(&make));
     }
 
-    // K3. Firewall rules that allow a file of the program that is gone (docs/firewall.md): one row per rule id, never preselected. With
+    // K3. Firewall rules that allow a file of the program that is gone (docs/firewall.md): one row per rule id, pre-ticked like every unblocked row. With
     // `firewall::ENABLED` off the rows are `Unsupported` on the real system.
     // shortcut: only the local store's rules the references read, seeded by the capped records; a rule whose fields cannot be put back exactly, and every Group Policy or MDM rule, is report only.
     if ref_dir.is_some()
@@ -1683,7 +1683,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         candidates.extend(rules.into_iter().map(&make));
     }
 
-    // K4. Usage traces (docs/usage-traces.md): values Windows wrote about files of the program that are gone, by exact path, never preselected.
+    // K4. Usage traces (docs/usage-traces.md): values Windows wrote about files of the program that are gone, by exact path, pre-ticked like every unblocked row.
     if let Some(d) = ref_dir.as_deref() {
         let mut traces: Vec<Raw> = crate::usage::find(env, d, &anchors.links, &anchors.aumids)
             .into_iter()

@@ -1,7 +1,7 @@
 //! Look-alike folders (docs/lookalike-names.md, roadmap 13): folders in the AppData and ProgramData roots whose names are a deterministic variant of a
 //! program's own name, found by four fixed rules. The rules are pure functions of names (`matches`); the disk is read once per scan (`listing`, two levels).
 //! Every row is reported (`Plan.lookalikes`). The rules `otherVendor` and `squashed` can also be offered as removable candidates (`Group::Lookalike`, Weak,
-//! never preselected), while `offering` is true: everywhere since `OFFER` went on in 0.11 (docs/lookalike-names.md "Removal").
+//! pre-ticked like every unblocked row), while `offering` is true: everywhere since `OFFER` went on in 0.11 (docs/lookalike-names.md "Removal").
 use crate::env::Env;
 use crate::model::{Block, BlockCode, Candidate, Group, Hive, InstalledApp, Lookalike, LookalikeRule, Target};
 use crate::orphans::{RootKind, disk, rules};
