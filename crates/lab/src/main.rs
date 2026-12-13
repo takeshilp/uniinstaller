@@ -527,8 +527,8 @@ fn package_request(kind: &str, op: &str) -> Option<Request> {
 }
 
 /// `default`: the product's preselection. `default+reverts`: the preselection plus every unblocked revert, like a user who also
-/// confirms the "previous values" group. `default+lookalike`: the preselection plus every unblocked look-alike folder (docs/lookalike-names.md). `default+system`: the preselection plus every unblocked service, task, file-type command shell, usage trace, firewall rule, browser extension key and policy value (the
-/// groups the product never preselects). `unblocked`: every candidate without a hard block and without a user-data warning, i.e. a
+/// confirms the "previous values" group. `default+lookalike`: the preselection plus every unblocked look-alike folder (docs/lookalike-names.md). `default+system`: the preselection plus every unblocked service, task, file-type command shell, usage trace, firewall rule, browser extension key and policy value (since the simplify review `default` ticks every unblocked row, so the three `default+` policies pick the
+/// same rows; the names stay for the scenario files). `unblocked`: every candidate without a hard block and without a user-data warning, i.e. a
 /// user who ticks everything the product does not warn about.
 fn select(plan: &Plan, policy: &str) -> Result<Vec<String>, String> {
     if !matches!(policy, "default" | "default+reverts" | "default+system" | "default+lookalike" | "unblocked") {

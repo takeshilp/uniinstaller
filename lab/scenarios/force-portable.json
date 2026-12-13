@@ -1,4 +1,4 @@
-{ "about": "Per-user drop with no uninstaller and no Uninstall entry, removed by path with nothing run: every reference is found by folder and name, nothing is preselected.",
+{ "about": "Per-user drop with no uninstaller and no Uninstall entry, removed by path with nothing run: every reference is found by folder and name, every unblocked row is pre-ticked (D1, rule 47).",
   "install": ["labportable.exe"], "after_install": [],
   "force": { "path": "{LOCALAPPDATA}\\Programs\\Lab Portable\\labportable.exe", "name": "Lab Portable", "publisher": "Lab Vendor", "run": false },
   "target": "Lab Portable", "select": "unblocked", "purge": true,

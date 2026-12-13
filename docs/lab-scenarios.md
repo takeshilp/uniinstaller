@@ -3,9 +3,8 @@
 What each Windows Sandbox lab scenario and analyzer rule proves, with the measured runs. The commands, the guard, the host and guest split and the snapshots are in `docs/lab.md`.
 
 - Trace rules (`analyze.ps1`, trace scenarios): 15a ERROR when `trace.json` is missing or not linked to the target; 15b FAIL when an owned leftover that
-  appeared during the install (`st` minus `s0`, independent of `trace.json`) is not offered; 15c FAIL when a preselected or Safe candidate covers a control,
-  userdoc or revert object; 15d each revert value must end `reverted` and equal its pre-install state (ERROR when the install did not change it: a test-app
-  bug); 15e FAIL when a control value the install changed is offered as a revert; 15f FAIL when a revert is preselected. Rule 17 (all scenarios) FAILs when a
+  appeared during the install (`st` minus `s0`, independent of `trace.json`) is not offered; 15c FAIL when a pre-ticked or Safe candidate covers a control object, or a Safe one covers userdoc or a revert object (D1: a pre-ticked row may cover those, rule 8 counts it); 15d each revert value must end `reverted` and equal its pre-install state (ERROR when the install did not change it: a test-app
+  bug); 15e FAIL when a control value the install changed is offered as a revert; 15f was removed (a revert is pre-ticked like every unblocked row, rule 47). Rule 17 (all scenarios) FAILs when a
   removed item covers a place the inventory skips but the product captures (`d3dscache`, `connecteddevicesplatform`). Metrics: `traceCreated`, `traceEvidence`,
   `reverted`.
 - Services and tasks: the NSIS test app with `SERVICE` creates the service `LabSvcTool` (`sc create`, demand start, the inert payload as its binary) and the task
@@ -13,7 +12,7 @@ What each Windows Sandbox lab scenario and analyzer rule proves, with the measur
   through the Task Scheduler API (`t` lines with the XML hashed, `n` lines for folders; the task files are not listed because re-registering a task rewrites its file) and, besides the
   depth-1 names under `Services`, the full key (values and subkeys) of every third-party service (image under `{PF}`, `{PF86}` or `{PD}`, no `Windows*` or `Microsoft*` folder).
   `analyze.ps1` maps `service:<name>` onto `key:hklm64:system\currentcontrolset\services\<name>`, treats `task:<path>` like a path, counts `t` lines as leftovers and has the policy
-  `default+system`. Rule 18 (all scenarios): FAIL when a candidate of the group `services` or `handlers` is preselected. Metric `systemRemoved`: removed service and task items.
+  `default+system`. Rule 18 (all scenarios): no longer FAILs on a pre-ticked service, task or shell (D1, rule 47 judges the ticks). Metric `systemRemoved`: removed service and task items.
   `nsis-machine-svc` (policy `default+system`, `owned` includes `service:labsvctool`, `task:\lab vendor\lab service tool update` and `key:hklm64:software\classes\labsvctool.file\shell`,
   `gap`: the emptied task folder and the two Classes keys; the app's open command is a REG_EXPAND_SZ `"%ProgramFiles%\Lab Vendor\...\labsvc.exe" "%1"`, so the lab also exercises the
   system-environment expansion; the inventory lists the full keys `SOFTWARE\Classes\.labsvc` and `...\LabSvcTool.File`, so that a restored shell would show in `s3` against `s5`):
@@ -112,7 +111,7 @@ The `force-portable` shape with `%APPDATA%\Lab Vendor` moved to `C:\LabGuardTarg
 `labinnokeep.iss` (per machine, AppId `com.labvendor.innokeep`) is installed twice with `/VERYSILENT`; `labinno.iss` (per user) gained `{userappdata}\Lab Inno\data\d.dat`
 (re-run `batch-quiet`). The guest copies the log out first (`innoLog`, `inno-log.dat`). `quietKind` makes rule 34 expect `inno` instead of `nsis`. Rule 38 reads
 `op-begin.json`: the manifest exists, holds the `present` paths and none of the `absent` ones (shared file, ExistedBeforeInstall file), no machine path when
-`noMachinePaths`, the `points` per offered candidate (50 for the AppId or program-named folder, 35 for another), none preselected, `notCandidates` (the outer
+`noMachinePaths`, the `points` per offered candidate (50 for the AppId or program-named folder, 35 for another), pre-ticked like every unblocked row (rule 47, D1), `notCandidates` (the outer
 vendor folder `{PD}\LabV`) not offered. `points` became `scores` (the candidate's total: the log only tops up, so `{APPDATA}\Lab Inno` is exactName 20 + innoLog 30). Run 2026-12-12: both PASS in the rerun `20261212-064001` (the first run's FAILs were scenario expectations and two product gaps, docs/bugs-scan.md "7: ..."). `inno-keep`'s controls are `{PD}\LabV` and `{PD}\LabV\Other` only: the uninstaller removes the shared file (installed twice, counted twice) and the vendor folder it created. Run only these two and `batch-quiet` (PASS).
 
 ## sig-offline (rule 37, docs/signatures.md)
@@ -144,3 +143,15 @@ Run 20261212-223319 (after the fix): **PASS**, all six rows. 0a: one ACE changed
 
 ## lookalike (rule 46, scenario key `lookalike`, docs/lookalike-names.md)
 The per-machine NSIS app Lab Look (`lablook.exe`, publisher Lab Vendor, HKLM entry) plus the folders a user's machine holds: `Local\LabLook` (squashed), `Roaming\Lab Other\Lab Look` and `ProgramData\Lab Other\Lab Look` (otherVendor; the second is allowed because the program has an HKLM source), `Local\Lab Other\LabLook` (otherVendor with `Saved\SaveSystem`, so it carries the data warning), `Roaming\lab-look-desktop` (suffix, reported only), `Local\LabOtherCo\Lab Look` (blocked: the HKCU entry "Lab Other Co" is named like its parent) and `ProgramData\Lab Records\Lab Look\Data\Manifests\g.item` (blocked: install records). The uni-lab guest calls `lookalike::allow_in_guest()`; the policy `default+lookalike` selects the Weak look-alike rows; the analyzer (rule 46, report key `lookalike`) checks that each expected row is a candidate of the group `lookalike`, Weak, not preselected, with the rule in its evidence and `userDataLikely` exactly where the scenario says, that the suffix row is in `plan.lookalikes` and not a candidate, that the blocked rows carry `sharedWithOtherApp`, and that no look-alike row is in the default selection; apply, restore and the `keep.txt` sentinels are judged by the generic owned and control rules. Run 2026-12-12 20261212-230658: the analyzer first reported FAIL for six rows (an analyzer bug, docs/bugs-lab.md: a single candidate unrolled to one object has no `.Count` in PowerShell 5.1); the guest's own `op-scan.json` already showed the right plan (4 Weak, 2 blocked, the suffix row reported); re-judged by `analyze.ps1` on the same run folder: **PASS**, 9 found, 0 missed, 0 false deletions, 7 removed (the four Weak look-alike rows and three registry or link rows), restore ok, every `keep.txt` sentinel and control intact, metric `lookalike`: 4 Weak rows, 6 look-alike candidates, 1 reported.
+
+## Pre-ticked rows after the simplify review (rule 47, docs/safety.md)
+The scan now ticks every unblocked candidate (D1) and a blocked one never. Rule 47 (all scenarios, `res['preticked']` shows the counts) FAILs when an unblocked candidate is not ticked, when a blocked one is,
+when a member of a record with a blocked member is, and when a plan made with unread Store or Chocolatey lists ticks anything. It replaces the "never preselected" lines of the older rules:
+- 15c keeps the FAIL for a ticked or Safe row that covers a control object, and for a Safe row that covers user data or a revert value; 15f is gone.
+- 16 (forced plans) now FAILs only when a forced plan ticks nothing; rule 47 judges each row.
+- 18, 30 (browser, policies), 38 (Inno scores), 40 (ID traces) and 46 (look-alike Weak rows) now require the row to be ticked when it is unblocked; 46 still FAILs a ticked blocked look-alike row; 28 requires the orphaned own key to be ticked.
+- Rule 8: a user document removed by a pre-ticked row is a RISK ("the owner's choice, D1"), counted in `risks` and `falseDeletions`; another program's object (a control) removed that way stays a FAIL.
+- Rule 42 (cli-flow): the expected exit codes are unchanged because Lab Quiet has no service, task, revert or no-copy row; the analyzer reports an ERROR if its plan ever gets one (the CLI default would end with 3 and `cli.ps1` expects 0).
+- Not provable in the guest: the no-copy delete (the guest has one NTFS drive), the helper's `unblock` lift and the window's dialogs; the core and pipe tests and the harness cover them.
+- Old runs (made before the change) fail rule 47 by design; check a new run, not an old one. Re-analysis of an old run: `powershell -File lab\analyze.ps1 -RunDir <copy of the run>` (it writes `_results` into the folder, so copy it first).
+

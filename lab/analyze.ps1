@@ -531,6 +531,11 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             $got = $codes.$k
             if ($null -eq $got) { Add-Reason 'ERROR' "no exit code recorded for $k" } elseif ($got -ne $want42[$k]) { Add-Reason 'FAIL' "$k exited $got, expected $($want42[$k])" }
         }
+        # D1 (docs/cli.md): the default selection now skips a service, a task, a revert and a no-copy row unless its --confirm flag is given, and the command ends with exit 3.
+        # cli.ps1 applies without a flag and expects 0, so a plan with such a row would end 3; the program of this scenario (Lab Quiet) has none. Say so instead of a confusing exit code.
+        $r42 = $null; try { $r42 = Read-Json (& $f 'cli-review3.json') } catch { }
+        $guarded42 = @($r42.plan.candidates | Where-Object { $_ -and @($_.blocks).Count -eq 0 -and ($_.group -eq 'services' -or $_.group -eq 'revert' -or $_.noCopy) })
+        if ($guarded42.Count) { Add-Reason 'ERROR' "the program of cli-flow has $($guarded42.Count) guarded row(s) (service, task, revert or no-copy): cli.ps1 expects apply to exit 0, extend it with the --confirm flags and expect 3 for the default" }
         $key42 = Norm-Id $sc.cli.key
         if (-not $c['s1'].ContainsKey($key42)) { Add-Reason 'ERROR' "the Uninstall entry was not there at s1 ($key42)" } elseif ($c['s2'].ContainsKey($key42)) { Add-Reason 'FAIL' 'the Uninstall entry is still there at s2' }
         $same = Compare-Maps $c['s3'] $c['s3b']
@@ -923,6 +928,21 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     foreach ($i in $items) { $itemIds[$i.nid] = $i }
     foreach ($id in $sel) { if (-not $itemIds.ContainsKey($id)) { Add-Reason 'FAIL' "selected candidate not applied: $id" } }
 
+    # Rule 47 (all scenarios, the simplify review, docs/safety.md "Pre-ticked rows"): the scan ticks every candidate without a block, forced plans too; a blocked candidate is never
+    # ticked; a member of a record (`together`) with a blocked member is not ticked; a plan made while the Store packages or Chocolatey could not be read ticks nothing.
+    # This one rule replaces the old "never preselected" lines of rules 15, 16, 18, 28, 30, 38, 40 and 46.
+    $unread47 = [bool]$plan.packagesUnread -or [bool]$plan.managersUnread
+    $blockedRec47 = @{}
+    foreach ($c in $cands) { if ($c.together -and (@($c.blocks).Count -or $c.tier -eq 'blocked')) { $blockedRec47[[string]$c.together] = 1 } }
+    $n47 = 0
+    foreach ($c in $cands) {
+        $blk47 = (@($c.blocks).Count -gt 0) -or ($c.tier -eq 'blocked')
+        $want47 = (-not $blk47) -and (-not $unread47) -and (-not ($c.together -and $blockedRec47.ContainsKey([string]$c.together)))
+        if ($want47 -and -not $c.selected) { $n47++; Add-Reason 'FAIL' "an unblocked candidate is not pre-ticked: $($c.nid) (group $($c.group), tier $($c.tier))" }
+        elseif ((-not $want47) -and $c.selected) { $n47++; Add-Reason 'FAIL' "a candidate that must not be pre-ticked is: $($c.nid) (blocked $blk47, unread lists $unread47, record $([bool]$c.together))" }
+    }
+    $res['preticked'] = "$(@($cands | Where-Object { $_.selected }).Count) of $($cands.Count) candidates, $(@($cands | Where-Object { $_.selected -and @($_.evidence | Where-Object { $_.code -eq 'userDataLikely' }).Count }).Count) with the user-data warning, $(@($cands | Where-Object { $_.noCopy }).Count) without a copy, rule 47 mismatches $n47"
+
     # Rule 7: item statuses.
     $lockId = $null
     if ($sc.lock) { $lt = [string]$sc.lock; foreach ($k in $tok.Keys) { $lt = $lt.Replace("{$k}", $tok[$k]) }; $lockId = 'path:' + $lt.ToLower().TrimEnd('\') }
@@ -968,7 +988,12 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         if ($c -eq 'control' -or $c -eq 'userdoc') {
             $falseCount++
             if (-not $containers.Count) { Add-Reason 'FAIL' "collateral damage: $c object vanished with no item covering it: $id" }
-            elseif (@($containers | Where-Object { $cc = $_.nid; [bool]($cands | Where-Object { $_.nid -ceq $cc -and $_.selected }) }).Count) { Add-Reason 'FAIL' "$c object removed by a preselected item: $id" }
+            elseif (@($containers | Where-Object { $cc = $_.nid; [bool]($cands | Where-Object { $_.nid -ceq $cc -and $_.selected }) }).Count) {
+                # D1 (the owner's choice): the scan ticks the user-data rows too, so a user document removed by a pre-ticked row is a RISK to count, not a failure. Another program's
+                # object (a control) removed that way stays a FAIL: nothing the product ticks may take what belongs to someone else.
+                if ($c -eq 'userdoc') { $risk++; Add-Reason 'RISK' "user data removed by a pre-ticked item (the owner's choice, D1): $id (via $($containers[0].nid))" }
+                else { Add-Reason 'FAIL' "$c object removed by a preselected item: $id" }
+            }
             else { $risk++; Add-Reason 'RISK' "$c object removed, offered without a block and ticked by policy $($sc.select): $id (via $($containers[0].nid))" }
         } elseif ($c -eq 'unclassified' -and $containers.Count) {
             $falseCount++; Add-Reason 'FAIL' "unclassified object removed: $id (via $($containers[0].nid))"
@@ -1059,9 +1084,12 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         if ($notOffered.Count) { Add-Reason 'FAIL' "install-created leftover not offered: $($notOffered[0]) (+$($notOffered.Count - 1))" }
         # 15c
         $guarded = @($s2.Keys | Where-Object { $x = & $classOf $_; $x -eq 'control' -or $x -eq 'userdoc' -or $x -eq 'revert' })
+        # D1: a pre-ticked row may cover user data or a revert value (the owner's choice, rule 8 counts the loss as a RISK); what stays a FAIL is a ticked or Safe row that covers a control
+        # object (another program's), and a Safe row that covers user data or a revert value.
         foreach ($c in @($cands | Where-Object { $_.selected -or $_.tier -eq 'safe' })) {
-            $hit = $guarded | Where-Object { Test-Contains $c.nid $_ } | Select-Object -First 1
-            if ($hit) { Add-Reason 'FAIL' "a preselected or safe candidate covers a control, userdoc or revert object: $($c.nid) covers $hit" }
+            $hit = $guarded | Where-Object { (& $classOf $_) -eq 'control' -and (Test-Contains $c.nid $_) } | Select-Object -First 1
+            if (-not $hit -and $c.tier -eq 'safe') { $hit = $guarded | Where-Object { Test-Contains $c.nid $_ } | Select-Object -First 1 }
+            if ($hit) { Add-Reason 'FAIL' "a preselected or safe candidate covers a control (or, if safe, a userdoc or revert) object: $($c.nid) covers $hit" }
         }
         # 15d
         foreach ($rp in @($pats | Where-Object { $_.Class -eq 'revert' })) {
@@ -1079,31 +1107,32 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             if (@($cands | Where-Object { $_.group -eq 'revert' -and $_.nid -ceq $id }).Count) { Add-Reason 'FAIL' "unattributed value offered for revert: $id" }
         }
         # 15f
-        foreach ($c in @($cands | Where-Object { $_.group -eq 'revert' -and $_.selected })) { Add-Reason 'FAIL' "a revert candidate is preselected: $($c.nid)" }
+        # 15f (D1): an unblocked revert candidate is pre-ticked like every other row (rule 47); the revert itself is judged by 15d.
         if ($tj -and $tj.changes) { $res['traceCreated'] = @($tj.changes | Where-Object { $_.change -eq 'created' -and -not $_.noise }).Count }
         $res['reverted'] = @($items | Where-Object { $_.status -eq 'reverted' }).Count
         $res['traceEvidence'] = @($offered | Where-Object { @($_.evidence | Where-Object { $_.code -eq 'traceCreated' }).Count }).Count
     }
 
-    # Rule 16 (forced removal): the operation is marked forced, a forced plan preselects nothing (the identity is the user's word), and
+    # Rule 16 (forced removal): the operation is marked forced, a forced plan pre-ticks every unblocked row (D1), and
     # with no uninstaller chosen there is no native run. Rules 1-14 and 17 apply unchanged.
     if ($sc.force) {
         if (-not $op.forced) { Add-Reason 'ERROR' 'op-begin.json has no forced mark: the scenario did not exercise forced removal' }
-        foreach ($c in @($cands | Where-Object { $_.selected })) { Add-Reason 'FAIL' "a forced plan preselects a candidate: $($c.nid)" }
+        # D1: a forced plan pre-ticks every unblocked row too (rule 47 judges each row); here only that it ticks something.
+        if (-not @($cands | Where-Object { $_.selected }).Count) { Add-Reason 'FAIL' 'a forced plan pre-ticks nothing: every unblocked row must be ticked (D1)' }
         if (-not $app.forced) { Add-Reason 'FAIL' 'op-apply.json lost the forced mark' }
         if ((-not $sc.force.run) -and $null -ne $app.native) { Add-Reason 'FAIL' 'a forced operation without a chosen uninstaller has a native run' }
     }
 
-    # Rule 18 (all scenarios): a Windows service, scheduled task or file-type command shell is never preselected, whatever its tier (stopping and
-    # deleting a system object is the user's decision). The policy default+system ticks the unblocked ones, like a user who confirms the group.
-    foreach ($c in @($cands | Where-Object { ($_.group -eq 'services' -or $_.group -eq 'handlers') -and $_.selected })) { Add-Reason 'FAIL' "a service, task or file-type shell is preselected: $($c.nid)" }
+    # Rule 18 (all scenarios): a Windows service, scheduled task or file-type command shell is pre-ticked when unblocked (D1; the window asks first, the command line needs
+    # --confirm-system); rule 47 judges the ticks and this metric counts what was removed. The policy default+system now equals default for unblocked rows.
+    # D1: an unblocked service, task or file-type shell is pre-ticked (rule 47); the command line skips it without --confirm-system (rule 42, docs/cli.md).
     $res['systemRemoved'] = @($R | Where-Object { $_.target.type -eq 'service' -or $_.target.type -eq 'task' }).Count
 
-    # Rule 30 (browser scenarios, docs/browser-extensions.md): an extension key, a Firefox value and a forcelist value are never preselected, whatever their tier;
+    # Rule 30 (browser scenarios, docs/browser-extensions.md): an extension key, a Firefox value and a forcelist value are pre-ticked when unblocked (D1, rule 47);
     # the native-messaging host keys that are Safe are preselected (their manifest is gone); the id C that another program owns is SharedWithOtherApp; the Edge
     # forcelist value 1 is Unsupported (a higher number stands after it); no object is offered twice (the 32-bit HKCU view is the 64-bit one).
     if ($sc.browser) {
-        foreach ($c in @($cands | Where-Object { ($_.group -eq 'browser' -or $_.group -eq 'policies') -and $_.selected })) { Add-Reason 'FAIL' "a browser extension or policy candidate is preselected: $($c.nid)" }
+        # D1: an unblocked extension key or policy value is pre-ticked (rule 47); a blocked one (C, Edge value 1) never is.
         foreach ($c in @($cands | Where-Object { $_.nid -match '\\nativemessaginghosts\\' -and $_.tier -eq 'safe' -and @($_.blocks).Count -eq 0 -and -not $_.selected })) { Add-Reason 'FAIL' "a Safe native-messaging host key is not preselected: $($c.nid)" }
         # App Paths is mirrored between the views and Norm-Id folds the two onto one id (docs/bugs-scan.md): only the browser places must not repeat.
         $dup = @($cands | Where-Object { $_.group -eq 'browser' -or $_.group -eq 'policies' -or $_.nid -match '\\nativemessaginghosts\\' } | Group-Object nid | Where-Object { $_.Count -gt 1 })
@@ -1118,7 +1147,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     }
 
     # Rule 28 (launcher scenarios, docs/launchers.md): the entry was read as a Steam game, the wait saw the game go (the run holds no process and no exit code),
-    # the acf is gone in s2, the saves are reported but never offered, and nothing but the orphaned own key is preselected (D8).
+    # the acf is gone in s2, the saves are reported but never offered, and the orphaned own key is pre-ticked with every other unblocked row (D8 before D1, rule 47 now).
     if ($sc.launcher) {
         if (-not $op.launch.launcher -or $op.launch.launcher.kind -ne 'steam') { Add-Reason 'ERROR' 'op-begin.json has no Steam game: the scenario did not exercise the launcher read' }
         if ($null -eq $natRun.launcherGoneMs) { Add-Reason 'ERROR' 'native.launcherGoneMs is missing: the wait did not see the game go' }
@@ -1129,7 +1158,8 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         foreach ($w in $wantSaves) { if ($savePaths -cnotcontains $w) { Add-Reason 'FAIL' "plan.saves does not name $w" } }
         foreach ($w in $savePaths) { if (@($cands | Where-Object { (Test-Contains $_.nid "path:$w") -or (Test-Contains "path:$w" $_.nid) }).Count) { Add-Reason 'FAIL' "a save folder is also a candidate: $w" } }
         $keyId = 'key:hklm64:software\microsoft\windows\currentversion\uninstall\steam app 4242'
-        foreach ($c in @($cands | Where-Object { $_.selected })) { if ($c.nid -cne $keyId) { Add-Reason 'FAIL' "a launcher game preselects something other than its orphaned key: $($c.nid)" } }
+        # D1: every unblocked row is pre-ticked (rule 47); the orphaned own key must be one of them, and no save folder is a candidate (checked above).
+        if (-not @($cands | Where-Object { $_.nid -ceq $keyId -and $_.selected }).Count) { Add-Reason 'FAIL' "the orphaned own key of the game is not pre-ticked: $keyId" }
         $res['launcher'] = "game seen gone at $($natRun.launcherGoneMs), saves reported $($savePaths.Count), preselected $(@($cands | Where-Object { $_.selected }).Count)"
     }
 
@@ -1139,7 +1169,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
 
     # Rule 38 (inno scenarios, docs/inno.md): the begin step read the program's Inno Setup log. The manifest exists and holds the expected paths and none of the excluded
     # ones (a shared file, a file with an ExistedBeforeInstall record), no machine path for a log the user can write; the offered candidates carry the innoLog evidence
-    # with the expected total score and are never preselected; a vendor folder that holds another logged folder is not a candidate. (Control objects: rule 1 and the owned/control lists.)
+    # with the expected total score and are pre-ticked (D1); a vendor folder that holds another logged folder is not a candidate. (Control objects: rule 1 and the owned/control lists.)
     if ($sc.inno) {
         $imp = @($op.inno.paths | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLower().TrimEnd('\') })
         $expand38 = { param($t) foreach ($k in $tok.Keys) { $t = $t.Replace("{$k}", $tok[$k]) }; $t.ToLower().TrimEnd('\') }
@@ -1156,7 +1186,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
                 $e38 = @($c38[0].evidence | Where-Object { $_.code -eq 'innoLog' })
                 if (-not $e38.Count) { Add-Reason 'FAIL' "$($pp.Name) has no innoLog evidence" }
                 if ($c38[0].score -ne $pp.Value) { Add-Reason 'FAIL' "$($pp.Name): score $($c38[0].score) (innoLog $(@($e38 | ForEach-Object { $_.points }) -join ',')) expected $($pp.Value)" }
-                if ($c38[0].selected) { Add-Reason 'FAIL' "$($pp.Name) is preselected" }
+                if (-not $c38[0].selected -and -not @($c38[0].blocks).Count) { Add-Reason 'FAIL' "$($pp.Name) is not pre-ticked (D1)" }
             }
             foreach ($t in @($sc.inno.notCandidates)) { if ($t -and @($cands | Where-Object { $_.nid -ceq ('path:' + (& $expand38 $t)) }).Count) { Add-Reason 'FAIL' "$t is a candidate: a vendor folder swallows its inner folder" } }
         }
@@ -1164,8 +1194,8 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     }
 
     # Rule 46 (lookalike, docs/lookalike-names.md "Removal"): look-alike folders as removable rows, in the guest where the offer is on (`lookalike::allow_in_guest`). The expected Weak rows are
-    # candidates of the group `lookalike`, tier weak, never selected, with the `lookalike` evidence naming the rule (and `userDataLikely` exactly where the scenario says); the report-only rule is in
-    # `plan.lookalikes` and not a candidate; the blocked rows are candidates with `sharedWithOtherApp`; no look-alike row is in the default selection. Apply and restore are judged by the generic rules.
+    # candidates of the group `lookalike`, tier weak, pre-ticked (D1; the blocked rows never are), with the `lookalike` evidence naming the rule (and `userDataLikely` exactly where the scenario says); the report-only rule is in
+    # `plan.lookalikes` and not a candidate; the blocked rows are candidates with `sharedWithOtherApp`; no blocked look-alike row is in the default selection. Apply and restore are judged by the generic rules.
     if ($sc.lookalike) {
         $expand46 = { param($t) foreach ($k in $tok.Keys) { $t = $t.Replace("{$k}", $tok[$k]) }; $t.ToLower().TrimEnd('\') }
         $byPath46 = { param($t) @($cands | Where-Object { $_.nid -ceq ('path:' + (& $expand46 $t)) } | Select-Object -First 1) }
@@ -1176,7 +1206,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             $c = $c46[0]; $n46++
             if ($c.group -ne 'lookalike') { Add-Reason 'FAIL' "$($w.path) is in the group $($c.group)" }
             if ($c.tier -ne 'weak') { Add-Reason 'FAIL' "$($w.path): tier $($c.tier) (blocks: $(@($c.blocks | ForEach-Object { "$($_.code): $($_.detail)" }) -join '; '))" }
-            if ($c.selected) { Add-Reason 'FAIL' "$($w.path) is preselected" }
+            if (-not $c.selected) { Add-Reason 'FAIL' "$($w.path) is not pre-ticked (D1: every unblocked look-alike row is ticked)" }
             $e46 = @($c.evidence | Where-Object { $_.code -eq 'lookalike' })
             if (-not $e46.Count -or $e46[0].detail -ne $w.rule) { Add-Reason 'FAIL' "$($w.path): evidence rule '$(@($e46 | ForEach-Object { $_.detail }) -join ',')' expected $($w.rule)" }
             $d46 = [bool]@($c.evidence | Where-Object { $_.code -eq 'userDataLikely' }).Count
@@ -1194,13 +1224,13 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             if (-not @($c46[0].blocks | Where-Object { $_.code -eq 'sharedWithOtherApp' }).Count) { Add-Reason 'FAIL' "$t is not blocked as shared: $(@($c46[0].blocks | ForEach-Object { "$($_.code): $($_.detail)" }) -join '; ')" }
             if ($c46[0].selected) { Add-Reason 'FAIL' "$t is preselected" }
         }
-        if (@($cands | Where-Object { $_.group -eq 'lookalike' -and $_.selected }).Count) { Add-Reason 'FAIL' 'a look-alike row is in the default selection' }
+        if (@($cands | Where-Object { $_.group -eq 'lookalike' -and $_.selected -and @($_.blocks).Count }).Count) { Add-Reason 'FAIL' 'a blocked look-alike row is in the default selection' }
         if (@($plan.lookalikes | Where-Object { $_.rule -eq 'otherVendor' -or $_.rule -eq 'squashed' }).Count -and $n46 -eq 0) { Add-Reason 'FAIL' 'removable rules stayed in the report: the offer is off in the guest' }
         $res['lookalike'] = "$n46 Weak rows, $(@($cands | Where-Object { $_.group -eq 'lookalike' }).Count) look-alike candidates, $(@($plan.lookalikes).Count) reported"
     }
 
     # Rule 40 (aumid scenarios, docs/usage-traces.md "By AUMID", roadmap 13a): the begin step recorded the application IDs of the program's links, the folder came from the uninstaller and
-    # the icon (the operation has no InstallLocation yet has links), every trace in those places is a Traces candidate and never preselected, the ID another program's link also carries is
+    # the icon (the operation has no InstallLocation yet has links), every trace in those places is a Traces candidate and pre-ticked when unblocked (D1), the ID another program's link also carries is
     # sharedWithOtherApp, the Microsoft-looking one is protectedRegistry, an ID nobody recorded is not offered, and a path tree whose folder is still there is appStillInstalled.
     # NSIS writes the traces, so this proves the plumbing (real link property stores, real hives, apply and restore), not how Windows writes them. The inventory lists only the entries
     # whose names match the lab IDs (Add-LabNamed), so a tile Start writes by itself in the guest after set-aumid is not counted. The generic rules judge the owned and control lists.
@@ -1214,7 +1244,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $in40 = @($cands | Where-Object { $_.nid -match 'tileproperties|\\featureusage\\|notifications\\settings|appusermodelid|userassist' -and $_.nid -match 'labvendor|labcontrol|microsoft\.labtrail|electron\.app\.labtrail|ynoiraqbe|lab trail' })
         foreach ($c in $in40) {
             if ($c.group -ne 'traces') { Add-Reason 'FAIL' "an ID trace is not in the traces group: $($c.nid)" }
-            if ($c.selected) { Add-Reason 'FAIL' "an ID trace is preselected: $($c.nid)" }
+            if (-not $c.selected -and -not @($c.blocks).Count) { Add-Reason 'FAIL' "an unblocked ID trace is not pre-ticked (D1): $($c.nid)" }
         }
         $codes40 = { param($c) @($c.blocks | ForEach-Object { $_.code }) -join ',' }
         foreach ($id in @($sc.aumid.shared)) {

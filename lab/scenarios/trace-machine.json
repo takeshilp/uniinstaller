@@ -1,4 +1,4 @@
-{ "about": "Per-machine NSIS app installed under tracing. It points two pre-existing vendor values and a pre-existing Run value at itself (offered as reverts) and, standing in for a background writer, creates {PF86}\\Other Updater and changes an unrelated pre-existing value (must be neither preselected nor reverted).",
+{ "about": "Per-machine NSIS app installed under tracing. It points two pre-existing vendor values and a pre-existing Run value at itself (offered as reverts) and, standing in for a background writer, creates {PF86}\\Other Updater and changes an unrelated pre-existing value (must not be offered as a revert, and no pre-ticked row may cover them).",
   "trace": true,
   "before_install": [
     { "regval": "hkcu64:Software\\Lab Shared|Handler", "data": "C:\\LabOutside\\old-handler.exe" },
