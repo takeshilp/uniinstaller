@@ -28,7 +28,7 @@ write `HKCU\Environment`. So the text is expanded by who runs it:
   (docs/elevation.md) closes the spoofing of `ProgramFiles` and its kin in an elevated process.
 
 ## Scoring and preselection
-Corroborated, program present: 65 (Review). Corroborated, program gone (the normal state after an uninstall): 80 (Safe). Not corroborated (a forced target): 30 or 45, never Safe. `default_selected` excludes `Group::Services`, so even Safe rows are unticked; the group checkbox ticks the Safe and Review rows, Weak rows need their own tick. No trace evidence exists (services and tasks are not captured, see `docs/tracing.md`).
+Corroborated, program present: 65 (Review). Corroborated, program gone (the normal state after an uninstall): 80 (Safe). Not corroborated (a forced target): 30 or 45, never Safe. `default_selected` is "no block" (D1), so services and tasks are ticked too; the apply asks for a confirmation first (`--confirm-system`, the window's dialog). No trace evidence exists (services and tasks are not captured, see `docs/tracing.md`).
 
 ## Blocks (recomputed at apply)
 | Rule | Code |
@@ -83,12 +83,12 @@ The force probe verdicts (Perplexity Refused Service, MPV Ok, 7-Zip Listed, `D:\
 - The preview dump of the visible programs did not change a line of a service or a task. The environment itself: see docs/handlers.md, "Measurements".
 
 ## Lab (Windows Sandbox, the only place the real SCM and Task Scheduler calls run)
-`nsis-machine-svc` (a per-machine NSIS app with a service created by `sc create` and a task by `schtasks /create`) runs with the policy `default+system`: both are found (80 Safe, not preselected, group Services), removed (`ControlService` is skipped because the service is stopped; `DeleteService` and `DeleteTask` through the real APIs), and the restore recreates them with `CreateServiceW` plus the merged key and `RegisterTask`: the task XML hash and the six service values (ImagePath stays `ExpandString`) are equal in the inventory before the apply and after the restore, and the scan and rescan changed nothing. Runs 20261119-180421 (`nsis-machine-svc`, `force-service`) and 20261119-180600 (all 15 scenarios) are PASS; the other 13 scenarios are unchanged apart from the new `systemRemoved` line. Not exercised: stopping a running service, a custom security descriptor, tasks with a stored password.
+`nsis-machine-svc` (a per-machine NSIS app with a service created by `sc create` and a task by `schtasks /create`) runs with the policy `default+system`: both are found (80 Safe, group Services), removed (`ControlService` is skipped because the service is stopped; `DeleteService` and `DeleteTask` through the real APIs), and the restore recreates them with `CreateServiceW` plus the merged key and `RegisterTask`: the task XML hash and the six service values (ImagePath stays `ExpandString`) are equal in the inventory before the apply and after the restore, and the scan and rescan changed nothing. Runs 20261119-180421 (`nsis-machine-svc`, `force-service`) and 20261119-180600 (all 15 scenarios) are PASS; the other 13 scenarios are unchanged apart from the new `systemRemoved` line. Not exercised: stopping a running service, a custom security descriptor, tasks with a stored password.
 
 ## Known shortcuts
 Each is also a `// shortcut:` comment in the code; the list is in `docs/shortcuts.md`.
 1. Detection by reference only; no trace evidence, no name match; an app without a confirmed folder gets none.
-2. Never preselected; the tier comes from uncalibrated weights.
+2. Preselected like every unblocked row (D1), with a confirmation before the apply; the tier comes from uncalibrated weights.
 3. Any dependent blocks; remove the program that owns the dependent first; that removal frees it, so search again after the apply ("Искать остатки снова").
 4. The stop waits 30 s, no stop button, never kills; a service that does not stop ends Locked, and Locked can be retried by hand or after a restart (docs/locked.md).
 5. A service only marked for deletion ends `Removed` with a detail; there is no PendingReboot status per item.

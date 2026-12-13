@@ -164,11 +164,18 @@ fn choices_that_need_a_confirmation_are_refused_whole() {
 #[test]
 fn the_console_flow_asks_and_applies() {
     let f = Fx::new();
-    let mut c = f.ctx(true, &["y", "list", "y"]);
+    // D1: the services and tasks are ticked like every row, and the console asks about them on their own (the 4th answer)
+    let mut c = f.ctx(true, &["y", "list", "y", "y"]);
     let r = code(flow::uninstall(&mut c, &opts(&[NOTES])));
     assert!(r == DONE || r == ATTENTION, "{r}");
     let done = f.load(&f.only_op());
     assert!(done.items.iter().any(|i| i.status == ItemStatus::Removed), "the interactive review applied the default choice");
+    assert!(done.items.iter().any(|i| matches!(i.target, Target::Service { .. }) && i.status == ItemStatus::Removed), "the service was removed after its own question");
+    // a "no" at the question about services applies nothing, as before
+    let k = Fx::new();
+    let r = code(flow::uninstall(&mut k.ctx(true, &["y", "y", "n"]), &opts(&[NOTES])));
+    assert_eq!(r, DONE);
+    assert!(k.load(&k.only_op()).items.is_empty(), "nothing was applied");
     // a "no" at the first question starts nothing
     let g = Fx::new();
     assert_eq!(code(flow::uninstall(&mut g.ctx(true, &["n"]), &opts(&[NOTES]))), REFUSED);

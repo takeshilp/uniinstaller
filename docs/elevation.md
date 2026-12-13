@@ -40,8 +40,9 @@ protect against active same-user malware. It keeps the invariant ready for a per
      comparison, inherit-only and deny ACEs included, so an extra inherit-only ACE is refused). Nobody but administrators can write there, so there is no race after the check.
 - `check_parent(ProgramData)`: owner SYSTEM, Administrators or TrustedInstaller; no allow ACE that applies to the folder itself and gives another SID DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER or
   GENERIC_ALL (`PARENT_DANGER = 0x100D0040`). Inherit-only and deny ACEs are not a way in; an ACE type other than allowed or denied is refused.
-- Later folders (`operations\<op>\q`) inherit the DACL. Quarantine volume: for protected operations it is the ProgramData volume, so with a profile on another drive every profile leftover is
-  `OtherVolume` ("not this machine", the existing shortcut).
+- Later folders (`operations\<op>\q`) inherit the DACL. Quarantine volume: for protected operations it is the ProgramData volume, so with a profile on another local NTFS drive every profile leftover is a
+  no-copy row (deleted for good, no backup; docs/safety.md "Deletion without a copy"); on any other kind of drive it stays `OtherVolume` (`NOT_LOCAL_NTFS`).
+  The no-copy delete runs in the helper like any apply (`delete_checked` needs no extra right).
 
 ## The location rule (portable copies, roadmap 3p)
 `helper::launch` in Elevate mode refuses with `Unavailable{why:"location"}` before any `runas` when the copy is portable (`portable::rule_applies`) and `portable::location(exe)` is not `Private`: another account could change the exe, a folder above it or `portable-data`, or the volume has no permissions (FAT, exFAT) or is a network share. It is recomputed on every grant and `runas` gets the canonical exe path. It closes only the window between the genuine GUI's start and its `runas` and the use of a genuine copy for grants in a place others can change; it does not undo a replaced exe or cover "Run as administrator". There is deliberately no check in `run_main` or `store::open_system` (the elevated process is already whatever the file was; a check would break `uni-lab helper-serve`). **Invariant:** the helper reads nothing from the portable folder except its own image; it reads only the protected store. Details, the judgement table and the measurements: docs/portable.md.

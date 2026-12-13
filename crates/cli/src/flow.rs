@@ -54,7 +54,7 @@ pub struct Opts {
     pub retry: bool,
     pub confirm_system: bool,
     pub confirm_reverts: bool,
-    pub confirm_lookalike: bool,
+    pub confirm_no_copy: bool,
     pub restore_point: bool,
 }
 
@@ -84,7 +84,8 @@ pub fn parse_opts(args: &[String], allowed: &[&str]) -> R<Opts> {
             "--retry" => o.retry = true,
             "--confirm-system" => o.confirm_system = true,
             "--confirm-reverts" => o.confirm_reverts = true,
-            "--confirm-lookalike" => o.confirm_lookalike = true,
+            "--confirm-no-copy" => o.confirm_no_copy = true,
+            "--confirm-lookalike" => {} // no longer needed: a look-alike folder is in the default choice (docs/cli.md); the flag is accepted so old scripts run
             "--restore-point" => o.restore_point = true,
             _ => return Err(usage(format!("unknown option {a}"))),
         }
@@ -473,7 +474,7 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
         return;
     };
     let missing = ctx.rights_missing(op);
-    let default = select::default_rows(plan, missing);
+    let default = select::default_rows(plan, missing, &Confirms { system: false, reverts: false, no_copy: false });
     ctx.say(format!("{} ({}): {:?}; plan {} with {} rows, {} preselected", op.app.display_name, op.id, op.status, plan.created_ms, plan.candidates.len(), default.len()));
     if let Some(w) = &plan.packages_unread {
         ctx.say(format!("note: Store packages could not be read ({w}); nothing is preselected"));
@@ -495,23 +496,28 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
         if select::is_revert(&c.target) {
             notes.push("revert: needs --confirm-reverts".into());
         }
-        if select::is_lookalike(c) {
+        if c.no_copy {
+            notes.push("another drive: deleted without a copy, cannot be restored; needs --confirm-no-copy".into());
+        }
+        if c.group == Group::Lookalike {
             // the rule that named the folder, and the data warning (docs/lookalike-names.md): look at the folder first
             let rule = c.evidence.iter().find(|e| e.code == EvidenceCode::Lookalike).map_or("?", |e| e.detail.as_str());
             let data = if c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely) { "; looks like your data (profiles, saves)" } else { "" };
-            notes.push(format!("named like the program, not proven (rule {rule}{data}): needs --confirm-lookalike"));
+            notes.push(format!("named like the program, not proven (rule {rule}{data})"));
         }
         ctx.say(format!("{:>3} {} {:?}/{:?}\t{}\t{}\t{}", i + 1, if default.contains(&i) { "*" } else { " " }, c.group, c.tier, size(c.size), select::target_text(&c.target), notes.join("; ")));
     }
-    ctx.say("(* = chosen by default)");
+    ctx.say("(* = chosen by default; a row that needs a --confirm flag is left out of the default and named when it is applied)");
 }
 
-/// The default choice leaves out the preselected rows this process cannot change, and says so, one line each: the apply used to try them and end with
-/// `ATTENTION`, and a script still sees that code. True when any row was left out. Not for an explicit `--select` or `--retry`.
-fn note_skipped(ctx: &Ctx, op: &Operation, plan: &Plan, missing: bool) -> bool {
-    let rows = select::skipped_for_rights(plan, missing);
-    for i in &rows {
-        ctx.note(format!("row {} skipped: needs administrator rights; {}", i + 1, select::rights_advice(Some(op.protected))));
+/// The default choice leaves out the preselected rows this process cannot change or that need a `--confirm` flag it does not carry, and says so, one line
+/// each: the apply used to try them and end with `ATTENTION`, and a script still sees that code. True when any row was left out. Not for an explicit
+/// `--select` or `--retry`.
+fn note_skipped(ctx: &Ctx, op: &Operation, plan: &Plan, missing: bool, ok: &Confirms) -> bool {
+    let rows = select::skipped(plan, missing, ok);
+    for (i, why) in &rows {
+        let advice = if why.starts_with("needs administrator") { format!("; {}", select::rights_advice(Some(op.protected))) } else { String::new() };
+        ctx.note(format!("row {} skipped: {why}{advice}", i + 1));
     }
     !rows.is_empty()
 }
@@ -531,6 +537,9 @@ fn print_items(ctx: &Ctx, op: &Operation) {
     }
     if op.status == OpStatus::PendingReboot {
         ctx.say(format!("a restart is needed; after it run: uni review {}", op.id));
+    }
+    if select::no_copy_items(op) > 0 {
+        ctx.say(select::no_copy_line(select::no_copy_items(op)));
     }
     if op.items.iter().any(|i| i.quarantine.is_some() || i.reg_backup.is_some()) {
         ctx.say(format!("to undo: uni history {} --out op.json, then uni restore {} --seen op.json", op.id, op.id));
@@ -578,7 +587,7 @@ fn apply_ids(ctx: &mut Ctx, op: &Operation, plan_ms: u64, ids: &[String]) -> R<O
 }
 
 pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
-    let id = one_op(o, "uni apply <op-id> --seen <file> [--select default|N,M,...] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-lookalike] [--elevate] [--json]")?;
+    let id = one_op(o, "uni apply <op-id> --seen <file> [--select default|N,M,...] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--confirm-lookalike (no longer needed)] [--elevate] [--json]")?;
     if o.retry && o.select.is_some() {
         return Err(usage("--retry and --select cannot be combined"));
     }
@@ -600,7 +609,8 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     }
     let missing = ctx.rights_missing(&op);
     let default_choice = !o.retry && matches!(o.select.as_deref(), None | Some(select::DEFAULT));
-    let skipped = default_choice && note_skipped(ctx, &op, plan, missing);
+    let ok = Confirms { system: o.confirm_system, reverts: o.confirm_reverts, no_copy: o.confirm_no_copy };
+    let skipped = default_choice && note_skipped(ctx, &op, plan, missing, &ok);
     let ids = if o.retry {
         let ids = select::retry_ids(&op, missing);
         if ids.is_empty() {
@@ -608,7 +618,7 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
         }
         ids
     } else {
-        select::apply_ids(plan, o.select.as_deref(), missing, select::rights_advice(Some(op.protected)), &Confirms { system: o.confirm_system, reverts: o.confirm_reverts, lookalike: o.confirm_lookalike })?
+        select::apply_ids(plan, o.select.as_deref(), missing, select::rights_advice(Some(op.protected)), &ok)?
     };
     if o.seen.is_none() && !ctx.yes(&format!("Apply {} item(s)? [y/N] ", ids.len())) {
         return Err(refused("cancelled"));
@@ -627,14 +637,20 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
     let Some(plan) = op.plan.clone() else { return Ok(DONE) };
     let missing = ctx.rights_missing(&op);
     print_plan(ctx, &op);
-    let skipped = note_skipped(ctx, &op, &plan, missing);
-    let ids = select::apply_ids(&plan, None, missing, select::rights_advice(Some(op.protected)), &Confirms { system: true, reverts: true, lookalike: false });
+    // the questions below stand in for the flags: services and tasks, reverts and no-copy rows each ask on their own
+    let yes_all = Confirms { system: true, reverts: true, no_copy: true };
+    let skipped = note_skipped(ctx, &op, &plan, missing, &yes_all);
+    let ids = select::apply_ids(&plan, None, missing, select::rights_advice(Some(op.protected)), &yes_all);
     let Ok(ids) = ids else {
         ctx.note(format!("nothing is chosen by default; choose rows with: uni apply {op_id} --seen plan.json --select N,M"));
         return Ok(if skipped { ATTENTION } else { DONE });
     };
     // services and tasks, and values put back, ask separately (the window's two dialogs)
-    let (sys, rev) = (plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_system(&c.target)), plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_revert(&c.target)));
+    let (sys, rev, nc) = (
+        plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_system(&c.target)),
+        plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_revert(&c.target)),
+        plan.candidates.iter().filter(|c| ids.contains(&c.id) && c.no_copy).count(),
+    );
     loop {
         let a = (ctx.ask)(&format!("Apply {} item(s)? [y/N/list] ", ids.len()));
         match a.trim().to_ascii_lowercase().as_str() {
@@ -646,7 +662,10 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
             }
         }
     }
-    if sys && !ctx.yes("The choice includes Windows services or scheduled tasks. Remove them too? [y/N] ") || rev && !ctx.yes("The choice puts back old registry values. Do it? [y/N] ") {
+    if sys && !ctx.yes("The choice includes Windows services or scheduled tasks. Remove them too? [y/N] ")
+        || rev && !ctx.yes("The choice puts back old registry values. Do it? [y/N] ")
+        || nc > 0 && !ctx.yes(&format!("{nc} item(s) lie on another drive and are deleted without a copy: they cannot be restored. Delete them? [y/N] "))
+    {
         ctx.note("not applied");
         return Ok(DONE);
     }
@@ -663,6 +682,9 @@ pub fn history(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     let op = ctx.read_op(&id)?;
     let rows = select::restorable(&op);
     ctx.say(format!("{} ({}): {:?}; {} item(s) can be restored", op.app.display_name, op.id, op.status, rows.len()));
+    if select::no_copy_items(&op) > 0 {
+        ctx.say(select::no_copy_line(select::no_copy_items(&op)));
+    }
     for (i, it) in rows.iter().enumerate() {
         ctx.say(format!("{:>3} {:?}\t{}", i + 1, it.status, select::target_text(&it.target)));
     }
@@ -678,7 +700,10 @@ pub fn restore(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     let op = ctx.read_op(&id)?;
     let rows = select::restorable(&op);
     if rows.is_empty() {
-        return Err(refused("nothing can be restored in this operation"));
+        return Err(refused(match select::no_copy_items(&op) {
+            0 => "nothing can be restored in this operation".to_string(),
+            n => select::no_copy_line(n),
+        }));
     }
     let chosen: Vec<usize> = match o.select.as_deref() {
         None | Some(select::DEFAULT) => (0..rows.len()).collect(),

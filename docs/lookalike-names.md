@@ -2,7 +2,7 @@
 
 Folders in the AppData and ProgramData roots whose names are a deterministic variant of a listed program's name, found by four fixed rules, shown on the review as a card
 "Папки с похожим именем. Мы их не трогаем — проверьте сами" and listed by `uni lookalikes`. The rules `suffix` and `noPublisher` are **report only**: such a row is never a candidate, never removed, moved or restored, and no
-score, anchor, evidence or hard block of the scan changes. Rows of `otherVendor` and `squashed` are **offered for removal since 0.11** (`lookalike::OFFER = true`, Weak, never pre-checked, section "Removal (S2b)" at the end of this file). The code is `crates/core/src/lookalike.rs`;
+score, anchor, evidence or hard block of the scan changes. Rows of `otherVendor` and `squashed` are **offered for removal since 0.11** (`lookalike::OFFER = true`, Weak, pre-checked like every unblocked row since D1, section "Removal (S2b)" at the end of this file). The code is `crates/core/src/lookalike.rs`;
 `Plan.lookalikes` (`Vec<Lookalike { path, rule, userData }>`, `serde(default, skip_serializing_if = "Vec::is_empty")`) carries the rows.
 
 ## Why
@@ -96,7 +96,7 @@ not proven: the CSV cannot show what an offered folder holds, and some unwarned 
 (2, 3 and 20 entries; Unity saves there under any file name, which `data_marks` does not see), a VPN client's server configurations (81 entries) and a game's `Roaming` folder.
 **The owner's decision (2026-12-13):** turn `OFFER` on, and first warn on **every** offered row under `LocalLow` (`lookalike::likely_data`: the root is LocalLow, or
 `data_marks`). With that, the two Unity rows carry `UserDataLikely` (-35, the data warning in words); the VPN folder and the `Roaming` game folder do not (no save mark there), they
-stay Weak and unticked like every offered row, and their removal goes to the quarantine and can be restored.
+stay Weak and ticked like every unblocked row (D1), and their removal goes to the quarantine and can be restored.
 
 ## Removal (S2b, switched on in 0.11)
 **The switch.** `lookalike::OFFER` is `true` (it was `false` until the owner's decision of 2026-12-13). `offering(env)` is `OFFER || env.sandbox || ON`; `ON` is set only by `lookalike::allow_in_guest()` (`uni-lab`, after its guest check, like the
@@ -144,7 +144,7 @@ budget). The command calls `measure_only()`, so it shows what a removal would of
 **Tests.** Unit (`lookalike.rs`): `anchor_side_is_strictly_wider`, `problem_refuses_other_places`, `problem_sees_the_other_programs`, `problem_reads_fail_closed`, `epic_records_block`,
 `data_marks_find_unreal_and_steam_saves`, `every_locallow_row_warns_of_user_data`, `nested_rows_keep_the_outer_and_the_plan_keeps_twenty`, `measure_only_is_not_called_by_acting_code`; `scan::heuristic_ignores_lookalike`.
 Sandbox (`tests/lookalike.rs`, 5): apply and restore round trip (hidden attribute kept), apply judges again after a sibling is registered, a changed folder, tampered rows, restore
-ignores anchors, and `the_switch_decides_what_the_real_system_offers` (on: a real-system plan offers both rows unticked; off: they stay in the report and a forged row
+ignores anchors, and `the_switch_decides_what_the_real_system_offers` (on: a real-system plan offers both rows, ticked by D1; off: they stay in the report and a forged row
 is Unsupported). The off-path assertions of the unit tests run only while `OFFER` is false. `tests/scan.rs`: the test above was **renamed and its comparison narrowed on purpose**
 (`lookalike_folders_are_reported_per_rule_and_change_no_other_candidate`: it reads the rows through `lookalike::rows`, because the sandbox offers, and compares the candidates
 without the look-alike group); no safety rule or threshold was changed. CLI: `a_lookalike_folder_needs_its_own_confirmation_and_is_never_default`. Harness: scenes `lookalikecandsb`

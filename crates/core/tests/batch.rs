@@ -364,7 +364,7 @@ fn shared_files_follow_the_live_list() {
     let c = folder_candidate(&op, TOOL);
     assert!(c.tier == Tier::Blocked && !c.selected && c.blocks.iter().any(|x| x.code == BlockCode::SharedWithOtherApp), "{:?}", c.blocks);
 
-    // B: Shared Tool's uninstaller removes its own entry, so its folder is no longer another program's and is offered, unticked
+    // B: Shared Tool's uninstaller removes its own entry, so its folder is no longer another program's and is offered, ticked (D1: no block)
     let f = Fixture::new();
     let key = format!(r"HKCU\{}\SandboxSharedTool", f.env.uninstall_roots[0].path);
     registry::set_string(&registry::create(&f.env.uninstall_roots[0].child("SandboxSharedTool"), KEY_ALL_ACCESS).unwrap(), "UninstallString", &format!("{} /c reg delete \"{key}\" /f", cmd(&f)), false).unwrap();
@@ -374,7 +374,7 @@ fn shared_files_follow_the_live_list() {
     let op = ops::scan_leftovers(&f.env, b.items[0].op_id.as_deref().unwrap()).unwrap();
     let c = folder_candidate(&op, TOOL);
     assert!(c.blocks.iter().all(|x| x.code != BlockCode::SharedWithOtherApp), "{:?}", c.blocks);
-    assert!(!c.selected, "{c:?}");
+    assert!(c.selected && c.tier != Tier::Blocked, "{c:?}");
 }
 
 // ---- quiet queues (roadmap 3e, docs/quiet.md) ----

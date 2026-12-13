@@ -86,7 +86,7 @@ fn dangling_protocol_is_offered_whole() {
     let op = flow(&f.env);
     assert!(whole(&op, &f.env, "labproto"));
     let c = cand(&op, &id(&f.env, "labproto"));
-    assert_eq!((c.score, c.tier, c.selected), (80, Tier::Safe, false), "{c:?}");
+    assert_eq!((c.score, c.tier, c.selected), (80, Tier::Safe, true), "{c:?}");
     assert!(c.blocks.is_empty() && matches!(&c.ident, Ident::Key { node } if node.name == "labproto"), "{c:?}");
 }
 
@@ -372,7 +372,7 @@ fn progid_is_offered_whole() {
     let op = flow(&f.env);
     assert!(whole(&op, &f.env, PROGID));
     let c = cand(&op, &id(&f.env, PROGID));
-    assert!(!c.selected && c.blocks.is_empty(), "{c:?}");
+    assert!(c.selected && c.blocks.is_empty(), "D1: ticked, nothing blocks it: {c:?}");
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn extension_key_is_offered_whole() {
     let op = flow(&f.env);
     assert!(whole(&op, &f.env, PROGID));
     let c = cand(&op, &id(&f.env, EXT));
-    assert!(!c.selected && c.blocks.is_empty() && c.group == Group::Handlers, "{c:?}");
+    assert!(c.selected && c.blocks.is_empty() && c.group == Group::Handlers, "{c:?}");
 }
 
 #[test]
@@ -414,7 +414,7 @@ fn extension_with_content_type_gives_only_its_default() {
     let op = flow(&f.env);
     assert!(!has(&op, &id(&f.env, EXT)));
     let c = cand(&op, &vid(&f.env, EXT));
-    assert!(c.blocks.is_empty() && !c.selected, "{c:?}");
+    assert!(c.blocks.is_empty() && c.selected, "{c:?}");
 }
 
 #[test]

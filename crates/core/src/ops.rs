@@ -972,10 +972,46 @@ fn same_ident(a: &Ident, b: &Ident) -> bool {
     }
 }
 
+/// Finishes the folders an interrupted delete without a copy left under their tomb name, for the items of this apply only (the one place a tomb is ever
+/// deleted: a scan, a purge and the package flow only look). A tomb is touched only when its stored name has the fixed shape, lies in the parent of the
+/// item's own path, and is a plain folder whose identity is the one the record was bound to; anything else is left alone and the item is `Changed`.
+fn finish_tombs(op: &mut Operation, chosen: &[&Candidate], moved: &mut Vec<PathBuf>) {
+    for i in op.items.iter_mut().filter(|i| i.status == ItemStatus::InProgress && chosen.iter().any(|c| c.id == i.candidate_id)) {
+        let (Target::Path { path, .. }, Some(NoCopy { id, tomb: Some(t) })) = (&i.target, &i.no_copy) else { continue };
+        let Some(dir) = path.parent().filter(|_| tomb_name_ok(t)) else { continue };
+        if paths::look_link(&dir.join(t)) == paths::Look::Absent {
+            continue; // `recover_in_progress` closed it, or the delete never began
+        }
+        match paths::finish_tomb(dir, std::ffi::OsStr::new(t), *id) {
+            Ok(paths::Gone::Done) => {
+                i.status = ItemStatus::Removed;
+                i.detail = Some(DELETED_NO_COPY.into());
+                moved.push(path.clone());
+            }
+            Ok(paths::Gone::Other) => {
+                i.status = ItemStatus::Changed;
+                i.detail = Some(CHANGED.into());
+            }
+            // still stuck (a file inside is held): it stays in progress for the next try
+            Ok(_) | Err(_) => {}
+        }
+        i.at_ms = now_ms().max(i.at_ms + 1);
+    }
+}
+
 /// An interrupted apply leaves `InProgress` records: if the action completed, close the record.
 fn recover_in_progress(env: &Env, op: &mut Operation) {
     for i in op.items.iter_mut().filter(|i| i.status == ItemStatus::InProgress) {
         let done = match &i.target {
+            // a delete without a copy is closed only when the original is certainly gone and so is its tomb (this never deletes a tomb: `finish_tombs`
+            // does, inside an apply of the operation)
+            Target::Path { path, .. } if i.no_copy.is_some() => {
+                let tomb_gone = match i.no_copy.as_ref().and_then(|n| n.tomb.as_deref()) {
+                    Some(t) => tomb_name_ok(t) && path.parent().is_some_and(|d| paths::look_link(&d.join(t)) == paths::Look::Absent),
+                    None => true,
+                };
+                tomb_gone && paths::look_link(path) == paths::Look::Absent
+            }
             // done only when the payload is seen there: a payload that cannot be looked at leaves the record in progress
             Target::Path { .. } => i.quarantine.as_deref().is_some_and(|q| matches!(paths::look_link(q), paths::Look::File | paths::Look::Dir)),
             Target::RegRevert { key, name, previous } => registry::read_value(key, name).is_ok_and(|v| registry::same_data(&v, previous)),
@@ -1003,8 +1039,51 @@ pub const PLAN_CHANGED: &str = "the plan changed since it was shown; look at it 
 
 const CHANGED: &str = "changed since the scan; left untouched";
 
+/// Details of the no-copy path (`Candidate.no_copy`); the window shows them as Russian text (`ui/strings.js`).
+pub const DELETED_NO_COPY: &str = "DELETED_NO_COPY";
+pub const PARTLY_DELETED: &str = "PARTLY_DELETED";
+pub const NO_COPY_UNSEEN: &str = "NO_COPY_UNSEEN";
+pub const NO_COPY_LEFT: &str = "NO_COPY_LEFT";
+pub const DATA_VOLUME_UNKNOWN: &str = "DATA_VOLUME_UNKNOWN";
+
+/// Where a path row goes at the apply (`no_copy_branch`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Branch {
+    /// Moved into the operation's quarantine, as always.
+    Quarantine,
+    /// Deleted for good: another local NTFS volume, and the plan row said so.
+    NoCopy,
+    /// The row's volume changed since the scan: the user has not seen a no-copy row; scan again.
+    Unseen,
+    /// Refused with this detail.
+    Refused(&'static str),
+}
+
+/// The apply's choice between the quarantine and a delete without a copy, from facts only: the volume of the object now, the data folder's volume, what
+/// the plan row said, and whether the object's volume is a local NTFS one. A delete without a copy needs all three of: another volume, local NTFS, and a
+/// plan row that was shown as no-copy.
+pub(crate) fn no_copy_branch(live_volume: u32, data_volume: &std::result::Result<u32, String>, plan_no_copy: bool, local_ntfs: bool) -> Branch {
+    match data_volume {
+        Err(_) => Branch::Refused(DATA_VOLUME_UNKNOWN),
+        Ok(v) if *v == live_volume => Branch::Quarantine,
+        Ok(_) if !local_ntfs => Branch::Refused(crate::scan::NOT_LOCAL_NTFS),
+        Ok(_) if plan_no_copy => Branch::NoCopy,
+        Ok(_) => Branch::Unseen,
+    }
+}
+
+/// The tomb name of a folder deleted without a copy: `~uni` and the item's index. Read back only through `tomb_name_ok`.
+fn tomb_name(item: usize) -> String {
+    format!("~uni{item}")
+}
+
+/// A stored tomb name is `~uni` and 1 to 6 digits: never a path, never a name the record could use to reach another folder.
+pub(crate) fn tomb_name_ok(t: &str) -> bool {
+    t.strip_prefix("~uni").is_some_and(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The object a path candidate was identified as.
-fn path_id(i: &Ident) -> Option<FileId> {
+pub(crate) fn path_id(i: &Ident) -> Option<FileId> {
     match i {
         Ident::File { id, .. } | Ident::Dir { id, .. } | Ident::Link { id } => Some(*id),
         _ => None,
@@ -1071,6 +1150,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
 
     let qdir = op_dir(env, op_id).join("q");
     let mut moved: Vec<PathBuf> = Vec::new();
+    finish_tombs(&mut op, &chosen, &mut moved);
     for c in chosen {
         if op.items.iter().any(|i| i.candidate_id == c.id && is_final(i.status)) {
             continue;
@@ -1090,12 +1170,14 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             at_ms: old_at.map_or_else(now_ms, |o| now_ms().max(o + 1)),
             restore_ms: None,
             displaced: None,
+        no_copy: None,
         };
         // Revalidate right before acting; fail closed.
         let refuse = |rec: &mut ItemRecord, status: ItemStatus, detail: String| {
             rec.status = status;
             rec.detail = Some(detail);
         };
+        let mut route = Branch::Quarantine;
         if c.ident == (Ident::None {}) {
             refuse(&mut rec, ItemStatus::Blocked, "identity could not be verified".into());
         } else if matches!(c.target, Target::RegRevert { .. }) && !target_exists(env, &c.target) {
@@ -1116,6 +1198,14 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 refuse(&mut rec, ItemStatus::Blocked, first_block(&blocks));
             } else if !same_ident(&e.ident, &c.ident) {
                 refuse(&mut rec, ItemStatus::Changed, CHANGED.into());
+            } else if let (Target::Path { path, .. }, Some(id)) = (&c.target, path_id(&e.ident)) {
+                let differs = matches!(&sctx.data_volume, Ok(v) if *v != id.volume);
+                route = no_copy_branch(id.volume, &sctx.data_volume, c.no_copy, differs && paths::local_ntfs_at(path));
+                match &route {
+                    Branch::Unseen => refuse(&mut rec, ItemStatus::Changed, NO_COPY_UNSEEN.into()),
+                    Branch::Refused(why) => refuse(&mut rec, ItemStatus::Blocked, (*why).into()),
+                    _ => {}
+                }
             }
         }
         let slot = op.items.iter().position(|i| i.candidate_id == c.id);
@@ -1136,6 +1226,11 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         // shortcut: every save rewrites the whole manifest, plan and Windows Installer list included (about 4.5 ms and 1.2 MB per save with
         // 300 candidates and 3,500 component paths, measured 2026-12-03); keep the static plan in its own file if large applies get slow.
         match &c.target {
+            // a path with no copy has no quarantine slot: the record names the identity it is bound to and, for a folder, its tomb
+            Target::Path { kind, .. } if route == Branch::NoCopy => {
+                let id = path_id(&c.ident).expect("the route needs an identity");
+                rec.no_copy = Some(NoCopy { id, tomb: (*kind == PathKind::Dir).then(|| tomb_name(idx)) });
+            }
             Target::Path { path, .. } => {
                 fs::create_dir_all(&qdir)?;
                 let name = path.file_name().map(|n| safe_file_name(&n.to_string_lossy())).unwrap_or_default();
@@ -1148,7 +1243,12 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         save(env, &op)?;
         let mut deferred = false;
         let mut changed = false;
+        let mut gone = paths::Gone::Done;
         let result: std::io::Result<()> = match &c.target {
+            Target::Path { path, .. } if route == Branch::NoCopy => {
+                let n = rec.no_copy.as_ref().expect("set above");
+                paths::delete_checked(path, n.id, n.tomb.as_deref().map(std::ffi::OsStr::new)).map(|g| gone = g)
+            }
             Target::Path { path, .. } => match path_id(&c.ident) {
                 // The revalidation accepted this object: the move refuses any other one put at the path since.
                 Some(id) => paths::move_checked(path, id, rec.quarantine.as_ref().expect("set above")).map(|same| changed = !same),
@@ -1171,10 +1271,22 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             Target::RegRevert { key, name, previous } => registry::write_value(key, &RegVal { name: name.clone(), ..previous.clone() }),
         };
         match result {
-            Ok(()) if changed => {
+            Ok(()) if changed || gone == paths::Gone::Other => {
                 rec.status = ItemStatus::Changed;
                 rec.detail = Some(CHANGED.into());
                 rec.quarantine = None; // nothing was moved
+                rec.no_copy = None; // nothing was deleted
+            }
+            // the folder is back under its own name, partly deleted: said so, and never retried (a scan shows what is left)
+            Ok(()) if gone == paths::Gone::Partly => {
+                rec.status = ItemStatus::Failed;
+                rec.detail = Some(PARTLY_DELETED.into());
+                rec.no_copy = rec.no_copy.take().map(|n| NoCopy { tomb: None, ..n });
+            }
+            // the folder could not be renamed back: it stays under its tomb and the next apply of this operation finishes it
+            Ok(()) if gone == paths::Gone::Stranded => {
+                rec.status = ItemStatus::InProgress;
+                rec.detail = Some(PARTLY_DELETED.into());
             }
             Ok(()) => {
                 rec.status = if matches!(c.target, Target::RegRevert { .. }) { ItemStatus::Reverted } else { ItemStatus::Removed };
@@ -1184,12 +1296,16 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 if deferred {
                     rec.detail = Some(sysobj::DEFERRED.into());
                 }
+                if rec.no_copy.is_some() {
+                    rec.detail = Some(DELETED_NO_COPY.into());
+                }
             }
             Err(e) => {
                 rec.status = io_status(&e);
                 rec.detail = Some(e.to_string());
                 if matches!(c.target, Target::Path { .. }) {
                     rec.quarantine = None; // nothing was moved
+                    rec.no_copy = None; // nothing was deleted: the rename or the open failed first
                 }
             }
         }
@@ -2098,7 +2214,12 @@ pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
     if restore_done(op) {
         let mut restorable = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some());
         return if restorable.all(|i| i.restore == Some(RestoreStatus::Restored)) {
-            (OpStatus::Restored, None)
+            // what was deleted without a copy cannot come back: everything else did, and the operation says so
+            if op.items.iter().any(|i| i.no_copy.is_some() && i.status == ItemStatus::Removed) {
+                (OpStatus::PartiallyRestored, Some(NO_COPY_LEFT.into()))
+            } else {
+                (OpStatus::Restored, None)
+            }
         } else {
             (OpStatus::PartiallyRestored, Some("some items could not be restored".into()))
         };
@@ -2223,7 +2344,7 @@ mod tests {
 
     fn hint_cand(id: &str, blocks: Vec<Block>, target: Target) -> Candidate {
         Candidate {
-            id: id.into(), group: Group::Traces, target, size: 0, evidence: vec![], blocks, score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false,
+            id: id.into(), group: Group::Traces, target, size: 0, evidence: vec![], blocks, score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: false,
         }
     }
 
@@ -2379,6 +2500,7 @@ mod tests {
             at_ms: 0,
             restore_ms: None,
             displaced: None,
+        no_copy: None,
         }
     }
 
@@ -2581,9 +2703,91 @@ mod tests {
     /// An item with a quarantined payload and the given restore outcome.
     fn backed(restore: Option<RestoreStatus>) -> ItemRecord {
         let mut i = item(ItemStatus::Removed);
-        i.quarantine = Some(PathBuf::from(r"C:\q_a"));
+        i.quarantine = Some(PathBuf::from(r"C:\q\1_a"));
         i.restore = restore;
         i
+    }
+
+    fn kept(i: &ItemRecord) -> ItemRecord {
+        ItemRecord { no_copy: Some(NoCopy { id: FileId { volume: 9, index: 1 }, tomb: None }), ..i.clone() }
+    }
+
+    #[test]
+    fn no_copy_branch_table() {
+        let ok = |v: u32| Ok::<u32, String>(v);
+        // the volumes are equal: the quarantine, whatever else is true
+        assert_eq!(no_copy_branch(1, &ok(1), false, false), Branch::Quarantine);
+        assert_eq!(no_copy_branch(1, &ok(1), true, true), Branch::Quarantine);
+        // another local NTFS volume and a plan row that said so: no copy
+        assert_eq!(no_copy_branch(2, &ok(1), true, true), Branch::NoCopy);
+        // another volume, local NTFS, but the user was never shown "no copy": look again
+        assert_eq!(no_copy_branch(2, &ok(1), false, true), Branch::Unseen);
+        // another volume that is not a local NTFS volume: refused, whatever the plan said
+        assert_eq!(no_copy_branch(2, &ok(1), true, false), Branch::Refused(crate::scan::NOT_LOCAL_NTFS));
+        assert_eq!(no_copy_branch(2, &ok(1), false, false), Branch::Refused(crate::scan::NOT_LOCAL_NTFS));
+        // the data volume cannot be read: quarantine and no-copy cannot be told apart
+        assert_eq!(no_copy_branch(2, &Err("x".into()), true, true), Branch::Refused(DATA_VOLUME_UNKNOWN));
+        assert_eq!(no_copy_branch(1, &Err("x".into()), false, false), Branch::Refused(DATA_VOLUME_UNKNOWN));
+    }
+
+    #[test]
+    fn a_tomb_name_has_one_shape() {
+        for ok in ["~uni0", "~uni12", "~uni999999"] {
+            assert!(tomb_name_ok(ok), "{ok}");
+        }
+        for bad in ["", "~uni", "~uni1234567", "~uniX", "~uni1\\x", "..\\~uni1", "~uni1.", "uni1", "~UNI1", "~uni-1", "~uni 1", "C:\\~uni1"] {
+            assert!(!tomb_name_ok(bad), "{bad}");
+        }
+        assert!(tomb_name_ok(&tomb_name(7)));
+    }
+
+    #[test]
+    fn no_copy_items_leave_the_status_and_the_retention_alone() {
+        use EntryState::*;
+        // all deleted without a copy: nothing to restore, and the sweep never ages the operation (no backup to delete)
+        let mut o = op(Some(run()), Some(Gone), vec![kept(&item(ItemStatus::Removed))]);
+        o.created_ms = CLOCK_FLOOR_MS;
+        (o.status, o.status_detail) = overall_status(&o);
+        assert_eq!(o.status, OpStatus::Completed);
+        assert!(!restore_done(&o) && !has_backup(&o));
+        assert!(retention_from(&o, CLOCK_FLOOR_MS + DAY).is_none(), "due is false when only no-copy items are left");
+        // one item with a backup that was restored and one deleted without a copy: partly restored, never Restored
+        let mut back = item(ItemStatus::Removed);
+        back.quarantine = Some(PathBuf::from(r"C:\q\1_a"));
+        back.restore = Some(RestoreStatus::Restored);
+        let o = op(Some(run()), Some(Gone), vec![back.clone(), kept(&item(ItemStatus::Removed))]);
+        assert_eq!(overall_status(&o), (OpStatus::PartiallyRestored, Some(NO_COPY_LEFT.into())));
+        // the same without the no-copy item is Restored
+        assert_eq!(overall_status(&op(Some(run()), Some(Gone), vec![back])), (OpStatus::Restored, None));
+    }
+
+    #[test]
+    fn recover_in_progress_closes_a_no_copy_item_only_when_it_is_certainly_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(t.path(), "nc1");
+        let dir = t.path().join("f");
+        let mut rec = item(ItemStatus::InProgress);
+        rec.target = Target::Path { path: dir.clone(), kind: PathKind::Dir };
+        let with = |tomb: Option<&str>| ItemRecord { no_copy: Some(NoCopy { id: FileId { volume: 1, index: 1 }, tomb: tomb.map(Into::into) }), ..rec.clone() };
+        let run = |i: ItemRecord| {
+            let mut o = op(None, None, vec![i]);
+            recover_in_progress(&env, &mut o);
+            o.items[0].status
+        };
+        // nothing at the path and nothing under the tomb name: the delete had finished
+        assert_eq!(run(with(Some("~uni0"))), ItemStatus::Removed);
+        assert_eq!(run(with(None)), ItemStatus::Removed);
+        // the folder is still there: not done
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(run(with(Some("~uni0"))), ItemStatus::InProgress);
+        fs::remove_dir(&dir).unwrap();
+        // the tomb is still there: not done (and recovery deletes nothing)
+        let tomb = t.path().join("~uni0");
+        fs::create_dir(&tomb).unwrap();
+        assert_eq!(run(with(Some("~uni0"))), ItemStatus::InProgress);
+        assert!(tomb.exists());
+        // a stored name that is no tomb name never counts as an absent tomb
+        assert_eq!(run(with(Some("..\\f"))), ItemStatus::InProgress);
     }
 
     #[test]

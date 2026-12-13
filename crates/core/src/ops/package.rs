@@ -225,6 +225,7 @@ fn keep_step(env: &Env, op: &mut Operation, family: &str) -> Result<bool> {
         at_ms: now_ms(),
         restore_ms: None,
         displaced: None,
+        no_copy: None,
     });
     save(env, op)?;
     let last = op.items.len() - 1;

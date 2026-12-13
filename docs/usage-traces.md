@@ -2,7 +2,7 @@
 
 ## What it is
 After an uninstall Windows still remembers that the program's files were started: the MuiCache names, the Compatibility Assistant store, AppCompat Layers
-flags and the UserAssist counters. The scan offers those values in its own group "Следы использования", **values only, never preselected**. A value is
+flags and the UserAssist counters. The scan offers those values in its own group "Следы использования", **values only, preselected like every unblocked row (D1)**. A value is
 offered only when its own encoding decodes to the exact path of a file inside the confirmed folder of the program that is gone now.
 Code: `crates/core/src/usage.rs` (`place_of`, `path_of`, `find`, `problem`, `rot13`), section K4 of `scan.rs`, `safety::registry_blocks` (the shape),
 `Group::Traces`. Tests: `crates/core/tests/usage.rs`, unit tests in `usage.rs`.

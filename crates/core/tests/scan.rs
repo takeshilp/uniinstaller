@@ -23,8 +23,9 @@ fn find_key(plan: &Plan, f: impl Fn(&RegPath) -> bool) -> Vec<&Candidate> {
     plan.candidates.iter().filter(|c| matches!(&c.target, Target::RegKey { key } if f(key))).collect()
 }
 
-fn check(c: &Candidate, score: i32, tier: Tier, selected: bool) {
-    assert_eq!((c.score, c.tier, c.selected), (score, tier, selected), "{:?} {:?}", c.target, c.evidence);
+/// D1: every row without a block is ticked, so the tick is no part of the expectation any more: it must equal "not Blocked".
+fn check(c: &Candidate, score: i32, tier: Tier) {
+    assert_eq!((c.score, c.tier, c.selected), (score, tier, tier != Tier::Blocked), "{:?} {:?}", c.target, c.evidence);
 }
 
 #[test]
@@ -41,29 +42,29 @@ fn sandbox_notes_plan() {
 
     for child in ["resources", "config.ini", "logs"] {
         let c = find_path(&plan, &nd.join(child));
-        check(c, 45, Tier::Review, false);
+        check(c, 45, Tier::Review);
         assert_eq!(c.group, Group::ProgramFiles);
     }
     let link = find_path(&plan, &nd.join("link-out"));
-    check(link, 45, Tier::Review, false);
+    check(link, 45, Tier::Review);
     assert!(matches!(link.target, Target::Path { kind: PathKind::Link, .. }));
     assert!(matches!(link.ident, Ident::Link { .. }));
     assert_eq!(link.size, 0);
-    check(find_path(&plan, &nd.join("Saves")), -5, Tier::Weak, false);
+    check(find_path(&plan, &nd.join("Saves")), -5, Tier::Weak);
 
-    check(find_path(&plan, &start_menu(&f.env).join(r"Sandbox Soft\Sandbox Notes.lnk")), 110, Tier::Safe, true);
-    check(find_path(&plan, &desktop(&f.env).join("Sandbox Notes.lnk")), 100, Tier::Safe, true);
-    check(find_path(&plan, &roaming(&f.env).join(r"Sandbox Soft\Sandbox Notes")), 30, Tier::Weak, false);
+    check(find_path(&plan, &start_menu(&f.env).join(r"Sandbox Soft\Sandbox Notes.lnk")), 110, Tier::Safe);
+    check(find_path(&plan, &desktop(&f.env).join("Sandbox Notes.lnk")), 100, Tier::Safe);
+    check(find_path(&plan, &roaming(&f.env).join(r"Sandbox Soft\Sandbox Notes")), 30, Tier::Weak);
 
     let run: Vec<_> = plan.candidates.iter().filter(|c| matches!(&c.target, Target::RegValue { name, .. } if name == "SandboxNotes")).collect();
     assert_eq!(run.len(), 1);
-    check(run[0], 80, Tier::Safe, true);
+    check(run[0], 80, Tier::Safe);
     let ap = find_key(&plan, |k| k.path.ends_with("Sandbox Notes.exe"));
     assert_eq!(ap.len(), 1);
-    check(ap[0], 80, Tier::Safe, true);
+    check(ap[0], 80, Tier::Safe);
     let sw = find_key(&plan, |k| k.path.ends_with(r"Sandbox Soft\Sandbox Notes"));
     assert_eq!(sw.len(), 1);
-    check(sw[0], 95, Tier::Safe, false);
+    check(sw[0], 95, Tier::Safe);
     assert_eq!(sw[0].group, Group::Data);
     let own = find_key(&plan, |k| k.path.contains("Uninstall"));
     assert_eq!(own.len(), 2, "both views' keys");
@@ -72,11 +73,11 @@ fn sandbox_notes_plan() {
     // The program's Windows service and scheduled task (sandbox stand-ins): found by reference, the program file is gone (80, Safe), and
     // never preselected whatever the tier (group Services).
     let svc = plan.candidates.iter().find(|c| c.id == "service:sandboxnotessvc").expect("the service");
-    check(svc, 80, Tier::Safe, false);
+    check(svc, 80, Tier::Safe);
     assert_eq!(svc.group, Group::Services);
     assert!(svc.blocks.is_empty() && matches!(svc.ident, Ident::Service { .. }), "{:?}", svc.blocks);
     let task = plan.candidates.iter().find(|c| c.id == r"task:\sandbox soft\sandbox notes update").expect("the task");
-    check(task, 80, Tier::Safe, false);
+    check(task, 80, Tier::Safe);
     assert_eq!(task.group, Group::Services);
     assert!(task.blocks.is_empty() && matches!(task.ident, Ident::Task { .. }), "{:?}", task.blocks);
 
@@ -85,7 +86,7 @@ fn sandbox_notes_plan() {
     let handlers: Vec<_> = plan.candidates.iter().filter(|c| c.group == Group::Handlers).collect();
     assert_eq!(handlers.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), [format!(r"key:hkcu64:{classes}\applications\sandbox notes.exe\shell"), format!(r"key:hkcu64:{classes}\sandboxnotes.note\shell")]);
     for c in handlers {
-        check(c, 80, Tier::Safe, false);
+        check(c, 80, Tier::Safe);
         assert!(c.blocks.is_empty() && matches!(c.ident, Ident::Key { .. }), "{:?}", c.blocks);
     }
 
@@ -112,7 +113,7 @@ fn suite_blocks_shared_and_foreign_uninstaller_children() {
     let portable = find_path(&plan, &sd.join("Portable Thing"));
     assert_eq!(portable.tier, Tier::Blocked);
     assert!(portable.blocks.iter().any(|b| b.code == BlockCode::SharedWithOtherApp && b.detail.contains("unins000.exe")), "{:?}", portable.blocks);
-    check(find_path(&plan, &sd.join("suite.exe")), 45, Tier::Review, false);
+    check(find_path(&plan, &sd.join("suite.exe")), 45, Tier::Review);
     assert!(plan.candidates.iter().filter(|c| c.tier == Tier::Blocked).all(|c| !c.selected));
 }
 
@@ -151,7 +152,7 @@ fn outside_zone_children_are_weak() {
     let plan = scan::scan(&f.env, &bogus_app(&tool), None, &[], true, None, None, None).unwrap();
     assert!(matches!(plan.install_dir_status, DirStatus::Confirmed {}), "{:?}", plan.install_dir_status);
     for n in ["a.dll", "Tool.exe"] {
-        check(find_path(&plan, &tool.join(n)), 25, Tier::Weak, false);
+        check(find_path(&plan, &tool.join(n)), 25, Tier::Weak);
     }
 }
 
@@ -206,7 +207,7 @@ fn odd_registry_type_blocks_candidate() {
     assert_eq!(sw[0].tier, Tier::Blocked);
     assert!(sw[0].blocks.iter().any(|b| b.code == BlockCode::Unverifiable), "{:?}", sw[0].blocks);
     assert_eq!(sw[0].ident, Ident::None {});
-    check(find_path(&plan, &notes_dir(&f.env).join("resources")), 45, Tier::Review, false);
+    check(find_path(&plan, &notes_dir(&f.env).join("resources")), 45, Tier::Review);
     assert_eq!(find_key(&plan, |k| k.path.contains("Uninstall")).len(), 2);
 }
 
@@ -220,21 +221,23 @@ fn dry_run_is_read_only() {
     assert!(before == snapshot(&f), "preview changed the sandbox");
 }
 
+/// D1: a row is ticked exactly when nothing blocks it, whatever its group, tier or user-data flag; `ops::note_unread` is the one thing that clears every tick.
 #[test]
-fn other_volume_candidates_are_blocked() {
-    let Some(f) = Fixture::other_volume() else {
-        println!("skipped: fixture and data_dir on the same volume");
-        return;
-    };
-    let plan = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
-    let paths_: Vec<_> = plan.candidates.iter().filter(|c| path_of(c).is_some()).collect();
-    assert!(!paths_.is_empty());
-    for c in paths_ {
-        assert_eq!(c.tier, Tier::Blocked, "{:?}", c.target);
-        assert!(c.blocks.iter().any(|b| b.code == BlockCode::OtherVolume), "{:?}", c.blocks);
-        assert!(!c.selected);
+fn every_unblocked_candidate_is_preselected_unless_packages_are_unread() {
+    let f = Fixture::new();
+    for id in ["HKCU64:SandboxNotes", "HKCU64:SandboxSuite"] {
+        let plan = ops::preview(&f.env, id).unwrap();
+        assert!(plan.packages_unread.is_none() && plan.managers_unread.is_none());
+        assert!(!plan.candidates.is_empty());
+        for c in &plan.candidates {
+            assert_eq!(c.selected, c.blocks.is_empty() && c.tier != Tier::Blocked, "{id}: {} ({:?}/{:?})", c.id, c.group, c.tier);
+        }
+        // the review's own protections are still there to see: Weak rows, user data and system groups are ticked but marked
+        assert!(plan.candidates.iter().any(|c| c.selected && (c.tier == Tier::Weak || c.tier == Tier::Review)), "{id}: Review and Weak rows are ticked too");
     }
-    assert!(plan.candidates.iter().any(|c| c.group == Group::Registry && c.tier == Tier::Safe));
+    let broken = uni_core::env::Env { packages: None, ..f.env.clone() };
+    let plan = ops::preview(&broken, "HKCU64:SandboxNotes").unwrap();
+    assert!(plan.packages_unread.is_some() && plan.candidates.iter().all(|c| !c.selected), "unread packages: the sharing check is incomplete, nothing is ticked");
 }
 
 fn set(key: &RegPath, name: &str, value: &str) {
@@ -276,13 +279,13 @@ fn version_neutral_settings_are_shared() {
     assert!(matches!(plan.install_dir_status, DirStatus::Confirmed {}), "{:?}", plan.install_dir_status);
     let neutral = find_path(&plan, &vendor.join("Sandbox Editor"));
     assert!(shared(neutral), "{:?}", neutral.blocks);
-    check(find_path(&plan, &vendor.join("Sandbox Editor 1")), 30, Tier::Weak, false);
+    check(find_path(&plan, &vendor.join("Sandbox Editor 1")), 30, Tier::Weak);
     let key = find_key(&plan, |k| k.path.ends_with(r"Editor Vendor\Sandbox Editor"));
     assert_eq!(key.len(), 1);
     assert!(shared(key[0]), "{:?}", key[0].blocks);
     let own = find_key(&plan, |k| k.path.ends_with(r"Editor Vendor\Sandbox Editor 1"));
     assert_eq!(own.len(), 1);
-    check(own[0], 95, Tier::Safe, false);
+    check(own[0], 95, Tier::Safe);
 }
 
 fn find_value<'a>(plan: &'a Plan, name: &str) -> &'a Candidate {
@@ -310,11 +313,11 @@ fn nested_app_registry_is_shared() {
 
     let plan = ops::preview(&f.env, "HKCU64:SandboxSuite").unwrap();
     assert!(shared(find_value(&plan, "SharedTool")), "{:?}", find_value(&plan, "SharedTool").blocks);
-    check(find_value(&plan, "SandboxSuite"), 65, Tier::Review, false);
+    check(find_value(&plan, "SandboxSuite"), 65, Tier::Review);
     let tool_ap = find_key(&plan, |k| k.path.ends_with(r"AppPaths\tool.exe"));
     assert_eq!(tool_ap.len(), 1);
     assert!(shared(tool_ap[0]), "{:?}", tool_ap[0].blocks);
-    check(find_key(&plan, |k| k.path.ends_with(r"AppPaths\suite.exe"))[0], 65, Tier::Review, false);
+    check(find_key(&plan, |k| k.path.ends_with(r"AppPaths\suite.exe"))[0], 65, Tier::Review);
     let key = find_key(&plan, |k| k.path.ends_with(r"Sandbox Soft\Sandbox Suite"));
     assert_eq!(key.len(), 1);
     assert!(shared(key[0]), "{:?}", key[0].blocks);
@@ -431,33 +434,33 @@ fn forced_target_rules() {
     let plan = scan::scan(&f.env, &app, None, &[], true, None, Some(&forced), None).unwrap();
     assert!(matches!(plan.install_dir_status, DirStatus::Confirmed {}), "{:?}", plan.install_dir_status);
     assert!(!plan.corroborated);
-    assert!(plan.candidates.iter().all(|c| !c.selected), "a forced plan preselects nothing");
-    check(find_path(&plan, &exe), 45, Tier::Review, false);
-    check(find_path(&plan, &dir.join("data.bin")), 45, Tier::Review, false);
-    check(find_path(&plan, &lnk), 50, Tier::Review, false);
-    check(find_value(&plan, "ForcedTool"), 30, Tier::Weak, false);
+    assert!(plan.candidates.iter().all(|c| c.selected == (c.tier != Tier::Blocked)), "Q1: a forced plan is ticked like any other");
+    check(find_path(&plan, &exe), 45, Tier::Review);
+    check(find_path(&plan, &dir.join("data.bin")), 45, Tier::Review);
+    check(find_path(&plan, &lnk), 50, Tier::Review);
+    check(find_value(&plan, "ForcedTool"), 30, Tier::Weak);
     let s = find_path(&plan, &settings);
-    check(s, 20, Tier::Weak, false);
+    check(s, 20, Tier::Weak);
     assert_eq!(s.group, Group::Data);
     assert!(!plan.candidates.iter().any(|c| path_of(c).is_some_and(|p| p.ends_with("Abc"))));
 
     // (b) the same app as a listed program: corroborated, the shortcut is preselected.
     let plan = scan::scan(&f.env, &app, None, &[], true, None, None, None).unwrap();
     assert!(plan.corroborated);
-    check(find_path(&plan, &lnk), 85, Tier::Safe, true);
+    check(find_path(&plan, &lnk), 85, Tier::Safe);
 
     // (c) no search names: no settings folder by name.
     let none = forced_of(&dir, Some(&dir), &[]);
     let plan = scan::scan(&f.env, &app, None, &[], true, None, Some(&none), None).unwrap();
     assert!(plan.candidates.iter().all(|c| c.group != Group::Data), "{:?}", plan.candidates.iter().map(|c| &c.id).collect::<Vec<_>>());
-    check(find_path(&plan, &lnk), 50, Tier::Review, false);
+    check(find_path(&plan, &lnk), 50, Tier::Review);
 
     // (e) only the names it carries: `Abc 2`, not the version-free `Abc`.
     let abc = forced_of(&dir, Some(&dir), &["Abc 2"]);
     let mut app2 = uni_core::force::app_for(&abc, "Abc 2", None, None);
     app2.display_icon = None;
     let plan = scan::scan(&f.env, &app2, None, &[], true, None, Some(&abc), None).unwrap();
-    check(find_path(&plan, &roaming(&f.env).join("Abc 2")), 20, Tier::Weak, false);
+    check(find_path(&plan, &roaming(&f.env).join("Abc 2")), 20, Tier::Weak);
     assert!(!plan.candidates.iter().any(|c| path_of(c).is_some_and(|p| paths::norm(p) == paths::norm(&roaming(&f.env).join("Abc")))));
 
     // (d) file-only: no folder, the picked file is the anchor of the references.
@@ -471,11 +474,11 @@ fn forced_target_rules() {
     let plan = scan::scan(&f.env, &app3, None, &[], true, None, Some(&file_only), None).unwrap();
     assert!(matches!(plan.install_dir_status, DirStatus::NotSet {}), "{:?}", plan.install_dir_status);
     let c = find_path(&plan, &lonely);
-    check(c, 60, Tier::Review, false);
+    check(c, 60, Tier::Review);
     assert_eq!(c.group, Group::ProgramFiles);
-    check(find_path(&plan, &dlnk), 50, Tier::Review, false);
+    check(find_path(&plan, &dlnk), 50, Tier::Review);
     assert!(!plan.candidates.iter().any(|c| path_of(c).is_some_and(|p| p.ends_with("neighbour.dll"))), "files next to the picked one are not offered");
-    assert!(plan.candidates.iter().all(|c| !c.selected));
+    assert!(plan.candidates.iter().all(|c| c.selected == (c.tier != Tier::Blocked)));
 }
 
 // ---- "your files" for every program, and look-alike folders (roadmap 13: docs/launchers.md, docs/lookalike-names.md) ----
@@ -574,7 +577,7 @@ fn lookalike_folders_are_reported_per_rule_and_change_no_other_candidate() {
     assert_eq!(before.lookalikes.iter().map(|r| r.rule).collect::<Vec<_>>().len(), 2, "only the two report-only rules stay in the report: {:?}", before.lookalikes);
     let offered: Vec<&Candidate> = before.candidates.iter().filter(|c| c.group == Group::Lookalike).collect();
     assert_eq!(offered.len(), 2, "the two removable rules are candidates");
-    assert!(offered.iter().all(|c| c.tier != Tier::Review && c.tier != Tier::Safe && !c.selected && c.score <= 15), "Weak or blocked, never selected: {offered:?}");
+    assert!(offered.iter().all(|c| c.tier != Tier::Review && c.tier != Tier::Safe && c.selected == (c.tier != Tier::Blocked) && c.score <= 15), "Weak or blocked, ticked unless blocked: {offered:?}");
     assert!(offered.iter().any(|c| c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely)), "the folder with `Profiles` carries the data warning");
     let in_pd = find_path(&before, &pd.join("Other Vendor").join("Acme Ledger Pad"));
     assert!(in_pd.blocks.iter().any(|b| b.code == BlockCode::OutsideAllowedZone && b.detail.contains("shared by every user")), "ProgramData needs an HKLM source: {:?}", in_pd.blocks);

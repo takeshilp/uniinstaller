@@ -42,12 +42,12 @@ the store or a live read.
 | `holders` | op id and the holders shown | `close-retry` reads the holders again and refuses unless they equal the token's |
 
 ## Selection and refusals (`select.rs`)
-No flag selects weak or look-alike rows wholesale (roadmap 13): `--select default` is the preselected rows only, anything else is chosen by number. Look-alike folders
-(docs/lookalike-names.md) are report only and are not rows of the plan at all while the switch `lookalike::OFFER` is off (it is). When it is on (a sandbox, the lab guest) a look-alike
-row (rules `otherVendor` and `squashed`, group `lookalike`, always Weak) is selected by number and needs `--confirm-lookalike`; without it the row is refused (exit 2, nothing
-changed). `--select default` and the retry flow never include one.
+`--select default` is the rows the plan preselected (D1: every row without a block, forced removals included) minus the rows the command cannot or may not act on yet: a row that
+needs rights this process lacks, and a row that needs a confirmation flag that is not given (below). Anything else is chosen by number. A look-alike folder
+(docs/lookalike-names.md) is an ordinary row now: it is in the default choice, and `--confirm-lookalike` is accepted and ignored ("no longer needed") so old scripts run.
 Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
-revert without `--confirm-reverts`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
+revert without `--confirm-reverts`, a row deleted without a copy (another local NTFS drive, `Candidate.noCopy`, docs/safety.md "Deletion without a copy") without
+`--confirm-no-copy`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
 **Rights rows.** A row needs rights when its target does (service, task, firewall rule, HKLM and policy registry) or when the scan marked the path row `needsRights`
 (this process could not open the path for deleting, outside the user's profile; docs/elevation.md, "Rows that need rights"): `select::needs_rights_row`. Without rights
@@ -55,8 +55,9 @@ revert without `--confirm-reverts`. A "together" group (docs/installed-with.md) 
 - **Advice follows the store** (`select::rights_advice`). For a user-store operation `--elevate` changes nothing (it is changed by this process whatever the flag says), so the
   text is "this operation was started without administrator rights and cannot change this row; remove the rest by path with rights in the window"; a protected operation
   (or no operation yet) gets "add --elevate". Used in the refusal of `apply` and in the notes of `review` and `apply`. This also corrects the same advice for HKLM rows.
-- **Skipped rows keep exit 3.** When `apply` runs with no `--select` or `--select default` (not `--retry`), each preselected, unblocked row that the rights rule leaves out
-  prints "row N skipped: needs administrator rights; <advice>" on stderr, and the command ends with at least 3 (attention, "an item skipped"). Before this change a
+- **Skipped rows keep exit 3.** When `apply` runs with no `--select` or `--select default` (not `--retry`), each preselected, unblocked row that the rights rule or a missing
+  confirmation flag (`--confirm-system` for services and tasks, `--confirm-reverts`, `--confirm-no-copy`) leaves out
+  prints "row N skipped: needs administrator rights; <advice>" (or "row N skipped: it is a service or a task; add --confirm-system") on stderr, and the command ends with at least 3 (attention, "an item skipped"). Before this change a
   preselected folder under Program Files was tried, failed with `AccessDenied` and ended with 3, while an HKLM row was dropped silently with exit 0; both now end with 3.
   This changes a public exit code for HKLM rows: note it in the release notes. The same holds for the console flow after `uninstall`.
 - `--retry` skips an item whose plan row has `needsRights` as it skips a rights target.
@@ -145,3 +146,10 @@ handler and the interactive prompts are covered by scripted-`ask` tests, not by 
 1. No SYSTEM / session 0 mode (above). 2. `select.rs` mirrors the window's `needsRights` for targets (a path row is marked by the scan's probe); upgrade: one shared function in the core. 3. The queue lock is per store and the single-program
 GUI uninstall takes no lock (docs/batch.md). 4. `--select` takes row numbers of a plan that the same token binds; there are no row ids that survive a rescan. 5. One program set per
 `uninstall`; no resume of an interrupted CLI queue (a window offers it, the CLI does not).
+
+## No-copy rows, retry and restore (D2)
+- `review` and `plan` mark a no-copy row ("another drive: deleted without a copy, cannot be restored; needs --confirm-no-copy"); `--json` carries `noCopy`. The console flow asks once
+  more for them ("N item(s) lie on another drive and are deleted without a copy ... Delete them?").
+- `--retry` also takes an item left `InProgress` under its tomb (an interrupted folder delete) and finishes it; an item `PARTLY_DELETED` is left out (scan again).
+- `uni history` prints "N item(s) were deleted without a backup and cannot be restored"; `uni restore` of an operation with only such items exits 2 with that line.
+- Release note: a default `apply` on a program with services, tasks, reverts or no-copy rows now ends with exit 3 (they are skipped with a reason), because `--select default` now follows the preselection.

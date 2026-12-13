@@ -44,7 +44,7 @@ fn onedrive_key_is_offered() {
     let c = ms_keys(&plan);
     assert_eq!(c.len(), 1, "{c:?}");
     assert!(matches!(&c[0].target, Target::RegKey { key: k } if k.same(&key)));
-    assert!(c[0].group == Group::Data && !c[0].selected && c[0].blocks.is_empty(), "{:?}", c[0]);
+    assert!(c[0].group == Group::Data && c[0].selected && c[0].blocks.is_empty(), "{:?}", c[0]);
 }
 
 #[test]

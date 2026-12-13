@@ -60,7 +60,7 @@ fn dangling_rules_are_offered_one_by_one() {
     let c = rules(&op);
     assert_eq!(c.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [IN, OLD]);
     for c in c {
-        assert!(!c.selected && c.blocks.is_empty(), "{c:?}");
+        assert!(c.selected && c.blocks.is_empty(), "D1: ticked; the apply still asks the window's confirmation for firewall rules: {c:?}");
         assert!(matches!(&c.target, Target::FirewallRule { .. }) && matches!(&c.ident, Ident::Rule { .. }), "{c:?}");
     }
 }
@@ -220,7 +220,7 @@ fn a_rule_with_several_ports_and_a_range_is_removed_and_restored() {
     let before = stored(&f);
     let op = flow(&f);
     let c = rules(&op).into_iter().find(|c| c.id == ZOOM).expect("offered");
-    assert!(c.blocks.is_empty() && !c.selected, "{c:?}");
+    assert!(c.blocks.is_empty() && c.selected, "{c:?}");
     let applied = ops::apply(&f.env, &op.id, &[ZOOM.to_string()]).unwrap();
     assert_eq!(item(&applied, ZOOM).status, ItemStatus::Removed, "{:?}", applied.items);
     assert!(registry::read_value(&f.env.firewall_rules, "{SANDBOX-ZOOM}").is_err());

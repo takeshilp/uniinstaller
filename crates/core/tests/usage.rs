@@ -75,7 +75,7 @@ fn traces_of_a_removed_exe_are_offered() {
     let t = traces(&op);
     assert_eq!(t.len(), 5, "{:?}", t.iter().map(|c| &c.id).collect::<Vec<_>>());
     for c in t {
-        assert!(!c.selected && c.blocks.is_empty(), "{c:?}");
+        assert!(c.selected && c.blocks.is_empty(), "{c:?}");
         assert!(matches!(&c.target, Target::RegValue { .. }) && matches!(&c.ident, Ident::Value { .. }), "{c:?}");
     }
 }
@@ -433,7 +433,7 @@ fn aumid_traces_are_offered() {
     // values: 2 FeatureUsage ids, the path value, UserAssist; keys: tile, notify, class, tile tree, notify tree
     assert_eq!(t.len(), 9, "{:?}", offered(&op));
     for c in &t {
-        assert!(!c.selected && c.blocks.is_empty(), "{c:?}");
+        assert!(c.selected && c.blocks.is_empty(), "{c:?}");
     }
     assert_eq!(t.iter().filter(|c| matches!(c.target, Target::RegKey { .. }) && matches!(c.ident, Ident::Key { .. })).count(), 5);
     assert_eq!(t.iter().filter(|c| matches!(c.target, Target::RegValue { .. }) && matches!(c.ident, Ident::Value { .. })).count(), 4);

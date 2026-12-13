@@ -8,7 +8,7 @@ Rules live as one registry value each in `HKLM\SYSTEM\CurrentControlSet\Services
 (`env.firewall_rules`). The value name is the rule's id and equals the WMI `InstanceID`; the data is a rule string
 `v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Public|App=C:\...\termius.exe|Name=termius.exe|Defer=User|`.
 The unit is never "every rule named X": display names are not unique (the owner's machine has names carried by several rules, some for different programs), so a remove by name can hit another rule. That is also why the removal is WMI by id and not `INetFwPolicy2`: `INetFwRule` has no id property, `INetFwRules::Add` assigns a new id and `Remove` takes the display name only, so neither a delete by id nor a create with the original id is possible there. A candidate is
-`Target::FirewallRule { id }` (id `firewall:<lowercase id>`), `Ident::Rule { text }` (the string as stored), group `firewall`, never preselected.
+`Target::FirewallRule { id }` (id `firewall:<lowercase id>`), `Ident::Rule { text }` (the string as stored), group `firewall`, preselected like every unblocked row (D1; the apply asks first).
 
 ## What is offered (`scan.rs` K3, `firewall::evaluate`, scan and apply alike)
 A reference record of kind `firewall` (docs/references.md) whose `App` file is gone becomes a candidate, one per rule id. It is blocked when:

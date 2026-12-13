@@ -3,7 +3,7 @@
 ## What it is
 The first kind of the stage 5 references that the scan may offer for removal (docs/references.md lists them, report only). After an uninstall, a file
 type's `shell` key can still hold "Open", "Edit" and context-menu commands that run a file of the program that is gone. The scan now offers that
-whole `shell` key as one candidate, in the group `Handlers` ("Связи с файлами" in the GUI), never preselected. Apply deletes it with a registry backup,
+whole `shell` key as one candidate, in the group `Handlers` ("Связи с файлами" in the GUI), preselected like every unblocked row (D1). Apply deletes it with a registry backup,
 restore puts it back. Built in two steps: variant H (HKCU shells, 2026-12-03) and variant F (HKLM shells too, 2026-12-04, branch
 `claude/handlers-hklm`). An HKLM shell needs administrator rights: it goes through the protected store and the helper like any other machine-wide item.
 
@@ -175,7 +175,7 @@ the UI scene `reshintsb`. Shortcut: docs/shortcuts-scan.md "Rescan hint".
 byte-identical. Downgrade: an older build lists an operation whose plan holds a handler candidate as `Broken` (as for services); do not open, rescan or
 restore it there. `Plan.references` is unchanged.
 - Batch: no change; it only runs uninstallers, each operation's review offers shells as usual.
-- Forced removal with a folder: offered, never preselected (forced plans preselect nothing). A file-only forced target has no confirmed folder, so it
+- Forced removal with a folder: offered and ticked like any plan (Q1: forced plans are pre-ticked too). A file-only forced target has no confirmed folder, so it
   gets none (test `file_only_forced_gets_none`).
 - Trace: it does not capture Classes (docs/tracing.md), so no trace candidate lies under Classes.
 - Windows Installer manifest rule: paths only. Other users: `HKU` is never a Classes root.

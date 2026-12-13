@@ -462,14 +462,27 @@ pub struct Eval {
     pub user_data: bool,
 }
 
+/// The detail of an `OtherVolume` block: the object lies on another drive that is not a local NTFS volume (a network drive, exFAT, ReFS). Never liftable.
+pub const NOT_LOCAL_NTFS: &str = "NOT_LOCAL_NTFS";
+
 /// Volume serial of the drive that holds `data_dir` (the quarantine lives there).
-// shortcut: other-volume leftovers are blocked (see paths::move_checked), per-volume quarantine later.
+// shortcut: no-copy deletion needs a local NTFS volume (a network drive, exFAT and ReFS keep `OtherVolume`); upgrade: measure those file systems.
+// shortcut: no per-volume quarantine, so a row on another drive cannot be restored; upgrade: one quarantine folder per volume if users want undo there.
 pub fn data_volume(env: &Env) -> std::result::Result<u32, String> {
     let mut p = env.data_dir.clone();
     while paths::absent(&p) {
         p = p.parent().ok_or("data dir has no existing ancestor")?.to_path_buf();
     }
     file_id(&p).map(|i| i.volume).map_err(|e| e.to_string())
+}
+
+/// A record is one choice (docs/package-managers.md): a member stays ticked only when every member of its record is unblocked, so the default apply never
+/// meets a record it must refuse as `MANAGER_RECORD_SPLIT`.
+pub(crate) fn untick_blocked_records(candidates: &mut [Candidate]) {
+    let blocked: HashSet<String> = candidates.iter().filter(|c| c.tier == Tier::Blocked).filter_map(|c| c.together.clone()).collect();
+    for c in candidates.iter_mut().filter(|c| c.together.as_ref().is_some_and(|t| blocked.contains(t))) {
+        c.selected = false;
+    }
 }
 
 /// Evidence that makes a far `TraceCreated` more than a background writer: any positive evidence but the trace itself and a look-alike name (defence in depth:
@@ -770,7 +783,8 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
         blocks.push(b);
     }
     match &ctx.data_volume {
-        Ok(v) if *v != id.volume => blocks.push(block(BlockCode::OtherVolume, "backup on another drive is not supported yet")),
+        // another local NTFS drive: no quarantine copy, the path is deleted for good after one confirmation (`Candidate.no_copy`, docs/safety.md)
+        Ok(v) if *v != id.volume && !paths::local_ntfs_at(path) => blocks.push(block(BlockCode::OtherVolume, NOT_LOCAL_NTFS)),
         Err(e) => blocks.push(block(BlockCode::Unverifiable, format!("data folder volume unknown: {e}"))),
         _ => {}
     }
@@ -1532,6 +1546,10 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         // Needs the store's rights: this process cannot delete the path (docs/elevation.md). Probed here, not in `evaluate`, which the apply runs again; a
         // blocked row is never probed, and neither is the user's own profile (the user can delete there, and Controlled folder access guards some folders in it).
         // shortcut: probed outside the user's profile only; a Controlled folder access folder added outside the profile could make a preview raise a toast and mark the row falsely, upgrade: check on a machine with it on (docs/manual-checks.md).
+        // Another local NTFS volume than the quarantine's: the row has no copy (`eval_path` blocked the other kinds of other volume).
+        let no_copy = matches!(&r.target, Target::Path { .. })
+            && matches!((&ctx.data_volume, crate::ops::path_id(&e.ident)), (Ok(v), Some(id)) if *v != id.volume)
+            && !e.blocks.iter().any(|b| matches!(b.code, BlockCode::OtherVolume | BlockCode::Unverifiable));
         let needs_rights = e.blocks.is_empty()
             && matches!(&r.target, Target::Path { path, .. } if !env.folders.profile.as_deref().is_some_and(|p| same_or_inside(path, p)) && paths::delete_denied(path));
         Candidate {
@@ -1543,7 +1561,8 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
             blocks: e.blocks,
             score,
             tier,
-            selected: forced.is_none() && default_selected(tier, r.group, e.user_data),
+            selected: default_selected(tier),
+            no_copy,
             ident: e.ident,
             together: None,
             needs_rights,
@@ -1554,6 +1573,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         for c in &mut candidates {
             c.together = together.get(&c.id).cloned();
         }
+        untick_blocked_records(&mut candidates);
     }
 
     // I. Other users' profiles (docs/profiles.md): reported, never candidates.
@@ -1722,6 +1742,22 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cand(id: &str, together: Option<&str>, blocked: bool) -> Candidate {
+        Candidate {
+            id: id.into(), group: Group::Data, target: Target::Path { path: PathBuf::from(format!(r"C:\x\{id}")), kind: PathKind::Dir }, size: 0, evidence: vec![],
+            blocks: vec![], score: 50, tier: if blocked { Tier::Blocked } else { Tier::Review }, selected: !blocked, ident: Ident::None {}, together: together.map(Into::into),
+            needs_rights: false, no_copy: false,
+        }
+    }
+
+    #[test]
+    fn a_record_with_a_blocked_member_is_not_preselected() {
+        let mut v = vec![cand("a", Some("r1"), false), cand("b", Some("r1"), true), cand("c", Some("r2"), false), cand("d", None, false), cand("e", None, true)];
+        untick_blocked_records(&mut v);
+        let ticked: Vec<&str> = v.iter().filter(|c| c.selected).map(|c| c.id.as_str()).collect();
+        assert_eq!(ticked, ["c", "d"], "the whole of r1 is unticked, r2 and a plain row keep their tick, a blocked row never had one");
+    }
 
     #[test]
     fn heuristic_ignores_lookalike() {

@@ -159,9 +159,9 @@ fn remove_keeps_data_and_scans() {
     assert!(pick("Sandbox Store Notes").is_some(), "the settings folder is offered");
     assert!(pick(r"sandbox store vendor\sandbox store notes").is_some(), "the vendor key is offered");
     let link = pick("Sandbox Store Notes.lnk").expect("the app shortcut");
-    assert_eq!((link.tier, link.selected), (Tier::Review, false));
+    assert_eq!((link.tier, link.selected), (Tier::Review, true));
     assert!(plan.candidates.iter().all(|c| !c.id.to_lowercase().contains("windowsapps")), "nothing inside the package's folders");
-    assert!(plan.candidates.iter().all(|c| !c.selected), "a package's leftovers are never preselected");
+    assert!(plan.candidates.iter().all(|c| c.selected == c.blocks.is_empty()), "D1: ticked unless blocked");
     assert!(plan.candidates.iter().all(|c| c.group != Group::Package), "the kept folder is in the backup, not offered again");
     // the kept item is still in the record, unchanged
     assert_eq!(data_item(&scanned).restore, None);
@@ -226,7 +226,7 @@ fn keep_off_lets_windows_delete_and_a_leftover_is_offered() {
     ops::run_native(&g.env, &op.id, &RunOptions { keep_data: false, ..opts() }).unwrap();
     let plan = ops::scan_leftovers(&g.env, &op.id).unwrap().plan.unwrap();
     let c = plan.candidates.iter().find(|c| c.group == Group::Package).expect("the data folder Windows left is offered");
-    assert_eq!((c.score, c.tier, c.selected), (75, Tier::Review, false), "{:?}", c.evidence);
+    assert_eq!((c.score, c.tier, c.selected), (75, Tier::Review, true), "{:?}", c.evidence);
     assert!(c.blocks.is_empty());
 }
 
@@ -266,6 +266,7 @@ fn crashed_after_move(f: &Fixture, op: &mut Operation, mark: Option<u64>) {
         at_ms: 5,
         restore_ms: None,
         displaced: None,
+        no_copy: None,
     });
     std::fs::rename(data(f), &slot).unwrap();
     op.removal_started = mark;
@@ -291,6 +292,7 @@ fn crash_points() {
         at_ms: 5,
         restore_ms: None,
         displaced: None,
+        no_copy: None,
     });
     ops::save(&f.env, &op).unwrap();
     let r = ops::reconcile_package(&f.env, &op.id).unwrap();

@@ -27,7 +27,7 @@ treating a path as a program that something else owns. The GUI entry is "Уда�
   (`Listed Shortcut`); 11 a registered service (a driver too) whose `ImagePath` or `ServiceDll` runs from the pick (`Service`; scheduled tasks are not a refusal, the scan offers them, see docs/services.md); 12 what was found (uninstallers `unins*` directly in the folder, `.exe` in
   the real system and `.cmd`/`.bat` in the sandbox; version info read as data; shortcuts; other volume; outside the zones; suggested name = ProductName, else the exe's
   stem or the folder's name, never a parent folder's name).
-- Scan rules for a forced target (`scan::scan(.., forced)`): never corroborated, nothing preselected, settings folders and keys looked for only by `Forced.search_names`
+- Scan rules for a forced target (`scan::scan(.., forced)`): never corroborated, ticked like every unblocked row (Q1), settings folders and keys looked for only by `Forced.search_names`
   (`force::search_names`: variants of at least `MIN_NAME` = 4 characters, or exactly the product name, the exe's stem or the picked folder's name), shortcuts and Run/App Paths
   references anchored at the picked file for a file-only pick. Every hard block applies unchanged at scan and apply; `ops::forced_in_scope` re-checks the sandbox root at scan and apply.
   Scores: folder child 45 (Review), shortcut 30 + exact name 20 (+ publisher 10, + missing 15), Run value or App Paths key 30 (+15), settings folder 20, settings key
@@ -40,7 +40,7 @@ treating a path as a program that something else owns. The GUI entry is "Уда�
   Explorer NotAllowed (TrustedInstaller); `C:\Program Files\MSBuild` Ok (a residual, see shortcuts); 7-Zip Listed folder; nodejs and GitHub CLI Listed installer; dotnet and Python's
   `Scripts\f2py.exe` OtherPrograms (several MSI products); Perplexity Service; Razer and `Razer\RazerAppEngine` Listed shortcut (Razer Synapse); ASUS `AIOFanSDK` Listed inside; Steam
   ASPIS Listed folder, Jedi Fallen Order Listed inside (Steam); MPV (folder and exe) Ok with the name `mpv`; `D:\2Programs` OtherPrograms; `D:\2Programs\Chrome` and
-  `D:\6Games\spartanport` Ok, every file candidate Blocked `OtherVolume`. A probe result that differs from the prediction is a finding, never a reason to loosen a rule.
+  `D:\6Games\spartanport` Ok, every file candidate was Blocked `OtherVolume` when this was measured (now a local NTFS drive gives no-copy rows, docs/safety.md). A probe result that differs from the prediction is a finding, never a reason to loosen a rule.
 - Lab. `uni-lab force <path> <name> [--publisher <p>] [--run]` prints the check result and exits 3 for Listed and Refused. Rule 16 in `analyze.ps1` (forced scenarios): ERROR when
   `op-begin.json` has no `forced`, FAIL for any selected candidate, FAIL when `op-apply.json` lost `forced`, FAIL when a run-less operation has a `native`; rule 16e: `expect_force`
   (`listed:<how>` or `refused:<code>`) must match and the system must be unchanged (the 1-to-5 snapshot comparison ignores the unreadable language folders the inventory lists

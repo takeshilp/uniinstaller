@@ -104,14 +104,12 @@ pub fn tier(score: i32, has_blocks: bool) -> Tier {
     }
 }
 
-/// The settings and user-data group, previous-value reverts, services and tasks, file-type command shells, and anything that looks like
-/// user data are never preselected: stopping and deleting a system object has effects beyond files, and nothing is traced for it
-/// (spec 7, stage 3); a removed shell makes Windows ask how to open the file type (docs/handlers.md); a removed extension key makes a browser uninstall
-/// the extension and its data, and a removed policy value changes what every user's browser enforces (docs/browser-extensions.md).
-// shortcut: install-dir leftovers are never preselected unless a trace journal confirms them (they score at most Review otherwise),
-// the user ticks them.
-pub fn default_selected(tier: Tier, group: Group, user_data: bool) -> bool {
-    tier == Tier::Safe && !matches!(group, Group::Data | Group::Revert | Group::Services | Group::Handlers | Group::Package | Group::Traces | Group::Firewall | Group::Browser | Group::Policies | Group::Lookalike) && !user_data
+/// Every candidate without a block is preselected (the owner's decision D1, docs/safety.md): the review is the user's check, the blocks are the only
+/// refusals. What the apply still asks for before it acts (services and tasks, reverts, deletion without a copy) is a confirmation, not a missing tick.
+/// `scan::scan` clears the tick of a member of a record that has a blocked member, and `ops::note_unread` clears every tick when the packages or Chocolatey
+/// could not be read.
+pub fn default_selected(tier: Tier) -> bool {
+    tier != Tier::Blocked
 }
 
 /// Top-level Classes keys that are no file type: never the base of a handler shell.
@@ -708,23 +706,11 @@ mod tests {
     }
 
     #[test]
-    fn data_group_never_preselected() {
-        assert!(default_selected(Tier::Safe, Group::Shortcuts, false));
-        assert!(default_selected(Tier::Safe, Group::Registry, false));
-        assert!(!default_selected(Tier::Safe, Group::Data, false));
-        assert!(!default_selected(Tier::Review, Group::Shortcuts, false));
-        assert!(!default_selected(Tier::Blocked, Group::Registry, false));
-        // Anything that looks like user data is never preselected, whatever its score, and a revert never is.
-        assert!(!default_selected(Tier::Safe, Group::ProgramFiles, true));
-        assert!(!default_selected(Tier::Safe, Group::Shortcuts, true));
-        assert!(!default_selected(Tier::Safe, Group::Revert, false));
-        // Windows services and scheduled tasks are never preselected, whatever their tier.
-        assert!(!default_selected(Tier::Safe, Group::Services, false));
-        assert!(!default_selected(Tier::Review, Group::Services, false));
-        // So are file-type command shells.
-        assert!(!default_selected(Tier::Safe, Group::Handlers, false));
-        assert!(!default_selected(Tier::Review, Group::Handlers, false));
-        assert!(!default_selected(Tier::Safe, Group::Package, false));
+    fn only_a_block_stops_the_preselection() {
+        for t in [Tier::Safe, Tier::Review, Tier::Weak] {
+            assert!(default_selected(t), "{t:?}: ticked");
+        }
+        assert!(!default_selected(Tier::Blocked), "a blocked row is never ticked");
     }
 
     fn svc(kind: u32) -> Svc {

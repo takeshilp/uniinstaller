@@ -95,14 +95,14 @@ fn program(f: &Fixture, key: &str, name: &str) {
 }
 
 #[test]
-fn the_two_rules_give_weak_unselected_rows_that_apply_and_restore() {
+fn the_two_rules_give_weak_ticked_rows_that_apply_and_restore() {
     let f = Fixture::new();
     let (sq, ov) = folders(&f);
     let op = scanned(&f);
     let rows = offered(&op);
     assert_eq!(rows.len(), 2, "{:#?}", op.plan.as_ref().unwrap().candidates.iter().map(|c| (&c.id, c.group, &c.blocks)).collect::<Vec<_>>());
     for c in &rows {
-        assert_eq!((c.tier, c.selected, c.score), (Tier::Weak, false, 15), "{c:?}");
+        assert_eq!((c.tier, c.selected, c.score), (Tier::Weak, true, 15), "D1: Weak and ticked: {c:?}");
         assert!(c.blocks.is_empty(), "{:?}", c.blocks);
         assert_eq!(c.evidence.len(), 1);
         assert_eq!(c.evidence[0].code, EvidenceCode::Lookalike);
@@ -197,7 +197,7 @@ fn the_switch_decides_what_the_real_system_offers() {
         let mut want = vec![sq.clone(), ov.clone()];
         want.sort();
         assert_eq!(offered, want, "the switch is on: the real system offers both rows");
-        assert!(plan.candidates.iter().filter(|c| c.group == Group::Lookalike).all(|c| !c.selected), "never pre-checked");
+        assert!(plan.candidates.iter().filter(|c| c.group == Group::Lookalike).all(|c| c.selected), "D1: pre-checked like every unblocked row");
         return;
     }
     assert!(plan.candidates.iter().all(|c| c.group != Group::Lookalike));
@@ -205,7 +205,7 @@ fn the_switch_decides_what_the_real_system_offers() {
     got.sort();
     assert!(got.contains(&sq) && got.contains(&ov), "{got:?}");
     // a forged plan that holds such a row never applies it either
-    let c = Candidate { id: "x".into(), group: Group::Lookalike, target: Target::Path { path: sq.clone(), kind: PathKind::Dir }, size: 0, evidence: vec![], blocks: vec![], score: 15, tier: Tier::Weak, selected: false, ident: Ident::None {}, together: None, needs_rights: false };
+    let c = Candidate { id: "x".into(), group: Group::Lookalike, target: Target::Path { path: sq.clone(), kind: PathKind::Dir }, size: 0, evidence: vec![], blocks: vec![], score: 15, tier: Tier::Weak, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: false };
     let anchors = uni_core::scan::anchors_of(&real, &others);
     let ctx = uni_core::scan::Ctx { env: &real, app: &app, launch: None, install_dir: None, ref_dir: None, anchors: &anchors, data_volume: uni_core::scan::data_volume(&f.env), msi: None, theirs: Default::default() };
     let e = uni_core::scan::evaluate(&ctx, c.group, &c.target);

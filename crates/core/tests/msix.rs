@@ -266,24 +266,25 @@ fn package_scan_offers_settings_shortcut_and_data_folder() {
     let c = plan.candidates.iter().find(|c| c.group == Group::Package).expect("the data folder is offered");
     assert!(matches!(&c.target, Target::Path { path, .. } if uni_core::paths::norm(path) == uni_core::paths::norm(&data)));
     assert!(has_block(c, BlockCode::AppStillInstalled) && c.tier == Tier::Blocked && !c.selected);
-    assert!(plan.candidates.iter().all(|c| !c.selected), "a package's leftovers are never preselected");
+    assert!(plan.candidates.iter().all(|c| c.selected == c.blocks.is_empty()), "D1: ticked unless blocked");
+    assert!(plan.candidates.iter().all(|c| c.tier != Tier::Safe || c.group != Group::Package), "the package's data folder is never Safe");
     assert!(plan.candidates.iter().all(|c| !c.id.to_lowercase().contains("windowsapps")), "nothing inside the package's own folders");
     let settings = plan.candidates.iter().find(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with("Sandbox Store Notes") && c.group == Group::Data)).expect("the settings folder");
     assert!(settings.blocks.is_empty());
     let key = plan.candidates.iter().find(|c| matches!(&c.target, Target::RegKey { key } if key.path.ends_with(r"Sandbox Store Vendor\Sandbox Store Notes"))).expect("the vendor key");
-    assert!(key.blocks.is_empty() && !key.selected);
+    assert!(key.blocks.is_empty() && key.selected);
     let link = find(&plan, &uni_core::paths::norm(&lnk)).expect("the app shortcut");
-    assert_eq!((link.group, link.tier, link.selected), (Group::Shortcuts, Tier::Review, false), "{:?}", link.evidence);
+    assert_eq!((link.group, link.tier, link.selected), (Group::Shortcuts, Tier::Review, true), "{:?}", link.evidence);
     assert!(link.blocks.is_empty(), "an AUMID shortcut of the package's own family is not blocked: {:?}", link.blocks);
     assert!(find(&plan, &uni_core::paths::norm(&other_lnk)).is_none(), "another package's shortcut is not ours");
 
     // After the removal (the stand-in key gone) the same scan, from the app as it was: the data folder that Windows left is Review 75, unblocked,
-    // still never preselected, and the shortcut gains the missing-target points.
+    // ticked by D1 like every unblocked row, and the shortcut gains the missing-target points.
     registry::delete_key(&sandbox::package_key(&f.env, STORE_NOTES_FULL)).unwrap();
     let others: Vec<InstalledApp> = list_apps(&f.env, true).unwrap();
     let plan = uni_core::scan::scan(&f.env, &app, Some(&launch), &others, false, None, None, None).unwrap();
     let c = plan.candidates.iter().find(|c| c.group == Group::Package).unwrap();
-    assert_eq!((c.score, c.tier, c.selected), (75, Tier::Review, false), "{:?}", c.evidence);
+    assert_eq!((c.score, c.tier, c.selected), (75, Tier::Review, true), "{:?}", c.evidence);
     assert!(c.blocks.is_empty());
     let link = find(&plan, &uni_core::paths::norm(&lnk)).unwrap();
     assert_eq!((link.score, link.tier), (65, Tier::Review), "{:?}", link.evidence);

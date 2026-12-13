@@ -115,7 +115,7 @@ fn row<'a>(op: &'a Operation, suffix: &str) -> &'a Candidate {
 
 fn expect(op: &Operation, suffix: &str, score: i32, tier: Tier) {
     let c = row(op, suffix);
-    assert_eq!((c.score, c.tier, c.selected), (score, tier, false), "{suffix}: {:?} {:?}", c.evidence, c.blocks);
+    assert_eq!((c.score, c.tier, c.selected), (score, tier, tier != Tier::Blocked), "{suffix}: {:?} {:?}", c.evidence, c.blocks);
 }
 
 /// The portable program, found uninstaller chosen: native run, search, remove everything unblocked, restore.
@@ -149,7 +149,7 @@ fn portable_flow_with_found_uninstaller() {
     let p = plan(&op);
     assert!(matches!(p.install_dir_status, DirStatus::Confirmed {}));
     assert!(!p.corroborated && p.trace.is_none());
-    assert!(p.candidates.iter().all(|c| !c.selected), "a forced plan preselects nothing");
+    assert!(p.candidates.iter().all(|c| c.selected == (c.tier != Tier::Blocked)), "Q1: a forced plan is ticked like any other, blocked rows excepted");
     expect(&op, r"sandbox portable\data", 45, Tier::Review);
     expect(&op, r"sandbox portable\unins000.cmd", 45, Tier::Review);
     expect(&op, r"sandbox portable.lnk", 65, Tier::Review);
@@ -187,7 +187,7 @@ fn portable_without_uninstaller() {
 
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
     assert_eq!(op.status, OpStatus::AwaitingReview);
-    assert!(op.native.is_none() && plan(&op).candidates.iter().all(|c| !c.selected));
+    assert!(op.native.is_none() && plan(&op).candidates.iter().all(|c| c.selected == (c.tier != Tier::Blocked)));
     // The exe is still there: offered like any other child.
     expect(&op, r"sandbox portable\portable.exe", 45, Tier::Review);
     let before = tree(&f);

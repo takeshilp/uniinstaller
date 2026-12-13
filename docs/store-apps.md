@@ -85,7 +85,7 @@ docs/development.md is past its size limit, so the package notes live here.
   The private-use glyphs of `ui/app.js` and `ui/strings.js` were compared with the base commit: identical.
 
 ## Safety and scan (S4)
-- `Group::Package` (JSON `package`, appended last): the exact data folder `%LOCALAPPDATA%\Packages\<family of the target>`, never preselected
+- `Group::Package` (JSON `package`, appended last): the exact data folder `%LOCALAPPDATA%\Packages\<family of the target>`, ticked like every unblocked row (D1)
   (`default_selected`). `safety::protected_reason` lifts exactly one tree for it (rules in docs/safety.md); `scan::eval_path` allows only the target's
   own family and adds `AppStillInstalled` while the family is registered (test `package_scan_offers_settings_shortcut_and_data_folder`; a registry
   program or another family gets `ProtectedPath`, test `win32_app_never_gets_a_package_group_candidate`, unit test
@@ -166,7 +166,7 @@ Listed in docs/shortcuts.md under "Store and MSIX apps".
   code in hex, the `Get-AppPackageLog -ActivityID` line and the `PKG_DATA_RETURNED` note. An unknown outcome (stopped waiting, process died) shows
   "Исход удаления пока неизвестен" with "Проверить снова" (`package_reconcile`); the same strip is on the result screen. Purge is disabled with
   `PKG_UNSETTLED` on such an operation (the check mirrors `ops::is_unsettled`).
-- Review: group `package` ("Данные приложения Store", never preselected by the core). `plan.packagesUnread` shows a warn strip; the core already
+- Review: group `package` ("Данные приложения Store"). `plan.packagesUnread` shows a warn strip; the core already
   preselects nothing then.
 - Result and History: a package operation reads the live state once when it opens (`reinstall_options`, `package_left`, no rights needed). While the
   family is not registered, a strip says only a new installation brings the app back and offers what exists: "Установить снова" when Windows still stores

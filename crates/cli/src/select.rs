@@ -9,11 +9,6 @@ pub fn is_system(t: &Target) -> bool {
     matches!(t, Target::Service { .. } | Target::Task { .. })
 }
 
-/// A folder named like the program (docs/lookalike-names.md): the name is evidence, not proof, so an explicit choice needs `--confirm-lookalike`.
-pub fn is_lookalike(c: &Candidate) -> bool {
-    c.group == Group::Lookalike
-}
-
 pub fn is_revert(t: &Target) -> bool {
     matches!(t, Target::RegRevert { .. })
 }
@@ -76,32 +71,50 @@ pub fn parse_rows(spec: &str, rows: usize) -> R<Vec<usize>> {
     Ok(out)
 }
 
-/// The rows of `apply` that nobody has to choose: preselected, no block, and a process that may change them (the window's `initialSelection`).
-pub fn default_rows(plan: &Plan, rights_missing: bool) -> Vec<usize> {
-    plan.candidates.iter().enumerate().filter(|(_, c)| c.selected && c.blocks.is_empty() && c.tier != Tier::Blocked && !(rights_missing && needs_rights_row(c))).map(|(i, _)| i).collect()
+/// The row needs a confirmation flag the command does not carry, and says which one (the window asks for the same things in dialogs).
+fn guard(c: &Candidate, ok: &Confirms) -> Option<&'static str> {
+    if is_system(&c.target) && !ok.system {
+        Some("it is a service or a task; add --confirm-system")
+    } else if is_revert(&c.target) && !ok.reverts {
+        Some("it puts back an old registry value; add --confirm-reverts")
+    } else if c.no_copy && !ok.no_copy {
+        Some("it is deleted without a copy and cannot be restored; add --confirm-no-copy")
+    } else {
+        None
+    }
 }
 
-/// The rows the default choice leaves out only because this process lacks the rights: preselected and unblocked. The command says so and ends with
-/// `ATTENTION`, as it did when the apply tried them and failed (docs/cli.md).
-pub fn skipped_for_rights(plan: &Plan, rights_missing: bool) -> Vec<usize> {
-    if !rights_missing {
-        return vec![];
-    }
-    plan.candidates.iter().enumerate().filter(|(_, c)| c.selected && c.blocks.is_empty() && c.tier != Tier::Blocked && needs_rights_row(c)).map(|(i, _)| i).collect()
+/// The rows of `apply` that nobody has to choose: preselected, no block, a process that may change them (the window's `initialSelection`), and no
+/// confirmation missing for them.
+pub fn default_rows(plan: &Plan, rights_missing: bool, ok: &Confirms) -> Vec<usize> {
+    let unblocked = |c: &Candidate| c.selected && c.blocks.is_empty() && c.tier != Tier::Blocked;
+    plan.candidates.iter().enumerate().filter(|(_, c)| unblocked(c) && !(rights_missing && needs_rights_row(c)) && guard(c, ok).is_none()).map(|(i, _)| i).collect()
+}
+
+/// The preselected, unblocked rows the default choice leaves out, each with the reason: this process lacks the rights, or a confirmation flag is missing.
+/// The command says so, one line each, and ends with `ATTENTION` (docs/cli.md).
+pub fn skipped(plan: &Plan, rights_missing: bool, ok: &Confirms) -> Vec<(usize, String)> {
+    let unblocked = |c: &Candidate| c.selected && c.blocks.is_empty() && c.tier != Tier::Blocked;
+    plan.candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| unblocked(c))
+        .filter_map(|(i, c)| if rights_missing && needs_rights_row(c) { Some((i, "needs administrator rights".to_string())) } else { guard(c, ok).map(|g| (i, g.to_string())) })
+        .collect()
 }
 
 pub struct Confirms {
     pub system: bool,
     pub reverts: bool,
-    pub lookalike: bool,
+    pub no_copy: bool,
 }
 
 /// The candidate ids `apply` acts on. The Chocolatey record of a package is one choice: a chosen part brings the others. Refused whole, nothing applied, when
 /// a chosen row has a block, is a rights row this process cannot change, is a service or task without `--confirm-system`, a revert without `--confirm-reverts`, or a
-/// look-alike folder without `--confirm-lookalike` (such a row is never in the default).
+/// row deleted without a copy without `--confirm-no-copy`. The default choice leaves such rows out instead (`skipped`).
 pub fn apply_ids(plan: &Plan, select: Option<&str>, rights_missing: bool, advice: &str, ok: &Confirms) -> R<Vec<String>> {
     let rows = match select {
-        None | Some(DEFAULT) => default_rows(plan, rights_missing),
+        None | Some(DEFAULT) => default_rows(plan, rights_missing, ok),
         Some(spec) => parse_rows(spec, plan.candidates.len())?,
     };
     let mut chosen: Vec<usize> = Vec::new();
@@ -130,8 +143,8 @@ pub fn apply_ids(plan: &Plan, select: Option<&str>, rights_missing: bool, advice
         if is_revert(&c.target) && !ok.reverts {
             return Err(refused(format!("row {row} puts back an old registry value: add --confirm-reverts to do it")));
         }
-        if is_lookalike(c) && !ok.lookalike {
-            return Err(refused(format!("row {row} is a folder only named like the program, not proven to be its own: look at it, then add --confirm-lookalike to remove it")));
+        if c.no_copy && !ok.no_copy {
+            return Err(refused(format!("row {row} is on another drive and is deleted without a copy, so it cannot be restored: add --confirm-no-copy to remove it")));
         }
     }
     if chosen.is_empty() {
@@ -140,15 +153,36 @@ pub fn apply_ids(plan: &Plan, select: Option<&str>, rights_missing: bool, advice
     Ok(chosen.into_iter().map(|i| plan.candidates[i].id.clone()).collect())
 }
 
+/// Whether `--retry` tries an item again: it failed for a reason a second try can fix.
+fn retryable(i: &ItemRecord) -> bool {
+    match i.status {
+        ItemStatus::AccessDenied | ItemStatus::Locked | ItemStatus::Changed => true,
+        // a folder deleted part-way is back under its own name: a scan shows what is left, a retry would not
+        ItemStatus::Failed => i.detail.as_deref() != Some(uni_core::ops::PARTLY_DELETED),
+        // a delete without a copy that stopped under its tomb: the retry finishes it
+        ItemStatus::InProgress => i.no_copy.is_some(),
+        _ => false,
+    }
+}
+
 /// The items `--retry` tries again, from the stored operation: those that failed for a reason a second try can fix, minus rows this process cannot change.
 pub fn retry_ids(op: &Operation, rights_missing: bool) -> Vec<String> {
     if op.backup_deleted.is_some() {
         return vec![];
     }
-    let again = |s: ItemStatus| matches!(s, ItemStatus::AccessDenied | ItemStatus::Locked | ItemStatus::Failed | ItemStatus::Changed);
     // a path row the scan found undeletable for this process is as hopeless for it now as it was then
     let probed = |id: &str| op.plan.as_ref().is_some_and(|p| p.candidates.iter().any(|c| c.id == id && c.needs_rights));
-    op.items.iter().filter(|i| again(i.status) && !(rights_missing && (needs_rights(&i.target) || probed(&i.candidate_id)))).map(|i| i.candidate_id.clone()).collect()
+    op.items.iter().filter(|i| retryable(i) && !(rights_missing && (needs_rights(&i.target) || probed(&i.candidate_id)))).map(|i| i.candidate_id.clone()).collect()
+}
+
+/// How many items were deleted without a copy: nothing restores them.
+pub fn no_copy_items(op: &Operation) -> usize {
+    op.items.iter().filter(|i| i.no_copy.is_some() && i.status == ItemStatus::Removed).count()
+}
+
+/// The sentence `uni history` and `uni restore` print for them.
+pub fn no_copy_line(n: usize) -> String {
+    format!("{n} item(s) were deleted without a backup and cannot be restored")
 }
 
 /// The items of an operation that a restore can bring back, in the stored order: the rows of the restore table.
@@ -180,6 +214,7 @@ mod tests {
             ident: Ident::None {},
             together: None,
             needs_rights: false,
+            no_copy: false,
         }
     }
 
@@ -200,8 +235,8 @@ mod tests {
         let svc = Target::Service { name: "svc".into() };
         let rev = Target::RegRevert { key: RegPath::new(Hive::Hkcu, View::V64, "Software\\Y"), name: "v".into(), previous: RegVal { name: "v".into(), kind: 1, data: vec![] } };
         let p = plan(vec![cand("a", path(r"C:\a"), true, false), cand("b", path(r"C:\b"), true, true), cand("c", hklm.clone(), true, false), cand("d", svc, false, false), cand("e", rev, false, false), cand("f", path(r"C:\f"), false, false)]);
-        let none = Confirms { system: false, reverts: false, lookalike: false };
-        let all = Confirms { system: true, reverts: true, lookalike: true };
+        let none = Confirms { system: false, reverts: false, no_copy: false };
+        let all = Confirms { system: true, reverts: true, no_copy: true };
         assert_eq!(apply_ids(&p, None, false, ELEV, &none).unwrap(), ["a", "c"], "the default: preselected, no block");
         assert_eq!(apply_ids(&p, Some("default"), true, ELEV, &none).unwrap(), ["a"], "a rights row is not in the default without rights");
         assert_eq!(apply_ids(&p, Some("6,1"), true, ELEV, &none).unwrap(), ["a", "f"], "rows sorted, 1-based");
@@ -209,7 +244,7 @@ mod tests {
         assert!(apply_ids(&p, Some("3"), true, ELEV, &all).unwrap_err().msg.contains("--elevate"), "a rights row without rights");
         assert!(apply_ids(&p, Some("4"), false, ELEV, &none).unwrap_err().msg.contains("--confirm-system"));
         assert_eq!(apply_ids(&p, Some("4"), false, ELEV, &all).unwrap(), ["d"]);
-        assert!(apply_ids(&p, Some("5"), false, ELEV, &Confirms { system: true, reverts: false, lookalike: false }).unwrap_err().msg.contains("--confirm-reverts"));
+        assert!(apply_ids(&p, Some("5"), false, ELEV, &Confirms { system: true, reverts: false, no_copy: false }).unwrap_err().msg.contains("--confirm-reverts"));
         assert_eq!(apply_ids(&p, Some("7"), false, ELEV, &all).unwrap_err().code, 2, "a row that does not exist");
         assert_eq!(apply_ids(&p, Some("x"), false, ELEV, &all).unwrap_err().code, 64, "a bad list");
         assert_eq!(apply_ids(&p, Some("0"), false, ELEV, &all).unwrap_err().code, 2);
@@ -225,22 +260,38 @@ mod tests {
         a.together = Some("choco:x".into());
         b.together = Some("choco:x".into());
         let p = plan(vec![a, cand("c", path(r"C:\c"), false, false), b]);
-        let none = Confirms { system: false, reverts: false, lookalike: false };
+        let none = Confirms { system: false, reverts: false, no_copy: false };
         assert_eq!(apply_ids(&p, Some("1"), false, ELEV, &none).unwrap(), ["a", "b"]);
     }
 
     #[test]
-    fn a_lookalike_folder_needs_its_own_confirmation_and_is_never_default() {
+    fn a_lookalike_folder_is_in_the_default_and_a_no_copy_row_waits_for_its_flag() {
         let mut l = cand("l", path(r"C:\l"), true, false);
         l.group = Group::Lookalike;
-        // even a forged "selected" look-alike row is not the default's business here: the core never sets it, and an explicit choice is confirmed
-        let p = plan(vec![cand("a", path(r"C:"), true, false), l, cand("z", path(r"C:\z"), false, false)]);
-        let none = Confirms { system: true, reverts: true, lookalike: false };
-        let yes = Confirms { lookalike: true, ..none };
-        assert!(apply_ids(&p, Some("2"), false, ELEV, &none).unwrap_err().msg.contains("--confirm-lookalike"));
-        assert_eq!(apply_ids(&p, Some("2"), false, ELEV, &yes).unwrap(), ["l"]);
-        assert!(apply_ids(&p, Some("1,2"), false, ELEV, &none).is_err(), "refused whole");
-        assert!(is_lookalike(&p.candidates[1]) && !is_lookalike(&p.candidates[0]));
+        let mut n = cand("n", path(r"D:\n"), true, false);
+        n.no_copy = true;
+        let p = plan(vec![cand("a", path(r"C:\a"), true, false), l, n, cand("z", path(r"C:\z"), false, false)]);
+        let none = Confirms { system: true, reverts: true, no_copy: false };
+        let yes = Confirms { no_copy: true, ..none };
+        // D1: a look-alike folder is ticked like every unblocked row, and no flag is asked for it any more
+        assert_eq!(apply_ids(&p, None, false, ELEV, &none).unwrap(), ["a", "l"], "the default leaves the no-copy row out");
+        assert_eq!(skipped(&p, false, &none), [(2, "it is deleted without a copy and cannot be restored; add --confirm-no-copy".to_string())]);
+        assert_eq!(apply_ids(&p, None, false, ELEV, &yes).unwrap(), ["a", "l", "n"]);
+        let e = apply_ids(&p, Some("3"), false, ELEV, &none).unwrap_err();
+        assert!(e.code == 2 && e.msg.contains("--confirm-no-copy"), "an explicit choice without the flag is refused: {}", e.msg);
+        assert_eq!(apply_ids(&p, Some("2"), false, ELEV, &none).unwrap(), ["l"]);
+    }
+
+    #[test]
+    fn retry_takes_a_stranded_no_copy_item_and_leaves_a_partly_deleted_one() {
+        let item = |status, detail: Option<&str>, no_copy: bool| ItemRecord {
+            candidate_id: "x".into(), target: path(r"D:\x"), status, detail: detail.map(Into::into), quarantine: None, size: None, reg_backup: None, restore: None, restore_detail: None, at_ms: 1,
+            restore_ms: None, displaced: None, no_copy: no_copy.then(|| NoCopy { id: FileId { volume: 1, index: 1 }, tomb: Some("~uni1".into()) }),
+        };
+        assert!(retryable(&item(ItemStatus::InProgress, Some("PARTLY_DELETED"), true)), "stranded under its tomb: the retry finishes it");
+        assert!(!retryable(&item(ItemStatus::InProgress, None, false)), "an interrupted ordinary item is recovered, not retried");
+        assert!(!retryable(&item(ItemStatus::Failed, Some("PARTLY_DELETED"), true)), "back under its own name, partly deleted: scan again");
+        assert!(retryable(&item(ItemStatus::Failed, Some("x"), false)) && retryable(&item(ItemStatus::Locked, None, true)));
     }
 
     #[test]
@@ -248,11 +299,11 @@ mod tests {
         let mut denied = cand("d", path(r"C:\Program Files\X"), true, false);
         denied.needs_rights = true;
         let p = plan(vec![cand("a", path(r"C:\a"), true, false), denied]);
-        let none = Confirms { system: false, reverts: false, lookalike: false };
-        assert_eq!(default_rows(&p, true), [0], "dropped from the default without rights");
-        assert_eq!(default_rows(&p, false), [0, 1]);
-        assert_eq!(skipped_for_rights(&p, true), [1], "the row that was dropped only for rights");
-        assert!(skipped_for_rights(&p, false).is_empty());
+        let none = Confirms { system: false, reverts: false, no_copy: false };
+        assert_eq!(default_rows(&p, true, &none), [0], "dropped from the default without rights");
+        assert_eq!(default_rows(&p, false, &none), [0, 1]);
+        assert_eq!(skipped(&p, true, &none).iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1], "the row that was dropped only for rights");
+        assert!(skipped(&p, false, &none).is_empty());
         let user = rights_advice(Some(false));
         let e = apply_ids(&p, Some("2"), true, user, &none).unwrap_err();
         assert!(e.msg.contains("row 2 needs administrator rights") && e.msg.contains("by path") && !e.msg.contains("--elevate"), "{}", e.msg);

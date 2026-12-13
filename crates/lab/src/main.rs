@@ -1240,6 +1240,7 @@ mod tests {
             ident: Ident::None {},
             together: None,
             needs_rights: false,
+            no_copy: false,
         }
     }
 

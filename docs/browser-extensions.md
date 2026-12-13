@@ -6,9 +6,9 @@ Code: `crates/core/src/browser.rs` (places, shapes, ties, blocks, policies), `cr
 `crates/core/src/ops/browser.rs` (the manager delete), tests `crates/core/tests/browser.rs`, lab scenario `browser-ext` (rule 30,
 `docs/lab-scenarios-managers.md`).
 
-## Why nothing here is preselected
+## Preselection (D1)
 Removing an extension key or a forcelist value makes the browser uninstall the extension and, for most browsers, its data on the next start. So the
-groups `Browser` (extension keys, Firefox values) and `Policies` (force-install values) are never preselected (`safety::default_selected`
+groups `Browser` (extension keys, Firefox values) and `Policies` (force-install values) are preselected like every unblocked row since D1 (`safety::default_selected`
 returns false for them, like Data, Revert, Services, Handlers, Package, Traces and Firewall). Native messaging host keys are the exception:
 they stay in `Group::Registry` and follow the ordinary rule (Safe is preselected), because removing one only stops a browser from finding the
 program's host.

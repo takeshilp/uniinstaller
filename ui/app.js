@@ -257,7 +257,8 @@ const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === 
 const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && c.blocks.length === 0 && !noRightsRow(c));
 const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0 && !noRightsRow(c, op)).map((c) => c.id));
 const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
-const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
+// a folder deleted part-way (PARTLY_DELETED) is back under its own name: scan again, a retry would not help; a no-copy delete stopped under its tomb (inProgress) is finished by the retry
+const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ((['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && i.detail !== 'PARTLY_DELETED') || (i.status === 'inProgress' && i.noCopy)) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
 // Per-item restore (docs/architecture.md): `state.rsel` is {opId, ids}; ids that cannot be restored any more are dropped when it is read.
 // `restoreDone` mirrors ops::restore_done (every item with a backup has an outcome); `interrupted` marks a restore that started and never saved its outcome.
 const restoreDone = (op) => { const b = op.items.filter((i) => i.quarantine || i.regBackup); return b.length > 0 && b.every((i) => i.restore); };

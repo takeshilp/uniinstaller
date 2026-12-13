@@ -44,13 +44,13 @@ exists); and a cold Steam made the wait run until "Не ждать дальше"
 - The install folder (`scan::find_anchor`, D11): never derived from `launch.exe.parent()`; the InstallLocation, else the acf folder; both set and different
   is `rejected` "Steam names another folder for this game". The Steam root, a library root and a `steamapps` folder are never a program folder ("a Steam
   library folder, not a game's"). Both sources are checked against the library's other acf files: another appid naming the same folder, or an acf that cannot
-  be read, rejects it. Nothing is corroborated for a launcher game (D8), so a folder's files are 45 (25 outside the zones), never preselected.
+  be read, rejects it. Nothing is corroborated for a launcher game (D8), so a folder's files are 45 (25 outside the zones).
 - Section B (the registered icon) runs only for `<root>\steam\games\<40 hex>.ico`; the icon stays one candidate with the extra evidence.
 - Own key: `AppStillInstalled` while the game is `Listed` or `Unknown`, replacing the "uninstaller exe exists" rule (steam.exe always exists). The only item
-  that can be preselected is an orphaned own key with values (90, Safe); an emptied key is 60 (Review). A test pins the whole list.
+  that can be Safe is an orphaned own key with values (90, Safe); an emptied key is 60 (Review). A test pins the whole list.
 - Places (`launcher::place_paths`, scan section L): exact paths, each only when it exists: `<lib>\shadercache\<id>`, `<lib>\workshop\content\<id>`,
   `<lib>\workshop\appworkshop_<id>.acf`, `<lib>\downloading\<id>`, `<lib>\temp\<id>`, and `<root>\userdata\<account>\<id>` for the signed-in account only
-  (group Data). Evidence is `ExactAnchor` plus `TargetMissing` ("Steam no longer lists the game") once gone; score at most 75, never preselected. A library
+  (group Data). Evidence is `ExactAnchor` plus `TargetMissing` ("Steam no longer lists the game") once gone; score at most 75. A library
   reached through a junction or a short name is an alias: no places at all.
 - The signed-in account (`launcher::account`): `HKCU\Software\Valve\Steam\ActiveProcess\ActiveUser` when not zero, else the `MostRecent "1"` user of
   `loginusers.vdf` (steamid64 minus 76561197960265728, a positive 32-bit number), else none (then no `userdata` is offered).
@@ -72,8 +72,7 @@ exists); and a cold Steam made the wait run until "Не ждать дальше"
   no Uninstall entry (228980 and 4099820, a live app). Real check `real_system_steam` (ignored test): 12 of 12 detected, all `Listed`, account 197977735.
 - Remnants of uninstalled games: 5 orphan folders under `common` (3 trees of empty folders, 2 with user-added files), 8 empty orphan `shadercache` folders,
   1 orphan Workshop folder plus record; 49 of 61 `userdata\<account>\<id>` folders belong to games not installed. Steam's shortcuts are `.url` files, all
-  13 belong to installed games. Every path is on `D:`: today the leftovers there are Blocked `OtherVolume` (the quarantine lives on `C:`), see the
-  roadmap row "Backups on other drives".
+  13 belong to installed games. Every path is on `D:`: the leftovers there were Blocked `OtherVolume` when this was measured (the quarantine lives on `C:`); since D2 they are deleted without a copy (docs/safety.md "Deletion without a copy").
 - Not measured: what Steam Cloud does after `userdata\<id>` is removed and restored; whether Steam ever writes `steam.exe` as an icon. Both are in
   docs/manual-checks.md.
 
@@ -104,5 +103,5 @@ were split by `Start-Process`, and the game's acf was missing from the scenario'
 5. Operations made before this feature get the key and the install folder only, no Steam places.
 6. Steam's `.url` shortcuts (none belongs to a removed game here), `compatdata` (Proton, Linux only) and other games' stale empty keys (roadmap 3j) are not offered.
 7. Saves are found by name and for launcher games only; extend to every program if users ask.
-8. Other drives: leftovers on another drive stay Blocked until per-volume backups exist.
+8. Other drives: leftovers on another local NTFS drive are deleted without a copy (no undo); other kinds of drive stay Blocked `OtherVolume` until per-volume backups exist.
 9. The lab has no unelevated cold run (the guest driver is elevated): the cold wait is proven by the core test, the elevated refusal by `steam-cold`.

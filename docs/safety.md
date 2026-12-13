@@ -15,7 +15,7 @@ Store and MSIX packages (docs/store-apps.md): `WindowsApps` stays a protected tr
 package family; every root and every other tree (other users' profiles included) is checked as usual. `scan::eval_path` then accepts it only when it is
 the data folder of the target's own family (else `ProtectedPath`), and adds `AppStillInstalled` while that family is registered (an `Unverifiable` when
 that cannot be read). So `Packages` itself, a file inside a family folder, another family's folder and a `Package` candidate of a registry program
-are all blocked. The group is never preselected.
+are all blocked. Like every row without a block, the group is preselected (D1, below).
 
 Registry: a key exactly one level below an Uninstall or App Paths root; a value directly inside a Run key (never the key);
 a key one or two levels below a software root whose first component is not Microsoft, Classes, Policies, Wow6432Node, Clients, RegisteredApplications;
@@ -26,7 +26,7 @@ their block. The shell has its own rules, see below and docs/handlers.md.
 Two more shapes (docs/protocols.md): a protocol or ProgID key, `<root>\<one name>` (`safety::type_base`, same refusals as the shell base), and an
 extension key `<root>\.<ext>` or its default value (`safety::ext_base`, never a system extension). `references::type_problem` and `ext_problem` judge them
 in `scan::evaluate` and again at apply; a named value in one of the usage places (`usage::place_of`, docs/usage-traces.md) is a shape too and is judged by
-`usage::problem`; the group `Traces` is never preselected. A well-known scheme (`SYSTEM_SCHEMES`, `ms-*`) is never offered whole.
+`usage::problem`. A well-known scheme (`SYSTEM_SCHEMES`, `ms-*`) is never offered whole.
 One exception under Microsoft (`safety::MS_PRODUCTS`, scan section F2): the key `Software\Microsoft\<name>` of a product on the allow list is a shape too, see
 "Microsoft products" below. Every other key under `Software\Microsoft` stays `ProtectedRegistry "reserved vendor key"`.
 A revert (`RegRevert`, writes a recorded value back) is allowed only for: a named value directly in a Run key; the default value of a key exactly one
@@ -35,7 +35,7 @@ entries, Classes, Services, Microsoft, Policies, outside every root) is `Protect
 
 Hard blocks (never overridable, recomputed at apply): ProtectedPath, OutsideAllowedZone, NonCanonicalPath (parent is not canonical:
 8.3 names, trailing dot or space, junctions, SUBST), SharedWithOtherApp, AppStillInstalled, ProtectedRegistry, TooLarge (over 200000 files or
-5000 registry nodes), Unverifiable (any failure while computing identity: fail closed), OtherVolume (backups live on the data dir's volume),
+5000 registry nodes), Unverifiable (any failure while computing identity: fail closed), OtherVolume (the path lies on another drive that is not a local NTFS volume; another local NTFS drive is deleted without a copy, see "Deletion without a copy" below),
 Unsupported (a driver, a per-user service, an unknown service type, a task with an action other than a program, a file-type menu entry that runs through
 a COM handler or a submenu, a command with extra values such as a Windows Installer descriptor, a machine-wide command (HKLM shell, Run value or App Paths
 default) that names a variable whose value depends on the user: report only).
@@ -52,7 +52,7 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
   folder equals or lies inside the target's own install or derived folder (`ops::others`; a program's Windows 11 menu identity must not block that
   program's own settings). A package anchors like a program through its display name and publisher (settings folders and Software keys by name) and
   through its installed folder (a registry text that points into it is another app's). A package read that fails does not stop the scan: the plan says
-  so (`Plan.packages_unread`) and preselects nothing.
+  so (`Plan.packages_unread`) and `ops::note_unread` preselects nothing.
 - Their anchors: install folder, uninstaller exe and icon, plus their existing settings folders (`<AppData>\[<publisher>\]<name>`) and
   Software keys, named by the same rule as the target's own settings candidates (`scan::name_pairs`, every name variant including the
   version-free one). An app without InstallLocation also gets a derived folder (its uninstaller's folder when the icon sits beside it,
@@ -79,11 +79,11 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
 ## Startup entries (`startup.rs`, docs/startup.md)
 A startup entry is switched only when it is not `report_only` (RunOnce, policy Run, links, packages, unknown approved flags) and has no block: `ProtectedPath` for a Windows place (`system`), a security product (Security Center),
 an unverifiable state. Deleting adds the Windows place block and the `revived` check (the file must still be confirmed gone at apply) and refuses stored-password tasks and own-account services. Candidates of the
-broken-entry delete are Weak (`TargetMissing` +15) and never preselected. The registry rule accepts named values of the non-policy Run keys (`env.startup.keys`) as RegValue targets.
+broken-entry delete are Weak (`TargetMissing` +15); the apply is the manager's own dialog (`selected: false`). The registry rule accepts named values of the non-policy Run keys (`env.startup.keys`) as RegValue targets.
 
 ## Browser extensions (`browser.rs`, docs/browser-extensions.md)
 - Shapes: `browser::shape_of` recognises an extension key (`...\Extensions\<id>`), a Firefox sideload value, a native messaging host key and a numbered force-install value, each only at its exact depth and only in a place of the table. `registry_blocks` lets such a target through (no hard block) and `browser::problem` judges it: untied, claimed by another program, Windows' own, and the five policy rules (managed machine, local Group Policy, a gap in the numbered list, another hive's list, bad data).
-- Groups `Browser` and `Policies` are never preselected. Host keys are `Group::Registry` and follow the ordinary rule.
+- Groups `Browser` and `Policies` are preselected like every unblocked row (D1); the window and the CLI ask before they act. Host keys are `Group::Registry`.
 - A reading rule for everything here: the registry is read, a browser profile is read only by the manager and only in a non-elevated process; no browser is started by the scan.
 
 ## Package managers (`manager/`, docs/package-managers.md)
@@ -102,7 +102,7 @@ may share `Software\Microsoft\Teams`.
 | `PowerToys` | PowerToys, PowerToys (Preview) | none |
 | `Teams` | Microsoft Teams classic, Microsoft Teams, Teams Machine-Wide Installer | `MSTeams_8wekyb3d8bbwe`, `MicrosoftTeams_8wekyb3d8bbwe` |
 
-The key is offered (group Data, never preselected, F2 in `scan.rs`) only when all hold: the program is a Win32 entry (not a package, not a forced
+The key is offered (group Data, F2 in `scan.rs`) only when all hold: the program is a Win32 entry (not a package, not a forced
 removal); its publisher is Microsoft (`scan::is_microsoft`, "Microsoft", "Microsoft Corporation", "Microsoft Corp."); one of its name variants equals an
 owner name of the entry (`ms_entry_of`); no other installed program matches an owner name of the same entry (`anchors_of` adds the key to the anchors, so
 the key is `SharedWithOtherApp`); no blocking package is registered for the user (`msix::registered`; a failed read is `Unverifiable`); and, for HKLM,
@@ -124,9 +124,13 @@ Trace evidence (a trusted journal only, see docs/tracing.md): TraceCreated +100 
 holds it or lies inside it, or also has positive heuristic evidence; +50 (`W_TRACE_FAR`) otherwise; TraceModified +50 (`W_TRACE_MODIFIED`) on reverts.
 MsiComponent (docs/msi.md) only tops up: to 50 (`W_MSI`) for a registered file or a component folder named like the program, to 35 (`W_MSI_FOLDER`) for any other component folder, never above the other evidence; it never makes a candidate Safe. `InnoLog` (docs/inno.md) uses the same two caps for the logged paths of an Inno Setup uninstaller (section N), and the two manifest codes share one budget (`top_up_manifest`), so together they never reach Safe either; a log that another account can write steers the scan only through a name-bound folder in the user's own AppData roots.
 A package's own leftovers (docs/store-apps.md): its AUMID shortcuts (`shell:AppsFolder\<family>!<app>`, RefersToInstallDir +30, ExactName +20, TargetMissing +15
-once the family is gone) and, when Windows left it, its data folder (ExactAnchor +60, TargetMissing +15 = 75): Review, never preselected.
-Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected only if Safe, not in the Data, Revert, Services, Handlers, Package, Traces, Firewall, Browser or Policies group and without
-`UserDataLikely` (`default_selected`), so install-dir children (at most 45 without a trace) are never preselected. Expected values are asserted in
+once the family is gone) and, when Windows left it, its data folder (ExactAnchor +60, TargetMissing +15 = 75): Review.
+Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. **Every row without a block is preselected** (`default_selected`, the owner's decision D1,
+2026-12): the review is the user's check and the blocks are the only refusals. Group, tier, `UserDataLikely` and a forced removal (Q1) no longer keep a row
+unticked. What the apply still asks before it acts is a confirmation, not a missing tick: services and tasks, reverts and rows deleted without a copy
+(`uni apply` skips them from the default choice unless `--confirm-system`, `--confirm-reverts` or `--confirm-no-copy` is given, docs/cli.md; the window asks in
+dialogs). Two cases clear every tick: `ops::note_unread` (the Store packages or Chocolatey could not be read, so the sharing check is incomplete) and a member of a
+Chocolatey record with a blocked member (`scan::scan`, the record is one choice). The managers' own dialogs (startup, browser) keep `selected: false`. Expected values are asserted in
 `tests/scan.rs` and `tests/trace.rs`. The weights are calibrations, not measurements.
 
 ## Hidden programs (`inventory.rs`, `ops.rs`)
@@ -159,4 +163,31 @@ Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. Preselected on
 - Lab proof: `shared-suite-hidden` (the nested plugin hidden) was FAIL before the change (run 20261118-235415, 7 unblocked offers removed) and PASS after
   (run 20261119-000039).
 
-Look-alike folders as candidates (docs/lookalike-names.md "Removal", switched off): the group `lookalike` is always Weak (`W_LOOKALIKE = 15`, below `REVIEW_AT`, a `const` assert), never preselected, never ticked by a group box or Ctrl+A, needs `--confirm-lookalike` in the CLI; a folder another listed program names (equal name, tool-prefix parent, sibling token, a child named like it), another program's install or settings folder, the install folder's family, and Epic's install records block it; every read fails closed.
+Look-alike folders as candidates (docs/lookalike-names.md "Removal", switched off): the group `lookalike` is always Weak (`W_LOOKALIKE = 15`, below `REVIEW_AT`, a `const` assert), preselected like every unblocked row (D1), `--confirm-lookalike` is accepted and ignored; a folder another listed program names (equal name, tool-prefix parent, sibling token, a child named like it), another program's install or settings folder, the install folder's family, and Epic's install records block it; every read fails closed.
+
+## Deletion without a copy (D2, roadmap simplify-review)
+The quarantine lives in the store's data folder, so a copy cannot be made across volumes. A path on **another local NTFS volume** (file system name `NTFS`, drive
+type fixed or removable, `paths::local_ntfs`) is therefore deleted for good, with no backup, after one confirmation:
+- Scan (`scan::eval_path`): such a path gets no `OtherVolume` block. `Candidate.no_copy` is set in `scan::make` when the identity's volume differs from the data folder's
+  and no `OtherVolume` or `Unverifiable` block stands. Any other other-volume path (a network drive, exFAT, ReFS, a UNC path, an unreadable volume) keeps
+  `OtherVolume` with the detail `NOT_LOCAL_NTFS`. An unreadable data volume keeps `Unverifiable` and is refused at apply (`DATA_VOLUME_UNKNOWN`).
+- Apply (`ops::no_copy_branch`, a pure function of the live volume, the data volume, the plan row's `no_copy` and `local_ntfs`): quarantine when the volumes are equal;
+  no copy only when they differ, the object is local NTFS and the plan row said `no_copy`; otherwise `Changed` with `NO_COPY_UNSEEN` (the volume changed since the
+  scan: look again) or `Blocked` (`NOT_LOCAL_NTFS`, `DATA_VOLUME_UNKNOWN`).
+- The delete (`paths::delete_checked`): the object is opened as itself and its identity compared with the plan's; another object is left alone (`Changed`). A file or a
+  link is deleted through that handle (a link as the link, never its target; read-only included). A folder is held without delete sharing, renamed through the handle to
+  its tomb `~uni<item index>` in the same parent, emptied child by child (`remove_dir_all` does not follow links) and deleted through the same handle: a folder with
+  an open file inside fails the rename (error 5) with nothing deleted (`Locked`/`AccessDenied`), and nothing is ever deleted by path after the check.
+- The record (`ItemRecord.no_copy = { id, tomb }`) is saved before the delete starts, with no quarantine path. Success: `Removed` with the detail `DELETED_NO_COPY`.
+  A delete that fails part-way renames the folder back under its own name: `Failed` with `PARTLY_DELETED` (scan again; never retried). If the rename back fails too, the
+  item stays `InProgress` and the next apply of the operation (retry, "Повторить", `uni apply --retry`) finishes it (`ops::finish_tombs`: only a stored name of the
+  shape `~uni<1 to 6 digits>`, only in the parent of the item's own path, only a plain folder whose identity equals the record's; anything else is `Changed`). A scan, a
+  purge and the package flow only look at a tomb (`recover_in_progress` closes a record only when the original and the tomb are both certainly absent).
+- Restore: these items have no backup. `uni history` and `uni restore` say "N item(s) were deleted without a backup and cannot be restored"; an operation of only such
+  items offers no restore (`uni restore` exits 2); when everything else was restored the operation ends `PartiallyRestored` with `NO_COPY_LEFT`. `retention_from` never
+  ages out an operation that holds no backup.
+- A protected operation's quarantine volume is the ProgramData volume, so leftovers in a profile on another NTFS drive become no-copy rows for it; a portable copy of the
+  program (docs/portable.md) on another drive does the same for every file leftover on C:.
+- Shortcuts (`// shortcut:` in `paths.rs`, `scan.rs`): an interrupted folder delete is finished only by the next apply of that operation; a delete that fails part-way
+  leaves the folder partly deleted; no-copy needs a local NTFS volume (upgrade: measure ReFS, exFAT, SMB); there is no per-volume quarantine (upgrade: one quarantine folder
+  per volume if users want undo across drives).

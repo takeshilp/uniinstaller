@@ -341,27 +341,27 @@ fn the_folder_comes_from_the_acf_and_the_control_game_is_left_alone() {
     assert!(paths.iter().any(|x| x.ends_with("game.exe")), "{paths:?}");
     let root = sandbox::steam_root(&f.env);
     assert!(!paths.iter().any(|x| uni_core::paths::is_inside(x, &root.join(r"steamapps\common\Sandbox Control Game"))), "the control game's files are never offered");
-    // the emptied key is offered at 60 (Review), not preselected; nothing is
+    // the emptied key is offered at 60 (Review); D1 ticks it like every unblocked row, so the score and tier are what the review shows
     let k = p.candidates.iter().find(|c| matches!(&c.target, Target::RegKey { key: k } if k.path.ends_with("Steam App 4242"))).unwrap();
     assert_eq!((k.score, k.tier, k.blocks.is_empty()), (60, Tier::Review, true), "{:?}", k.evidence);
-    assert!(p.candidates.iter().all(|c| !c.selected), "{:?}", p.candidates.iter().filter(|c| c.selected).map(|c| &c.id).collect::<Vec<_>>());
+    assert!(p.candidates.iter().all(|c| c.tier != Tier::Safe && c.selected == c.blocks.is_empty()), "{:?}", p.candidates.iter().map(|c| (&c.id, c.tier)).collect::<Vec<_>>());
 }
 
 #[test]
-fn the_key_is_blocked_while_steam_lists_the_game_and_preselection_is_pinned() {
+fn the_key_is_blocked_while_steam_lists_the_game_and_only_its_own_key_is_safe() {
     let f = steam();
     // listed: preview offers the key with the block
     let before = ops::preview(&f.env, GAME_ID).unwrap();
     let k = before.candidates.iter().find(|c| matches!(&c.target, Target::RegKey { key: k } if k.path.ends_with("Steam App 4242"))).unwrap();
     assert!(k.blocks.iter().any(|b| b.code == BlockCode::AppStillInstalled && b.detail.contains("Steam library")), "{:?}", k.blocks);
-    // D8: the only candidate of a Steam game that can be preselected is its own key with values that point into the confirmed folder
+    // D8: the only Safe candidate of a Steam game is its own key with values that point into the confirmed folder (D1 ticks the weaker rows too)
     let f = steam();
     let p = plan_after_removal(&f, STEAM_CONTROL, CONTROL_ID, false);
-    let selected: Vec<&str> = p.candidates.iter().filter(|c| c.selected).map(|c| c.id.as_str()).collect();
+    let selected: Vec<&str> = p.candidates.iter().filter(|c| c.tier == Tier::Safe).map(|c| c.id.as_str()).collect();
     assert_eq!(selected.len(), 1, "{selected:?}");
     assert!(selected[0].starts_with("key:hkcu64:") && selected[0].ends_with("steam app 4343"), "{selected:?}");
-    let k = p.candidates.iter().find(|c| c.selected).unwrap();
-    assert_eq!((k.score, k.tier), (90, Tier::Safe), "{:?}", k.evidence);
+    let k = p.candidates.iter().find(|c| c.tier == Tier::Safe).unwrap();
+    assert_eq!((k.score, k.tier, k.selected), (90, Tier::Safe, true), "{:?}", k.evidence);
 }
 
 #[test]
@@ -508,7 +508,7 @@ fn places_are_offered_for_the_signed_in_account_only() {
     ] {
         let c = candidate(&p, &path).unwrap_or_else(|| panic!("{} is offered", path.display()));
         assert_eq!(c.group, group, "{}", path.display());
-        assert!(c.blocks.is_empty() && !c.selected, "{}: {:?}", path.display(), c.blocks);
+        assert!(c.blocks.is_empty() && c.selected, "{}: {:?}", path.display(), c.blocks);
         assert!(c.evidence.iter().any(|e| e.code == EvidenceCode::ExactAnchor) && c.evidence.iter().any(|e| e.code == EvidenceCode::TargetMissing && e.detail.contains("no longer lists")));
         assert!(c.score <= 75 && c.tier != Tier::Safe, "{}: {} {:?}", path.display(), c.score, c.tier);
     }
@@ -522,7 +522,7 @@ fn places_are_offered_for_the_signed_in_account_only() {
     let codes: Vec<EvidenceCode> = icon[0].evidence.iter().map(|e| e.code).collect();
     assert_eq!(codes, [EvidenceCode::ExactAnchor, EvidenceCode::TargetMissing], "{:?}", icon[0].evidence);
     assert!(icon[0].blocks.is_empty(), "{:?}", icon[0].blocks);
-    assert!(p.candidates.iter().all(|c| !c.selected), "only an orphaned key with values is ever preselected");
+    assert!(p.candidates.iter().all(|c| c.tier != Tier::Safe && c.selected), "only an orphaned key with values is ever Safe");
 }
 
 #[test]

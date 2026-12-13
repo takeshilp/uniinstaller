@@ -243,12 +243,12 @@ fn scoop_places_are_offered_after_the_program_is_gone_and_never_preselected() {
     let p = plan_of(&f, &op.id);
     let persist = cand(&p, r"persist\sandbox-git").unwrap();
     assert!(persist.blocks.is_empty(), "{:?}", persist.blocks);
-    assert!(!persist.selected && persist.group == Group::Data);
+    assert!(persist.selected && persist.group == Group::Data);
     let cache = cand(&p, "sandbox-git#2.40.0#abc.zip").expect("cache file");
-    assert!(cache.blocks.is_empty() && !cache.selected);
-    assert!(p.candidates.iter().all(|c| !c.selected || c.blocks.is_empty()));
+    assert!(cache.blocks.is_empty() && cache.selected);
+    assert!(p.candidates.iter().all(|c| c.selected == c.blocks.is_empty()));
     if let Some(c) = cand(&p, r"appdata\sandbox-git") {
-        assert!(!c.selected, "a name alone never preselects: {:?}", c.evidence);
+        assert!(c.tier != Tier::Safe, "a name alone is never Safe: {:?}", c.evidence);
     }
     // apply and restore the persist folder
     let done = ops::apply(&f.env, &op.id, std::slice::from_ref(&persist.id)).unwrap();
@@ -285,7 +285,7 @@ fn the_chocolatey_record_is_one_choice() {
     let p = plan_of(&f, &op.id);
     let rec: Vec<&Candidate> = p.candidates.iter().filter(|c| c.together.is_some()).collect();
     assert_eq!(rec.len(), 3, "lib of the package and of its meta, one snapshot: {:?}", p.candidates.iter().map(|c| &c.target).collect::<Vec<_>>());
-    assert!(rec.iter().all(|c| c.blocks.is_empty() && !c.selected && c.score <= 75), "{:?}", rec.iter().map(|c| &c.blocks).collect::<Vec<_>>());
+    assert!(rec.iter().all(|c| c.blocks.is_empty() && c.selected && c.score <= 75), "{:?}", rec.iter().map(|c| &c.blocks).collect::<Vec<_>>());
     let one = vec![rec[0].id.clone()];
     assert_eq!(ops::apply(&f.env, &op.id, &one).unwrap_err().0, manager::MANAGER_RECORD_SPLIT);
     assert!(m(&f).join(r"choco\lib\sandbox-choco").exists(), "nothing was touched");

@@ -176,14 +176,14 @@ fn leftovers_from_the_manifest() {
     let keep = pd.join("Msi Keep Data");
     let settings = pd.join(r"Msi Vendor\Msi Bare");
     let c = cand(&op, &bare);
-    assert_eq!((c.evidence.iter().map(|e| (e.code, e.points)).collect::<Vec<_>>(), c.tier, c.group, c.selected), (vec![(EvidenceCode::MsiComponent, 50)], Tier::Review, Group::ProgramFiles, false), "named like the program: {:?}", c.blocks);
+    assert_eq!((c.evidence.iter().map(|e| (e.code, e.points)).collect::<Vec<_>>(), c.tier, c.group, c.selected), (vec![(EvidenceCode::MsiComponent, 50)], Tier::Review, Group::ProgramFiles, true), "named like the program: {:?}", c.blocks);
     assert!(c.blocks.is_empty(), "{:?}", c.blocks);
     let c = cand(&op, &keep);
-    assert_eq!((c.evidence.iter().map(|e| (e.code, e.points)).collect::<Vec<_>>(), c.tier, c.group, c.selected), (vec![(EvidenceCode::MsiComponent, 35)], Tier::Weak, Group::Data, false), "{:?}", c.blocks);
+    assert_eq!((c.evidence.iter().map(|e| (e.code, e.points)).collect::<Vec<_>>(), c.tier, c.group, c.selected), (vec![(EvidenceCode::MsiComponent, 35)], Tier::Weak, Group::Data, true), "{:?}", c.blocks);
     assert!(c.blocks.is_empty(), "{:?}", c.blocks);
     // Section E found it by name: Windows Installer only tops it up.
     let c = cand(&op, &settings);
-    assert_eq!((c.score, msi_points(c), c.tier, c.selected), (50, Some(20), Tier::Review, false), "{:?} {:?}", c.evidence, c.blocks);
+    assert_eq!((c.score, msi_points(c), c.tier, c.selected), (50, Some(20), Tier::Review, true), "{:?} {:?}", c.evidence, c.blocks);
 
     blocked(cand(&op, &pd.join("Msi Shared")), BlockCode::SharedWithOtherApp, "another product or another user");
     blocked(cand(&op, &pd.join("Msi Permanent")), BlockCode::SharedWithOtherApp, "permanent");
@@ -201,7 +201,7 @@ fn leftovers_from_the_manifest() {
     ] {
         assert!(!has(&op, &p), "{} must not be offered", p.display());
     }
-    assert!(plan(&op).candidates.iter().all(|c| !(c.selected && msi_points(c).is_some())));
+    assert!(plan(&op).candidates.iter().all(|c| !(c.tier == Tier::Safe && msi_points(c).is_some())), "Windows Installer evidence alone never makes a row Safe (D1 ticks the weaker ones)");
 
     // Windows Installer lists the program again: nothing it registers may go.
     set(&comp(&f, MACHINE, "C1"), PS, &bare.join("app.exe").to_string_lossy());

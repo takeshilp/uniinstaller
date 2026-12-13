@@ -34,7 +34,7 @@ What a portable copy leaves on a machine: the user store (once something is remo
 the signature AppContainer profile, and Windows' own traces of any exe that runs (Prefetch, MuiCache, UserAssist).
 
 ### D1: why operations stay on the machine
-1. **Quarantine volume.** A leftover on another volume than the data folder is Blocked `OtherVolume`. From a stick or `D:` an unelevated portable copy could remove almost nothing on `C:`.
+1. **Quarantine volume.** A leftover on another volume than the data folder cannot be quarantined: on a local NTFS volume it is deleted for good (no copy, pre-ticked, one confirmation; docs/safety.md "Deletion without a copy"), on anything else it is Blocked `OtherVolume`. From a stick or `D:` an unelevated portable copy therefore deletes every file leftover on `C:` without a backup, and the apply says how many rows that is. Before D2 it could remove almost nothing on `C:`.
 2. **Machine binding.** Manifests name this machine's paths, keys, services and rules; a restore on another machine would write them there.
 3. **Tampering.** A portable folder can be writable by others (`D:\` gives Authenticated Users `0x1301bf`, measured; FAT and exFAT have no ACLs). A forged manifest or `.reg` backup would steer the user's own restore.
 4. **Unplugging.** Pulling a stick during an apply would leave files half-moved.

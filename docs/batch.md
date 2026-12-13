@@ -22,9 +22,9 @@ program afterwards, with the existing review and result screens. Core: `crates/c
   skipped or not started), its anchors (install folder, uninstaller, icon, derived folder, name-derived settings folders and keys, Uninstall entry,
   registry text pointing into its folder) block the target's overlapping candidates with `SharedWithOtherApp`. Once its Uninstall entry is gone it
   is no longer "another app", so a later scan of the target can offer what they shared (the version-free settings of "Editor 1" and "Editor 2"; a
-  plugin folder inside a host's folder, Review 45, not preselected). Both reviews can show the same item; the second apply ends `NotFound`
+  plugin folder inside a host's folder, Review 45). Both reviews can show the same item; the second apply ends `NotFound`
   ("уже удалено"). Test `shared_files_follow_the_live_list`: Sandbox Suite and Sandbox Shared Tool; the `Shared Tool` folder is Blocked while
-  Shared Tool is installed, and offered unticked, without the block, once its entry is gone.
+  Shared Tool is installed, and offered ticked (D1), without the block, once its entry is gone.
 - **D3. A batch record, no field on `Operation`.** Rejected: `Operation.batch` (the helper `Begin` request would gain a field, every
   `Operation { .. }` literal changes, and queued-but-not-started programs would still need a home); no persistence (a crash, a closed window or an
   uninstaller that restarts Windows would forget the queue). The record is UI metadata: the helper never reads it and it never starts anything

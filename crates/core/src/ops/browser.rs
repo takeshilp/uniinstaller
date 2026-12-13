@@ -67,7 +67,7 @@ fn build_plan(env: &Env, op: &Operation, refs: &[BrowserRef], old: Option<&Plan>
         let evidence = if r.weak { vec![ev(EvidenceCode::TargetMissing, W_TARGET_MISSING, "the file this entry names is gone or the key is empty")] } else { vec![] };
         let score: i32 = evidence.iter().map(|x| x.points).sum();
         let tier = tier(score, !e.blocks.is_empty());
-        candidates.push(Candidate { id: target_key(&r.target), group: r.group, target: r.target.clone(), size: e.size, evidence, blocks: e.blocks, score, tier, selected: false, ident: e.ident, together: None, needs_rights: false });
+        candidates.push(Candidate { id: target_key(&r.target), group: r.group, target: r.target.clone(), size: e.size, evidence, blocks: e.blocks, score, tier, selected: false, ident: e.ident, together: None, needs_rights: false, no_copy: false });
     }
     candidates.sort_by_key(|c| (c.group, c.id.clone()));
     let mut plan = Plan {

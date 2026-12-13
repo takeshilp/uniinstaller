@@ -135,7 +135,7 @@ fn only_dangling_records_become_candidates() {
             if !roots.iter().any(|r| key.same(r) || key.below(r).is_some()) {
                 continue;
             }
-            assert!(c.group == Group::Handlers && !c.selected && matches!(&c.target, Target::RegKey { key } if handler_base(&f.env, key).is_some()), "{c:?}");
+            assert!(c.group == Group::Handlers && c.selected && matches!(&c.target, Target::RegKey { key } if handler_base(&f.env, key).is_some()), "{c:?}");
             shells.push(c.id.clone());
         }
     }

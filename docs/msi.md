@@ -6,7 +6,7 @@ keeps shared files, the measurements and the shortcuts. Code: `msi.rs`, section 
 ## Purpose
 After a clean msiexec uninstall most registered files are gone (msiexec removes them; what stays is permanent, shared or locked). The value
 is in the component **folders** that survive with runtime files (logs, caches, settings). This covers the MSI programs with an empty
-InstallLocation, which otherwise get no program-file leftovers. Nothing is ever Safe or preselected because of this evidence.
+InstallLocation, which otherwise get no program-file leftovers. Nothing is ever Safe because of this evidence.
 
 ## Capture
 - When: `ops::begin`, right before the operation is created, so before the vendor uninstaller can remove the registrations. Every route

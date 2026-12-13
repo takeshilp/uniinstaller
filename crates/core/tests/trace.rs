@@ -419,25 +419,25 @@ fn trace_install_uninstall_apply_restore() {
     assert_eq!(state(c), (100, Tier::Safe, true), "{:?}", c.evidence);
     assert_eq!(c.group, Group::ProgramFiles);
     assert!(!has_cand(plan, r"sandbox traced\bin"), "the outer folder replaces its children");
-    // Created and unchanged, but not near the program (a background writer looks the same): Review, not preselected.
+    // Created and unchanged, but not near the program (a background writer looks the same): Review, ticked by D1 (but never Safe).
     let c = cand(plan, r"pfx86\other updater");
-    assert_eq!((state(c), trace_points(c)), ((50, Tier::Review, false), Some(50)), "{:?}", c.evidence);
+    assert_eq!((state(c), trace_points(c)), ((50, Tier::Review, true), Some(50)), "{:?}", c.evidence);
     let c = cand(plan, r"roaming\trace soft");
-    assert_eq!((state(c), trace_points(c), c.group), ((50, Tier::Review, false), Some(50), Group::Data), "despite its Cache child: {:?}", c.evidence);
+    assert_eq!((state(c), trace_points(c), c.group), ((50, Tier::Review, true), Some(50), Group::Data), "despite its Cache child: {:?}", c.evidence);
     // App Paths: heuristic evidence plus the trace.
     let c = cand(plan, r"apppaths\traced.exe");
     assert_eq!((c.tier, c.selected, trace_points(c)), (Tier::Safe, true, Some(100)), "{:?}", c.evidence);
-    // Settings keys the install created (Data group): offered, never preselected.
+    // Settings keys the install created (Data group): offered and ticked by D1.
     for suffix in [r"\software\trace soft", r"\software\trace soft\sandbox traced"] {
         let c = cand(plan, suffix);
-        assert!(c.blocks.is_empty() && !c.selected && c.group == Group::Data, "{suffix}: {c:?}");
+        assert!(c.blocks.is_empty() && c.selected && c.group == Group::Data, "{suffix}: {c:?}");
     }
     // Values that existed before: no deletion of their key, a revert instead.
     assert!(!has_cand(plan, r"apppaths\shared-tool.exe"), "the key of an attributable value is never offered for deletion");
     assert!(!plan.candidates.iter().any(|c| c.id.starts_with("value:") && c.id.ends_with("run|sandboxtraced")), "the revert replaces the deletion of the Run value");
     let reverts: Vec<&Candidate> = plan.candidates.iter().filter(|c| c.group == Group::Revert).collect();
     assert_eq!(reverts.len(), 4, "{:#?}", reverts.iter().map(|c| &c.id).collect::<Vec<_>>());
-    assert!(reverts.iter().all(|c| !c.selected && c.id.starts_with("revert:")));
+    assert!(reverts.iter().all(|c| c.selected == c.blocks.is_empty() && c.id.starts_with("revert:")));
     for r in &reverts {
         let blocked = r.id.ends_with(r"sandbox soft\sandbox notes|installdir");
         assert_eq!(!r.blocks.is_empty(), blocked, "{}: {:?}", r.id, r.blocks);
@@ -496,7 +496,7 @@ fn changed_objects_lose_trace_evidence() {
     }
     for name in ["data.bin", "user.txt"] {
         let c = cand(plan, &format!(r"sandbox traced\{name}"));
-        assert_eq!((trace_points(c), c.score, c.tier, c.selected), (None, 45, Tier::Review, false), "{name}: {:?}", c.evidence);
+        assert_eq!((trace_points(c), c.score, c.tier, c.selected), (None, 45, Tier::Review, true), "{name}: {:?}", c.evidence);
     }
     assert!(!has_cand(plan, r"pfx86\other updater") && !plan.candidates.iter().any(|c| c.id.contains("other updater")), "a changed folder away from the program is never entered");
 }

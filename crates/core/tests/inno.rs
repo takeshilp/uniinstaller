@@ -239,16 +239,16 @@ fn leftovers_from_the_log() {
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
 
     let c = cand(&op, &appid);
-    assert_eq!((inno_points(c), c.tier, c.selected, c.blocks.is_empty()), (Some(50), Tier::Review, false, true), "AppId-named folder: {:?} {:?}", c.evidence, c.blocks);
+    assert_eq!((inno_points(c), c.tier, c.selected, c.blocks.is_empty()), (Some(50), Tier::Review, true, true), "AppId-named folder: {:?} {:?}", c.evidence, c.blocks);
     let c = cand(&op, &plain);
-    assert_eq!((inno_points(c), c.tier, c.selected), (Some(35), Tier::Weak, false), "{:?} {:?}", c.evidence, c.blocks);
+    assert_eq!((inno_points(c), c.tier, c.selected), (Some(35), Tier::Weak, true), "{:?} {:?}", c.evidence, c.blocks);
     let c = cand(&op, &own_lnk);
     // section C already found it (Safe); the log only tops up, so it adds nothing
     assert_eq!((inno_points(c), c.group), (Some(0), Group::Shortcuts), "the program's own shortcut: {:?}", c.evidence);
     for (p, why) in [(&other_lnk, "a shortcut of another edition (its target exists elsewhere)"), (&publisher, "a folder named like the publisher"), (&holder, "a folder that holds another candidate")] {
         assert!(!cand_inno(&op, p), "{why}");
     }
-    assert!(plan(&op).candidates.iter().all(|c| !c.selected || c.evidence.iter().any(|e| e.code != EvidenceCode::InnoLog && e.points > 0)), "never preselected by the log alone");
+    assert!(plan(&op).candidates.iter().all(|c| c.tier != Tier::Safe || c.evidence.iter().any(|e| e.code != EvidenceCode::InnoLog && e.points > 0)), "the log alone never makes a row Safe (D1 ticks Review and Weak rows too)");
     assert!(other_exe.exists());
 }
 

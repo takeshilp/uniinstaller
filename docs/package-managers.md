@@ -25,7 +25,7 @@ Written from the plan of 2026-12-11 (revision 2, the owner's decisions Q1 to Q5)
 
 ## Scan and safety
 - Every root found, in every process, is a protected root (Scoop: root, `apps`, `persist`, `shims`, `buckets`, `cache`, `modules`; Chocolatey: root, `lib`, `lib-bad`, `lib-bkp`, `.chocolatey`, `bin`, `tools`, `logs`, `extensions`, `helpers`, `config`, `redirects`, `cache`). Scoop apps and `choco:` rows join `ops::others`. `force.rs` refuses a pick inside a manager folder, except a pick inside a Scoop app, which is mapped to the listed program.
-- Places (section M of `scan.rs`): Scoop `persist\<name>` and `cache\<name>#*` files (Data, never preselected); after an own-uninstaller run of a Chocolatey row, its `lib\<id>`, `.chocolatey\<id>.*` and the meta's two, as **one choice** (same `Candidate.together`; a partial choice is refused with `MANAGER_RECORD_SPLIT`; restore takes the whole group). A place loses only `OutsideAllowedZone`, and only when `place_trusted` (unelevated and not protected, or inside the own profile, or `admin_only`).
+- Places (section M of `scan.rs`): Scoop `persist\<name>` and `cache\<name>#*` files (Data); after an own-uninstaller run of a Chocolatey row, its `lib\<id>`, `.chocolatey\<id>.*` and the meta's two, as **one choice** (same `Candidate.together`; a partial choice is refused with `MANAGER_RECORD_SPLIT`; restore takes the whole group). A place loses only `OutsideAllowedZone`, and only when `place_trusted` (unelevated and not protected, or inside the own profile, or `admin_only`).
 - A manager row has no publisher: a scan of `scoop:git` must not preselect `%APPDATA%\git` on the name alone (tested, W15).
 - No kill, no `--purge`, no `--force`, no `-x`; tool output and winget data never choose what is removed.
 

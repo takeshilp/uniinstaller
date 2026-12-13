@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use windows::Wdk::Storage::FileSystem::{FileRenameInformation, NtSetInformationFile};
 use windows::Win32::Foundation::{HANDLE, RtlNtStatusToDosError};
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_NAME_NORMALIZED, FILE_RENAME_INFO, FileDispositionInfo, FileDispositionInfoEx, GETFINALPATHNAMEBYHANDLE_FLAGS,
-    GetFileInformationByHandle, GetFinalPathNameByHandleW, SetFileInformationByHandle, VOLUME_NAME_DOS,
+    GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -640,7 +640,6 @@ fn rename_into(f: &File, dir: &File, name: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
-// shortcut: path leftovers on another volume than data_dir are Blocked (OtherVolume), add a per-volume quarantine folder if users need it.
 /// Moves `src` to `dst` (the quarantine) only if `src` is still the object the revalidation accepted as `id`: Ok(false) when another object is there
 /// now, and then nothing was moved. The object is moved by its handle, so a folder swapped into the path cannot redirect the move.
 pub fn move_checked(src: &Path, id: FileId, dst: &Path) -> io::Result<bool> {
@@ -651,6 +650,138 @@ pub fn move_checked(src: &Path, id: FileId, dst: &Path) -> io::Result<bool> {
     let (Some(dir), Some(name)) = (dst.parent(), dst.file_name()) else { return Err(io::ErrorKind::InvalidInput.into()) };
     rename_into(&f, &open_dir(dir)?, name)?;
     Ok(true)
+}
+
+/// The result of `delete_checked` and `finish_tomb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// Everything is deleted.
+    Done,
+    /// Another object is at the path (or at the tomb's name): nothing was touched.
+    Other,
+    /// The folder was renamed to its tomb and the delete failed part-way; the folder is back under its own name, partly deleted.
+    Partly,
+    /// The delete failed part-way and the folder could not be renamed back: it stays under its tomb name for the next apply to finish.
+    Stranded,
+}
+
+/// A folder opened as itself, held without delete sharing: while the handle lives nobody else can rename or delete it, and no folder above it can be
+/// renamed. DELETE access, so this handle renames and deletes it.
+fn open_pinned(p: &Path) -> io::Result<File> {
+    fs::OpenOptions::new().access_mode(DELETE | READ_ATTRIBUTES).share_mode(3).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(p)
+}
+
+/// Deletes the object of `f` through its handle: POSIX semantics (the name is gone at once), read-only files and folders included. The plain
+/// disposition is the fallback for a file system without the extended one.
+fn delete_any(f: &File) -> io::Result<()> {
+    let h = HANDLE(f.as_raw_handle());
+    let ex = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0) };
+    let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: each buffer has the type its class names and is passed with its size; the handle is valid and was opened with DELETE.
+    unsafe {
+        SetFileInformationByHandle(h, FileDispositionInfoEx, &ex as *const _ as *const _, std::mem::size_of_val(&ex) as u32)
+            .or_else(|_| SetFileInformationByHandle(h, FileDispositionInfo, &plain as *const _ as *const _, std::mem::size_of_val(&plain) as u32))
+    }
+    .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
+/// Whether the volume of `f` is a local NTFS volume: the file system is `NTFS` and the drive is not a network drive. Only then the identity and lock
+/// facts a delete without a copy relies on hold (docs/safety.md); an error is "cannot tell", and the caller treats it as no.
+// shortcut: the drive type is read from the drive letter (or the volume GUID) of the final path, so a network drive mapped into a folder of a local
+// NTFS volume reads as local if Windows reports its volume that way; upgrade: `FileRemoteProtocolInfo` once a measurement on such a mount shows it.
+pub fn local_ntfs(f: &File) -> io::Result<bool> {
+    let mut fs_name = [0u16; 32];
+    // SAFETY: the buffer is passed with its length; the handle is valid for the lifetime of `f`.
+    unsafe { GetVolumeInformationByHandleW(HANDLE(f.as_raw_handle()), None, None, None, None, Some(&mut fs_name[..])) }.map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
+    let n = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
+    if !String::from_utf16_lossy(&fs_name[..n]).eq_ignore_ascii_case("NTFS") {
+        return Ok(false);
+    }
+    let fp = final_path(f)?.to_string_lossy().into_owned();
+    let root: Vec<u16> = match fp.strip_prefix(r"\\?\") {
+        Some(r) if r.len() >= 3 && r.as_bytes()[1] == b':' && r.as_bytes()[2] == b'\\' => format!("{}\\", &r[..2]),
+        Some(r) if r.starts_with("Volume{") => match r.find('\\') {
+            Some(i) => format!(r"\\?\{}\", &r[..i]),
+            None => return Ok(false),
+        },
+        _ => return Ok(false), // a UNC path or anything else
+    }
+    .encode_utf16()
+    .chain(Some(0))
+    .collect();
+    // SAFETY: the root is a NUL-terminated wide string that lives through the call.
+    let kind = unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) };
+    Ok(matches!(kind, 2 | 3)) // DRIVE_REMOVABLE, DRIVE_FIXED
+}
+
+/// `local_ntfs` of the object at `p` (opened as itself, attributes only, so a protected object is no problem). Unreadable counts as no.
+pub fn local_ntfs_at(p: &Path) -> bool {
+    fs::OpenOptions::new().access_mode(READ_ATTRIBUTES).share_mode(7).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(p).and_then(|f| local_ntfs(&f)).unwrap_or(false)
+}
+
+/// Deletes `src` for good, only if it is still the object accepted as `id` (nothing is copied anywhere). Another object at the path: `Gone::Other` and
+/// nothing is touched. A file or a link goes through its own handle (a link as the link, never its target). A folder (`tomb` is its short name in the
+/// same parent, journalled by the caller first) is held without delete sharing, renamed to the tomb through that handle, emptied child by child and
+/// then deleted through the same handle: a folder with an open file inside fails the rename (error 5) with nothing deleted, and a folder swapped into
+/// the path later is never reached by path. A failure part-way renames the folder back under its own name when it can (`Partly`), else it stays
+/// under the tomb (`Stranded`).
+// shortcut: an interrupted folder delete (a crash between the rename and the last child) is finished only by the next apply of that operation, never
+// by a scan, a purge or a start-up sweep; upgrade: a sweep of `~uni<n>` tombs if users report stranded ones.
+// shortcut: a delete that fails part-way renames the folder back partly deleted; the item says so and is not retried; upgrade: a delete that
+// is retried where it stopped, if partly deleted folders show up in practice.
+pub fn delete_checked(src: &Path, id: FileId, tomb: Option<&OsStr>) -> io::Result<Gone> {
+    let probe = open_object(src)?;
+    let i = info(&probe)?;
+    if id_of(&i) != id {
+        return Ok(Gone::Other);
+    }
+    if i.dwFileAttributes & 0x10 == 0 || i.dwFileAttributes & REPARSE_ATTR != 0 {
+        delete_any(&probe)?;
+        return Ok(Gone::Done);
+    }
+    drop(probe);
+    let (Some(parent), Some(tomb), Some(name)) = (src.parent(), tomb, src.file_name()) else { return Err(io::ErrorKind::InvalidInput.into()) };
+    let pin = open_pinned(src)?;
+    if id_of(&info(&pin)?) != id {
+        return Ok(Gone::Other);
+    }
+    let dir = open_dir(parent)?;
+    rename_into(&pin, &dir, tomb)?;
+    let at = parent.join(tomb);
+    if consume(&pin, &at).is_ok() {
+        return Ok(Gone::Done);
+    }
+    Ok(if rename_into(&pin, &dir, name).is_ok() { Gone::Partly } else { Gone::Stranded })
+}
+
+/// The children of the pinned tomb `at` one by one (a folder child with `remove_dir_all`, which does not follow links; anything else through its own
+/// handle), then the tomb itself through the pin.
+fn consume(pin: &File, at: &Path) -> io::Result<()> {
+    if !final_path(pin).is_ok_and(|p| norm(&p) == norm(at)) {
+        return Err(io::Error::other("the held folder is not at its tomb name"));
+    }
+    for e in fs::read_dir(at)? {
+        let p = e?.path();
+        let md = fs::symlink_metadata(&p)?;
+        if md.is_dir() && md.file_attributes() & REPARSE_ATTR == 0 {
+            fs::remove_dir_all(&p)?;
+        } else {
+            delete_any(&open_object(&p)?)?;
+        }
+    }
+    delete_any(pin)
+}
+
+/// Finishes a delete that `delete_checked` left under its tomb name: only a plain folder at exactly `<dir>/<tomb>` whose identity is `id`, held as above.
+/// Anything else is `Gone::Other` and nothing is touched. A failure keeps the folder under the tomb (`Stranded`).
+pub fn finish_tomb(dir: &Path, tomb: &OsStr, id: FileId) -> io::Result<Gone> {
+    let at = dir.join(tomb);
+    let pin = open_pinned(&at)?;
+    let i = info(&pin)?;
+    if id_of(&i) != id || i.dwFileAttributes & 0x10 == 0 || i.dwFileAttributes & REPARSE_ATTR != 0 || !final_path(&pin).is_ok_and(|p| norm(&p) == norm(&at)) {
+        return Ok(Gone::Other);
+    }
+    Ok(if consume(&pin, &at).is_ok() { Gone::Done } else { Gone::Stranded })
 }
 
 // shortcut: one DELETE open per offered path, so an oplock on the file may break for that instant (as `rm.rs` does when it moves the file), upgrade: ask for
@@ -1185,6 +1316,127 @@ mod tests {
         assert!(is_reparse(&q.join("4_link")).unwrap());
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(decoy.join("f")).unwrap(), b"other");
+    }
+
+    #[test]
+    fn delete_checked_refuses_another_object_and_deletes_a_link_as_a_link() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let (a, decoy) = (r.join("a"), r.join("decoy"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&decoy).unwrap();
+        fs::write(decoy.join("keep"), b"k").unwrap();
+        // another object at the path: nothing is touched
+        fs::write(a.join("f"), b"x").unwrap();
+        let id = file_id(&a.join("f")).unwrap();
+        fs::remove_file(a.join("f")).unwrap();
+        fs::write(a.join("f"), b"new").unwrap();
+        assert_eq!(delete_checked(&a.join("f"), id, None).unwrap(), Gone::Other);
+        assert_eq!(fs::read(a.join("f")).unwrap(), b"new");
+        // the object that was checked goes, a read-only file too
+        let mut perm = fs::metadata(a.join("f")).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(a.join("f"), perm).unwrap();
+        assert_eq!(delete_checked(&a.join("f"), file_id(&a.join("f")).unwrap(), None).unwrap(), Gone::Done);
+        assert!(fs::symlink_metadata(a.join("f")).is_err());
+        // a junction is deleted as the link: its target survives
+        let link = r.join("link");
+        make_junction(&link, &decoy).unwrap();
+        assert_eq!(delete_checked(&link, file_id(&link).unwrap(), None).unwrap(), Gone::Done);
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(decoy.join("keep")).unwrap(), b"k", "the target of the link is untouched");
+        // a folder needs a tomb name
+        assert!(delete_checked(&decoy, file_id(&decoy).unwrap(), None).is_err());
+        assert!(decoy.join("keep").exists());
+    }
+
+    #[test]
+    fn delete_checked_takes_a_whole_tree_with_every_attribute() {
+        use std::os::windows::process::CommandExt;
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let tree = r.join("tree");
+        fs::create_dir_all(tree.join("sub").join("deep")).unwrap();
+        fs::write(tree.join("sub").join("deep").join("ro.txt"), b"ro").unwrap();
+        fs::write(tree.join("hidden.txt"), b"h").unwrap();
+        // read-only, hidden and system attributes on files and a folder
+        let attrib = |p: &Path, flags: &[&str]| {
+            let ok = std::process::Command::new("attrib").args(flags).arg(p).creation_flags(0x0800_0000).status().unwrap().success();
+            assert!(ok);
+            let a = fs::symlink_metadata(p).unwrap().file_attributes();
+            assert!(flags.iter().all(|f| a & match *f { "+R" => 1, "+H" => 2, _ => 4 } != 0), "{flags:?} set on {}", p.display());
+        };
+        attrib(&tree.join("sub").join("deep").join("ro.txt"), &["+R"]);
+        attrib(&tree.join("hidden.txt"), &["+S", "+H"]);
+        attrib(&tree.join("sub").join("deep"), &["+R"]);
+        // a junction inside points at a folder that must survive
+        let outside = r.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"k").unwrap();
+        make_junction(&tree.join("j"), &outside).unwrap();
+        let id = file_id(&tree).unwrap();
+        assert_eq!(delete_checked(&tree, id, Some(OsStr::new("~uni7"))).unwrap(), Gone::Done);
+        assert!(fs::symlink_metadata(&tree).is_err() && fs::symlink_metadata(r.join("~uni7")).is_err(), "nothing is left, no tomb either");
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"k", "a link inside is never followed");
+    }
+
+    #[test]
+    fn delete_checked_with_an_open_file_inside_fails_the_rename_and_deletes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let tree = r.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("a"), b"a").unwrap();
+        fs::write(tree.join("held"), b"h").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(tree.join("held")).unwrap(); // no delete sharing
+        let e = delete_checked(&tree, file_id(&tree).unwrap(), Some(OsStr::new("~uni1"))).unwrap_err();
+        assert!(matches!(io_status(&e), ItemStatus::AccessDenied | ItemStatus::Locked), "{e}");
+        assert!(tree.join("a").exists() && tree.join("held").exists() && fs::symlink_metadata(r.join("~uni1")).is_err(), "nothing was deleted or renamed");
+        drop(held);
+        assert_eq!(delete_checked(&tree, file_id(&tree).unwrap(), Some(OsStr::new("~uni1"))).unwrap(), Gone::Done);
+    }
+
+    #[test]
+    fn a_pinned_folder_cannot_be_opened_for_rename_or_delete_by_anyone_else() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let d = r.join("~uni1");
+        fs::create_dir(&d).unwrap();
+        let pin = open_pinned(&d).unwrap();
+        let e = open_object(&d).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(32), "a second DELETE open is a sharing violation while the pin is held: {e}");
+        assert!(fs::rename(&d, r.join("moved")).is_err(), "the held folder cannot be renamed");
+        drop(pin);
+        assert!(open_object(&d).is_ok());
+    }
+
+    #[test]
+    fn a_tomb_is_finished_only_when_it_is_the_recorded_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let r = canonical(t.path()).unwrap();
+        let tomb = r.join("~uni3");
+        fs::create_dir(&tomb).unwrap();
+        fs::write(tomb.join("f"), b"f").unwrap();
+        let other = FileId { volume: 1, index: 2 };
+        assert_eq!(finish_tomb(&r, OsStr::new("~uni3"), other).unwrap(), Gone::Other, "another identity");
+        assert!(tomb.join("f").exists());
+        // a link under the tomb's name is not a plain folder
+        let decoy = r.join("decoy");
+        fs::create_dir(&decoy).unwrap();
+        fs::write(decoy.join("keep"), b"k").unwrap();
+        let link = r.join("~uni4");
+        make_junction(&link, &decoy).unwrap();
+        assert_eq!(finish_tomb(&r, OsStr::new("~uni4"), file_id(&link).unwrap()).unwrap(), Gone::Other);
+        assert!(decoy.join("keep").exists());
+        assert_eq!(finish_tomb(&r, OsStr::new("~uni3"), file_id(&tomb).unwrap()).unwrap(), Gone::Done);
+        assert!(fs::symlink_metadata(&tomb).is_err());
+    }
+
+    #[test]
+    fn local_ntfs_is_true_for_a_folder_on_the_system_drive() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(local_ntfs_at(t.path()), "the temp folder lies on a local NTFS volume");
+        assert!(!local_ntfs_at(&t.path().join("missing")), "an unreadable path counts as no");
     }
 
     #[test]

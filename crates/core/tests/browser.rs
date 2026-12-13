@@ -89,7 +89,7 @@ fn blocked_by(c: &Candidate, code: BlockCode) -> bool {
 }
 
 #[test]
-fn an_extension_key_pointing_into_the_folder_is_offered_and_never_ticked() {
+fn an_extension_key_pointing_into_the_folder_is_offered_and_ticked_by_d1() {
     let f = fixture();
     let crx = notes_dir(&f.env).join("ext.crx");
     write(&crx, "crx");
@@ -101,7 +101,7 @@ fn an_extension_key_pointing_into_the_folder_is_offered_and_never_ticked() {
     let c = cand(&op, &k).expect("offered");
     assert_eq!(c.group, Group::Browser);
     assert!(c.blocks.is_empty(), "{:?}", c.blocks);
-    assert!(!c.selected, "an extension key is never ticked");
+    assert!(c.selected, "D1: an unblocked extension key is ticked; the apply of a browser group asks the window's dialog first");
     assert!(c.evidence.iter().any(|e| e.code == EvidenceCode::RefersToInstallDir));
     assert!(cand(&op, &other).is_none(), "a key of another path is not ours");
     // apply and restore
@@ -131,7 +131,7 @@ fn a_key_is_tied_by_the_id_a_host_manifest_named_before_the_uninstall() {
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
     let c = cand(&op, &a).expect("offered by id");
     assert!(c.evidence.iter().any(|e| e.code == EvidenceCode::RefersToInstallDir && e.detail.contains("host.json")), "{:?}", c.evidence);
-    assert!(c.blocks.is_empty() && !c.selected, "{c:?}");
+    assert!(c.blocks.is_empty() && c.selected, "{c:?}");
     assert!(cand(&op, &stranger).is_none(), "an id nobody named is not ours");
     // the stored op survives a reload with its ids
     assert_eq!(ops::load(&f.env, &op.id).unwrap().ext_ids.len(), 2);
@@ -220,7 +220,7 @@ fn a_host_key_whose_manifest_is_gone_is_safe_and_ticked() {
 }
 
 #[test]
-fn a_host_key_with_a_live_manifest_is_review_not_ticked() {
+fn a_host_key_with_a_live_manifest_is_review_not_safe() {
     let f = fixture();
     let m = notes_dir(&f.env).join("host.json");
     write(&m, &manifest(&[A], "host.exe"));
@@ -228,7 +228,7 @@ fn a_host_key_with_a_live_manifest_is_review_not_ticked() {
     put(&h, &[("", &m.to_string_lossy())]);
     let op = flow(&f);
     let c = cand(&op, &h).unwrap();
-    assert!(c.blocks.is_empty() && !c.selected && c.tier != Tier::Safe, "{c:?}");
+    assert!(c.blocks.is_empty() && c.selected && c.tier != Tier::Safe, "a live manifest keeps the key out of Safe, the tick follows D1: {c:?}");
 }
 
 #[test]
@@ -371,9 +371,10 @@ fn a_forced_begin_captures_the_picked_folder() {
 }
 
 #[test]
-fn a_trace_created_extension_key_is_still_never_ticked() {
-    assert!(!uni_core::safety::default_selected(Tier::Safe, Group::Browser, false));
-    assert!(!uni_core::safety::default_selected(Tier::Safe, Group::Policies, false));
+fn a_trace_created_extension_key_is_tied_and_a_blocked_one_is_never_ticked() {
+    // D1: a traced extension key is ticked like any unblocked row; the tie block is the only thing that kept the untraced one out.
+    assert!(uni_core::safety::default_selected(Tier::Safe));
+    assert!(!uni_core::safety::default_selected(Tier::Blocked));
     let tie = Block { code: BlockCode::OutsideAllowedZone, detail: browser::UNTIED.into(), path: None };
     let traced = [Evidence { code: EvidenceCode::TraceCreated, points: 100, detail: "x".into() }];
     assert!(browser::untie(vec![tie.clone()], &traced).is_empty(), "a traced install ties the key");
@@ -405,7 +406,7 @@ fn a_forcelist_value_of_the_programs_extension_is_offered_when_it_is_the_last_nu
     let op = policy_flow(&f);
     let c = cand_value(&op, &k, "2").expect("offered");
     assert_eq!(c.group, Group::Policies);
-    assert!(c.blocks.is_empty() && !c.selected, "{c:?}");
+    assert!(c.blocks.is_empty() && c.selected, "{c:?}");
     assert!(cand_value(&op, &k, "1").is_none(), "the other id is not ours");
     ops::apply(&f.env, &op.id, std::slice::from_ref(&c.id)).unwrap();
     assert!(registry::read_value(&k, "2").is_err() && registry::read_value(&k, "1").is_ok());
@@ -433,7 +434,7 @@ fn the_last_value_is_kept_while_another_hives_list_would_take_over() {
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
     let c = cand_value(&op, &ours, "1").unwrap();
     assert!(c.blocks.iter().any(|b| b.code == BlockCode::Unsupported && b.detail.contains("another list")), "{:?}", c.blocks);
-    assert!(!c.selected);
+    assert!(!c.selected, "a blocked row is never ticked");
 }
 
 #[test]

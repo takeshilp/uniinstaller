@@ -55,7 +55,7 @@ all; an unknown ACE type counts as anyone.
 | Other | anyone else (Authenticated Users, Users, Everyone, another account) | name-bound (owner's choice, variant D): a folder directly in the user's Roaming, Local or LocalLow, named like a program name variant or a non-GUID AppId |
 On this machine: 2 Admin (Cheat Engine, Git), 2 User (Inno Setup 6, VS Code), 5 Other. Kept paths per program: Cheat Engine 26, Git 14, Inno Setup 13,
 VS Code 5, Skydimo 1, Telegram 1, ShareX 0, No Hesi 0, Sublime Text 0 (the third-tier "Telegram Desktop" folder is user data the existing name rule
-already offers, as Review, never preselected). Rejected options: A (T3 like T2, unsafe), B and C (no third tier: 0 clean-uninstall findings here).
+already offers, as Review). Rejected options: A (T3 like T2, unsafe), B and C (no third tier: 0 clean-uninstall findings here).
 The administrator tier cannot be built in a sandbox test without administrator rights (it needs the user absent from the DACL): the pure table covers it
 and the real-system gate shows it on the two real Program Files logs.
 
@@ -68,7 +68,7 @@ program or the AppId (a **chain**: the inner folders are considered instead, so 
 product's data; measured: 3 chains on this machine, all with a program- or AppId-named outer folder).
 Weight (`EvidenceCode::InnoLog`): `W_MSI` 50 for a file or a folder named like the program or a non-GUID AppId, `W_MSI_FOLDER` 35 for any other folder.
 `top_up_manifest` (was `top_up_msi`) tops up only: the manifest codes together get the biggest cap minus the other positive evidence, so Windows
-Installer and Inno evidence on one path never add up to Safe, and the log never preselects anything. Apply and restore are unchanged (`Target::Path`); hard
+Installer and Inno evidence on one path never add up to Safe, and the log alone never makes a row Safe. Apply and restore are unchanged (`Target::Path`); hard
 blocks are recomputed at apply. There is no live rule: the log is gone after the uninstall.
 GUI: only `ui/strings.js` `evidence.innoLog`; the tooltip and the "why" line render the code.
 

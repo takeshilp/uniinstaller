@@ -97,7 +97,7 @@ fn notes_service_and_task_offered_not_preselected() {
     let p = ops::preview(&f.env, NOTES).unwrap();
     for id in [NOTES_SVC, NOTES_TASK] {
         let c = must(&p, id);
-        assert_eq!((c.score, c.tier, c.selected, c.group), (65, Tier::Review, false, Group::Services), "{id}: {:?}", c.evidence);
+        assert_eq!((c.score, c.tier, c.selected, c.group), (65, Tier::Review, true, Group::Services), "{id}: {:?}", c.evidence);
         assert!(c.blocks.is_empty(), "{:?}", c.blocks);
         assert!(!c.evidence.iter().any(|e| e.code == EvidenceCode::TargetMissing));
     }
@@ -108,7 +108,7 @@ fn notes_service_and_task_offered_not_preselected() {
     let p = ops::preview(&f.env, NOTES).unwrap();
     for id in [NOTES_SVC, NOTES_TASK] {
         let c = must(&p, id);
-        assert_eq!((c.score, c.tier, c.selected, c.group), (80, Tier::Safe, false, Group::Services), "{id}: {:?}", c.evidence);
+        assert_eq!((c.score, c.tier, c.selected, c.group), (80, Tier::Safe, true, Group::Services), "{id}: {:?}", c.evidence);
         assert!(c.evidence.iter().any(|e| e.code == EvidenceCode::TargetMissing));
     }
     // Another program's plan does not list them.
@@ -176,9 +176,10 @@ fn service_and_task_blocks() {
     assert!(has_block(must(&p, r"task:\lab\two"), BlockCode::SharedWithOtherApp, ""), "{:?}", bs(r"task:\lab\two"));
     assert!(has_block(must(&p, r"task:\lab\elsewhere"), BlockCode::SharedWithOtherApp, "outside the program's folder"), "{:?}", bs(r"task:\lab\elsewhere"));
     assert!(must(&p, NOTES_TASK).blocks.is_empty());
-    // Whatever the blocks, none of them is preselected, and a blocked one is never offered.
+    // D1: a service or task row is ticked exactly when nothing blocks it (the apply still needs the confirmation of services and tasks, `--confirm-system`
+    // and the window's dialog); a blocked one is never ticked.
     for c in p.candidates.iter().filter(|c| c.group == Group::Services) {
-        assert!(!c.selected, "{}", c.id);
+        assert_eq!(c.selected, c.blocks.is_empty(), "{}", c.id);
         assert_eq!(c.tier == Tier::Blocked, !c.blocks.is_empty(), "{}", c.id);
     }
 }
@@ -404,6 +405,7 @@ fn interrupted_service_item_recovers() {
         restore_detail: None,
         restore_ms: None,
         displaced: None,
+        no_copy: None,
         at_ms: 0,
     });
     ops::save(&f.env, &o).unwrap();
@@ -426,13 +428,13 @@ fn forced_scan_offers_tasks() {
     let op = ops::begin_forced(&f.env, &exe, "Sandbox Portable", None, None).unwrap();
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
     let t = must(plan(&op), r"task:\portable vendor\portable update");
-    assert_eq!((t.group, t.tier, t.selected), (Group::Services, Tier::Weak, false), "{:?}", t.evidence);
+    assert_eq!((t.group, t.tier, t.selected), (Group::Services, Tier::Weak, true), "{:?}", t.evidence);
     assert_eq!(t.score, 30, "a forced target is never corroborated");
     fs::remove_file(&exe).unwrap();
     let again = ops::scan_leftovers(&f.env, &op.id).unwrap();
     let t = must(plan(&again), r"task:\portable vendor\portable update");
-    assert_eq!((t.tier, t.selected, t.score), (Tier::Review, false, 45), "the program file is gone: Review, still never Safe");
-    assert!(plan(&again).candidates.iter().all(|c| !c.selected && c.tier != Tier::Safe));
+    assert_eq!((t.tier, t.selected, t.score), (Tier::Review, true, 45), "the program file is gone: Review, still never Safe");
+    assert!(plan(&again).candidates.iter().all(|c| c.selected == c.blocks.is_empty() && c.tier != Tier::Safe));
 }
 
 #[test]

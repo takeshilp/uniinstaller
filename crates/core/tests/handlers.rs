@@ -88,7 +88,7 @@ fn dangling_shells_are_offered() {
     let want = [id(&f.env, APP), id(&f.env, NOTE)];
     assert_eq!(ids(&op), want);
     for c in handlers(&op) {
-        assert_eq!((c.score, c.tier, c.selected), (80, Tier::Safe, false), "{c:?}");
+        assert_eq!((c.score, c.tier, c.selected), (80, Tier::Safe, true), "{c:?}");
         assert!(c.blocks.is_empty(), "{:?}", c.blocks);
         assert!(matches!(&c.ident, Ident::Key { node } if node.name == "shell"), "{:?}", c.ident);
         let codes: Vec<EvidenceCode> = c.evidence.iter().map(|e| e.code).collect();
@@ -385,6 +385,7 @@ fn shell_needs_an_absent_file_type() {
         at_ms: at,
         restore_ms: None,
         displaced: None,
+        no_copy: None,
     });
     ops::save(&f.env, &stored).unwrap();
     let seen = vec![SeenItem { id: id(&f.env, NOTE), at_ms: item(&applied, &id(&f.env, NOTE)).at_ms }];

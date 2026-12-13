@@ -674,6 +674,10 @@ pub struct Candidate {
     /// the JSON, otherwise and in plans of older builds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_rights: bool,
+    /// The path lies on another local NTFS volume than the store's data folder, so it has no quarantine copy: the apply deletes it for good
+    /// (`ops::no_copy_branch`, docs/safety.md). False, and absent from the JSON, otherwise and in plans of older builds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_copy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1044,6 +1048,20 @@ pub struct ItemRecord {
     /// stays in `q` and is deleted with it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub displaced: Option<PathBuf>,
+    /// A path deleted without a quarantine copy (another local NTFS drive): saved before the delete starts, so an interrupted one is finished only by
+    /// the next apply of this operation. Absent on every other item; an older build reads it as a removed item with no backup, which is right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_copy: Option<NoCopy>,
+}
+
+/// What a no-copy delete needs to be finished or closed after a crash: the identity it was bound to, and the short name the folder was renamed to
+/// first. The name is never a free path: it is `~uni<digits>` and lives in the parent of the target (`ops::tomb_name_ok`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoCopy {
+    pub id: FileId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tomb: Option<String>,
 }
 
 /// An item the user chose to restore, as it was shown: the candidate id and the record's `at_ms` (binds the request to that record).

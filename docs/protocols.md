@@ -4,7 +4,7 @@
 Until 0.4.1 the scan offered only the `shell` key of a dangling file type (docs/handlers.md). What Termius, Antigravity and an Electron-style app leave
 behind is the whole registration: the protocol key (`HKCU\Software\Classes\termius`, `URL:termius`, `URL Protocol`, `DefaultIcon`, `shell`), the ProgID
 key and the extension key that names it. Windows keeps listing a protocol or a file type with no program behind it. This item offers those keys whole,
-in the group `Handlers` ("Связи с файлами и ссылками" in the GUI), never preselected. Apply deletes a key with a registry backup, restore puts it back.
+in the group `Handlers` ("Связи с файлами и ссылками" in the GUI), preselected like every unblocked row (D1). Apply deletes a key with a registry backup, restore puts it back.
 Code: `safety::type_base`, `ext_base`, `system_scheme`, `SYSTEM_EXTS`; `references::type_problem`, `type_values_problem`, `icon_file`,
 `package_declares`, `ext_problem`; section K2 and K2b of `scan.rs`; `ops::restore_handler`, `is_assoc_key`, `assoc_changed`.
 Tests: `crates/core/tests/file_types.rs`, `safety.rs` (`type_shapes`, `system_scheme_table`), unit tables in `references.rs`.
