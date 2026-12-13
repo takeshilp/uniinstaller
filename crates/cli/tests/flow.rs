@@ -5,7 +5,7 @@ use common::*;
 use uni_cli::exit::*;
 use uni_cli::flow::{self, Opts};
 use uni_core::model::*;
-use uni_core::{batch, registry};
+use uni_core::{batch, ops, registry};
 use winreg::enums::KEY_ALL_ACCESS;
 
 fn code(r: R<i32>) -> i32 {
@@ -275,4 +275,121 @@ fn shared_log_commands() {
     assert_eq!(run(&fx.env, &args(&["list"])).unwrap(), "");
     assert!(run(&fx.env, &args(&["check", r"\\.\pipe\x"])).unwrap_err().starts_with("SHARED_NOT_FILE"));
     assert!(run(&fx.env, &args(&["bogus"])).is_err());
+}
+
+/// A reviewed operation whose plan the token binds, with two rows blocked in the stored plan as a scan that saw those blocks would have made them: `config.ini`
+/// (liftable) and `logs` (a non-canonical path, never lifted). Returns the operation, the token and the two row numbers.
+fn blocked_plan(f: &Fx) -> (String, std::path::PathBuf, String, String) {
+    assert_eq!(uninstalled(f, &[NOTES], |_| {}), 0);
+    let op = f.only_op();
+    let tok = f.tok("plan.json");
+    assert_eq!(code(flow::review(&mut f.ctx(false, &[]), &Opts { out: Some(tok.clone()), ..opts(&[&op]) })), 0);
+    let mut o = f.load(&op);
+    let mut rows = vec![];
+    for (name, code) in [("config.ini", BlockCode::OutsideAllowedZone), ("logs", BlockCode::NonCanonicalPath)] {
+        let plan = o.plan.as_mut().unwrap();
+        let i = plan.candidates.iter().position(|c| matches!(&c.target, Target::Path { path, .. } if path.file_name().is_some_and(|n| n == name))).unwrap();
+        let c = &mut plan.candidates[i];
+        c.blocks = vec![Block { code, detail: "shown".into(), path: None }];
+        c.tier = Tier::Blocked;
+        c.selected = false;
+        rows.push((i + 1).to_string());
+    }
+    ops::save(&f.env, &o).unwrap();
+    (op, tok, rows.remove(0), rows.remove(0))
+}
+
+fn file_of(f: &Fx, op: &str, row: &str) -> std::path::PathBuf {
+    match &f.load(op).plan.unwrap().candidates[row.parse::<usize>().unwrap() - 1].target {
+        Target::Path { path, .. } => path.clone(),
+        t => panic!("{t:?}"),
+    }
+}
+
+#[test]
+fn a_blocked_row_is_removed_only_with_unblock_and_a_row_no_lift_passes_is_refused() {
+    let f = Fx::new();
+    let (op, tok, row, nc_row) = blocked_plan(&f);
+    let (file, logs) = (file_of(&f, &op, &row), file_of(&f, &op, &nc_row));
+    let at = |sel: &str, unblock: Option<&str>| code(flow::apply(&mut f.ctx(false, &[]), &Opts { seen: Some(tok.clone()), select: Some(sel.into()), unblock: unblock.map(Into::into), ..opts(&[&op]) }));
+    assert_eq!(at(&row, None), REFUSED, "a blocked row without --unblock");
+    assert_eq!(at(&nc_row, Some(&nc_row)), REFUSED, "a row no lift passes");
+    assert_eq!(at(&row, Some("999")), REFUSED, "an --unblock row that does not exist");
+    assert_eq!(at(&row, Some("x")), USAGE, "a bad --unblock list");
+    assert!(f.load(&op).items.is_empty() && file.exists() && logs.exists(), "nothing was applied");
+    assert_eq!(code(flow::apply(&mut f.ctx(false, &[]), &Opts { seen: Some(tok.clone()), retry: true, unblock: Some(row.clone()), ..opts(&[&op]) })), USAGE);
+    // the lift: the row is removed and the record names the plan
+    let r = at(&row, Some(&row));
+    assert!(r == DONE || r == ATTENTION, "{r}");
+    let done = f.load(&op);
+    let it = done.items.iter().find(|i| i.target == Target::Path { path: file.clone(), kind: PathKind::File }).expect("the item");
+    assert_eq!((it.status, it.unblocked_ms), (ItemStatus::Removed, Some(done.plan.as_ref().unwrap().created_ms)), "{it:?}");
+    assert!(!file.exists() && logs.exists());
+}
+
+#[test]
+fn a_stale_token_lifts_nothing() {
+    let f = Fx::new();
+    let (op, tok, row, _) = blocked_plan(&f);
+    let file = file_of(&f, &op, &row);
+    // a rescan makes the token stale (and the new plan has no blocks): the lift is refused whole
+    assert_eq!(code(flow::review(&mut f.ctx(false, &[]), &opts(&[&op]))), 0);
+    let r = code(flow::apply(&mut f.ctx(false, &[]), &Opts { seen: Some(tok), select: Some(row.clone()), unblock: Some(row), ..opts(&[&op]) }));
+    assert_eq!(r, REFUSED);
+    assert!(f.load(&op).items.is_empty() && file.exists());
+}
+
+#[test]
+fn the_console_asks_before_a_lift() {
+    let f = Fx::new();
+    let (op, _, row, _) = blocked_plan(&f);
+    let file = file_of(&f, &op, &row);
+    let go = |answers: &[&str]| code(flow::apply(&mut f.ctx(true, answers), &Opts { select: Some(row.clone()), unblock: Some(row.clone()), ..opts(&[&op]) }));
+    assert_eq!(go(&["y", "n"]), REFUSED, "a no at the blocked-rows question");
+    assert_eq!(go(&["n"]), REFUSED, "a no at the first question");
+    assert!(f.load(&op).items.is_empty() && file.exists(), "nothing was applied");
+    let r = go(&["y", "y"]);
+    assert!(r == DONE || r == ATTENTION, "{r}");
+    assert!(!file.exists());
+}
+
+#[test]
+fn the_default_skips_a_row_that_needs_its_flag_and_ends_with_3() {
+    let f = Fx::new();
+    assert_eq!(uninstalled(&f, &[NOTES], |_| {}), 0);
+    let op = f.only_op();
+    let tok = f.tok("plan.json");
+    assert_eq!(code(flow::review(&mut f.ctx(false, &[]), &Opts { out: Some(tok.clone()), ..opts(&[&op]) })), 0);
+    let mut o = f.load(&op);
+    let c = o.plan.as_mut().unwrap().candidates.iter_mut().find(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with("config.ini"))).unwrap();
+    c.no_copy = true;
+    let file = match &c.target {
+        Target::Path { path, .. } => path.clone(),
+        _ => unreachable!(),
+    };
+    ops::save(&f.env, &o).unwrap();
+    assert_eq!(code(flow::apply(&mut f.ctx(false, &[]), &Opts { seen: Some(tok), confirm_system: true, confirm_reverts: true, ..opts(&[&op]) })), ATTENTION);
+    assert!(file.exists(), "the no-copy row was left out of the default");
+    assert!(f.load(&op).items.iter().any(|i| i.status == ItemStatus::Removed), "the rest was applied");
+}
+
+#[test]
+fn an_operation_of_only_no_copy_items_offers_no_restore() {
+    let f = Fx::new();
+    assert_eq!(uninstalled(&f, &[NOTES], |_| {}), 0);
+    let op = f.only_op();
+    let tok = f.tok("plan.json");
+    assert_eq!(code(flow::review(&mut f.ctx(false, &[]), &Opts { out: Some(tok.clone()), ..opts(&[&op]) })), 0);
+    let r = code(flow::apply(&mut f.ctx(false, &[]), &Opts { seen: Some(tok), confirm_system: true, confirm_reverts: true, ..opts(&[&op]) }));
+    assert!(r == DONE || r == ATTENTION, "{r}");
+    // every item is rewritten as a deletion without a copy: nothing is backed up
+    let mut o = f.load(&op);
+    for i in &mut o.items {
+        i.quarantine = None;
+        i.reg_backup = None;
+        i.no_copy = Some(NoCopy { id: FileId { volume: 1, index: 1 }, tomb: None });
+        i.status = ItemStatus::Removed;
+    }
+    ops::save(&f.env, &o).unwrap();
+    assert_eq!(code(flow::restore(&mut f.ctx(false, &[]), &Opts { seen: Some(f.tok("none.json")), ..opts(&[&op]) })), REFUSED);
 }

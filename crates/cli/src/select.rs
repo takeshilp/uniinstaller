@@ -103,36 +103,70 @@ pub fn skipped(plan: &Plan, rights_missing: bool, ok: &Confirms) -> Vec<(usize, 
         .collect()
 }
 
+/// A row the scan blocked (any block, or tier `Blocked`): removed only when lifted by hand (`--unblock`, docs/safety.md "Lifting a block by hand").
+pub fn plan_blocked(c: &Candidate) -> bool {
+    !c.blocks.is_empty() || c.tier == Tier::Blocked
+}
+
+/// The block codes of a row, each once, in the order they appear.
+pub fn block_codes(c: &Candidate) -> String {
+    let mut codes: Vec<String> = Vec::new();
+    for b in &c.blocks {
+        let t = format!("{:?}", b.code);
+        if !codes.contains(&t) {
+            codes.push(t);
+        }
+    }
+    if codes.is_empty() { "blocked".into() } else { codes.join(", ") }
+}
+
+/// Why no `--unblock` can lift this row (`safety::can_lift`); `None` when it may be tried. The core judges it again at apply.
+pub fn lift_refusal(c: &Candidate) -> Option<&'static str> {
+    if uni_core::safety::can_lift(c) {
+        return None;
+    }
+    Some(if c.blocks.iter().any(|b| b.code == BlockCode::NonCanonicalPath) { "its path does not name the object it seems to" } else { "it is on a drive that is not a local NTFS volume" })
+}
+
 pub struct Confirms {
     pub system: bool,
     pub reverts: bool,
     pub no_copy: bool,
 }
 
-/// The candidate ids `apply` acts on. The Chocolatey record of a package is one choice: a chosen part brings the others. Refused whole, nothing applied, when
-/// a chosen row has a block, is a rights row this process cannot change, is a service or task without `--confirm-system`, a revert without `--confirm-reverts`, or a
+/// The candidate ids `apply` acts on, and the ids among them to lift (`unblock`, from `--unblock N,M`: those rows are added, records expanded). The Chocolatey
+/// record of a package is one choice: a chosen part brings the others. Refused whole, nothing applied, when
+/// a chosen row has a block and is not in `--unblock`, has a block no lift passes (`lift_refusal`), is a rights row this process cannot change, is a service or task without `--confirm-system`, a revert without `--confirm-reverts`, or a
 /// row deleted without a copy without `--confirm-no-copy`. The default choice leaves such rows out instead (`skipped`).
-pub fn apply_ids(plan: &Plan, select: Option<&str>, rights_missing: bool, advice: &str, ok: &Confirms) -> R<Vec<String>> {
+pub fn apply_ids(plan: &Plan, select: Option<&str>, unblock: Option<&str>, rights_missing: bool, advice: &str, ok: &Confirms) -> R<(Vec<String>, Vec<String>)> {
     let rows = match select {
         None | Some(DEFAULT) => default_rows(plan, rights_missing, ok),
         Some(spec) => parse_rows(spec, plan.candidates.len())?,
     };
-    let mut chosen: Vec<usize> = Vec::new();
-    for i in rows {
-        let c = &plan.candidates[i];
-        let group: Vec<usize> = match &c.together {
+    let lifted = match unblock {
+        Some(spec) => parse_rows(spec, plan.candidates.len())?,
+        None => vec![],
+    };
+    let expand = |i: usize| -> Vec<usize> {
+        match &plan.candidates[i].together {
             Some(t) => plan.candidates.iter().enumerate().filter(|(_, x)| x.together.as_ref() == Some(t)).map(|(j, _)| j).collect(),
             None => vec![i],
-        };
-        chosen.extend(group);
-    }
+        }
+    };
+    let lift: Vec<usize> = lifted.iter().flat_map(|&i| expand(i)).collect();
+    let mut chosen: Vec<usize> = rows.into_iter().chain(lifted).flat_map(expand).collect();
     chosen.sort_unstable();
     chosen.dedup();
     for &i in &chosen {
         let c = &plan.candidates[i];
         let row = i + 1;
-        if !c.blocks.is_empty() || c.tier == Tier::Blocked {
-            return Err(refused(format!("row {row} is blocked: {}", c.blocks.first().map(|b| b.detail.as_str()).unwrap_or("not allowed"))));
+        if plan_blocked(c) {
+            if !lift.contains(&i) {
+                return Err(refused(format!("row {row} is blocked ({}): add --unblock {row} to remove it anyway", block_codes(c))));
+            }
+            if let Some(why) = lift_refusal(c) {
+                return Err(refused(format!("row {row} cannot be removed: {why}")));
+            }
         }
         if rights_missing && needs_rights_row(c) {
             return Err(refused(format!("row {row} needs administrator rights: {advice}")));
@@ -150,7 +184,13 @@ pub fn apply_ids(plan: &Plan, select: Option<&str>, rights_missing: bool, advice
     if chosen.is_empty() {
         return Err(refused("nothing is chosen to remove"));
     }
-    Ok(chosen.into_iter().map(|i| plan.candidates[i].id.clone()).collect())
+    let lifted_ids = chosen.iter().filter(|i| lift.contains(i) && plan_blocked(&plan.candidates[**i])).map(|&i| plan.candidates[i].id.clone()).collect();
+    Ok((chosen.into_iter().map(|i| plan.candidates[i].id.clone()).collect(), lifted_ids))
+}
+
+/// How many of the chosen rows satisfy `pred`, and their size: the question the console asks before rows that cannot be undone or that were blocked.
+pub fn count_size(plan: &Plan, ids: &[String], pred: impl Fn(&Candidate) -> bool) -> (usize, u64) {
+    plan.candidates.iter().filter(|c| ids.contains(&c.id) && pred(c)).fold((0, 0), |(n, b), c| (n + 1, b + c.size))
 }
 
 /// Whether `--retry` tries an item again: it failed for a reason a second try can fix.
@@ -237,20 +277,99 @@ mod tests {
         let p = plan(vec![cand("a", path(r"C:\a"), true, false), cand("b", path(r"C:\b"), true, true), cand("c", hklm.clone(), true, false), cand("d", svc, false, false), cand("e", rev, false, false), cand("f", path(r"C:\f"), false, false)]);
         let none = Confirms { system: false, reverts: false, no_copy: false };
         let all = Confirms { system: true, reverts: true, no_copy: true };
-        assert_eq!(apply_ids(&p, None, false, ELEV, &none).unwrap(), ["a", "c"], "the default: preselected, no block");
-        assert_eq!(apply_ids(&p, Some("default"), true, ELEV, &none).unwrap(), ["a"], "a rights row is not in the default without rights");
-        assert_eq!(apply_ids(&p, Some("6,1"), true, ELEV, &none).unwrap(), ["a", "f"], "rows sorted, 1-based");
-        assert!(apply_ids(&p, Some("2"), false, ELEV, &all).unwrap_err().msg.contains("blocked"), "a blocked row");
-        assert!(apply_ids(&p, Some("3"), true, ELEV, &all).unwrap_err().msg.contains("--elevate"), "a rights row without rights");
-        assert!(apply_ids(&p, Some("4"), false, ELEV, &none).unwrap_err().msg.contains("--confirm-system"));
-        assert_eq!(apply_ids(&p, Some("4"), false, ELEV, &all).unwrap(), ["d"]);
-        assert!(apply_ids(&p, Some("5"), false, ELEV, &Confirms { system: true, reverts: false, no_copy: false }).unwrap_err().msg.contains("--confirm-reverts"));
-        assert_eq!(apply_ids(&p, Some("7"), false, ELEV, &all).unwrap_err().code, 2, "a row that does not exist");
-        assert_eq!(apply_ids(&p, Some("x"), false, ELEV, &all).unwrap_err().code, 64, "a bad list");
-        assert_eq!(apply_ids(&p, Some("0"), false, ELEV, &all).unwrap_err().code, 2);
+        assert_eq!(apply_ids(&p, None, None, false, ELEV, &none).unwrap().0, ["a", "c"], "the default: preselected, no block");
+        assert_eq!(apply_ids(&p, Some("default"), None, true, ELEV, &none).unwrap().0, ["a"], "a rights row is not in the default without rights");
+        assert_eq!(apply_ids(&p, Some("6,1"), None, true, ELEV, &none).unwrap().0, ["a", "f"], "rows sorted, 1-based");
+        assert!(apply_ids(&p, Some("2"), None, false, ELEV, &all).unwrap_err().msg.contains("blocked"), "a blocked row");
+        assert!(apply_ids(&p, Some("3"), None, true, ELEV, &all).unwrap_err().msg.contains("--elevate"), "a rights row without rights");
+        assert!(apply_ids(&p, Some("4"), None, false, ELEV, &none).unwrap_err().msg.contains("--confirm-system"));
+        assert_eq!(apply_ids(&p, Some("4"), None, false, ELEV, &all).unwrap().0, ["d"]);
+        assert!(apply_ids(&p, Some("5"), None, false, ELEV, &Confirms { system: true, reverts: false, no_copy: false }).unwrap_err().msg.contains("--confirm-reverts"));
+        assert_eq!(apply_ids(&p, Some("7"), None, false, ELEV, &all).unwrap_err().code, 2, "a row that does not exist");
+        assert_eq!(apply_ids(&p, Some("x"), None, false, ELEV, &all).unwrap_err().code, 64, "a bad list");
+        assert_eq!(apply_ids(&p, Some("0"), None, false, ELEV, &all).unwrap_err().code, 2);
         assert!(needs_rights(&Target::RegValue { key: RegPath::new(Hive::Hkcu, View::V64, r"Software\Policies\Google\Chrome"), name: "x".into() }));
         assert!(!needs_rights(&path(r"C:\Program Files\X")));
         assert!(rights_missing(false, false, false) && !rights_missing(true, false, false) && !rights_missing(false, true, false) && !rights_missing(false, false, true));
+    }
+
+    fn blocked_with(c: &mut Candidate, code: BlockCode) {
+        c.blocks = vec![Block { code, detail: "shown".into(), path: None }];
+        c.tier = Tier::Blocked;
+        c.selected = false;
+    }
+
+    #[test]
+    fn a_blocked_row_needs_unblock_and_a_row_no_lift_passes_is_refused() {
+        let mut zone = cand("z", path(r"C:\z"), false, false);
+        blocked_with(&mut zone, BlockCode::OutsideAllowedZone);
+        let mut nc = cand("n", path(r"C:\n"), false, false);
+        blocked_with(&mut nc, BlockCode::NonCanonicalPath);
+        let mut ov = cand("o", path(r"Z:\o"), false, false);
+        blocked_with(&mut ov, BlockCode::OtherVolume);
+        let p = plan(vec![cand("a", path(r"C:\a"), true, false), zone, nc, ov]);
+        let ok = Confirms { system: true, reverts: true, no_copy: true };
+        // the default never includes a blocked row, with or without a lift of another
+        assert_eq!(apply_ids(&p, None, None, false, ELEV, &ok).unwrap(), (vec!["a".to_string()], vec![]));
+        // chosen without the flag: refused, naming the codes and the flag
+        let e = apply_ids(&p, Some("2"), None, false, ELEV, &ok).unwrap_err();
+        assert!(e.code == 2 && e.msg.contains("row 2 is blocked (OutsideAllowedZone)") && e.msg.contains("--unblock 2"), "{}", e.msg);
+        // --unblock adds the row and lifts it, the default rows stay
+        assert_eq!(apply_ids(&p, None, Some("2"), false, ELEV, &ok).unwrap(), (vec!["a".to_string(), "z".to_string()], vec!["z".to_string()]));
+        // a row no lift passes is refused up front, with the reason
+        for (row, why) in [("3", "does not name the object"), ("4", "not a local NTFS volume")] {
+            let e = apply_ids(&p, None, Some(row), false, ELEV, &ok).unwrap_err();
+            assert!(e.code == 2 && e.msg.contains(&format!("row {row} cannot be removed")) && e.msg.contains(why), "{}", e.msg);
+        }
+        // the other guards still stand for a lifted row
+        let mut sys = cand("s", Target::Service { name: "svc".into() }, false, false);
+        blocked_with(&mut sys, BlockCode::Unsupported);
+        let q = plan(vec![sys]);
+        let none = Confirms { system: false, reverts: false, no_copy: false };
+        assert!(apply_ids(&q, None, Some("1"), false, ELEV, &none).unwrap_err().msg.contains("--confirm-system"));
+        assert_eq!(apply_ids(&q, None, Some("1"), false, ELEV, &ok).unwrap().1, ["s"]);
+        // a row that does not exist, and a bad list
+        assert_eq!(apply_ids(&p, None, Some("9"), false, ELEV, &ok).unwrap_err().code, 2);
+        assert_eq!(apply_ids(&p, None, Some("x"), false, ELEV, &ok).unwrap_err().code, 64);
+        // a row that is not blocked is added and lifts nothing
+        assert_eq!(apply_ids(&p, Some("1"), Some("1"), false, ELEV, &ok).unwrap(), (vec!["a".to_string()], vec![]));
+    }
+
+    #[test]
+    fn a_lift_takes_the_whole_chocolatey_record() {
+        let mut a = cand("a", path(r"C:\a"), false, false);
+        let mut b = cand("b", path(r"C:\b"), false, false);
+        blocked_with(&mut b, BlockCode::SharedWithOtherApp);
+        a.together = Some("choco:x".into());
+        b.together = Some("choco:x".into());
+        let p = plan(vec![a, b]);
+        let ok = Confirms { system: true, reverts: true, no_copy: true };
+        // lifting the blocked member brings the whole record; only the blocked member is in the lift list
+        assert_eq!(apply_ids(&p, None, Some("2"), false, ELEV, &ok).unwrap(), (vec!["a".to_string(), "b".to_string()], vec!["b".to_string()]));
+        // choosing the free member alone brings the blocked one, which then needs its lift
+        let e = apply_ids(&p, Some("1"), None, false, ELEV, &ok).unwrap_err();
+        assert!(e.msg.contains("row 2 is blocked") && e.msg.contains("--unblock 2"), "{}", e.msg);
+        // a member no lift passes refuses the record
+        let mut c = p.clone();
+        blocked_with(&mut c.candidates[1], BlockCode::OtherVolume);
+        assert!(apply_ids(&c, None, Some("1"), false, ELEV, &ok).unwrap_err().msg.contains("cannot be removed"));
+    }
+
+    #[test]
+    fn default_skips_guarded_rows_with_a_reason() {
+        let mut nc = cand("n", path(r"D:\n"), true, false);
+        nc.no_copy = true;
+        let sys = cand("s", Target::Service { name: "svc".into() }, true, false);
+        let rev = cand("r", Target::RegRevert { key: RegPath::new(Hive::Hkcu, View::V64, "Software\\Y"), name: "v".into(), previous: RegVal { name: "v".into(), kind: 1, data: vec![] } }, true, false);
+        let mut z = cand("z", path(r"C:\z"), false, false);
+        blocked_with(&mut z, BlockCode::ProtectedPath);
+        let p = plan(vec![cand("a", path(r"C:\a"), true, false), nc, sys, rev, z]);
+        let none = Confirms { system: false, reverts: false, no_copy: false };
+        let why: Vec<(usize, String)> = skipped(&p, false, &none);
+        assert_eq!(why.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1, 2, 3], "a blocked row is never preselected, so it is never 'skipped'");
+        assert!(why[0].1.contains("--confirm-no-copy") && why[1].1.contains("--confirm-system") && why[2].1.contains("--confirm-reverts"));
+        assert_eq!(default_rows(&p, false, &none), [0]);
+        assert!(skipped(&p, false, &Confirms { system: true, reverts: true, no_copy: true }).is_empty());
     }
 
     #[test]
@@ -261,7 +380,7 @@ mod tests {
         b.together = Some("choco:x".into());
         let p = plan(vec![a, cand("c", path(r"C:\c"), false, false), b]);
         let none = Confirms { system: false, reverts: false, no_copy: false };
-        assert_eq!(apply_ids(&p, Some("1"), false, ELEV, &none).unwrap(), ["a", "b"]);
+        assert_eq!(apply_ids(&p, Some("1"), None, false, ELEV, &none).unwrap().0, ["a", "b"]);
     }
 
     #[test]
@@ -274,12 +393,12 @@ mod tests {
         let none = Confirms { system: true, reverts: true, no_copy: false };
         let yes = Confirms { no_copy: true, ..none };
         // D1: a look-alike folder is ticked like every unblocked row, and no flag is asked for it any more
-        assert_eq!(apply_ids(&p, None, false, ELEV, &none).unwrap(), ["a", "l"], "the default leaves the no-copy row out");
+        assert_eq!(apply_ids(&p, None, None, false, ELEV, &none).unwrap().0, ["a", "l"], "the default leaves the no-copy row out");
         assert_eq!(skipped(&p, false, &none), [(2, "it is deleted without a copy and cannot be restored; add --confirm-no-copy".to_string())]);
-        assert_eq!(apply_ids(&p, None, false, ELEV, &yes).unwrap(), ["a", "l", "n"]);
-        let e = apply_ids(&p, Some("3"), false, ELEV, &none).unwrap_err();
+        assert_eq!(apply_ids(&p, None, None, false, ELEV, &yes).unwrap().0, ["a", "l", "n"]);
+        let e = apply_ids(&p, Some("3"), None, false, ELEV, &none).unwrap_err();
         assert!(e.code == 2 && e.msg.contains("--confirm-no-copy"), "an explicit choice without the flag is refused: {}", e.msg);
-        assert_eq!(apply_ids(&p, Some("2"), false, ELEV, &none).unwrap(), ["l"]);
+        assert_eq!(apply_ids(&p, Some("2"), None, false, ELEV, &none).unwrap().0, ["l"]);
     }
 
     #[test]
@@ -305,14 +424,14 @@ mod tests {
         assert_eq!(skipped(&p, true, &none).iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1], "the row that was dropped only for rights");
         assert!(skipped(&p, false, &none).is_empty());
         let user = rights_advice(Some(false));
-        let e = apply_ids(&p, Some("2"), true, user, &none).unwrap_err();
+        let e = apply_ids(&p, Some("2"), None, true, user, &none).unwrap_err();
         assert!(e.msg.contains("row 2 needs administrator rights") && e.msg.contains("by path") && !e.msg.contains("--elevate"), "{}", e.msg);
         assert_eq!(rights_advice(Some(true)), "add --elevate");
         assert_eq!(rights_advice(None), "add --elevate");
         // an HKLM row gets the same advice
         let hklm = Target::RegKey { key: RegPath::new(Hive::Hklm, View::V64, r"SOFTWARE\X") };
         let q = plan(vec![cand("h", hklm, true, false)]);
-        assert!(apply_ids(&q, Some("1"), true, user, &none).unwrap_err().msg.contains("by path"));
-        assert!(apply_ids(&q, Some("1"), true, rights_advice(Some(true)), &none).unwrap_err().msg.ends_with("add --elevate"));
+        assert!(apply_ids(&q, Some("1"), None, true, user, &none).unwrap_err().msg.contains("by path"));
+        assert!(apply_ids(&q, Some("1"), None, true, rights_advice(Some(true)), &none).unwrap_err().msg.ends_with("add --elevate"));
     }
 }

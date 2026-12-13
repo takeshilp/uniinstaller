@@ -45,6 +45,8 @@ pub struct Opts {
     pub seen: Option<PathBuf>,
     pub out: Option<PathBuf>,
     pub select: Option<String>,
+    /// `--unblock N,M`: the blocked rows to remove anyway (docs/cli.md).
+    pub unblock: Option<String>,
     pub quiet: bool,
     pub managers: bool,
     pub hidden_ok: bool,
@@ -75,6 +77,7 @@ pub fn parse_opts(args: &[String], allowed: &[&str]) -> R<Opts> {
             "--seen" => o.seen = Some(value()?.into()),
             "--out" => o.out = Some(value()?.into()),
             "--select" => o.select = Some(value()?),
+            "--unblock" => o.unblock = Some(value()?),
             "--quiet" => o.quiet = true,
             "--managers" => o.managers = true,
             "--hidden-ok" => o.hidden_ok = true,
@@ -468,6 +471,41 @@ pub fn uninstall(ctx: &mut Ctx, o: &Opts) -> R<i32> {
 
 // ---------- review and apply ----------
 
+/// The notes of one plan row (`i` is its index): every block, what a lift would do, the confirmation flags it needs, and the `no copy` and `user data` marks (docs/cli.md).
+fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool) -> Vec<String> {
+    let mut notes = vec![];
+    if select::plan_blocked(c) {
+        // every block of the row, then what the apply would do with it (docs/cli.md)
+        let why: Vec<String> = c.blocks.iter().map(|b| format!("{:?}: {}", b.code, b.detail)).collect();
+        let lift = match select::lift_refusal(c) {
+            Some(r) => format!("cannot be removed: {r}"),
+            None => format!("remove anyway with --unblock {}", i + 1),
+        };
+        notes.push(format!("BLOCKED ({}); {lift}", if why.is_empty() { "no reason given".to_string() } else { why.join("; ") }));
+    }
+    if missing && select::needs_rights_row(c) {
+        notes.push(format!("needs administrator rights: {}", select::rights_advice(Some(protected))));
+    }
+    if select::is_system(&c.target) {
+        notes.push("service/task: needs --confirm-system".into());
+    }
+    if select::is_revert(&c.target) {
+        notes.push("revert: needs --confirm-reverts".into());
+    }
+    if c.no_copy {
+        notes.push("no copy: another drive, deleted for good and cannot be restored; needs --confirm-no-copy".into());
+    }
+    if c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely) {
+        notes.push("user data: looks like your documents, saves or profile".into());
+    }
+    if c.group == Group::Lookalike {
+        // the rule that named the folder, and the data warning (docs/lookalike-names.md): look at the folder first
+        let rule = c.evidence.iter().find(|e| e.code == EvidenceCode::Lookalike).map_or("?", |e| e.detail.as_str());
+        notes.push(format!("named like the program, not proven (rule {rule})"));
+    }
+    notes
+}
+
 fn print_plan(ctx: &Ctx, op: &Operation) {
     let Some(plan) = &op.plan else {
         ctx.say("no plan");
@@ -483,28 +521,7 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
         ctx.say(format!("note: Chocolatey could not be read ({w}); nothing is preselected"));
     }
     for (i, c) in plan.candidates.iter().enumerate() {
-        let mut notes = vec![];
-        if let Some(b) = c.blocks.first() {
-            notes.push(format!("BLOCKED: {}", b.detail));
-        }
-        if missing && select::needs_rights_row(c) {
-            notes.push(format!("needs administrator rights: {}", select::rights_advice(Some(op.protected))));
-        }
-        if select::is_system(&c.target) {
-            notes.push("service/task: needs --confirm-system".into());
-        }
-        if select::is_revert(&c.target) {
-            notes.push("revert: needs --confirm-reverts".into());
-        }
-        if c.no_copy {
-            notes.push("another drive: deleted without a copy, cannot be restored; needs --confirm-no-copy".into());
-        }
-        if c.group == Group::Lookalike {
-            // the rule that named the folder, and the data warning (docs/lookalike-names.md): look at the folder first
-            let rule = c.evidence.iter().find(|e| e.code == EvidenceCode::Lookalike).map_or("?", |e| e.detail.as_str());
-            let data = if c.evidence.iter().any(|e| e.code == EvidenceCode::UserDataLikely) { "; looks like your data (profiles, saves)" } else { "" };
-            notes.push(format!("named like the program, not proven (rule {rule}{data})"));
-        }
+        let notes = row_notes(i, c, missing, op.protected);
         ctx.say(format!("{:>3} {} {:?}/{:?}\t{}\t{}\t{}", i + 1, if default.contains(&i) { "*" } else { " " }, c.group, c.tier, size(c.size), select::target_text(&c.target), notes.join("; ")));
     }
     ctx.say("(* = chosen by default; a row that needs a --confirm flag is left out of the default and named when it is applied)");
@@ -579,17 +596,17 @@ fn one_op(o: &Opts, usage_line: &str) -> R<String> {
 }
 
 /// The apply itself: the plan binding, the chosen ids and the result.
-fn apply_ids(ctx: &mut Ctx, op: &Operation, plan_ms: u64, ids: &[String]) -> R<Operation> {
+fn apply_ids(ctx: &mut Ctx, op: &Operation, plan_ms: u64, ids: &[String], unblock: &[String]) -> R<Operation> {
     match ctx.dest(&op.id)? {
-        Dest::Local(env, prot) => Ok(protected(ops::apply_seen(&env, &op.id, plan_ms, ids)?, prot)),
-        Dest::Helper => ctx.op_call(&Request::Apply { op_id: op.id.clone(), plan_ms, ids: ids.to_vec(), unblock: vec![] }),
+        Dest::Local(env, prot) => Ok(protected(ops::apply_lifting(&env, &op.id, plan_ms, ids, unblock)?, prot)),
+        Dest::Helper => ctx.op_call(&Request::Apply { op_id: op.id.clone(), plan_ms, ids: ids.to_vec(), unblock: unblock.to_vec() }),
     }
 }
 
 pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
-    let id = one_op(o, "uni apply <op-id> --seen <file> [--select default|N,M,...] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--confirm-lookalike (no longer needed)] [--elevate] [--json]")?;
-    if o.retry && o.select.is_some() {
-        return Err(usage("--retry and --select cannot be combined"));
+    let id = one_op(o, "uni apply <op-id> --seen <file> [--select default|N,M,...] [--unblock N,M,...] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--confirm-lookalike (no longer needed)] [--elevate] [--json]")?;
+    if o.retry && (o.select.is_some() || o.unblock.is_some()) {
+        return Err(usage("--retry cannot be combined with --select or --unblock (a retry takes the lifts its records carry)"));
     }
     let op = ctx.read_op(&id)?;
     let plan = op.plan.as_ref().ok_or_else(|| refused("no plan: run `uni review <op>` first"))?;
@@ -611,24 +628,39 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     let default_choice = !o.retry && matches!(o.select.as_deref(), None | Some(select::DEFAULT));
     let ok = Confirms { system: o.confirm_system, reverts: o.confirm_reverts, no_copy: o.confirm_no_copy };
     let skipped = default_choice && note_skipped(ctx, &op, plan, missing, &ok);
-    let ids = if o.retry {
+    let (ids, unblock) = if o.retry {
         let ids = select::retry_ids(&op, missing);
         if ids.is_empty() {
             return Err(refused("nothing to retry: no item failed in a way a second try can fix"));
         }
-        ids
+        (ids, vec![])
     } else {
-        select::apply_ids(plan, o.select.as_deref(), missing, select::rights_advice(Some(op.protected)), &ok)?
+        select::apply_ids(plan, o.select.as_deref(), o.unblock.as_deref(), missing, select::rights_advice(Some(op.protected)), &ok)?
     };
     if o.seen.is_none() && !ctx.yes(&format!("Apply {} item(s)? [y/N] ", ids.len())) {
         return Err(refused("cancelled"));
     }
-    let after = apply_ids(ctx, &op, plan_ms, &ids)?;
+    // a console run asks once for the rows that were blocked and once for those that cannot be restored
+    if o.seen.is_none() && !confirm_risky(ctx, plan, &ids, &unblock) {
+        return Err(refused("cancelled"));
+    }
+    let after = apply_ids(ctx, &op, plan_ms, &ids, &unblock)?;
     print_items(ctx, &after);
     if ctx.json {
         ctx.json_out(&after)?;
     }
     Ok(if skipped { worst(of_status(after.status), ATTENTION) } else { of_status(after.status) })
+}
+
+/// The questions of the console flow for rows that were blocked and are lifted, and rows deleted without a copy (the window's dialog); true when nothing needs asking
+/// or the user agreed to each.
+fn confirm_risky(ctx: &mut Ctx, plan: &Plan, ids: &[String], unblock: &[String]) -> bool {
+    let (n, bytes) = select::count_size(plan, ids, |c| unblock.contains(&c.id));
+    if n > 0 && !ctx.yes(&format!("{n} blocked item(s) ({}) will be removed anyway, although Uniinstaller judged them not safe to remove. Remove them? [y/N] ", size(bytes))) {
+        return false;
+    }
+    let (n, bytes) = select::count_size(plan, ids, |c| c.no_copy);
+    n == 0 || ctx.yes(&format!("{n} item(s) ({}) lie on another drive and are deleted without a copy: they cannot be restored. Delete them? [y/N] ", size(bytes)))
 }
 
 /// The console flow after a queue: search, show the numbered plan, ask once, apply the default choice.
@@ -640,8 +672,8 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
     // the questions below stand in for the flags: services and tasks, reverts and no-copy rows each ask on their own
     let yes_all = Confirms { system: true, reverts: true, no_copy: true };
     let skipped = note_skipped(ctx, &op, &plan, missing, &yes_all);
-    let ids = select::apply_ids(&plan, None, missing, select::rights_advice(Some(op.protected)), &yes_all);
-    let Ok(ids) = ids else {
+    let ids = select::apply_ids(&plan, None, None, missing, select::rights_advice(Some(op.protected)), &yes_all);
+    let Ok((ids, _)) = ids else {
         ctx.note(format!("nothing is chosen by default; choose rows with: uni apply {op_id} --seen plan.json --select N,M"));
         return Ok(if skipped { ATTENTION } else { DONE });
     };
@@ -669,7 +701,7 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
         ctx.note("not applied");
         return Ok(DONE);
     }
-    let after = apply_ids(ctx, &op, plan.created_ms, &ids)?;
+    let after = apply_ids(ctx, &op, plan.created_ms, &ids, &[])?;
     print_items(ctx, &after);
     Ok(if skipped { worst(of_status(after.status), ATTENTION) } else { of_status(after.status) })
 }
@@ -856,6 +888,21 @@ pub fn service_account(sid: &str, session: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plan_table_shows_every_block_and_the_marks() {
+        let mut c = Candidate {
+            id: "x".into(), group: Group::Data, target: Target::Path { path: "C:\\x".into(), kind: PathKind::Dir }, size: 5,
+            evidence: vec![Evidence { code: EvidenceCode::UserDataLikely, points: 0, detail: "saves".into() }],
+            blocks: vec![Block { code: BlockCode::OutsideAllowedZone, detail: "first".into(), path: None }, Block { code: BlockCode::SharedWithOtherApp, detail: "second".into(), path: None }],
+            score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: true,
+        };
+        let text = row_notes(2, &c, false, true).join(" | ");
+        assert!(text.contains("OutsideAllowedZone: first") && text.contains("SharedWithOtherApp: second"), "every block: {text}");
+        assert!(text.contains("remove anyway with --unblock 3") && text.contains("no copy:") && text.contains("user data:"), "{text}");
+        c.blocks = vec![Block { code: BlockCode::NonCanonicalPath, detail: "odd".into(), path: None }];
+        assert!(row_notes(0, &c, false, true).join(" | ").contains("cannot be removed: its path does not name"), "a block no lift passes");
+    }
 
     #[test]
     fn options_are_closed() {

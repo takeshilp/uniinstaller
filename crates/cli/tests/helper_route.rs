@@ -115,3 +115,41 @@ fn the_restore_point_goes_through_the_helper_too() {
     drop(c);
     let _ = served.thread.join();
 }
+
+#[test]
+fn a_lift_goes_through_the_helper() {
+    let f = Fx::new();
+    let (client, served) = helper_for(&f);
+    let mut c = f.ctx(false, &[]);
+    c.client = Some(client);
+    let list = f.tok("list.json");
+    assert_eq!(code(flow::prepare(&mut c, &Opts { out: Some(list.clone()), ..opts(&[NOTES]) })), 0);
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(list), ..opts(&[NOTES]) })), DONE);
+    let op = pstore_ops(&f).remove(0);
+    let tok = f.tok("plan.json");
+    assert_eq!(code(flow::review(&mut c, &Opts { out: Some(tok.clone()), ..opts(&[&op]) })), 0);
+    // one file row of the helper's own plan becomes a blocked one
+    let pstore = store::open(&f.env).unwrap();
+    let mut o = uni_core::ops::load(&pstore, &op).unwrap();
+    let plan = o.plan.as_mut().unwrap();
+    let i = plan.candidates.iter().position(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with("config.ini"))).unwrap();
+    plan.candidates[i].blocks = vec![Block { code: BlockCode::OutsideAllowedZone, detail: "shown".into(), path: None }];
+    plan.candidates[i].tier = Tier::Blocked;
+    plan.candidates[i].selected = false;
+    let file = match &plan.candidates[i].target {
+        Target::Path { path, .. } => path.clone(),
+        _ => unreachable!(),
+    };
+    let (ms, row) = (plan.created_ms, (i + 1).to_string());
+    uni_core::ops::save(&pstore, &o).unwrap();
+    let at = |c: &mut Ctx, unblock: Option<&str>| code(flow::apply(c, &Opts { seen: Some(tok.clone()), select: Some(row.clone()), unblock: unblock.map(Into::into), ..opts(&[&op]) }));
+    assert_eq!(at(&mut c, None), REFUSED);
+    assert!(file.exists());
+    let r = at(&mut c, Some(&row));
+    assert!(r == DONE || r == ATTENTION, "{r}");
+    let it = c.read_op(&op).unwrap().items.into_iter().find(|it| it.target == Target::Path { path: file.clone(), kind: PathKind::File }).unwrap();
+    assert_eq!((it.status, it.unblocked_ms), (ItemStatus::Removed, Some(ms)), "{it:?}");
+    assert!(!file.exists());
+    drop(c);
+    let _ = served.thread.join();
+}

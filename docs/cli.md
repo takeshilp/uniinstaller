@@ -11,7 +11,7 @@ window's confirmations in a file and a console.
 | `prepare <id>... [--managers] [--out f] [--json]` | lists what an uninstall of these programs would run (`batch::prepare`); `--out` writes the token file; changes nothing |
 | `uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json]` | runs the programs' own uninstallers as the batch queue; stops at the review, never applies |
 | `review <op> [--out f] [--elevate] [--json]` | rescans the operation, prints the plan (numbered rows, `*` = preselected), `--out` writes the token (op id and `planMs`) |
-| `apply <op> --seen f [--select default\|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--elevate] [--json]` | removes the selected rows (`ops::apply_seen`) |
+| `apply <op> --seen f [--select default\|N,M] [--unblock N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--elevate] [--json]` | removes the selected rows (`ops::apply_lifting`; `--unblock` also removes blocked rows, see below) |
 | `history <op> --out f` | writes the token of a finished operation (its restorable items with their `atMs`); `history` and `history <op>` without `--out` still print JSON |
 | `restore <op> --seen f [--select default\|N,M] [--elevate] [--json]` | restores the selected items (`ops::restore_items`, bound per item) |
 | `holders <op> [--out f]` / `close-retry <op> --seen f` | who holds a locked file; close exactly those holders and retry |
@@ -45,7 +45,7 @@ the store or a live read.
 `--select default` is the rows the plan preselected (D1: every row without a block, forced removals included) minus the rows the command cannot or may not act on yet: a row that
 needs rights this process lacks, and a row that needs a confirmation flag that is not given (below). Anything else is chosen by number. A look-alike folder
 (docs/lookalike-names.md) is an ordinary row now: it is in the default choice, and `--confirm-lookalike` is accepted and ignored ("no longer needed") so old scripts run.
-Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
+Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row that is not in `--unblock`, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
 revert without `--confirm-reverts`, a row deleted without a copy (another local NTFS drive, `Candidate.noCopy`, docs/safety.md "Deletion without a copy") without
 `--confirm-no-copy`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
@@ -61,6 +61,21 @@ revert without `--confirm-reverts`, a row deleted without a copy (another local 
   preselected folder under Program Files was tried, failed with `AccessDenied` and ended with 3, while an HKLM row was dropped silently with exit 0; both now end with 3.
   This changes a public exit code for HKLM rows: note it in the release notes. The same holds for the console flow after `uninstall`.
 - `--retry` skips an item whose plan row has `needsRights` as it skips a rights target.
+
+## `--unblock N,M` (lifting a block, docs/safety.md "Lifting a block by hand")
+- Adds the rows N,M to the choice (a Chocolatey record is expanded to its members) and asks the core to lift their blocks: `ops::apply_lifting` in this process, `Apply.unblock` through
+  the helper. It is never part of the default choice. Only rows that are blocked in the plan go into the lift list; a row that is not blocked is just added.
+- A blocked row chosen without the flag: exit 2, "row N is blocked (<codes>): add --unblock N to remove it anyway".
+- A row `safety::can_lift` refuses (a `NonCanonicalPath` or `OtherVolume` block): exit 2, "row N cannot be removed: <reason>"; the core refuses them again at apply, and also Uniinstaller's own files and,
+  in a sandbox, anything outside its root (the item ends `Blocked`).
+- The other guards stay for a lifted row: rights, `--confirm-system`, `--confirm-reverts`, `--confirm-no-copy`.
+- **The token binds the lift.** The rows of `--unblock` are numbers in the plan that the token's `planMs` names, exactly like `--select`; the stored plan must still be that plan
+  (`PLAN_CHANGED`, exit 2, after any rescan) and the core compares the live blocks with the shown ones. `--retry` takes no `--unblock` (usage error, exit 64): the record of a lifted item
+  carries the lift for the same plan (`ItemRecord.unblockedMs`).
+- The console `apply` (no `--seen`) asks once more for lifted rows ("N blocked item(s) (size) will be removed anyway ... [y/N]") and once for no-copy rows.
+- **Plan table (`review`, `plan`, console).** Every block of a row is printed (`BLOCKED (Code: detail; ...); remove anyway with --unblock N` or `cannot be removed: <reason>`), plus the marks
+  `no copy: ...` and `user data: ...` (from `UserDataLikely`). `--json` carries the same facts (`blocks`, `noCopy`, `evidence`).
+- Exit codes: refusals are 2, a bad list is 64; the result codes are the apply's (`DONE`, `ATTENTION`).
 
 ## `uni shared-log` (roadmap 3l, report only)
 `uni shared-log check <file> [--app <id>] [--json] | export <trace-id> <file> [--force] [--include-marked] | import <file> --app <id> [--replace] | list [--json] | remove <id>`: a friend's install log as a report, never a removal; it reads the data folder only and needs no token. Details in docs/shared-logs.md.
@@ -125,7 +140,7 @@ uninstall|review|apply|restore|close-retry` against the real system: a release `
 ## Tests
 `crates/cli/tests/flow.rs` (the whole flow with tokens, stale apply and restore, a script without a showing step, foreign/edited/oversize tokens, a changed uninstall command,
 hidden programs, the debug guard, confirmations and `--select`, the interactive flow with a scripted `ask`, `KEEP_CANT`, holders and close-retry binding, the restore point),
-`tests/helper_route.rs` (the flow through an in-process `helper::serve`, a protected op without rights, another-version helper, restore point through the helper), unit tests in
+`tests/helper_route.rs` (the flow through an in-process `helper::serve`, a protected op without rights, another-version helper, restore point through the helper, a lift through the helper), `flow.rs` also `--unblock` (the flag, a row no lift passes, a stale token, the console questions), the default skip with exit 3 and an all-no-copy restore, unit tests in
 `exit`, `seen`, `select`, `flow`, `lib` (`version_is_the_windows`: `crates/cli/Cargo.toml` equals `src-tauri/Cargo.toml`). Core: `route_table`, `start_mode_table`,
 `accept_version_refuses_another_version`, `queue_lock_refuses_a_second_run_and_hides_unfinished_records`, `other_instance_table`.
 The ignored `tests/spawn.rs` runs the real `uni.exe` spawning the sibling `uniinstaller.exe --helper --sandbox`; by hand, sandbox only:
@@ -148,7 +163,7 @@ GUI uninstall takes no lock (docs/batch.md). 4. `--select` takes row numbers of 
 `uninstall`; no resume of an interrupted CLI queue (a window offers it, the CLI does not).
 
 ## No-copy rows, retry and restore (D2)
-- `review` and `plan` mark a no-copy row ("another drive: deleted without a copy, cannot be restored; needs --confirm-no-copy"); `--json` carries `noCopy`. The console flow asks once
+- `review` and `plan` mark a no-copy row ("no copy: another drive, deleted for good and cannot be restored; needs --confirm-no-copy"); `--json` carries `noCopy`. The console flow asks once
   more for them ("N item(s) lie on another drive and are deleted without a copy ... Delete them?").
 - `--retry` also takes an item left `InProgress` under its tomb (an interrupted folder delete) and finishes it; an item `PARTLY_DELETED` is left out (scan again).
 - `uni history` prints "N item(s) were deleted without a backup and cannot be restored"; `uni restore` of an operation with only such items exits 2 with that line.

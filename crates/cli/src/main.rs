@@ -21,7 +21,7 @@ fn write_command(cmd: &str, rest: &[String]) -> i32 {
             "prepare" => &["--managers", "--out", "--json"],
             "uninstall" => &["--seen", "--quiet", "--managers", "--hidden-ok", "--no-keep-data", "--elevate", "--json", "--restore-point"],
             "review" => &["--out", "--json", "--elevate"],
-            "apply" => &["--seen", "--select", "--retry", "--confirm-system", "--confirm-reverts", "--confirm-no-copy", "--confirm-lookalike", "--elevate", "--json"],
+            "apply" => &["--seen", "--select", "--unblock", "--retry", "--confirm-system", "--confirm-reverts", "--confirm-no-copy", "--confirm-lookalike", "--elevate", "--json"],
             "restore" => &["--seen", "--select", "--elevate", "--json"],
             "holders" => &["--out", "--json", "--elevate"],
             "close-retry" => &["--seen", "--elevate", "--json"],
@@ -346,7 +346,7 @@ fn run() -> Result<(), String> {
         }
         _ => println!(
             "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | shared-log check|export|import|list|remove (see docs/shared-logs.md) | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
-             acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--confirm-lookalike (no longer needed)] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
+             acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--unblock N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--confirm-lookalike (no longer needed)] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
             env!("CARGO_PKG_VERSION")
         ),
     }
