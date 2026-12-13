@@ -23,7 +23,7 @@ fn helper_for(f: &Fx) -> (Client, Served) {
     let (p, n) = (pipe.clone(), nonce.clone());
     let own_sid = elevation::user_sid().unwrap();
     let connected = Arc::new(AtomicBool::new(false));
-    let thread = std::thread::spawn(move || helper::serve(env, &p, &n, &own_sid, env!("CARGO_PKG_VERSION"), Some(&connected)));
+    let thread = std::thread::spawn(move || helper::serve(env, None, &p, &n, &own_sid, env!("CARGO_PKG_VERSION"), Some(&connected)));
     let c = Client::connect(&pipe, &nonce, std::process::id(), Instant::now() + Duration::from_secs(10), &mut || true).unwrap();
     (c, Served { thread })
 }

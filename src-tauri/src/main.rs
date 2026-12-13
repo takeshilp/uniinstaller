@@ -773,13 +773,14 @@ async fn purge_backup(app: AppHandle, env: State<'_, Env>, other: State<'_, Othe
 }
 
 /// The start-up sweep (docs/backups.md "Retention"): deletes backups of operations unchanged for the period in the settings in this process's
-/// own store only, never through the helper, and nothing at all while another process of this exe runs (a second window, a helper). The other
-/// store's settings file is read too: the safer of the two applies.
+/// own store only, and nothing at all while another process of this exe runs (a second window, a helper). The protected store is swept by the
+/// helper when its session ends (`helper::sweep_at_end`), or here in an elevated window. The other store's settings file is read too: the safer
+/// of the two applies.
 #[tauri::command]
 async fn retention_run(env: State<'_, Env>, other: State<'_, Other>) -> Res<Retained> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
     blocking(move || {
-        if uni_core::native::other_instance_running() {
+        if uni_core::native::other_instance_running(&[]) {
             return Ok(Retained::default());
         }
         s(ops::retention(&env, other.env.as_ref(), uni_core::now_ms()))
@@ -1923,7 +1924,7 @@ async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: Stat
         return Err("operation in progress".into());
     }
     // A second window, or a `uni.exe` of this install (it may be running a queue), would be killed or left on the old files by the installer.
-    if uni_core::native::other_instance_running() {
+    if uni_core::native::other_instance_running(&[]) {
         return Err("close the other Uniinstaller windows and uni.exe first".into());
     }
     if let Some(u) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? {

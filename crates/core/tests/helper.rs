@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use uni_core::env::Env;
 use uni_core::helper::{self, Client, Reply, Request};
 use uni_core::model::*;
 use uni_core::native::RunOptions;
 use uni_core::sandbox::traced_setup;
-use uni_core::{Result, elevation, ops, store, trace};
+use uni_core::{Result, elevation, ops, settings, store, trace};
 
 const NOTES: &str = "HKCU64:SandboxNotes";
 const TRACED: &str = "HKCU64:SandboxTraced";
@@ -32,13 +33,18 @@ struct Srv {
 
 /// A helper serving one client on the fixture's protected store.
 fn start(f: &Fixture) -> Srv {
+    start_with(f, None)
+}
+
+/// The same with the user store's environment, as the real helper gets it (its settings file is read by the end-of-session sweep).
+fn start_with(f: &Fixture, user: Option<Env>) -> Srv {
     let env = store::open(&f.env).unwrap();
     assert!(env.protected);
     let (pipe, nonce) = (helper::new_pipe_name().unwrap(), helper::random_hex(32).unwrap());
     let connected = Arc::new(AtomicBool::new(false));
     let (p, n, c) = (pipe.clone(), nonce.clone(), connected.clone());
     let own_sid = elevation::user_sid().unwrap();
-    let thread = std::thread::spawn(move || helper::serve(env, &p, &n, &own_sid, "test-version", Some(&c)));
+    let thread = std::thread::spawn(move || helper::serve(env, user.as_ref(), &p, &n, &own_sid, "test-version", Some(&c)));
     Srv { pipe, nonce, connected, thread }
 }
 
@@ -846,4 +852,140 @@ fn components_reads_through_the_pipe_use_the_fake() {
     assert!(matches!(call(&mut c, Request::ComponentsList {}), Reply::Components { .. }));
     drop(c);
     s.thread.join().unwrap().unwrap();
+}
+
+// ---------- the end-of-session sweep of the protected store (docs/backups.md "Protected store") ----------
+
+/// 2026-11-02 UTC: after the clock floor under which a record never ages, and long before today.
+const OLD_MS: u64 = 1_793_491_200_000 + 86_400_000;
+
+/// An applied operation of the protected store, aged to `OLD_MS`; the protected store's settings say `auto` with the core's floor of 7 days, so it is
+/// due long ago. Made without a session: the helper is only started for the end of it.
+fn aged(f: &Fixture, auto: bool) -> Operation {
+    let penv = store::open(&f.env).unwrap();
+    let op = ops::begin(&penv, NOTES, false).unwrap();
+    let op = ops::run_native(&penv, &op.id, &opts()).unwrap();
+    let op = ops::scan_leftovers(&penv, &op.id).unwrap();
+    let mut op = ops::apply(&penv, &op.id, &selectable(&op)).unwrap();
+    assert!(ops::has_backup(&op));
+    op.created_ms = OLD_MS;
+    for i in &mut op.items {
+        i.at_ms = OLD_MS;
+        i.restore_ms = None;
+    }
+    ops::save(&penv, &op).unwrap();
+    let manifest = f.root.join("pstore").join("operations").join(&op.id).join("manifest.json");
+    std::fs::OpenOptions::new().write(true).open(manifest).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_millis(OLD_MS)).unwrap();
+    settings::set(&penv, 0, auto, 7, true).unwrap();
+    op
+}
+
+fn reload(f: &Fixture, op: &Operation) -> Operation {
+    ops::load(&store::open(&f.env).unwrap(), &op.id).unwrap()
+}
+
+/// A session that only says Hello and leaves.
+fn visit(f: &Fixture, user: Option<Env>) {
+    let s = start_with(f, user);
+    drop(connect(&s));
+    s.thread.join().unwrap().unwrap();
+}
+
+/// R1-1: a restore made in the session is not preceded by a purge, and the restored operation is no longer due at the end.
+#[test]
+fn a_restore_in_the_session_is_not_swept_first() {
+    let f = Fixture::new();
+    let op = aged(&f, true);
+    let s = start(&f);
+    let mut c = connect(&s);
+    let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
+    assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+    let after = reload(&f, &op);
+    assert!(after.backup_deleted.is_none(), "restored, not purged");
+    assert_eq!(after.status, OpStatus::Restored);
+}
+
+#[test]
+fn an_overdue_backup_goes_when_the_client_leaves() {
+    let f = Fixture::new();
+    let op = aged(&f, true);
+    let q = f.root.join("pstore").join("operations").join(&op.id).join("q");
+    assert!(q.is_dir());
+    visit(&f, None);
+    let after = reload(&f, &op);
+    assert!(after.backup_deleted.is_some() && !ops::has_backup(&after), "purged at the end of the session");
+    assert!(!q.exists());
+    assert_eq!(after.items.len(), op.items.len(), "the record stays");
+}
+
+#[test]
+fn a_backup_that_is_not_due_stays() {
+    let f = Fixture::new();
+    let penv = store::open(&f.env).unwrap();
+    let op = ops::begin(&penv, NOTES, false).unwrap();
+    let op = ops::run_native(&penv, &op.id, &opts()).unwrap();
+    let op = ops::scan_leftovers(&penv, &op.id).unwrap();
+    let op = ops::apply(&penv, &op.id, &selectable(&op)).unwrap();
+    settings::set(&penv, 0, true, 7, true).unwrap();
+    visit(&f, None);
+    assert!(reload(&f, &op).backup_deleted.is_none(), "a fresh operation is kept");
+}
+
+#[test]
+fn automatic_deletion_off_keeps_a_backup_and_finishes_an_unfinished_purge() {
+    let f = Fixture::new();
+    let op = aged(&f, false);
+    visit(&f, None);
+    assert!(reload(&f, &op).backup_deleted.is_none(), "off keeps an old backup");
+    // a purge that was marked but never finished is finished whatever the setting
+    let penv = store::open(&f.env).unwrap();
+    let mut marked = reload(&f, &op);
+    marked.backup_deleted = Some(1);
+    ops::save(&penv, &marked).unwrap();
+    visit(&f, None);
+    let after = reload(&f, &op);
+    assert!(after.backup_deleted.is_some() && !ops::has_backup(&after), "finished");
+}
+
+/// The user store's settings can only make the sweep safer (the safer of the two files applies).
+#[test]
+fn the_user_stores_longer_period_keeps_the_backup() {
+    let f = Fixture::new();
+    let op = aged(&f, true);
+    settings::set(&f.env, 0, true, 3650, true).unwrap();
+    visit(&f, Some(f.env.clone()));
+    assert!(reload(&f, &op).backup_deleted.is_none());
+    visit(&f, None);
+    assert!(reload(&f, &op).backup_deleted.is_some(), "without that file the protected store's own period decides");
+}
+
+/// A session that broke the protocol sweeps nothing.
+#[test]
+fn a_session_ended_by_a_protocol_error_does_not_sweep() {
+    let f = Fixture::new();
+    let op = aged(&f, true);
+    let s = start(&f);
+    let mut p = raw(&s);
+    hello(&s, &mut p);
+    put_bytes(&mut p, b"{bad");
+    assert!(error_of(get(&mut p).unwrap()).contains("bad request"));
+    assert!(s.thread.join().unwrap().is_err());
+    assert!(reload(&f, &op).backup_deleted.is_none());
+}
+
+/// The decision itself: another instance skips the sweep and changes nothing, the next one deletes; a user store never sweeps.
+#[test]
+fn the_sweep_is_skipped_while_another_instance_runs() {
+    let f = Fixture::new();
+    let op = aged(&f, true);
+    let penv = store::open(&f.env).unwrap();
+    assert!(helper::sweep_at_end(&penv, None, &|| true).is_none());
+    assert!(reload(&f, &op).backup_deleted.is_none(), "skipped: nothing changed");
+    assert!(helper::sweep_at_end(&f.env, None, &|| false).is_none(), "a user store is never swept");
+    assert!(reload(&f, &op).backup_deleted.is_none());
+    let r = helper::sweep_at_end(&penv, None, &|| false).expect("swept the next time");
+    assert_eq!(r.purged.len(), 1);
+    assert!(reload(&f, &op).backup_deleted.is_some());
 }

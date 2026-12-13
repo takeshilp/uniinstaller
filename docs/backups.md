@@ -78,12 +78,26 @@ calls `purge_loaded` for each due operation, so every purge guarantee above hold
   held file or an ACL leaves the unfinished state (restore is already refused, History shows "удаление копии не закончено") and the next start retries
   and finishes it; `BACKUP_ALIASED` deletes nothing and is reported each start. A kill mid-way leaves an unfinished purge that the next start finishes.
   A second sweep finds nothing. Whether a deletion was automatic is not stored.
-- **Protected store (option A).** The sweep touches the process's own store only (`guard`): an elevated GUI sweeps the protected store at its start (and
+- **Protected store.** The start-up sweep touches the process's own store only (`guard`): an elevated GUI sweeps the protected store at its start (and
   only when no other process of the exe, for example a helper restoring from that store, runs) and never the user store; a GUI without rights skips
-  protected operations and never starts the helper. They are swept the next time the GUI runs elevated alone, or deleted by hand. The helper protocol
-  is unchanged. An elevated GUI whose protected store failed to open keeps the user store and is refused by `guard`.
-- **First start after the update.** Every backup already past the limit goes at once, and the banner lists them. Release text: say that old backups
-  are deleted at the first start after the update.
+  protected operations and never starts the helper. An elevated GUI whose protected store failed to open keeps the user store and is refused by `guard`.
+  **Option B (0.13): the helper sweeps at the end of its session.** In `helper::serve`, when the client leaves cleanly (the pipe closes; never after a
+  protocol error) the helper calls `helper::sweep_at_end` -> `ops::retention(protected env, user env, now)` before it exits. It is not a request: no
+  protocol change, no reply (the client is gone), nobody waits for it and no client lock is held. It is never run at the grant: a grant made to restore
+  or apply an old operation must not purge it first (the restore would be refused `PURGED`); a restore or apply in the session rewrites the manifest, so
+  that operation is no longer due at the end. The user store's settings file is read as for the elevated GUI (the safer of the two applies: a link or
+  an oversized file is "off"). The sweep is skipped, and changes nothing, when another instance of the program runs: `native::other_instance` with the
+  helper's pid, the client's pid (which may be gone) and every process below either of them (the GUI's `--sig-worker` children) counted as own; a
+  second window (also one started by Explorer's `--open-path`), a `uni.exe` or another GUI in the folder is another instance, as for the start-up sweep.
+  A skipped sweep has no flag to lose: the next session's end tries again. Result: History shows "копия удалена" at the next look (`histDueAdmin` says
+  "удалится после следующей работы с правами администратора" until then); there is no banner (shortcut at `sweep_at_end`). A machine shutdown during the
+  sweep leaves an unfinished purge, which the next sweep finishes. Tests: `tests/helper.rs` (`an_overdue_backup_goes_when_the_client_leaves`,
+  `a_restore_in_the_session_is_not_swept_first`, the protocol-error, off, user-store and skip cases), `native.rs` `other_instance_table`.
+- **First start after the update.** Every backup already past the limit goes at once, and the banner lists them. The protected store follows at the
+  first helper session that ends in the new version: every protected backup past the period goes then, with no banner. Release text: "Резервные копии
+  операций, выполненных с правами администратора, теперь тоже удаляются через заданный срок (по умолчанию 90 дней): после первой же работы с правами
+  администратора в новой версии удалятся все такие копии старше срока. Если они нужны, восстановите их до этого или выключите автоматическое удаление
+  в настройках." Say also that old backups are deleted at the first start after the update.
 - **GUI.** After the sweep, when it deleted or failed anything, an info banner (lowest priority, below the batch banner): "Удалены резервные копии
   операций, которые не менялись больше N дней: <up to three program names> и ещё N (освобождено около <size>). Восстановить их больше нельзя." (with
   `Retained.days` null: "Завершено удаление резервных копий, начатое раньше: ..."), and, when
@@ -127,7 +141,7 @@ store, the sandbox's `pstore` stand-in). It sits next to `operations\`, inherits
   from the first start of 0.5; a downgrade ignores the settings.
 - **History row marks.** `OpSummary.retention_from_ms` (set by `ops::history`, one `metadata` per manifest, never stored) is when a backup starts to
   age (`retention_from`); the GUI marks a row past due ("скоро удалится", "удалится при следующем запуске", or for a protected row seen without rights
-  "удалится при запуске от имени администратора") and one due within 7 days ("удалится после <date>").
+  "удалится после следующей работы с правами администратора") and one due within 7 days ("удалится после <date>").
 - **Tests.** `settings.rs`: `rank_and_less_safe`, `effective_table` (own Missing, Ok, Corrupt against every other state; catches Corrupt read as the
   default, `min` for `max`, a missing other store read as the default), `read_table` (each Corrupt reason, the floor and the ceiling, 64 KB, a second hard
   link, a symlink where the account may make one, no file text in a reason), `set_is_exact_for_both_stores` (the critic's grid: `set` without
@@ -199,7 +213,7 @@ pipe (covered by `tests/helper.rs`), an Administrators-only payload ACL, Defende
 
 ## Deferred
 A size policy, a grace period with a notice before the deletion, a "delete now" button after a shorter period is saved (the deletion waits for the next
-start), retention through the helper (the protected store without an elevated GUI), a timer while the app stays
+start), a notice at the next start for what the helper's end-of-session sweep deleted, a timer while the app stays
 open, marking a deletion as automatic in the record, deleting a whole record, purging a Broken operation (its manifest cannot be read: delete the folder by
 hand), purging several operations at once, exact on-disk sizes, cleaning `plans\`, `reports\`, batch records and trace journals, dropping the Windows
 Installer list of a purged record, a purge through the real pipe in the lab.

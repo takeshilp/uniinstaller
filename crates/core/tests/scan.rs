@@ -409,7 +409,7 @@ fn forced_of(picked: &Path, folder: Option<&Path>, names: &[&str]) -> Forced {
     Forced { picked: picked.to_path_buf(), folder: folder.map(Path::to_path_buf), search_names: names.iter().map(|n| n.to_string()).collect() }
 }
 
-/// A forced target is never corroborated and never preselected; its settings are looked for only by the names it carries (spec 1.5).
+/// A forced target is never corroborated, and its rows are ticked like any other (Q1); its settings are looked for only by the names it carries (spec 1.5).
 #[test]
 fn forced_target_rules() {
     let f = Fixture::new();

@@ -341,7 +341,7 @@ pub fn run_main(args: &[String], version: &str) -> i32 {
             std::process::exit(exit::NO_CLIENT);
         }
     });
-    match serve(env, &a.pipe, &a.nonce, &own_sid, version, Some(&CONNECTED)) {
+    match serve(env, Some(&base), &a.pipe, &a.nonce, &own_sid, version, Some(&CONNECTED)) {
         Ok(_) => exit::OK,
         Err(_) => exit::ERROR,
     }
@@ -378,8 +378,9 @@ pub(crate) fn create_pipe(pipe: &str, own_sid: &str) -> Result<File> {
 /// Serves one client: waits for it, authenticates it (a valid `Hello`: the protocol version, the nonce in constant time, the same account in
 /// the same session), then answers requests until it leaves. A logic error is a `Reply::Error` and the connection stays; anything that
 /// breaks the protocol (garbled or oversized frame, a second `Hello`) ends the session.
-/// `connected` is set only after a valid `Hello`.
-pub fn serve(env: Env, pipe: &str, nonce: &str, own_sid: &str, version: &str, connected: Option<&AtomicBool>) -> Result<Served> {
+/// `connected` is set only after a valid `Hello`. When the client leaves cleanly the protected store's overdue backups are swept (`sweep_at_end`);
+/// `user_env` is the user's store, read for its settings file only.
+pub fn serve(env: Env, user_env: Option<&Env>, pipe: &str, nonce: &str, own_sid: &str, version: &str, connected: Option<&AtomicBool>) -> Result<Served> {
     let own_session = elevation::session()?;
     let mut file = create_pipe(pipe, own_sid)?;
     let h = HANDLE(file.as_raw_handle());
@@ -421,7 +422,11 @@ pub fn serve(env: Env, pipe: &str, nonce: &str, own_sid: &str, version: &str, co
     let mut s = Session::new(info.exe.clone());
     let mut served = Served { client: Some(info), requests: 0 };
     loop {
-        let Some(bytes) = read_frame(&mut file, MAX_REQUEST)? else { return Ok(served) };
+        let Some(bytes) = read_frame(&mut file, MAX_REQUEST)? else {
+            let client = served.client.as_ref().map_or(0, |c| c.pid);
+            sweep_at_end(&env, user_env, &|| crate::native::other_instance_running(&[client]));
+            return Ok(served);
+        };
         let req = match parse_request(&bytes) {
             Ok(Request::Hello { .. }) => return Err(refuse(&mut file, "hello was already sent")),
             Ok(r) => r,
@@ -431,6 +436,21 @@ pub fn serve(env: Env, pipe: &str, nonce: &str, own_sid: &str, version: &str, co
         send(&mut file, &reply)?;
         served.requests += 1;
     }
+}
+
+/// The end of a helper session, after the client left cleanly (never after a protocol error): deletes the protected store's backups that are due
+/// (`ops::retention`, docs/backups.md "Protected store"), unless another instance of the program runs (`other_running`; the helper, its client and
+/// their child processes do not count). It takes no request and sends nothing (nobody is left to read it): the eligibility rule, the settings and the
+/// per-operation lock are those of `Purge` and of the start-up sweep. A skipped sweep changes nothing; the next session's end tries again. Never on a
+/// user store (checked first).
+// shortcut: the protected store is swept when a helper session ends with no other instance (a second window, a `uni.exe`) running, or in an elevated
+// window; a user who never grants rights again keeps overdue protected backups, and the deletion is told by History only (the row shows "копия
+// удалена"), not by a notice; upgrade: a notice at the next start from the operations' `backupDeleted` times.
+pub fn sweep_at_end(env: &Env, user_env: Option<&Env>, other_running: &dyn Fn() -> bool) -> Option<crate::model::Retained> {
+    if !env.protected || other_running() {
+        return None;
+    }
+    ops::retention(env, user_env, now_ms()).ok()
 }
 
 /// A package id of 1 to 512 characters with the `msix:` prefix (the core checks the family itself).

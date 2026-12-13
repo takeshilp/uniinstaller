@@ -1029,7 +1029,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     anchors.aumids = aumids.to_vec();
     let anchor = find_anchor(env, app, launch, &anchors);
     let confirmed: Option<PathBuf> = matches!(anchor.status, DirStatus::Confirmed {}).then(|| anchor.dir.clone()).flatten();
-    // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated, never preselected.
+    // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated (pre-ticked like every unblocked row, Q1).
     let corroborated = anchor.corroborated && forced.is_none();
     // References point into the confirmed folder, or at the picked file itself for a file-only forced target.
     // A package's references are looked for under its installed folder (`package_root`): a folder, like a confirmed one, but never an anchor.

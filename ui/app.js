@@ -796,7 +796,7 @@ async function loadBrowserUsage(plan) {
 // When the sweep deletes a row's backup: past due, or within 7 days (the next start of the program that owns the row's store). The store's period is
 // the one the core reports for it (`state.bk`); the row's age starts at `retentionFromMs`.
 // shortcut: the mark is computed here from the time the core reported and may differ from the sweep (another instance running, the protected
-// sweep only in an elevated window); upgrade: let the core list what the next sweep would delete.
+// sweep only at the end of a helper session or in an elevated window); upgrade: let the core list what the next sweep would delete.
 function bkDue(op) {
   const bk = state.bk;
   if (!bk || op.retentionFromMs == null || !op.hasBackup || op.backupDeleted) return null;

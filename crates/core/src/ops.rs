@@ -1812,12 +1812,10 @@ fn manifest_written_ms(env: &Env, id: &str) -> Option<u64> {
 
 /// Deletes the backups of operations that did not change for the period in the settings (docs/backups.md), one operation at a time under
 /// `lock()`, with the body of `purge`. `other` is the other store of this window (read for its settings file only). `now` is injected. The GUI
-/// calls this once per start, and only while no other process of the exe runs.
+/// calls this once per start, and only while no other process of the exe runs; the helper calls it when a session ends (`helper::sweep_at_end`).
 /// The settings are read for every operation, before its lock is taken, so a switch to "off" saved while the sweep runs stops the next
 /// operation, and a slow settings file never holds the operation lock. With automatic deletion off only an unfinished purge is still finished:
 /// it is not an age decision, and the record can neither be restored nor cleaned any other way.
-// shortcut: the sweep runs on this process's own store only: backups made with rights are deleted only in a GUI started as administrator;
-// upgrade: a sweep request through the helper after a grant.
 // shortcut: a settings change saved between the read and the purge of one operation applies from the next operation; upgrade: read under the
 // operation's lock if that window ever matters.
 pub fn retention(env: &Env, other: Option<&Env>, now: u64) -> Result<Retained> {

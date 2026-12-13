@@ -285,7 +285,7 @@ fn a_guarded_helper_session_applies_and_restores() {
     let (pipe, nonce) = (helper::new_pipe_name().unwrap(), helper::random_hex(32).unwrap());
     let (p, n) = (pipe.clone(), nonce.clone());
     let own_sid = elevation::user_sid().unwrap();
-    let thread = std::thread::spawn(move || helper::serve(env, &p, &n, &own_sid, "test-version", None));
+    let thread = std::thread::spawn(move || helper::serve(env, None, &p, &n, &own_sid, "test-version", None));
     let mut c = helper::Client::connect(&pipe, &nonce, std::process::id(), Instant::now() + Duration::from_secs(10), &mut || true).unwrap();
     let mut op_of = |r: Request| match c.call(&r).unwrap() {
         Reply::Op { op } => *op,
