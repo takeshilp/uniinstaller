@@ -98,6 +98,8 @@ not proven: the CSV cannot show what an offered folder holds, and some unwarned 
 `data_marks`). With that, the two Unity rows carry `UserDataLikely` (-35, the data warning in words); the VPN folder and the `Roaming` game folder do not (no save mark there), they
 stay Weak and ticked like every unblocked row (D1), and their removal goes to the quarantine and can be restored.
 
+**A sixth machine (M6, 0.9.1, 2026-12-13).** 15 rows, all true; weak 11, report 4, blocked 0. No offered row belongs to another program. 0.9.1 warned four of them (a game's saves, OBS settings, two games' folders); two `LocalLow` rows were unwarned (`miHoYo\Genshin Impact` and `ZeekerssRBLX\Lethal Company`, the latter holds the game's saves) and are warned since 0.11 by the `LocalLow` rule above. Pooled over six machines, `otherVendor` and `squashed` stay at 100% true on every re-measured machine.
+
 ## Removal (S2b, switched on in 0.11)
 **The switch.** `lookalike::OFFER` is `true` (it was `false` until the owner's decision of 2026-12-13). `offering(env)` is `OFFER || env.sandbox || ON`; `ON` is set only by `lookalike::allow_in_guest()` (`uni-lab`, after its guest check, like the
 firewall switch) and `lookalike::measure_only()` (read-only callers: `uni lookalikes`, the second pass of the real dump). A test greps `src-tauri/src/*.rs` and `crates/cli/src/flow.rs`
