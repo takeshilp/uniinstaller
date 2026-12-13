@@ -943,6 +943,22 @@ fn hidden_program_roundtrip() {
     assert_eq!(shape(&f, &op), shape(&g, &visible), "a hidden program gets the same plan as a visible one");
 }
 
+/// A program Settings gives no remove button (`NoRemove`) is a hidden kind: `begin` needs the confirmation, and the kind survives the manifest round trip.
+#[test]
+fn no_remove_program_is_a_hidden_kind() {
+    let f = Fixture::new();
+    for root in &f.env.uninstall_roots[..2] {
+        set_dword(&root.child("SandboxNotes"), "NoRemove", 1);
+    }
+    let e = ops::begin(&f.env, NOTES, false).unwrap_err();
+    assert!(e.0.contains("hidden"), "{e}");
+    let op = ops::begin(&f.env, NOTES, true).unwrap();
+    assert_eq!(op.app.hidden, Some(HiddenReason::NoRemove));
+    let back = ops::load(&f.env, &op.id).unwrap();
+    assert_eq!(back.app.hidden, Some(HiddenReason::NoRemove));
+    assert!(String::from_utf8(fs::read(ops_dir(&f).join(&op.id).join("manifest.json")).unwrap()).unwrap().contains("noRemove"), "stored as noRemove");
+}
+
 /// A search is the continuation of a native run that asked for a restart: it clears the marker.
 #[test]
 fn scan_clears_the_restart_marker() {

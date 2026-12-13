@@ -188,6 +188,9 @@ pub enum HiddenReason {
     /// A package Windows installs for every new user that the current user does not have (docs/provisioned.md). Appended: an older build lists such an
     /// operation as `Broken`.
     ProvisionedOnly,
+    /// `NoRemove` is a non-zero DWORD (Settings hides the remove button): hidden like `SystemComponent`, which wins when both are set. Appended: an older build
+    /// lists such an operation as `Broken`.
+    NoRemove,
 }
 
 /// How a package is signed (`PackageSignatureKind`).

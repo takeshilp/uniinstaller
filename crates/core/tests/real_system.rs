@@ -1559,3 +1559,17 @@ fn real_system_shared_hostile() {
     top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     println!("rows that survive for the most programs (up to 400 samples): {:?}", &top[..top.len().min(25)]);
 }
+
+/// Read-only: the programs `NoRemove` hides (docs/hidden-programs.md). An entry with both `NoRemove` and `SystemComponent` counts as `SystemComponent`,
+/// so these are the ones that left the main list because of `NoRemove` (Microsoft Edge on the owner's machine).
+#[test]
+#[ignore = "reads the real registry"]
+fn real_system_no_remove() {
+    use uni_core::model::HiddenReason;
+    let env = Env::system().unwrap();
+    let hidden: Vec<_> = list_apps(&env, true).unwrap().into_iter().filter(|a| a.hidden == Some(HiddenReason::NoRemove)).collect();
+    println!("{} programs hidden as NoRemove (they were visible before)", hidden.len());
+    for a in &hidden {
+        println!("  {} {}", a.id, a.display_name);
+    }
+}

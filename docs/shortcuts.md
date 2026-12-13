@@ -39,7 +39,7 @@ Index of the files (each has the same format: one bullet per area, one `// short
 - Secrets at rest (`ops.rs`): manifests hold registry backups in clear text.
 - Signing key (docs): password next to the key; build scripts see both.
 - Over-the-shoulder elevation (`env.rs`): a different admin account uses that account's own stores (its `%LOCALAPPDATA%` and its SID folder), history looks empty.
-- Hidden entries (`inventory.rs`): only `SystemComponent` entries are listed as hidden; nameless entries, updates (`ReleaseType`) and `ParentKeyName` children stay
+- Hidden entries (`inventory.rs`): only `SystemComponent` and non-zero REG_DWORD `NoRemove` entries are listed as hidden (a REG_SZ `NoRemove` is not read and the entry stays visible; upgrade: read it as text if a vendor writes one); nameless entries, updates (`ReleaseType`) and `ParentKeyName` children stay
   invisible and are not other apps either (none of the last two on the owner's machine, 2026-11-18); list them if unwanted software is seen hiding that way.
 - Hidden twins (`inventory.rs`): a hidden twin of a listed program is dropped, not merged as a source; once the program is gone a leftover twin counts as
   another app and rejects the shared folder (fail closed). Merge it if such twins show up as leftovers.

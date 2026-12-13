@@ -112,6 +112,49 @@ fn hidden_entries_listed_on_request() {
     assert_eq!(inventory::find_app(&f.env, "HKCU64:SandboxSystemComponent").unwrap().hidden, Some(HiddenReason::SystemComponent));
 }
 
+/// `NoRemove` (a non-zero DWORD) is a hidden kind; zero and a text value are not; `SystemComponent` wins; a twin of a listed program is dropped as for
+/// `SystemComponent`.
+#[test]
+fn no_remove_is_a_hidden_kind() {
+    let f = Fixture::new();
+    let u = &f.env.uninstall_roots;
+    let mk = |key: &str, name: &str| {
+        let k = u[0].child(key);
+        set(&k, "DisplayName", name);
+        k
+    };
+    set_dword(&mk("NrOne", "Nr One"), "NoRemove", 1);
+    set_dword(&mk("NrTwo", "Nr Two"), "NoRemove", 2);
+    set_dword(&mk("NrZero", "Nr Zero"), "NoRemove", 0);
+    set(&mk("NrText", "Nr Text"), "NoRemove", "1");
+    let both = mk("NrBoth", "Nr Both");
+    set_dword(&both, "NoRemove", 1);
+    set_dword(&both, "SystemComponent", 1);
+    let visible = list_apps(&f.env, false).unwrap();
+    let suite = visible.iter().find(|a| a.id == "HKCU64:SandboxSuite").unwrap();
+    let twin = u[1].child("SandboxSuite");
+    set(&twin, "DisplayName", &suite.display_name);
+    set(&twin, "DisplayVersion", suite.display_version.as_deref().unwrap());
+    set(&twin, "UninstallString", suite.uninstall_string.as_deref().unwrap());
+    set(&twin, "InstallLocation", &suite.install_location.as_ref().unwrap().to_string_lossy());
+    set_dword(&twin, "NoRemove", 1);
+
+    let all = list_apps(&f.env, true).unwrap();
+    let kind = |n: &str| all.iter().find(|a| a.display_name == n).unwrap().hidden;
+    assert_eq!(kind("Nr One"), Some(HiddenReason::NoRemove));
+    assert_eq!(kind("Nr Two"), Some(HiddenReason::NoRemove));
+    assert_eq!(kind("Nr Zero"), None, "NoRemove=0 is a visible program");
+    assert_eq!(kind("Nr Text"), None, "a REG_SZ value is not read");
+    assert_eq!(kind("Nr Both"), Some(HiddenReason::SystemComponent));
+    assert_eq!(serde_json::to_value(all.iter().find(|a| a.display_name == "Nr One").unwrap()).unwrap()["hidden"], "noRemove");
+    let shown: Vec<_> = list_apps(&f.env, false).unwrap().into_iter().map(|a| a.display_name).collect();
+    assert!(shown.contains(&"Nr Zero".to_string()) && shown.contains(&"Nr Text".to_string()) && !shown.contains(&"Nr One".to_string()));
+    let suites: Vec<_> = all.iter().filter(|a| a.display_name == "Sandbox Suite").collect();
+    assert_eq!(suites.len(), 1, "a NoRemove twin of a listed program is dropped");
+    assert_eq!(suites[0].sources.len(), 1);
+    assert!(suites[0].hidden.is_none());
+}
+
 /// A name with a driver or runtime word marks the program as a possible shared component (a warning hint, docs/hidden-programs.md); the flag is absent from the
 /// JSON of every other program, so manifests of plain programs stay byte-identical.
 #[test]

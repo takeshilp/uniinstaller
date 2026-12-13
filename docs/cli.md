@@ -27,7 +27,7 @@ text goes to stderr, so stdout is JSON only.
 
 The token file proves that **nothing changed since it was shown** (the same program, command and plan), not that a person read it. A script that pipes `review --out` straight
 into `apply --seen` gets the window's guarantee against a changed plan and none against a careless caller; the owner's choice. The dangerous rows keep explicit flags:
-`--confirm-system` (system and shared rows) and `--confirm-reverts` (registry value reverts), `--hidden-ok` (hidden programs), `--no-keep-data` (do not keep a Store app's data).
+`--confirm-system` (system and shared rows) and `--confirm-reverts` (registry value reverts), `--hidden-ok` (hidden programs, `SystemComponent` or `NoRemove`), `--no-keep-data` (do not keep a Store app's data).
 
 ### The token file
 `{"kind":"uni-seen","version":1,"of":"prepare|review|history|holders", ...}`, `deny_unknown_fields`, at most 1 MB (read through `take(MAX+1)`, an over-sized file is refused

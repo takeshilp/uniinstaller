@@ -30,7 +30,7 @@ pub fn app_id(src: &RegPath, key_name: &str) -> String {
     format!("{}{}:{}", hive_name(src.hive), v, key_name)
 }
 
-// shortcut: only SystemComponent entries are listed as hidden; nameless entries, updates (ReleaseType) and ParentKeyName children stay invisible and are not other apps either (none of the last two on the owner's machine, 2026-11-18); list them if unwanted software is seen hiding that way.
+// shortcut: only SystemComponent and NoRemove entries are listed as hidden; nameless entries, updates (ReleaseType) and ParentKeyName children stay invisible and are not other apps either (none of the last two on the owner's machine, 2026-11-18); list them if unwanted software is seen hiding that way.
 fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<InstalledApp> {
     let name = read_string(k, "DisplayName", true)?.trim().to_string();
     if name.is_empty() || read_string(k, "ParentKeyName", false).is_some() {
@@ -60,14 +60,19 @@ fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<Installe
         estimated_size_kb: read_dword(k, "EstimatedSize"),
         windows_installer: read_dword(k, "WindowsInstaller") == Some(1),
         product_code: is_guid(key_name).then(|| key_name.to_string()),
-        hidden: (read_dword(k, "SystemComponent") == Some(1)).then_some(HiddenReason::SystemComponent),
+        // shortcut: `NoRemove` is read as a non-zero REG_DWORD only; a REG_SZ value is not read and the entry stays visible; upgrade: read it as text if a vendor writes one.
+        hidden: if read_dword(k, "SystemComponent") == Some(1) {
+            Some(HiddenReason::SystemComponent)
+        } else {
+            read_dword(k, "NoRemove").filter(|&v| v != 0).map(|_| HiddenReason::NoRemove)
+        },
         package: None,
         manager: None,
         shared_component,
     })
 }
 
-/// The programs Apps & Features lists, sorted by name; include_hidden adds the SystemComponent entries it hides. Registry programs only:
+/// The programs Apps & Features lists, sorted by name; include_hidden adds the SystemComponent and NoRemove entries it hides. Registry programs only:
 /// the other users' hives (`profiles`), trace linking and the force view read this one (docs/store-apps.md, D2).
 pub fn list_programs(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
     let mut found: Vec<InstalledApp> = Vec::new();

@@ -4,7 +4,9 @@ What is listed as hidden, the hidden twins, the hidden confirmation and the shar
 
 ## Hidden programs (`inventory.rs`, `ops.rs`)
 - What is listed. `list_apps(env, include_hidden)` returns the programs Apps & Features lists; with `include_hidden` it adds entries with `SystemComponent=1`
-  (`HiddenReason::SystemComponent`, the only variant). Nameless entries, updates (`ReleaseType` update, hotfix, security update) and `ParentKeyName` children stay
+  (`HiddenReason::SystemComponent`) and entries with a non-zero `NoRemove` DWORD (`HiddenReason::NoRemove`, roadmap 14 round 3, U2: Settings hides their remove
+  button; `SystemComponent` wins when both are set; a REG_SZ `NoRemove` is not read; on the owner's machine 16-17 entries, Microsoft Edge the only visible one that
+  moved to hidden; an older build lists an operation of such a program as `Broken`). Nameless entries, updates (`ReleaseType` update, hotfix, security update) and `ParentKeyName` children stay
   invisible and are not other apps. Measured on the owner's machine (read-only, 2026-11-18): 344 Uninstall keys, 94 visible programs, 188 `SystemComponent`
   entries (Visual C++ and .NET runtimes, SDK parts, Visual Studio MSIs, ASUS and RGB HALs, 19 NVIDIA components, Python and PowerToys MSIs, the WebView2
   Runtime), 62 nameless keys, no named entry with `ParentKeyName` or an update `ReleaseType`, no hidden twin of a visible program and no hidden folder equal to,
