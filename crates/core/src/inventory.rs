@@ -42,7 +42,7 @@ fn read_app(src: RegPath, key_name: &str, k: &winreg::RegKey) -> Option<Installe
         return None;
     }
     let s = |n: &str| read_string(k, n, false).map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
-    let shared_component = crate::installed_with::component_name(&name, key_name);
+    let shared_component = crate::installed_with::looks_shared(&name, key_name);
     Some(InstalledApp {
         id: app_id(&src, key_name),
         key_name: key_name.to_string(),

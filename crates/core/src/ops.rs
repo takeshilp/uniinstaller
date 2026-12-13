@@ -488,10 +488,10 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     }
     let d = describe(env, app_id)?;
     // shortcut: every hidden entry gets the same single confirmation; there is no publisher, bundle or dependent check. A visible entry whose name has
-    // a `component_name` word gets only a hedged warning (`InstalledApp.shared_component`), never a block. Known false positives: SDKs (".NET SDK",
-    // "Windows SDK AddOn"), standalone words ("Minecraft: Java Edition", "Driver Booster"); known misses: "Microsoft ASP.NET Core ... Shared Framework",
-    // ".NET Host", "UE4 Prerequisites", .NET Framework, codec packs, Npcap, vendor services, packages and manager rows (Chocolatey `vcredist140`, Scoop
-    // `openjdk`); upgrade: a separate word list for the warning or MSI UpgradeCode families, if users report misses.
+    // a `looks_shared` name gets only a hedged warning (`InstalledApp.shared_component`), never a block. Known false positives: SDKs (".NET SDK",
+    // "Windows SDK AddOn"), standalone words ("Minecraft: Java Edition", "Driver Booster", application "Frameworks"); known misses: vendor services and
+    // .NET Framework rows without the words, packages and manager rows (Chocolatey `vcredist140`, Scoop `openjdk`); upgrade: MSI UpgradeCode families, if
+    // users report misses.
     if d.app.hidden.is_some() && !hidden_ok {
         return Err(Error("a hidden component is uninstalled only after an explicit confirmation".into()));
     }

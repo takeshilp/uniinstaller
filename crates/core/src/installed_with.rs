@@ -22,8 +22,7 @@ pub(crate) fn pub_key(publisher: &str) -> String {
     lower.split_whitespace().filter(|w| !COMPANY_WORDS.contains(w)).collect::<Vec<_>>().join(" ")
 }
 
-/// A driver or a runtime by its name or key name. The same rule also sets `InstalledApp.shared_component`, the hedged "looks like a shared component" warning
-/// (docs/safety.md), so a change of `COMPONENT_WORDS` moves both. Words are split on non-alphanumerics (Unicode), so Cyrillic names tokenise too.
+/// A driver or a runtime by its name or key name; `looks_shared` (the hedged "looks like a shared component" warning, docs/safety.md) builds on it. Words are split on non-alphanumerics (Unicode), so Cyrillic names tokenise too.
 // shortcut: by name words only, so a driver or runtime named without them ("Realtek USB Audio") is still suggested (never pre-ticked); upgrade:
 // driver-store links or MSI UpgradeCode families.
 pub(crate) fn component_name(display_name: &str, key_name: &str) -> bool {
@@ -32,6 +31,30 @@ pub(crate) fn component_name(display_name: &str, key_name: &str) -> bool {
     words.iter().any(|w| COMPONENT_WORDS.contains(w) || w.starts_with("драйвер"))
         || (words.contains(&"python") && words.contains(&"launcher"))
         || key_name.to_lowercase().ends_with(".driver")
+}
+
+/// Extra name words for the hedged warning only (`looks_shared`): frameworks, prerequisites, codec packs and capture drivers. Never part of `component_name`, which
+/// also decides `why_not`.
+const WARN_WORDS: [&str; 8] = ["framework", "prerequisite", "prerequisites", "codec", "codecs", "npcap", "winpcap", "vcredist"];
+
+/// The "looks like a shared component" warning (`InstalledApp.shared_component`): `component_name` plus `WARN_WORDS`, the .NET host and pack names and the
+/// `vcpp_crt` ClickOnce redistributables. A hint for a hedged warning, never a block and never used to decide what is suggested.
+// shortcut: name words only; "framework" also matches application frameworks that are not runtimes ("Qt Framework", "Game Framework Tools"), a hedged warning
+// at worst; still missed: .NET Framework 4.x rows without those words, vendor services without them, packages and manager rows (Chocolatey `vcredist140`
+// has the key only); upgrade: MSI UpgradeCode families or driver-store links, if users report more.
+pub(crate) fn looks_shared(display_name: &str, key_name: &str) -> bool {
+    if component_name(display_name, key_name) {
+        return true;
+    }
+    let lower = display_name.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let has = |w: &str| words.contains(&w);
+    words.iter().any(|w| WARN_WORDS.contains(w))
+        || (has("net") && has("host"))
+        || (has("targeting") && has("pack"))
+        || (has("apphost") && has("pack"))
+        || lower.contains("vcpp_crt")
+        || key_name.to_lowercase().contains("vcpp_crt")
 }
 
 /// Why a program of the same installer run is not suggested; `None` makes it a mate.
@@ -153,6 +176,30 @@ pub fn for_op(env: &Env, op_id: &str) -> Result<InstalledWith> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_warning_knows_the_measured_names() {
+        for name in [
+            "Microsoft .NET Host - 8.0.5 (x64)",
+            "Microsoft .NET Host FX Resolver - 8.0.5 (x64)",
+            "Microsoft ASP.NET Core 8.0.32 Shared Framework (x64)",
+            "Microsoft .NET Targeting Pack - 8.0.5 (x64)",
+            "Microsoft .NET AppHost Pack - 8.0.5 (x64)",
+            "UE4 Prerequisites (x64)",
+            "vcpp_crt.redist.clickonce",
+            "ASUS Framework Service",
+            "Elytra Anti-Cheat Framework",
+            "Npcap 1.79",
+            "K-Lite Codec Pack",
+            "NVIDIA PhysX System Software 9.23.1019",
+        ] {
+            assert!(looks_shared(name, "k"), "{name}");
+        }
+        assert!(looks_shared("x", "vcpp_crt.redist.clickonce_x64"));
+        for name in ["Wallpaper Engine", "Cheat Engine 7.7", "GitHub CLI", "Node.js", "Host Tools", "Net Speed Monitor", "Pack Manager"] {
+            assert!(!looks_shared(name, "k"), "{name}");
+        }
+    }
 
     #[test]
     fn exclusion_names() {

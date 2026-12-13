@@ -149,8 +149,8 @@ Chocolatey record with a blocked member (`scan::scan`, the record is one choice)
   confirmation for every hidden entry; no publisher rule (publisher text can be spoofed and is localized) and no bundle rule.
 - GUI. The programs screen has a per-session "Показать скрытые" toggle; hidden rows carry a warning pill, the card a warning strip, and the uninstall
   dialog a checkbox that keeps "Запустить деинсталлятор" disabled until ticked.
-- Looks like a shared component (roadmap 14, U3). `InstalledApp.shared_component` is set by `inventory.rs` from `installed_with::component_name` (name words such as
-  runtime, redistributable, sdk, driver, java, directx; the same rule `installed_with::why_not` uses), for visible and hidden registry programs alike. It is a hedged
+- Looks like a shared component (roadmap 14, U3). `InstalledApp.shared_component` is set by `inventory.rs` from `installed_with::looks_shared` (name words such as
+  runtime, redistributable, sdk, driver, java, directx, as `installed_with::why_not` uses them, plus framework, prerequisites, codec, Npcap and the .NET host and pack names, for the warning only), for visible and hidden registry programs alike. It is a hedged
   warning only, never a block and never a new checkbox: the single confirmation and the batch confirmation (a pill per row, one strip) say "похоже на общий
   компонент" and name no kind, because the rule also matches SDK rows and standalone words. When the dependents strip (`dependsOn`) already shows, the component
   strip is not added to the single confirmation. `uni prepare` marks the entry line. Packages, manager rows and forced targets keep `false`. Misses and false
