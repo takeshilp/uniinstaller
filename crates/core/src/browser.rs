@@ -12,7 +12,7 @@
 // shortcut: forks outside the table are found only by the `StartMenuInternet` probe layouts (`User Data`, `..\Data`, `..\profile`); upgrade: more layouts when one shows up.
 // shortcut: policy roots are read in the 64-bit view only; upgrade: the 32-bit Policies view if a program writes there.
 // shortcut: a host whose manifest lies outside the program's folder is offered only when its exe lies inside; the manifest file itself is not offered; upgrade: offer it with the key.
-// shortcut: an HKCU forcelist value of a per-user program ends AccessDenied in the user-store operation (a policy key needs administrator rights); upgrade: the manager removes it.
+// shortcut: an HKCU forcelist value is marked as needing rights (`Software\Policies\` in both rights rules) and cannot be ticked in an operation without rights, so a per-user program's value goes only through a protected operation (rights granted before the uninstall); upgrade: the manager removes it.
 // shortcut: `ExtensionSettings`, `policies.json` and `ExtensionInstallAllowlist` are report only (not read); upgrade: JSON-valued policies need their own editor.
 // shortcut: only the highest forcelist number is removable (removing a lower one would leave a gap the browser may ignore); upgrade: renumber the list.
 // shortcut: a forcelist key that becomes empty stays (an empty key is harmless); upgrade: delete it when empty.
