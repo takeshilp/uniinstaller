@@ -182,6 +182,8 @@ h1.display { font: 600 var(--fs-xl)/1.2 var(--font-display); margin: 0; letter-s
 .prow[aria-current=true]::after, .prow:hover::after { opacity: 0; }
 .prow .grow { display: flex; flex-direction: column; justify-content: center; gap: 2px; }
 .prow .name { font-size: var(--fs-name); }
+/* the name first: pills that do not fit beside the whole name wrap to a second line that is clipped (the card still shows them); a name longer than the line shrinks with an ellipsis */
+.prow .nameline { flex-wrap: wrap; row-gap: 0; max-height: 1.45em; overflow: hidden; }
 .prow .pub { font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .prow .colsize { width: auto; min-width: 64px; text-align: right; font-size: var(--fs-meta); color: var(--muted); }
 .prow > .ic:last-child { width: 16px; flex: none; text-align: center; color: var(--muted); font-size: 12px; }
@@ -301,10 +303,11 @@ input[type=checkbox]:disabled { opacity: .4; }
 @keyframes slide { from { left: -30%; } to { left: 100%; } }
 
 /* strips: a tinted band with an icon and a coloured left edge, so the meaning does not rest on colour alone */
-.strip { border: 1px solid var(--stroke); border-left-width: 3px; border-radius: var(--r-md); padding: 10px 16px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; }
+.strip { border: 1px solid var(--stroke); border-left-width: 3px; border-radius: var(--r-md); padding: 10px 16px; margin-bottom: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .strip::before { font-family: var(--font-icon); font-size: 16px; line-height: 1; flex: none; }
-.strip > span:first-of-type { flex: 1; min-width: 0; }
-.strip > .btn, .strip > .stripact { flex: none; white-space: nowrap; }
+/* below 240px of text the button goes to its own line instead of squeezing the text into a column */
+.strip > span:first-of-type { flex: 1 1 240px; min-width: 0; }
+.strip > .btn, .strip > .stripact { flex: none; white-space: nowrap; margin-left: auto; }
 .stripact { display: flex; align-items: center; gap: 12px; }
 .menuwrap { position: relative; }
 .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 220px; padding: 4px; background: var(--surface2); border: 1px solid var(--stroke-strong); border-radius: var(--r-md); box-shadow: var(--shadow); animation: pop var(--t-fast) ease-out; }
@@ -351,7 +354,10 @@ input[type=checkbox]:disabled { opacity: .4; }
 .group-head { display: flex; align-items: center; gap: 16px; }
 /* the heading holds one button that opens and closes the group (the checkbox beside it is a separate control) */
 .group-title { flex: 1; min-width: 0; margin: 0; font: inherit; }
-.group-toggle { display: flex; align-items: center; gap: 16px; width: 100%; padding: 0; text-align: left; border-radius: var(--r-sm); }
+.group-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; width: 100%; padding: 0; text-align: left; border-radius: var(--r-sm); }
+/* a long summary ("11 упоминаний в 7 разделах") goes to the next line, right-aligned, instead of squeezing the title into a column */
+.group-toggle > .grow { flex: 1 1 240px; }
+.group-toggle > .sizeval, .group-toggle > .sizeval + .badge { margin-left: auto; }
 .group-toggle .grow > span { display: block; }
 .group-toggle .gname { font-weight: 600; }
 .group-head.nocheck .group-title { margin-left: 36px; }
@@ -383,12 +389,12 @@ input[type=checkbox]:disabled { opacity: .4; }
 .ident .nm { font-size: var(--fs-name); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* bottom bar */
-#bar { grid-column: 2; grid-row: 4; background: var(--panel); border-top: 1px solid var(--stroke); padding: 12px 28px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+#bar { grid-column: 2; grid-row: 4; background: var(--panel); border-top: 1px solid var(--stroke); padding: 12px 28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 #bar[hidden] { display: none; }
 #bar .lbl { font-size: var(--fs-s); color: var(--muted); }
 #bar .tot { font: 600 var(--fs-l) var(--font-display); }
 #bar .tot small { font: 400 var(--fs-s) var(--font-ui); color: var(--muted); margin-left: 8px; }
-#bar .acts { display: flex; gap: 8px; }
+#bar .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 
 /* spinner */
 .center { min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 12px; }
