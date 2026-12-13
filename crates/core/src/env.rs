@@ -130,6 +130,8 @@ impl Folders {
             sub("ProgramFiles", "WindowsApps"),
             sub("ProgramData", "Microsoft"),
             sub("ProgramData", "Package Cache"),
+            // per-user Burn bundles (WiX) cache their installers here; another bundle may still need its own
+            sub("LocalAppData", "Package Cache"),
             sub("RoamingAppData", "Microsoft"),
             sub("LocalAppData", "Microsoft"),
             sub("LocalAppData", "Packages"),

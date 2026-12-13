@@ -29,7 +29,7 @@ Debug and ignored real-machine test: `cargo test -p uni-core --test real_system 
 5. **Exclusions in order** (the first that applies is `Excluded.reason`; the report keeps up to 2,000 excluded rows and counts the rest per reason):
    - `link` reparse point, Offline or Recall attribute (a cloud placeholder is never opened), a non-canonical name;
    - `protected` `safety::protected_reason` (including Scoop and Chocolatey roots, which 3i already put into `Folders.protected_roots`), a root
-     itself, `%LOCALAPPDATA%\Package Cache` (3j treats it as protected on its own; making it protected product-wide is a separate change), the data dir
+     itself, `%LOCALAPPDATA%\Package Cache` (protected product-wide since 0.13), the data dir
      and the folder of the running exe;
    - `known` the allow list `rules::KNOWN_*` by root kind and lowercase name;
    - `windows` owner TrustedInstaller, or the owner cannot be read (fail closed);

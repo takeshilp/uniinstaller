@@ -5,7 +5,7 @@ Hard blocks, the shared-with-other-app rules, the registry and path shapes they 
 ## Safety rules (source: `safety.rs`)
 Protected roots (equal or ancestor blocked): drive roots, UserProfiles and every child profile, Profile, Public, Program Files (both),
 ProgramData, AppData roots, UserProgramFiles, Start Menu folders, Startup, `canonical(temp)`, every zone root.
-Protected trees (equal, ancestor or inside): Windows, Common Files (both), WindowsApps, `ProgramData\Microsoft`, `ProgramData\Package Cache`,
+Protected trees (equal, ancestor or inside): Windows, Common Files (both), WindowsApps, `ProgramData\Microsoft`, `ProgramData\Package Cache`, `%LOCALAPPDATA%\Package Cache` (per-user Burn bundles),
 `Roaming\Microsoft`, `Local\Microsoft`, `Local\Packages`, Documents, Pictures, Videos, Music, Downloads, Saved Games, Desktop, Public folders,
 OneDrive, every other plain folder in UserProfiles (other users' profiles and Default; not ours, not Public), the data dir and the current exe's dir. Exception: a Shortcuts-group `.lnk` directly on a desktop or inside a Start Menu.
 Checked against `env.folders` and the real system folders; if the real folders cannot be resolved every path is `Unverifiable`.
