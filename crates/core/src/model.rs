@@ -684,7 +684,7 @@ pub struct Candidate {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_rights: bool,
     /// The path lies on another local NTFS volume than the store's data folder, so it has no quarantine copy: the apply deletes it for good
-    /// (`ops::no_copy_branch`, docs/safety.md). False, and absent from the JSON, otherwise and in plans of older builds.
+    /// (`ops::no_copy_branch`, docs/no-copy.md). False, and absent from the JSON, otherwise and in plans of older builds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_copy: bool,
 }

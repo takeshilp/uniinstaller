@@ -112,7 +112,7 @@ fn hidden_entries_listed_on_request() {
     assert_eq!(inventory::find_app(&f.env, "HKCU64:SandboxSystemComponent").unwrap().hidden, Some(HiddenReason::SystemComponent));
 }
 
-/// A name with a driver or runtime word marks the program as a possible shared component (a warning hint, docs/safety.md); the flag is absent from the
+/// A name with a driver or runtime word marks the program as a possible shared component (a warning hint, docs/hidden-programs.md); the flag is absent from the
 /// JSON of every other program, so manifests of plain programs stay byte-identical.
 #[test]
 fn shared_component_by_name() {

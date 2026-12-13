@@ -4,7 +4,7 @@
 //! Reading is plain and never writes. Every write is a journalled switch (`set`) or an operation (`ops::begin_startup`); the destructive calls branch on
 //! `env.sandbox` and the real branches refuse in a debug build (`sysobj::real_guard`), as in `sysobj.rs`.
 //
-// The known limits of the module (the list is in docs/shortcuts.md, "Startup manager"; the ones tied to one line sit at that line):
+// The known limits of the module (the list is in docs/shortcuts-system.md, "Startup manager"; the ones tied to one line sit at that line):
 // shortcut: Explorer-loaded items, Winlogon, AppInit, IFEO, Active Setup, tasks with other triggers, WMI consumers and drivers are not listed; upgrade: the `who` places as report-only rows.
 // shortcut: RunOnce, policy Run and reparse-point Startup files are report only; upgrade: when a measured shape shows a safe switch.
 // shortcut: package startup tasks are report only until the owner's Task Manager measurement (docs/startup.md, "Gates"); upgrade: toggle `State` 2 and 1 after it.

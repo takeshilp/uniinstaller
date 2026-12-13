@@ -99,7 +99,7 @@ so the process stays alive with no window, no message, and (the pipe is created 
 - `MESSAGE` is the one native-only string: it is shown before any webview exists, so `ui/strings.js` cannot serve it (docs/ui.md).
 - Lab: with `UNIINSTALLER_LAB` set the firing is also written to the lab log. In the guest the box appears in step 5 (nobody clicks it): the step's detail lists the top-level windows of the first window's
   process (title, class `#32770` for a message box) so the run proves the watchdog fired. The gap rule is unchanged (no `EBWebView` folder and no `msedgewebview2` process).
-- Remaining limit (`// shortcut:` in `watchdog.rs`, docs/shortcuts.md): while a box is open, a later menu click starts another process that waits and shows its own box after 30 s.
+- Remaining limit (`// shortcut:` in `watchdog.rs`, docs/shortcuts-gui.md): while a box is open, a later menu click starts another process that waits and shows its own box after 30 s.
   The component test is the watchdog unit test; the box text is checked by the lab run (it is not clicked), not by the owner.
 
 ## The switch (settings popover)
@@ -161,4 +161,4 @@ tests outside the sandbox roots.
 See `docs/manual-checks.md`, "Explorer menu".
 
 ## Shortcuts
-See `docs/shortcuts.md`, "Explorer menu".
+See `docs/shortcuts-gui.md`, "Explorer menu".

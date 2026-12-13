@@ -114,7 +114,7 @@ Nothing is run, loaded or resolved; only paths inside `d` are probed, never thro
 **Apply.** `ops::apply_locked` is unchanged: `target_exists`, `evaluate` (rules recomputed), `same_ident` (the whole captured shell must be unchanged:
 compare-and-set), the journal `reg_backup = Ident::Key`, `registry::delete_key`. `Ident::Key` compares values and subkeys recursively, not ACLs or
 class names. Afterwards one association-changed notification goes out (below). An HKLM shell is a protected item: the operation lives in the protected
-store and the helper applies it elevated (docs/elevation.md); there is no new helper request.
+store and the helper applies it elevated (docs/helper.md); there is no new helper request.
 
 **Restore** (`ops::restore_handler`, after the `registry_blocks` check), for a handler shell only:
 1. The parent `<root>\<base>` is gone: `Conflict` "the file type was removed; not recreated". Nothing is written: restore never creates what apply did

@@ -1,7 +1,7 @@
 # Package managers (roadmap 3i): Scoop, Chocolatey, winget
 
 Scoop and Chocolatey programs are listed and removed by their own manager; winget programs show their source and id, and an "Обновить" button runs `winget upgrade` for the one version winget offered.
-Written from the plan of 2026-12-11 (revision 2, the owner's decisions Q1 to Q5) and the code as built. The shortcut list is in `docs/shortcuts.md` ("Managers", with `docs/shortcuts-scan.md` for the scan side).
+Written from the plan of 2026-12-11 (revision 2, the owner's decisions Q1 to Q5) and the code as built. The shortcut list is in `docs/shortcuts-system.md` ("Managers", two sections: the scan side and the rest).
 
 ## What the user gets
 - **Scoop** (`scoop:<name>`, global `scoop-global:<name>`) and **Chocolatey** (`choco:<id>`) packages that have no Uninstall entry are list rows with their own removal command (`scoop uninstall <name>`, `choco uninstall [<meta>] <id> --yes --no-progress --no-color`), run without a window with the output captured into the operation report.

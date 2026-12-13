@@ -80,7 +80,7 @@ file id, size, last-write and **change time** (a key with a zero part is never c
   is checked, not the DLL, so the rule shows more, it is not a protection. `uni startup` keeps `system` by place and `signer: null`.
 - **Not shown:** the program card (owner Q3: 20 % of uninstallers are unsigned), the window picker (owner Q4, cut), an "unsigned only" filter (Q6).
 - **"Без сети":** the page says nothing about the network until the lab scenario `sig-offline` passes: `SIG_OFFLINE_BUILD` in `ui/app.js` stays `null`;
-  set to `26100.10075` after the lab run 20261212-044355. The line says only what was proven: "Отзыв и сертификаты издателей по сети не запрашиваются (проверено на Windows N)". The download of a missing Microsoft root by Windows was **not demonstrated** (known gap, docs/shortcuts-scan.md).
+  set to `26100.10075` after the lab run 20261212-044355. The line says only what was proven: "Отзыв и сертификаты издателей по сети не запрашиваются (проверено на Windows N)". The download of a missing Microsoft root by Windows was **not demonstrated** (known gap, docs/shortcuts-reports.md).
 
 ## Threat model, written as it is
 A crafted file may exploit WinTrust inside the worker. The worker then runs code as **the same user**, at Low, in an AppContainer with no capability:
@@ -166,4 +166,4 @@ the facts-row test; UI harness: shots `whosig`, `whosigbad`, `whosignone`, `whos
 `Worker::start` and a second client needs another process.
 
 ## Shortcuts
-Each is a `// shortcut:` comment; the list is in docs/shortcuts-scan.md, "Signatures".
+Each is a `// shortcut:` comment; the list is in docs/shortcuts-reports.md, "Signatures".

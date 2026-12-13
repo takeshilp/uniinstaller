@@ -76,4 +76,4 @@ A history row of a deleted-entries operation shows the pill "АВТОЗАГРУ�
 If the protected store is lost, a service's start type is restored from the journal text printed by `uni startup --journal` with `sc config <name> start= delayed-auto` (or `demand` to undo).
 
 ## Shortcuts
-Listed in docs/shortcuts.md ("Startup manager"); each has a `// shortcut:` line at the top of `startup.rs` or at its place.
+Listed in docs/shortcuts-system.md ("Startup manager"); each has a `// shortcut:` line at the top of `startup.rs` or at its place.

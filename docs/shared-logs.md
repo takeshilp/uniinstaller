@@ -125,4 +125,4 @@ result (the Windows save dialog, replace question), and check that an elevated G
 
 ## Shortcuts
 
-See the "Shared install logs" section of docs/shortcuts-scan.md.
+See the "Shared install logs" section of docs/shortcuts-reports.md.

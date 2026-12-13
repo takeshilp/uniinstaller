@@ -150,4 +150,4 @@ than 20% of the units of a decision.
   `who`); a lab scenario becomes necessary with a removal stage.
 
 ## Shortcuts
-The list is in docs/shortcuts-scan.md, group "Registry mentions". The orphans pass keeps its own vendor-key walk; 13b did not replace it.
+The list is in docs/shortcuts-reports.md, group "Registry mentions". The orphans pass keeps its own vendor-key walk; 13b did not replace it.

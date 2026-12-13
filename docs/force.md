@@ -40,7 +40,7 @@ treating a path as a program that something else owns. The GUI entry is "Уда�
   Explorer NotAllowed (TrustedInstaller); `C:\Program Files\MSBuild` Ok (a residual, see shortcuts); 7-Zip Listed folder; nodejs and GitHub CLI Listed installer; dotnet and Python's
   `Scripts\f2py.exe` OtherPrograms (several MSI products); Perplexity Service; Razer and `Razer\RazerAppEngine` Listed shortcut (Razer Synapse); ASUS `AIOFanSDK` Listed inside; Steam
   ASPIS Listed folder, Jedi Fallen Order Listed inside (Steam); MPV (folder and exe) Ok with the name `mpv`; `D:\2Programs` OtherPrograms; `D:\2Programs\Chrome` and
-  `D:\6Games\spartanport` Ok, every file candidate was Blocked `OtherVolume` when this was measured (now a local NTFS drive gives no-copy rows, docs/safety.md). A probe result that differs from the prediction is a finding, never a reason to loosen a rule.
+  `D:\6Games\spartanport` Ok, every file candidate was Blocked `OtherVolume` when this was measured (now a local NTFS drive gives no-copy rows, docs/no-copy.md). A probe result that differs from the prediction is a finding, never a reason to loosen a rule.
 - Lab. `uni-lab force <path> <name> [--publisher <p>] [--run]` prints the check result and exits 3 for Listed and Refused. Rule 16 in `analyze.ps1` (forced scenarios): ERROR when
   `op-begin.json` has no `forced`, FAIL for any selected candidate, FAIL when `op-apply.json` lost `forced`, FAIL when a run-less operation has a `native`; rule 16e: `expect_force`
   (`listed:<how>` or `refused:<code>`) must match and the system must be unchanged (the 1-to-5 snapshot comparison ignores the unreadable language folders the inventory lists

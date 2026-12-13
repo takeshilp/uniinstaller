@@ -22,7 +22,7 @@ pub(crate) fn pub_key(publisher: &str) -> String {
     lower.split_whitespace().filter(|w| !COMPANY_WORDS.contains(w)).collect::<Vec<_>>().join(" ")
 }
 
-/// A driver or a runtime by its name or key name; `looks_shared` (the hedged "looks like a shared component" warning, docs/safety.md) builds on it. Words are split on non-alphanumerics (Unicode), so Cyrillic names tokenise too.
+/// A driver or a runtime by its name or key name; `looks_shared` (the hedged "looks like a shared component" warning, docs/hidden-programs.md) builds on it. Words are split on non-alphanumerics (Unicode), so Cyrillic names tokenise too.
 // shortcut: by name words only, so a driver or runtime named without them ("Realtek USB Audio") is still suggested (never pre-ticked); upgrade:
 // driver-store links or MSI UpgradeCode families.
 pub(crate) fn component_name(display_name: &str, key_name: &str) -> bool {

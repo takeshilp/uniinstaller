@@ -153,7 +153,7 @@ fn dest(own: &Env, other: &Other, op_id: &str) -> Res<Dest> {
     })
 }
 
-// ---------- the helper (docs/elevation.md) ----------
+// ---------- the helper (docs/helper.md) ----------
 
 /// The connection to the helper. The three parts have their own locks: a call holds only `client`, so the UI can read the state meanwhile.
 #[derive(Clone)]

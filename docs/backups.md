@@ -135,7 +135,7 @@ store, the sandbox's `pstore` stand-in). It sits next to `operations\`, inherits
   store folder is created, the file is read again and its `changedMs` must equal `seen_ms` (0 for a missing or unreadable file) else `SETTINGS_CHANGED`,
   a **less safe** value (turning it on, or a shorter period) than the own file holds needs `confirmed` else `SETTINGS_CONFIRM`, then `settings.json.tmp`,
   `sync_all`, rename; the new `changedMs` is `max(now, stored + 1)`. With the monotone merge that one check is exact for both stores.
-- **Helper.** `Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed }` writes the protected store's file (docs/elevation.md); the
+- **Helper.** `Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed }` writes the protected store's file (docs/helper.md); the
   unelevated side reads that file without the helper. An elevated window writes only the protected file and never the user store's.
 - **Older builds** ignore the file and delete after 90 days: a downgrade with "off" or "365" set deletes sooner. Release text: the stored period applies
   from the first start of 0.5; a downgrade ignores the settings.
@@ -173,7 +173,7 @@ ignore-read-only disposition and does not clear the attribute); a file held open
 entries were deleted; one held with delete sharing does not. A file symbolic link could not be created without the privilege (not probed). Documented
 behaviour: it does not follow symbolic links or junctions and resists swaps during the walk (the CVE-2022-21658 fix, Rust 1.58.1;
 https://doc.rust-lang.org/std/fs/fn.remove_dir_all.html). This matters most in the protected store: payload folders keep their original ACL and may be
-writable by the user (shortcut "payload ACL" in docs/shortcuts.md), the classic setting for an elevated arbitrary delete. No ACL is ever changed.
+writable by the user (shortcut "Payload ACL" (6) in docs/elevation.md), the classic setting for an elevated arbitrary delete. No ACL is ever changed.
 
 ## Compatibility
 Both new stored fields are additive. An older build lists a purged operation with nothing to restore and ignores the mark, so do not continue an

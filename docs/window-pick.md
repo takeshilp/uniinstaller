@@ -76,6 +76,6 @@ Weaker evidence (`Inside`, `Installer`, `Shortcut`) shows a warning strip on the
   `finderseveralsb`, `finderwindowssb`, `finderlistsb`, `finderdropsb`, `finderdroprsb`, `finderunlistedsb` (docs/ui.md).
 - The overlay itself is not unit-tested: it needs a running Tauri app and an unlocked desktop. The owner's checks are in docs/manual-checks.md.
 
-## Not done (known gaps, docs/shortcuts-scan.md "Window finder")
+## Not done (known gaps, docs/shortcuts-force.md "Window finder")
 Taskbar buttons and tray icons (slice 6, UIA): they answer `Windows` (the shell's own window). A lab scenario. Icons in the window list. Reading command lines of host
 processes. A global hotkey. Any action on the picked process.

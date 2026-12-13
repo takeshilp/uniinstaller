@@ -1,6 +1,6 @@
 # Elevation: measurements, lab and manual checks
 
-Moved from docs/elevation.md (the rules, the helper and the shortcuts stay there).
+Moved from docs/elevation.md (the rules and the shortcuts stay there; the helper is in docs/helper.md).
 
 ## Measured on the owner's machine (read-only, 2026-11-25)
 - Token: `S-1-5-32-544` is "deny only", integrity Medium (`S-1-16-8192`): an administrator in Admin Approval Mode. `EnableLUA=1`, **`ConsentPromptBehaviorAdmin=0`**: elevation is silent, so any `runas`

@@ -72,7 +72,7 @@ exists); and a cold Steam made the wait run until "Не ждать дальше"
   no Uninstall entry (228980 and 4099820, a live app). Real check `real_system_steam` (ignored test): 12 of 12 detected, all `Listed`, account 197977735.
 - Remnants of uninstalled games: 5 orphan folders under `common` (3 trees of empty folders, 2 with user-added files), 8 empty orphan `shadercache` folders,
   1 orphan Workshop folder plus record; 49 of 61 `userdata\<account>\<id>` folders belong to games not installed. Steam's shortcuts are `.url` files, all
-  13 belong to installed games. Every path is on `D:`: the leftovers there were Blocked `OtherVolume` when this was measured (the quarantine lives on `C:`); since D2 they are deleted without a copy (docs/safety.md "Deletion without a copy").
+  13 belong to installed games. Every path is on `D:`: the leftovers there were Blocked `OtherVolume` when this was measured (the quarantine lives on `C:`); since D2 they are deleted without a copy (docs/no-copy.md).
 - Not measured: what Steam Cloud does after `userdata\<id>` is removed and restored; whether Steam ever writes `steam.exe` as an icon. Both are in
   docs/manual-checks.md.
 

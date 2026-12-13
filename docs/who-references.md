@@ -207,7 +207,7 @@ the documentation); what Malwarebytes writes in its reports (final paths or path
 ## Shortcuts
 Each is a `// shortcut:` comment in the code.
 1. Report only: no remove, kill or quarantine (`who.rs`).
-2. The signature is a display row only; the limits are in docs/shortcuts-scan.md, "Signatures" (`who.rs`, `sig.rs`).
+2. The signature is a display row only; the limits are in docs/shortcuts-reports.md, "Signatures" (`who.rs`, `sig.rs`).
 3. The walk stops at every junction, mount point and symbolic link and searches the rest as typed; reading the link's target (a `\??\X:\`
    substitute name on a local drive) would let it go on (`who.rs`, `walk`).
 4. Caps: 64 KiB per text, 300 hits per source, 50 unchecked entries, 1,000 Startup entries, 4 GiB for the hash, 1,000 WMI consumers per namespace

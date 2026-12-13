@@ -46,7 +46,7 @@ the store or a live read.
 needs rights this process lacks, and a row that needs a confirmation flag that is not given (below). Anything else is chosen by number. A look-alike folder
 (docs/lookalike-names.md) is an ordinary row now: it is in the default choice, and `--confirm-lookalike` is accepted and ignored ("no longer needed") so old scripts run.
 Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row that is not in `--unblock`, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
-revert without `--confirm-reverts`, a row deleted without a copy (another local NTFS drive, `Candidate.noCopy`, docs/safety.md "Deletion without a copy") without
+revert without `--confirm-reverts`, a row deleted without a copy (another local NTFS drive, `Candidate.noCopy`, docs/no-copy.md) without
 `--confirm-no-copy`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
 **Rights rows.** A row needs rights when its target does (service, task, firewall rule, HKLM and policy registry) or when the scan marked the path row `needsRights`

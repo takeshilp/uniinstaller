@@ -779,7 +779,7 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
         blocks.push(b);
     }
     match &ctx.data_volume {
-        // another local NTFS drive: no quarantine copy, the path is deleted for good after one confirmation (`Candidate.no_copy`, docs/safety.md)
+        // another local NTFS drive: no quarantine copy, the path is deleted for good after one confirmation (`Candidate.no_copy`, docs/no-copy.md)
         Ok(v) if *v != id.volume && !paths::local_ntfs_at(path) => blocks.push(block(BlockCode::OtherVolume, NOT_LOCAL_NTFS)),
         Err(e) => blocks.push(block(BlockCode::Unverifiable, format!("data folder volume unknown: {e}"))),
         _ => {}

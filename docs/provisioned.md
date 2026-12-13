@@ -104,5 +104,5 @@ the removal result offers the dialog. 4. No multi-select (follow-up item). 5. Fa
 7. The undo is allowed, with its dialog line. 8. Snipping Tool warns, is not blocked. 9. The lab bundle settles names; the owner's script is optional.
 
 ## Known limits
-Each has a `// shortcut:` comment and a line in `docs/shortcuts.md`, group "Provisioned packages" (new users getting the app at first sign-in and `Deprovisioned` stopping a feature
+Each has a `// shortcut:` comment and a line in `docs/shortcuts-system.md`, group "Provisioned packages" (new users getting the app at first sign-in and `Deprovisioned` stopping a feature
 update are Microsoft's documentation, not lab-proven).

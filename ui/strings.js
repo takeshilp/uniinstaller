@@ -640,7 +640,7 @@ export const S = {
   continueOp: 'Продолжить',
   adminUserOp: ['Операция начата без прав администратора: службы, задачи, правила брандмауэра, общие записи реестра и файлы в защищённых папках в ней отметить нельзя.', 'Если папка программы ещё на месте, их можно убрать через «Удалить по пути», выдав права администратора.'],
   needsRightsPill: 'нужны права администратора',
-  // rows the scan blocked or that are deleted without a copy (docs/safety.md "Lifting a block by hand", "Deletion without a copy")
+  // rows the scan blocked or that are deleted without a copy (docs/safety.md "Lifting a block by hand", docs/no-copy.md)
   pillBlocked: 'ЗАБЛОКИРОВАНО',
   pillNoCopy: 'БЕЗ КОПИИ',
   pillUserData: 'ВАШИ ДАННЫЕ',

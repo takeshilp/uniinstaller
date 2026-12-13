@@ -4,7 +4,7 @@
 //! `Win32_OptionalFeature` and `Win32_QuickFixEngineering`, the Windows Update history for titles). The sandbox gets a fake (`fake.rs`) that keeps its
 //! state in `<sandbox root>\wincomp.json`; tests and agents use only that.
 //
-// The known limits of the module (the list is in docs/shortcuts.md, "Windows components"; the ones tied to one line sit at that line):
+// The known limits of the module (the list is in docs/shortcuts-system.md, "Windows components"; the ones tied to one line sit at that line):
 // shortcut: the feature list is flat (no parent tree); the parents and dependents are read lazily for the selected row; upgrade: a tree when the per-feature read is cheap.
 // shortcut: an update's kind is known only from the DISM package name and release type; the unelevated list shows every update as "Обновление"; upgrade: none needed, rights give the kind.
 use crate::env::Env;

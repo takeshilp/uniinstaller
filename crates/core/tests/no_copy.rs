@@ -1,5 +1,5 @@
 #![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
-//! Deletion without a copy (D2, docs/safety.md): leftovers on another local NTFS volume than the store's data folder are deleted for good. These tests
+//! Deletion without a copy (D2, docs/no-copy.md): leftovers on another local NTFS volume than the store's data folder are deleted for good. These tests
 //! need two volumes (the fixture on the target folder, the data folder in %TEMP%); with one volume they print `SKIPPED: one volume` and pass. The
 //! sandbox only: nothing here touches the real system.
 mod common;

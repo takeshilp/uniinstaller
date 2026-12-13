@@ -686,7 +686,7 @@ fn delete_any(f: &File) -> io::Result<()> {
 }
 
 /// Whether the volume of `f` is a local NTFS volume: the file system is `NTFS` and the drive is not a network drive. Only then the identity and lock
-/// facts a delete without a copy relies on hold (docs/safety.md); an error is "cannot tell", and the caller treats it as no.
+/// facts a delete without a copy relies on hold (docs/no-copy.md); an error is "cannot tell", and the caller treats it as no.
 // shortcut: the drive type is read from the drive letter (or the volume GUID) of the final path, so a network drive mapped into a folder of a local
 // NTFS volume reads as local if Windows reports its volume that way; upgrade: `FileRemoteProtocolInfo` once a measurement on such a mount shows it.
 pub fn local_ntfs(f: &File) -> io::Result<bool> {

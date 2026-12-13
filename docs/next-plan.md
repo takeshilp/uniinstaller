@@ -49,7 +49,7 @@ Sizes below use S, M, L in that sense.
 3. **Docs debt.** Split before anything else is added:
    - `docs/development.md` (39 KB): setup and commands / sandbox and lab / screenshots and harness / release and keys / manual checks.
    - `docs/bugs.md` (29 KB): by area, like `bugs-operations.md`. Done 2026-12-07: operations, scan, lab, ui; `bugs.md` is the index.
-   - Near the limit: `docs/elevation.md` (29 KB) and `docs/shortcuts.md` (29 KB). Split them when next touched.
+   - Near the limit: `docs/elevation.md` (29 KB) and `docs/shortcuts.md` (29 KB). Split on 2026-12-13: `docs/helper.md`, `docs/safety.md` into `docs/hidden-programs.md` and `docs/no-copy.md`, the shortcut lists into `docs/shortcuts-*.md`.
    - Update the CLAUDE.md index.
 4. **Keep the UI harness in the repo.** `mock.js`, `shoot.py`, `sets.sh`, `sheet.py` and the self-tests live only in a session scratchpad
    and will be lost. Move them to `tools/ui-harness/` (dev only, never shipped), with a short README in docs/ui.md. Without this

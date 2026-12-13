@@ -105,7 +105,7 @@ docs/development.md is past its size limit, so the package notes live here.
 - Measured effect on the owner's machine (2026-12-05, `real_system_preview_dump` with `UNI_PREVIEW_HIDDEN=1`, 293 programs, release, read only): the dump
   before S4 and after S4 (packages as other apps, 141 packages read for each of the 293 previews) are identical: 3133 lines, no candidate, tier,
   score, preselection or block changed, so no clearly false block (Q7). The previews took 137 s instead of 85 s, about 180 ms more per scan: the package
-  read, once per scan (shortcut in docs/shortcuts.md).
+  read, once per scan (shortcut in docs/shortcuts-scan.md, "Store and MSIX apps").
 - Prove by breaking (done): dropping the sparse exclusion fails `own_sparse_package_is_not_another_app`; lifting the tree for any group fails the unit test.
 
 ## The operation (S5)
@@ -152,7 +152,7 @@ Code: `crates/core/src/ops/package.rs` (a child module of `ops`, shares its stor
   package take a per-thread turn (`Turn`).
 
 ## Shortcuts
-Listed in docs/shortcuts.md under "Store and MSIX apps".
+Listed in docs/shortcuts-scan.md under "Store and MSIX apps".
 
 ## GUI removal and reinstall (S7)
 - The card button "Удалить приложение" is enabled (not while the card says the app runs). The dialog names the full package name, says that Windows
@@ -198,6 +198,6 @@ Coded on branch `claude/provisioned`: see `docs/provisioned.md` (the provisioned
 Scenario `msix-user` (docs/lab.md), runs 20261205-115210 (PASS, with `nsis-machine-svc` PASS as the regression) after 20261205-115002 and 20261205-115046 (scenario file and analyzer calibration).
 - Sideloading works in Windows Sandbox: a guest-trusted self-signed certificate in `LocalMachine\TrustedPeople`, `Add-AppxPackage`; no Store, no Developer Mode.
 - D5 gate (lab rule 26c): `RemovePackageWithOptionsAsync` succeeds with the data folder moved into the backup first; the package is gone afterwards and the folder is not recreated. Keep data stays the default.
-- Lab rule 26g, shortcut 12: `Status` of the package was `Ok`, then `DeploymentInProgress, Servicing` for two samples (the removal took 0.43 s), then absent. That says `Servicing` is set while Windows removes, but one run with a 200 ms sampling does not cover the instant between the call and the flag, nor a removal that a crashed process left queued. Decision: the 15 minute floor stays (`package.rs`, docs/shortcuts.md); upgrade only after a run that samples every 20 ms or a long removal.
+- Lab rule 26g, shortcut 12: `Status` of the package was `Ok`, then `DeploymentInProgress, Servicing` for two samples (the removal took 0.43 s), then absent. That says `Servicing` is set while Windows removes, but one run with a 200 ms sampling does not cover the instant between the call and the flag, nor a removal that a crashed process left queued. Decision: the 15 minute floor stays (`package.rs`, docs/shortcuts-scan.md); upgrade only after a run that samples every 20 ms or a long removal.
 - Rule 26 held: a running app is refused (`PKG_RUNNING:labstore.exe`), the crash after the keep exits 99 and `reconcile` through the helper rolls the data back (`PKG_DATA_RETURNED`), the removal kept one data item, `restore` skipped it and `restore-data` refused `PKG_DATA_WAITS` while the app was absent, the swap after `Add-AppxPackage` (`PKG_SWAPPED`, fresh folder in the backup) brought the note back, and a staged package registered again with its data; nothing under WindowsApps or another package's data folder was offered; the control twin was untouched.
 - Deviations from the plan: the crash step uses a hook (`RunOptions.after_keep`) instead of a 1 ms poll of the backup folder (a race with the removal that follows); the note is checked by reading the file from the guest, not through `labstore.exe read`; the kept-data checks of rule 26 use the operation JSON of each helper session.

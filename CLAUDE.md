@@ -26,7 +26,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
    Other users' profiles and hives are read only: never load, write or unload another user's hive.
 2. Never print, `cat` or commit the signing key or its password (`~/.tauri/`, outside the repo).
 3. Do not weaken a safety rule, threshold or test to make something pass.
-4. Every known limit gets a comment `// shortcut: <the limit>, <when to upgrade>`; the list is in `docs/shortcuts.md`.
+4. Every known limit gets a comment `// shortcut: <the limit>, <when to upgrade>`; the list is in `docs/shortcuts.md` and the files it indexes.
 5. All UI strings are Russian and live in `ui/strings.js`; code comments and docs are English.
 6. Commit on a `claude/<name>` branch; no push, tag, release or merge into `main` without the owner.
 
@@ -35,9 +35,16 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/ui.md`: screenshots, the UI harness and the UI style.
 - `docs/manual-checks.md`: the manual checks that are not automated.
 - `docs/architecture.md`: crates, pipeline, data model, storage, statuses.
-- `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment), grouped by area: elevation, helper, store, ops, native, batch, GUI, lab.
-- `docs/shortcuts-scan.md`: the same list for the scan side: scan, safety, references, handlers, protocols, services, tracing, MSI, MSIX, forced removal, other users, who references, orphans, registry mentions.
-- `docs/safety.md`: hard blocks, shared-with-other-app rules, Microsoft products allow list, scoring weights, hidden programs.
+- `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment) for operations, elevation, the helper, backups, restore, locked files, batch, quiet, the command line and hidden programs, and the index of the other shortcut files.
+- `docs/shortcuts-scan.md`: the same for the scan side: scan, safety, references, handlers, protocols, tracing, installed together, MSI, Inno, MSIX, usage traces, firewall, launchers, look-alike folders, browser extensions.
+- `docs/shortcuts-force.md`: the same for forced removal and the window finder.
+- `docs/shortcuts-system.md`: the same for services and tasks, the startup manager, package managers, provisioned packages, Windows components.
+- `docs/shortcuts-reports.md`: the same for orphans, signatures, registry mentions and shared install logs.
+- `docs/shortcuts-gui.md`: the same for the window, themes, icons, the Explorer menu and the portable copy.
+- `docs/shortcuts-lab.md`: the same for the Windows Sandbox lab and its analyzer.
+- `docs/safety.md`: hard blocks, shared-with-other-app rules, Microsoft products allow list, scoring weights, lifting a block by hand.
+- `docs/hidden-programs.md`: hidden programs: what is listed as hidden, twins, the hidden confirmation and the shared-component warning.
+- `docs/no-copy.md`: deletion without a copy on other local NTFS drives: the tomb, the checks, interrupted and partial deletes, restore.
 - `docs/tracing.md`: install tracing: capture, diff, trusted journals, reverts, budget.
 - `docs/installed-with.md`: "installed together" (roadmap 3k): programs the same traced installer run installed, offered as a group; the journal rule, exclusions, GUI, and the time rule measured on three machines and rejected.
 - `docs/redirection-guard.md`: RedirectionGuard (roadmap 9): the helper refuses junctions made without rights, the tri-state `Look`, the ban on `Path::exists`, the site table by class, the link resolver, the `RmRestart` decision, tests, lab rule 39.
@@ -46,7 +53,8 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/force.md`: forced removal by path: checks, scan rules, GUI, lab scenarios.
 - `docs/inno.md`: Inno Setup uninstall logs as evidence (roadmap 7): the bounded parser of the untrusted `unins###.dat`, the trust tiers by who can write it, the capture checks, section N and the chain rule, measurements, lab `inno-keep` and `inno-user` (rule 38), shortcuts.
 - `docs/msi.md`: Windows Installer manifest evidence: capture at begin, key path forms, candidates and weight, the shared-component and SharedDLLs rule, measurements, shortcuts.
-- `docs/elevation.md`: the protected store, the elevated-store rule, the helper and its pipe protocol, plan binding, shortcuts.
+- `docs/elevation.md`: the protected store, the elevated-store rule, the trust root, plan binding, the threat model, rows that need rights, shortcuts.
+- `docs/helper.md`: the elevated helper: start and arguments, what runs where, the pipe, authentication, the request list, the session end, exit codes, GUI states.
 - `docs/elevation-checks.md`: elevation measurements, the lab probe and results, the owner's manual checks.
 - `docs/lab.md`: Windows Sandbox lab: commands, guard, snapshots, trace and hidden-entry scenarios.
 - `docs/lab-scenarios.md` and `docs/lab-scenarios-managers.md`: what each lab scenario and analyzer rule proves, with the measured runs (the second: Store packages, launchers, startup manager, browser extensions).

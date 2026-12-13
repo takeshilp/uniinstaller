@@ -140,5 +140,5 @@ rule; removal only as a hand-off to the existing forced removal (`force::check`,
 - No lab scenario in stage 1: the pass reads only. The removal stage needs `orphans-handoff`.
 
 ## Shortcuts
-See docs/shortcuts-scan.md, group "orphans" (16 entries). The main ones: depth 1 only, the seven roots of the current user, no cache between
+See docs/shortcuts-reports.md, group "Orphans" (16 entries). The main ones: depth 1 only, the seven roots of the current user, no cache between
 passes, 60 s deadline, B and B2 withheld until the ship condition.

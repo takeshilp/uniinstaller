@@ -377,7 +377,7 @@ const rpStrip = (op) => {
   const kind = rp.outcome === 'created' ? 'success' : ['off', 'unavailable', 'needsRights', 'failed', 'timedOut'].includes(rp.outcome) ? 'warn' : 'info'; // an outcome of a newer build is just information
   return `<div style="margin-bottom:12px">${strip(kind, rp.comCode != null ? [rpText(rp), S.rpMore(rp.comCode)] : rpText(rp))}</div>`;
 };
-// A grant of rights starts the helper: one elevated process that changes only what lives in the protected store (docs/elevation.md).
+// A grant of rights starts the helper: one elevated process that changes only what lives in the protected store (docs/helper.md, docs/elevation.md).
 const rightsStrips = (op, hasAdminRows) => {
   const { elevated, sandbox } = state.info;
   if (op?.protected && !elevated && !helperOn()) return [strip('warn', S.helperNeeded, grantBtn())];
