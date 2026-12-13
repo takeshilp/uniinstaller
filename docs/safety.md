@@ -127,7 +127,8 @@ A package's own leftovers (docs/store-apps.md): its AUMID shortcuts (`shell:Apps
 once the family is gone) and, when Windows left it, its data folder (ExactAnchor +60, TargetMissing +15 = 75): Review.
 Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. **Every row without a block is preselected** (`default_selected`, the owner's decision D1,
 2026-12): the review is the user's check and the blocks are the only refusals. Group, tier, `UserDataLikely` and a forced removal (Q1) no longer keep a row
-unticked. What the apply still asks before it acts is a confirmation, not a missing tick: services and tasks, reverts and rows deleted without a copy
+unticked. The one exception (the owner, 2026-12-13, after the lab's `trace-machine` caught a background writer's folder): a far trace row, created by the traced
+install away from the program's folder with no other positive evidence (`W_TRACE_FAR`), is offered but not ticked, because another program's writer looks the same. What the apply still asks before it acts is a confirmation, not a missing tick: services and tasks, reverts and rows deleted without a copy
 (`uni apply` skips them from the default choice unless `--confirm-system`, `--confirm-reverts` or `--confirm-no-copy` is given, docs/cli.md; the window asks in
 dialogs). Two cases clear every tick: `ops::note_unread` (the Store packages or Chocolatey could not be read, so the sharing check is incomplete) and a member of a
 Chocolatey record with a blocked member (`scan::scan`, the record is one choice). The managers' own dialogs (startup, browser) keep `selected: false`. Expected values are asserted in

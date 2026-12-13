@@ -1531,7 +1531,9 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         // Trace-only evidence away from the program's folder is Review, never preselected (a background writer looks the same).
         let heuristic = heuristic(&evidence);
         let is_near = matches!(&r.target, Target::Path { path, .. } if near_dir(confirmed.as_deref(), path));
-        if !heuristic && !is_near {
+        // The one exception to D1 (the owner, 2026-12-13): a far trace row is not pre-ticked, a background writer's folder is another program's.
+        let far = !heuristic && !is_near && evidence.iter().any(|x| x.code == EvidenceCode::TraceCreated);
+        if far {
             for x in evidence.iter_mut().filter(|x| x.code == EvidenceCode::TraceCreated) {
                 x.points = W_TRACE_FAR;
                 x.detail.push_str(" (away from the program's folder)");
@@ -1558,7 +1560,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
             blocks: e.blocks,
             score,
             tier,
-            selected: default_selected(tier),
+            selected: default_selected(tier) && !far,
             no_copy,
             ident: e.ident,
             together: None,

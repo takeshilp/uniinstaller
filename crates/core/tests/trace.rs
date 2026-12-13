@@ -419,18 +419,18 @@ fn trace_install_uninstall_apply_restore() {
     assert_eq!(state(c), (100, Tier::Safe, true), "{:?}", c.evidence);
     assert_eq!(c.group, Group::ProgramFiles);
     assert!(!has_cand(plan, r"sandbox traced\bin"), "the outer folder replaces its children");
-    // Created and unchanged, but not near the program (a background writer looks the same): Review, ticked by D1 (but never Safe).
+    // Created and unchanged, but not near the program (a background writer looks the same): Review, the one row D1 leaves unticked (the owner, 2026-12-13).
     let c = cand(plan, r"pfx86\other updater");
-    assert_eq!((state(c), trace_points(c)), ((50, Tier::Review, true), Some(50)), "{:?}", c.evidence);
+    assert_eq!((state(c), trace_points(c)), ((50, Tier::Review, false), Some(50)), "{:?}", c.evidence);
     let c = cand(plan, r"roaming\trace soft");
-    assert_eq!((state(c), trace_points(c), c.group), ((50, Tier::Review, true), Some(50), Group::Data), "despite its Cache child: {:?}", c.evidence);
+    assert_eq!((state(c), trace_points(c), c.group), ((50, Tier::Review, false), Some(50), Group::Data), "despite its Cache child: {:?}", c.evidence);
     // App Paths: heuristic evidence plus the trace.
     let c = cand(plan, r"apppaths\traced.exe");
     assert_eq!((c.tier, c.selected, trace_points(c)), (Tier::Safe, true, Some(100)), "{:?}", c.evidence);
-    // Settings keys the install created (Data group): offered and ticked by D1.
+    // Settings keys the install created (Data group): the trace-only parent is offered but not ticked (the far-trace exception to D1); the program's own key has name and path evidence and is ticked.
     for suffix in [r"\software\trace soft", r"\software\trace soft\sandbox traced"] {
         let c = cand(plan, suffix);
-        assert!(c.blocks.is_empty() && c.selected && c.group == Group::Data, "{suffix}: {c:?}");
+        assert!(c.blocks.is_empty() && c.selected == suffix.ends_with("sandbox traced") && c.group == Group::Data, "{suffix}: {c:?}");
     }
     // Values that existed before: no deletion of their key, a revert instead.
     assert!(!has_cand(plan, r"apppaths\shared-tool.exe"), "the key of an attributable value is never offered for deletion");
