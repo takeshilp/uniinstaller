@@ -300,7 +300,7 @@ fn a_guarded_helper_session_applies_and_restores() {
     let ids: Vec<String> = scanned.plan.as_ref().unwrap().candidates.iter().filter(|c| c.blocks.is_empty()).map(|c| c.id.clone()).collect();
     assert!(ids.len() >= 10, "{ids:?}");
     let plan_ms = scanned.plan.as_ref().unwrap().created_ms;
-    let applied = op_of(Request::Apply { op_id: op.id.clone(), plan_ms, ids });
+    let applied = op_of(Request::Apply { op_id: op.id.clone(), plan_ms, ids, unblock: vec![] });
     assert!(!applied.items.is_empty() && applied.items.iter().all(|i| i.status == ItemStatus::Removed), "{:#?}", applied.items);
     let restored = op_of(Request::Restore { op_id: op.id.clone() });
     assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);

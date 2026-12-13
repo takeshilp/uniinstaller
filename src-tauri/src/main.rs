@@ -1295,13 +1295,16 @@ async fn scan_leftovers(app: AppHandle, env: State<'_, Env>, other: State<'_, Ot
     }
 }
 
-/// `plan_ms` is the creation time of the plan the user saw: a plan that was replaced in the meantime is refused.
+/// `plan_ms` is the creation time of the plan the user saw: a plan that was replaced in the meantime is refused. `unblock` is the blocked rows the user
+/// lifted by hand (a subset of `ids`); the core refuses what may never be lifted.
 #[tauri::command]
-async fn apply(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, ids: Vec<String>, plan_ms: u64) -> Res<Operation> {
+#[allow(clippy::too_many_arguments)] // a Tauri command takes its state and its arguments flat
+async fn apply(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, ids: Vec<String>, plan_ms: u64, unblock: Option<Vec<String>>) -> Res<Operation> {
     let helper = helper.inner().clone();
+    let unblock = unblock.unwrap_or_default();
     match dest(&env, &other, &op_id)? {
-        Dest::Local(env, protected) => blocking(move || s(ops::apply_seen(&env, &op_id, plan_ms, &ids)).map(|o| mark(o, protected))).await,
-        Dest::Helper => blocking(move || helper.op(&app, &Request::Apply { op_id, plan_ms, ids })).await,
+        Dest::Local(env, protected) => blocking(move || s(ops::apply_lifting(&env, &op_id, plan_ms, &ids, &unblock)).map(|o| mark(o, protected))).await,
+        Dest::Helper => blocking(move || helper.op(&app, &Request::Apply { op_id, plan_ms, ids, unblock })).await,
     }
 }
 

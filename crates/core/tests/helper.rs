@@ -139,7 +139,7 @@ fn flow_through_the_pipe() {
     let ids = selectable(&scanned);
     assert!(ids.len() >= 10, "{ids:?}");
     let plan_ms = scanned.plan.as_ref().unwrap().created_ms;
-    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms, ids }));
+    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms, ids, unblock: vec![] }));
     assert!(!applied.items.is_empty() && applied.items.iter().all(|i| i.status == ItemStatus::Removed), "{:#?}", applied.items);
     assert!(f.root.join("pstore").join("operations").join(&op.id).join("q").is_dir(), "the quarantine is in the protected store");
     let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
@@ -203,7 +203,7 @@ fn purge_through_the_pipe() {
     let op = uninstalled(&f, &mut c);
     let scanned = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
     let plan_ms = scanned.plan.as_ref().unwrap().created_ms;
-    op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms, ids: selectable(&scanned) }));
+    op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms, ids: selectable(&scanned), unblock: vec![] }));
     let q = f.root.join("pstore").join("operations").join(&op.id).join("q");
     assert!(q.is_dir());
     let purged = op_of(call(&mut c, Request::Purge { op_id: op.id.clone() }));
@@ -264,7 +264,7 @@ fn helper_never_reads_the_user_store() {
         Request::Remind { op_id: own.id.clone(), on: true },
         Request::Holders { op_id: own.id.clone() },
         Request::Native { op_id: own.id.clone(), run: NativeRun::default() },
-        Request::Apply { op_id: own.id.clone(), plan_ms: 1, ids: vec![] },
+        Request::Apply { op_id: own.id.clone(), plan_ms: 1, ids: vec![], unblock: vec![] },
     ] {
         let name = format!("{req:?}");
         let e = error_of(call(&mut c, req));
@@ -317,15 +317,51 @@ fn stale_plan_and_replay() {
     let (a, b) = (first.plan.as_ref().unwrap().created_ms, second.plan.as_ref().unwrap().created_ms);
     assert!(b > a, "a rescan makes a strictly newer plan");
     let ids = selectable(&second);
-    let e = error_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: a, ids: ids.clone() }));
+    let e = error_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: a, ids: ids.clone(), unblock: vec![] }));
     assert_eq!(e, ops::PLAN_CHANGED);
     assert!(ops::load(&store::open(&f.env).unwrap(), &op.id).unwrap().items.is_empty(), "a refused apply records nothing");
-    let done = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: b, ids: ids.clone() }));
+    let done = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: b, ids: ids.clone(), unblock: vec![] }));
     // replaying the same apply touches no final item
     let stamps: Vec<(String, u64)> = done.items.iter().map(|i| (i.candidate_id.clone(), i.at_ms)).collect();
     std::thread::sleep(Duration::from_millis(5));
-    let again = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: b, ids }));
+    let again = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: b, ids, unblock: vec![] }));
     assert_eq!(again.items.iter().map(|i| (i.candidate_id.clone(), i.at_ms)).collect::<Vec<_>>(), stamps);
+    drop(c);
+    s.thread.join().unwrap().unwrap();
+}
+
+/// A lift travels in the apply request (`unblock`, additive): the helper judges it like the core does, and its caps are refused before anything runs.
+#[test]
+fn an_apply_lifts_through_the_pipe_and_the_list_is_capped() {
+    let f = Fixture::new();
+    let s = start(&f);
+    let mut c = connect(&s);
+    let op = uninstalled(&f, &mut c);
+    let scanned = op_of(call(&mut c, Request::Scan { op_id: op.id.clone() }));
+    // the plan the helper made is edited in its own store: one file row becomes a blocked one
+    let st = store::open(&f.env).unwrap();
+    let mut o = ops::load(&st, &op.id).unwrap();
+    let row = o.plan.as_mut().unwrap().candidates.iter_mut().find(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with("config.ini"))).unwrap();
+    row.blocks = vec![Block { code: BlockCode::OutsideAllowedZone, detail: "shown".into(), path: None }];
+    row.tier = Tier::Blocked;
+    row.selected = false;
+    let (id, file) = (row.id.clone(), if let Target::Path { path, .. } = &row.target { path.clone() } else { unreachable!() });
+    ops::save(&st, &o).unwrap();
+    let ms = scanned.plan.as_ref().unwrap().created_ms;
+    let ids = vec![id.clone()];
+    let e = error_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: ms, ids: ids.clone(), unblock: vec!["x".repeat(ops::UNBLOCK_ID_MAX + 1)] }));
+    assert_eq!(e, ops::UNBLOCK_TOO_MANY);
+    let e = error_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: ms, ids: ids.clone(), unblock: (0..=ops::UNBLOCK_MAX).map(|i| i.to_string()).collect() }));
+    assert_eq!(e, ops::UNBLOCK_TOO_MANY);
+    assert!(file.exists());
+    let plain = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: ms, ids: ids.clone(), unblock: vec![] }));
+    let it = plain.items.iter().find(|i| i.candidate_id == id).unwrap();
+    assert_eq!((it.status, it.unblocked_ms), (ItemStatus::Blocked, None), "{it:?}");
+    assert!(file.exists());
+    let lifted = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: ms, ids: ids.clone(), unblock: ids.clone() }));
+    let it = lifted.items.iter().find(|i| i.candidate_id == id).unwrap();
+    assert_eq!((it.status, it.unblocked_ms), (ItemStatus::Removed, Some(ms)), "{it:?}");
+    assert!(!file.exists());
     drop(c);
     s.thread.join().unwrap().unwrap();
 }
@@ -456,7 +492,7 @@ fn applied_through_the_pipe(f: &Fixture, c: &mut Client) -> Operation {
     let op = uninstalled(f, c);
     let scanned = op_of(call(c, Request::Scan { op_id: op.id.clone() }));
     let plan_ms = scanned.plan.as_ref().unwrap().created_ms;
-    op_of(call(c, Request::Apply { op_id: op.id.clone(), plan_ms, ids: selectable(&scanned) }))
+    op_of(call(c, Request::Apply { op_id: op.id.clone(), plan_ms, ids: selectable(&scanned), unblock: vec![] }))
 }
 
 fn seen(op: &Operation, suffix: &str) -> SeenItem {
@@ -695,7 +731,7 @@ fn begin_startup_through_the_pipe() {
     assert!(ops::is_startup_op(&op));
     assert!(f.root.join("pstore").join("operations").join(&op.id).join("manifest.json").is_file());
     let plan = op.plan.as_ref().unwrap();
-    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: plan.created_ms, ids: vec![plan.candidates[0].id.clone()] }));
+    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: plan.created_ms, ids: vec![plan.candidates[0].id.clone()], unblock: vec![] }));
     assert_eq!(applied.items[0].status, ItemStatus::Removed, "{:?}", applied.items[0].detail);
     let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
     assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);
@@ -747,7 +783,7 @@ fn begin_browser_through_the_pipe_takes_machine_places_only() {
     assert!(ops::is_browser_op(&op));
     assert!(f.root.join("pstore").join("operations").join(&op.id).join("manifest.json").is_file());
     let plan = op.plan.as_ref().unwrap();
-    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: plan.created_ms, ids: vec![plan.candidates[0].id.clone()] }));
+    let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: plan.created_ms, ids: vec![plan.candidates[0].id.clone()], unblock: vec![] }));
     assert_eq!(applied.items[0].status, ItemStatus::Removed, "{:?}", applied.items[0].detail);
     let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
     assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);

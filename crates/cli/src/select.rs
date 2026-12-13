@@ -286,7 +286,7 @@ mod tests {
     fn retry_takes_a_stranded_no_copy_item_and_leaves_a_partly_deleted_one() {
         let item = |status, detail: Option<&str>, no_copy: bool| ItemRecord {
             candidate_id: "x".into(), target: path(r"D:\x"), status, detail: detail.map(Into::into), quarantine: None, size: None, reg_backup: None, restore: None, restore_detail: None, at_ms: 1,
-            restore_ms: None, displaced: None, no_copy: no_copy.then(|| NoCopy { id: FileId { volume: 1, index: 1 }, tomb: Some("~uni1".into()) }),
+            restore_ms: None, displaced: None, no_copy: no_copy.then(|| NoCopy { id: FileId { volume: 1, index: 1 }, tomb: Some("~uni1".into()) }), unblocked_ms: None,
         };
         assert!(retryable(&item(ItemStatus::InProgress, Some("PARTLY_DELETED"), true)), "stranded under its tomb: the retry finishes it");
         assert!(!retryable(&item(ItemStatus::InProgress, None, false)), "an interrupted ordinary item is recovered, not retried");

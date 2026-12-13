@@ -111,7 +111,7 @@ row is always Weak (-35 more with `UserDataLikely`); `default_selected` excludes
 `scan_pre`, after the other sections, `take_offered` moves the offered rows out of the report into candidates: a row inside another removable row is dropped (`nested` in the CSV),
 at most `OFFER_ROWS = 20` per plan (the rest `over-limit`; blocked rows count). Look-alike candidates never take part in `holds_found` or the nested drop of the other groups.
 
-**The judgement** (`lookalike::problem`, run by `eval_path` at scan and again at apply; the first that fits blocks, and a block gives `Ident::None` and size 0, nothing is walked):
+**The judgement** (`lookalike::problem`, run by `eval_path` at scan and again at apply; the first that fits blocks, and a block no longer stops the walk: a blocked row is walked too, within the same `LOOKALIKE_WALK_MAX` budget, so it has an identity, a size and the data warning, which a row the user lifts by hand needs; a lift never reaches a `NonCanonicalPath` or `OtherVolume` row, docs/safety.md "Lifting a block by hand"):
 not offering -> Unsupported; the target is not a folder, or a link (`look_link` Unknown -> Unverifiable); not `eligible` (a forced removal, Microsoft, a package, a manager program);
 not at depth 1 or 2 under Roaming, Local, LocalLow or ProgramData; a ProgramData row only when the program has an HKLM source ("a folder shared by every user of a program installed
 for one user"); the name must still be `Squashed` or `OtherVendor` against `Subject::new(app, &[])` (a forged row of another rule fails); then, against the **anchor side**

@@ -386,6 +386,7 @@ fn generic_flows_refuse_provision_ops() {
     refused("scan_leftovers", ops::scan_leftovers(&f.env, id).map(drop));
     refused("apply", ops::apply(&f.env, id, &[]).map(drop));
     refused("apply_seen", ops::apply_seen(&f.env, id, 0, &[]).map(drop));
+    refused("apply_lifting", ops::apply_lifting(&f.env, id, 0, &[], &[]).map(drop));
     refused("lock_holders", ops::lock_holders(&f.env, id).map(drop));
     refused("close_and_retry", ops::close_and_retry(&f.env, id, &[]).map(drop));
     refused("remind_after_reboot", ops::remind_after_reboot(&f.env, id, true).map(drop));
@@ -408,7 +409,7 @@ fn generic_flows_refuse_provision_ops() {
         }
     }
     found.sort();
-    let refused_above = ["run_native", "record_native", "scan_leftovers", "apply", "apply_seen", "lock_holders", "close_and_retry", "remind_after_reboot", "note_restore_point", "restore", "restore_items", "purge", "remove_package", "reconcile_package", "reinstall_package"];
+    let refused_above = ["run_native", "record_native", "scan_leftovers", "apply", "apply_seen", "apply_lifting", "lock_holders", "close_and_retry", "remind_after_reboot", "note_restore_point", "restore", "restore_items", "purge", "remove_package", "reconcile_package", "reinstall_package"];
     // read only or provision code: `exists` and `load` tell what an operation is, `export_report` writes a report without registry data
     let allowed = ["exists", "load", "export_report", "reprovision", "reconcile_provision"];
     let mut expected: Vec<String> = refused_above.iter().chain(&allowed).map(|s| s.to_string()).collect();

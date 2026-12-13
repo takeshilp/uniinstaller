@@ -582,7 +582,7 @@ fn one_op(o: &Opts, usage_line: &str) -> R<String> {
 fn apply_ids(ctx: &mut Ctx, op: &Operation, plan_ms: u64, ids: &[String]) -> R<Operation> {
     match ctx.dest(&op.id)? {
         Dest::Local(env, prot) => Ok(protected(ops::apply_seen(&env, &op.id, plan_ms, ids)?, prot)),
-        Dest::Helper => ctx.op_call(&Request::Apply { op_id: op.id.clone(), plan_ms, ids: ids.to_vec() }),
+        Dest::Helper => ctx.op_call(&Request::Apply { op_id: op.id.clone(), plan_ms, ids: ids.to_vec(), unblock: vec![] }),
     }
 }
 

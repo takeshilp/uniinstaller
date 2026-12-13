@@ -1032,7 +1032,7 @@ pub fn apply(env: &Env, op_id: &str, candidate_ids: &[String]) -> Result<Operati
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
-    apply_locked(env, op_id, candidate_ids, None)
+    apply_locked(env, op_id, candidate_ids, None, &[])
 }
 
 pub const PLAN_CHANGED: &str = "the plan changed since it was shown; look at it again";
@@ -1090,12 +1090,24 @@ pub(crate) fn path_id(i: &Ident) -> Option<FileId> {
     }
 }
 
-/// `apply` bound to the plan the user saw: refused unless the stored plan is the one created at `plan_ms` (a rescan always makes a newer one).
+/// `apply` bound to the plan the user saw: refused unless the stored plan is the one created at `plan_ms` (a rescan always makes a newer one). It lifts nothing.
 pub fn apply_seen(env: &Env, op_id: &str, plan_ms: u64, candidate_ids: &[String]) -> Result<Operation> {
+    apply_lifting(env, op_id, plan_ms, candidate_ids, &[])
+}
+
+/// `apply_seen` with the blocked rows the user lifted by hand.
+///
+/// `unblock` is the blocked rows the user ticked by hand, each of them also in `candidate_ids` (an id that is not is ignored). Only this call takes an
+/// explicit list, and only for an ordinary or forced removal (`UNBLOCK_KIND` otherwise); at most `UNBLOCK_MAX` ids of at most `UNBLOCK_ID_MAX` characters
+/// (`UNBLOCK_TOO_MANY`). What a lift may and may not do is `apply_locked` and docs/safety.md "Lifting a block by hand".
+pub fn apply_lifting(env: &Env, op_id: &str, plan_ms: u64, candidate_ids: &[String], unblock: &[String]) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
+    if unblock.len() > UNBLOCK_MAX || unblock.iter().any(|u| u.len() > UNBLOCK_ID_MAX) {
+        return Err(Error(UNBLOCK_TOO_MANY.into()));
+    }
     let _g = lock_op(env, op_id)?;
-    apply_locked(env, op_id, candidate_ids, Some(plan_ms))
+    apply_locked(env, op_id, candidate_ids, Some(plan_ms), unblock)
 }
 
 /// The first free `q\<n>_<name>` from `n` on: not on disk and not named by any record (a stuck record keeps its slot, so a payload found
@@ -1111,8 +1123,73 @@ fn quarantine_slot(qdir: &Path, items: &[ItemRecord], mut n: usize, name: &str) 
     }
 }
 
-/// `apply` for a caller that already holds `OP_LOCK`.
-fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u64>) -> Result<Operation> {
+pub const UNBLOCK_MAX: usize = 1000;
+pub const UNBLOCK_ID_MAX: usize = 2048;
+/// Details of a lifted row (docs/safety.md "Lifting a block by hand"); the window shows them as Russian text (`ui/strings.js`).
+pub const UNBLOCK_TOO_MANY: &str = "UNBLOCK_TOO_MANY";
+pub const UNBLOCK_KIND: &str = "UNBLOCK_KIND";
+/// A live block the user was never shown (it is not in the plan row), or a refusal the plan row did not have.
+pub const LIFT_UNSEEN: &str = "LIFT_UNSEEN";
+pub const OWN_FILES: &str = "OWN_FILES";
+pub const OUTSIDE_SANDBOX: &str = "OUTSIDE_SANDBOX";
+/// The object cannot be read now, so there is nothing to compare and nothing to back up: nothing was removed.
+pub const CANNOT_READ_NOW: &str = "CANNOT_READ_NOW";
+
+/// Uniinstaller's own files: the data folder, the protected store (and its folder), the folder of the running program. Removing any of them destroys
+/// every backup, so a lift never reaches them, a path inside one of them or a path above one of them.
+pub fn own_tree(env: &Env) -> Vec<PathBuf> {
+    let mut v = vec![env.data_dir.clone()];
+    if let Ok(d) = crate::store::dir(env) {
+        // the parent of a sandbox store is the whole sandbox, which is no folder of ours; on the real system it is `ProgramData\uniinstaller`
+        if !env.sandbox && let Some(p) = d.parent() {
+            v.push(p.to_path_buf());
+        }
+        v.push(d);
+    }
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        v.push(d);
+    }
+    v
+}
+
+/// A sandbox run touches only its own folder and registry base key (`Env::sandbox_scope`); everything else is the real system. Always false outside a sandbox.
+fn outside_sandbox(env: &Env, t: &Target) -> bool {
+    let Some((root, base)) = env.sandbox_scope.as_ref().filter(|_| env.sandbox) else { return false };
+    let key_in = |k: &RegPath| k.hive == base.hive && (k.path.eq_ignore_ascii_case(&base.path) || k.path.to_lowercase().starts_with(&format!("{}\\", base.path.to_lowercase())));
+    match t {
+        Target::Path { path, .. } => !paths::same_or_inside(path, root),
+        Target::RegKey { key } | Target::RegValue { key, .. } | Target::RegRevert { key, .. } => !key_in(key),
+        // a sandbox's services, tasks and rules are stand-in keys, never the real ones (`sysobj`, `firewall`)
+        Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => false,
+    }
+}
+
+/// The blocks a lift never lifts, in a plan row or live: the path does not name the object it seems to (`NonCanonicalPath`), or the object lies on another drive
+/// that is not a local NTFS volume (`OtherVolume`; the identity and lock facts the delete relies on do not hold there).
+fn never_lifted(blocks: &[Block]) -> Option<&Block> {
+    blocks.iter().find(|b| crate::safety::never_lifted_code(b.code))
+}
+
+/// Why a lifted row is refused before anything is read live: a plan block that is never lifted, Uniinstaller's own files, a target outside a sandbox.
+fn lift_refusal(env: &Env, c: &Candidate) -> Option<String> {
+    if let Some(b) = never_lifted(&c.blocks) {
+        return Some(first_block(std::slice::from_ref(b)));
+    }
+    if let Target::Path { path, .. } = &c.target
+        && own_tree(env).iter().any(|o| paths::same_or_inside(path, o) || paths::same_or_inside(o, path))
+    {
+        return Some(OWN_FILES.into());
+    }
+    outside_sandbox(env, &c.target).then(|| OUTSIDE_SANDBOX.into())
+}
+
+/// Block sets are compared as sets of (code, detail, path): what the user was shown against what is there now.
+fn same_blocks_or_fewer(live: &[Block], shown: &[Block]) -> bool {
+    live.iter().all(|l| shown.iter().any(|s| s.code == l.code && s.detail == l.detail && s.path == l.path))
+}
+
+/// `apply` for a caller that already holds `OP_LOCK`. `unblock` is honoured only with `seen` (the plan the user saw).
+fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u64>, unblock: &[String]) -> Result<Operation> {
     let mut op = load_generic(env, op_id)?;
     not_purged(&op)?;
     forced_in_scope(env, &op)?;
@@ -1120,6 +1197,11 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     if seen.is_some_and(|ms| plan.created_ms != ms) {
         return Err(Error(PLAN_CHANGED.into()));
     }
+    // Only an ordinary or forced removal may lift a block: the managers' operations have their own dialogs and rules.
+    if !unblock.is_empty() && (is_startup_op(&op) || is_browser_op(&op) || is_package_op(&op) || is_provision_op(&op)) {
+        return Err(Error(UNBLOCK_KIND.into()));
+    }
+    let explicit: Vec<&str> = if seen.is_some() { unblock.iter().filter(|u| candidate_ids.contains(u)).map(String::as_str).collect() } else { vec![] };
     // Blocks only add: a candidate blocked by a package anchor at scan time cannot have been chosen, and an unread package list is not an error here.
     let (others, _) = others(env, &op.app)?;
     let mut anchors = anchors_of(env, &others);
@@ -1143,8 +1225,21 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         }
     }
     chosen.sort_by_key(|c| target_rank(&c.target));
-    // The Chocolatey record of a package is one choice: a part of it is never applied alone.
-    if chosen.iter().filter_map(|c| c.together.as_deref()).any(|k| plan.candidates.iter().any(|m| m.together.as_deref() == Some(k) && !chosen.iter().any(|x| x.id == m.id))) {
+    // A blocked row is lifted by this call's explicit list, or by an earlier accepted lift of this very plan that the record keeps (a retry, a
+    // close-and-retry); a rescan makes a newer plan and lapses it.
+    let plan_blocked = |c: &Candidate| !c.blocks.is_empty() || c.tier == Tier::Blocked;
+    let lifted_ids: Vec<&str> = plan
+        .candidates
+        .iter()
+        .filter(|c| plan_blocked(c) && (explicit.contains(&c.id.as_str()) || op.items.iter().any(|i| i.candidate_id == c.id && i.unblocked_ms == Some(plan.created_ms))))
+        .map(|c| c.id.as_str())
+        .collect();
+    let lifted = |c: &Candidate| lifted_ids.contains(&c.id.as_str());
+    // The Chocolatey record of a package is one choice: a part of it is never applied alone, and a record with a blocked member is lifted whole or not at all.
+    if chosen.iter().filter_map(|c| c.together.as_deref()).any(|k| {
+        let members: Vec<&Candidate> = plan.candidates.iter().filter(|m| m.together.as_deref() == Some(k)).collect();
+        members.iter().any(|m| !chosen.iter().any(|x| x.id == m.id)) || members.iter().any(|m| plan_blocked(m) && !lifted(m))
+    }) {
         return Err(Error(crate::manager::MANAGER_RECORD_SPLIT.into()));
     }
 
@@ -1170,7 +1265,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             at_ms: old_at.map_or_else(now_ms, |o| now_ms().max(o + 1)),
             restore_ms: None,
             displaced: None,
-        no_copy: None,
+            no_copy: None,
+            unblocked_ms: None,
         };
         // Revalidate right before acting; fail closed.
         let refuse = |rec: &mut ItemRecord, status: ItemStatus, detail: String| {
@@ -1178,7 +1274,15 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             rec.detail = Some(detail);
         };
         let mut route = Branch::Quarantine;
-        if c.ident == (Ident::None {}) {
+        // What the plan row was judged on; a lifted row the scan could not read (`Ident::None`) takes the live one (O1).
+        let mut ident = c.ident.clone();
+        let is_lift = lifted(c);
+        if plan_blocked(c) && !is_lift {
+            // a row blocked at scan time is applied only when lifted, whatever the live check says
+            refuse(&mut rec, ItemStatus::Blocked, if c.blocks.is_empty() { "Blocked: the plan row is blocked".into() } else { first_block(&c.blocks) });
+        } else if let Some(why) = if is_lift { lift_refusal(env, c) } else { None } {
+            refuse(&mut rec, ItemStatus::Blocked, why);
+        } else if c.ident == (Ident::None {}) && !is_lift {
             refuse(&mut rec, ItemStatus::Blocked, "identity could not be verified".into());
         } else if matches!(c.target, Target::RegRevert { .. }) && !target_exists(env, &c.target) {
             // A vanished value is a change, not "already gone": the previous value is never written into a missing value.
@@ -1194,19 +1298,36 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             let e = evaluate(&sctx, c.group, &c.target);
             // a candidate a traced install created is tied by that trace (docs/browser-extensions.md)
             let blocks = crate::browser::untie(e.blocks, &c.evidence);
-            if !blocks.is_empty() {
+            if is_lift && let Some(b) = never_lifted(&blocks) {
+                refuse(&mut rec, ItemStatus::Blocked, first_block(std::slice::from_ref(b)));
+            } else if is_lift && !same_blocks_or_fewer(&blocks, &c.blocks) {
+                refuse(&mut rec, ItemStatus::Blocked, LIFT_UNSEEN.into());
+            } else if !is_lift && !blocks.is_empty() {
                 refuse(&mut rec, ItemStatus::Blocked, first_block(&blocks));
-            } else if !same_ident(&e.ident, &c.ident) {
+            } else if is_lift && c.ident == (Ident::None {}) && e.ident == (Ident::None {}) {
+                refuse(&mut rec, ItemStatus::Failed, CANNOT_READ_NOW.into());
+            } else if c.ident != (Ident::None {}) && !same_ident(&e.ident, &c.ident) {
                 refuse(&mut rec, ItemStatus::Changed, CHANGED.into());
-            } else if let (Target::Path { path, .. }, Some(id)) = (&c.target, path_id(&e.ident)) {
-                let differs = matches!(&sctx.data_volume, Ok(v) if *v != id.volume);
-                route = no_copy_branch(id.volume, &sctx.data_volume, c.no_copy, differs && paths::local_ntfs_at(path));
-                match &route {
-                    Branch::Unseen => refuse(&mut rec, ItemStatus::Changed, NO_COPY_UNSEEN.into()),
-                    Branch::Refused(why) => refuse(&mut rec, ItemStatus::Blocked, (*why).into()),
-                    _ => {}
+            } else {
+                if c.ident == (Ident::None {}) {
+                    ident = e.ident.clone();
+                }
+                if let (Target::Path { path, .. }, Some(id)) = (&c.target, path_id(&ident)) {
+                    let differs = matches!(&sctx.data_volume, Ok(v) if *v != id.volume);
+                    route = no_copy_branch(id.volume, &sctx.data_volume, c.no_copy, differs && paths::local_ntfs_at(path));
+                    match &route {
+                        Branch::Unseen => refuse(&mut rec, ItemStatus::Changed, NO_COPY_UNSEEN.into()),
+                        Branch::Refused(why) => refuse(&mut rec, ItemStatus::Blocked, (*why).into()),
+                        // a sandbox run deletes without a copy only inside its own root (the same scope as a lift)
+                        Branch::NoCopy if outside_sandbox(env, &c.target) => refuse(&mut rec, ItemStatus::Blocked, OUTSIDE_SANDBOX.into()),
+                        _ => {}
+                    }
                 }
             }
+        }
+        // The lift is on the record only once every check passed (and only for this plan), so a refused one leaves nothing for a retry to honour.
+        if is_lift && rec.status == ItemStatus::InProgress {
+            rec.unblocked_ms = Some(plan.created_ms);
         }
         let slot = op.items.iter().position(|i| i.candidate_id == c.id);
         let idx = match slot {
@@ -1228,7 +1349,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         match &c.target {
             // a path with no copy has no quarantine slot: the record names the identity it is bound to and, for a folder, its tomb
             Target::Path { kind, .. } if route == Branch::NoCopy => {
-                let id = path_id(&c.ident).expect("the route needs an identity");
+                let id = path_id(&ident).expect("the route needs an identity");
                 rec.no_copy = Some(NoCopy { id, tomb: (*kind == PathKind::Dir).then(|| tomb_name(idx)) });
             }
             Target::Path { path, .. } => {
@@ -1237,7 +1358,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 rec.quarantine = Some(quarantine_slot(&qdir, &op.items, op.items.len(), &name)?);
                 rec.size = Some(c.size);
             }
-            Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => rec.reg_backup = Some(c.ident.clone()),
+            Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => rec.reg_backup = Some(ident.clone()),
         }
         op.items[idx] = rec.clone();
         save(env, &op)?;
@@ -1249,7 +1370,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 let n = rec.no_copy.as_ref().expect("set above");
                 paths::delete_checked(path, n.id, n.tomb.as_deref().map(std::ffi::OsStr::new)).map(|g| gone = g)
             }
-            Target::Path { path, .. } => match path_id(&c.ident) {
+            Target::Path { path, .. } => match path_id(&ident) {
                 // The revalidation accepted this object: the move refuses any other one put at the path since.
                 Some(id) => paths::move_checked(path, id, rec.quarantine.as_ref().expect("set above")).map(|same| changed = !same),
                 None => {
@@ -1260,7 +1381,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             Target::Service { name } => sysobj::remove_service(env, name).map(|d| deferred = d),
             Target::Task { path } => sysobj::delete_task(env, path),
             // The judged text must still be the stored one; the store is snapshotted around the delete (`firewall::remove`).
-            Target::FirewallRule { id } => match &c.ident {
+            Target::FirewallRule { id } => match &ident {
                 Ident::Rule { text } => crate::firewall::remove(env, id, text).map(|same| changed = !same),
                 _ => Err(std::io::Error::other("no rule text was judged")),
             },
@@ -1500,7 +1621,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
     // Who is still running is read before the retry and the restart: a restarted program is a new process anyway.
     let (still_running, closed): (Vec<Holder>, Vec<Holder>) =
         close.into_iter().partition(|h| alive(&ProcInfo { pid: h.pid, image: String::new(), created: h.started, exit_code: None }));
-    let applied = apply_locked(env, op_id, &ids, None);
+    let applied = apply_locked(env, op_id, &ids, None, &[]);
     let restart_error = closing.as_ref().filter(|_| restart_allowed(crate::elevation::redirection_flags(None).is_some_and(|f| f & 1 != 0), crate::elevation::is_elevated())).and_then(|c| c.restart().err()).map(|e| e.to_string());
     drop(closing);
     Ok(Closed { op: applied?, closed, still_running, shutdown_error, restart_error })
@@ -1547,13 +1668,14 @@ fn is_protected_root(env: &Env, d: &Path) -> bool {
     hit(&env.folders) || real_folders().as_ref().map(hit).unwrap_or(true)
 }
 
-/// Blocks that matter when putting something back: protected, outside the zones, aliased, unverifiable.
-fn restore_block(env: &Env, path: &Path, group: Group, install_dir: Option<&Path>, op: Option<&Operation>) -> Option<String> {
+/// Blocks that matter when putting something back: protected, outside the zones, aliased, unverifiable. A `lifted` item (the user removed it
+/// past exactly these blocks, `ItemRecord.unblocked_ms`) comes back despite the first two; an aliased or unverifiable path never does.
+fn restore_block(env: &Env, path: &Path, group: Group, install_dir: Option<&Path>, op: Option<&Operation>, lifted: bool) -> Option<String> {
     use BlockCode::*;
     let blocks = path_blocks(env, path, group, install_dir, &Anchors::default());
     // A launcher game's place outside every zone (docs/launchers.md): what an apply took comes back, by the same exact-path exemption.
     let place = op.is_some_and(|o| crate::launcher::is_place_shape(&o.launch, crate::inventory::icon_path(&o.app).as_deref(), path) || crate::manager::places::is_place_shape(&o.app, path));
-    let hit: Vec<Block> = blocks.into_iter().filter(|b| matches!(b.code, ProtectedPath | OutsideAllowedZone | NonCanonicalPath | Unverifiable) && !(place && b.code == OutsideAllowedZone)).collect();
+    let hit: Vec<Block> = blocks.into_iter().filter(|b| matches!(b.code, ProtectedPath | OutsideAllowedZone | NonCanonicalPath | Unverifiable) && !(place && b.code == OutsideAllowedZone) && !(lifted && matches!(b.code, ProtectedPath | OutsideAllowedZone))).collect();
     (!hit.is_empty()).then(|| format!("blocked: {}", first_block(&hit)))
 }
 
@@ -1865,7 +1987,7 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
                 if matches!(ql, paths::Look::File | paths::Look::Dir) {
                     if !is_inside(q, q_root) || !q.parent().is_some_and(is_canonical) {
                         Some((RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into())))
-                    } else if let Some(why) = restore_block(env, path, group, install_dir, Some(op)) {
+                    } else if let Some(why) = restore_block(env, path, group, install_dir, Some(op), item.unblocked_ms.is_some()) {
                         Some((RestoreStatus::Failed, Some(why)))
                     } else {
                         Some(restore_path(q, path))
@@ -1887,7 +2009,8 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
         t => match &item.reg_backup {
             None => None,
             Some(backup) => {
-                if !registry_blocks(env, t).is_empty() {
+                // a lifted key or value (`ItemRecord.unblocked_ms`) was removed past exactly these blocks; the backup is the user's own capture
+                if item.unblocked_ms.is_none() && !registry_blocks(env, t).is_empty() {
                     Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))))
                 } else if let Target::RegKey { key } = t
                     && is_assoc_key(env, key)
@@ -1981,7 +2104,7 @@ fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> R
         .collect();
     dirs.sort_by_key(|d| norm(d).matches('\\').count());
     for d in &dirs {
-        if restore_block(env, d, Group::ProgramFiles, install_dir.as_deref(), None).is_none() {
+        if restore_block(env, d, Group::ProgramFiles, install_dir.as_deref(), None, false).is_none() {
             let _ = fs::create_dir_all(d);
         }
     }
@@ -2500,7 +2623,8 @@ mod tests {
             at_ms: 0,
             restore_ms: None,
             displaced: None,
-        no_copy: None,
+            no_copy: None,
+            unblocked_ms: None,
         }
     }
 

@@ -760,14 +760,10 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
             None => blocks.push(block(BlockCode::Unverifiable, "the shortcut's target cannot be read")),
         }
     }
-    // A look-alike folder (docs/lookalike-names.md): its own blocks, and a blocked row is not walked (it can never be applied).
+    // A look-alike folder (docs/lookalike-names.md): its own blocks. A blocked row is walked too (capped), so a row the user lifts by hand has an
+    // identity, a size and the data warning.
     if group == Group::Lookalike {
-        let extra = crate::lookalike::problem(ctx, path);
-        let refused = !extra.is_empty() || !blocks.is_empty();
-        blocks.extend(extra);
-        if refused {
-            return Eval { blocks, ident: Ident::None {}, size: 0, user_data: false };
-        }
+        blocks.extend(crate::lookalike::problem(ctx, path));
     }
     let md = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -1544,13 +1540,14 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         let score: i32 = evidence.iter().map(|x| x.points).sum();
         let tier = tier(score, !e.blocks.is_empty());
         // Needs the store's rights: this process cannot delete the path (docs/elevation.md). Probed here, not in `evaluate`, which the apply runs again; a
-        // blocked row is never probed, and neither is the user's own profile (the user can delete there, and Controlled folder access guards some folders in it).
+        // row that is never lifted (a non-canonical path, another drive) is not probed, and neither is the user's own profile (the user can delete there, and Controlled folder access guards some folders in it);
+        // a row blocked for another reason is probed, as the user may lift it and the apply then needs the store's rights.
         // shortcut: probed outside the user's profile only; a Controlled folder access folder added outside the profile could make a preview raise a toast and mark the row falsely, upgrade: check on a machine with it on (docs/manual-checks.md).
         // Another local NTFS volume than the quarantine's: the row has no copy (`eval_path` blocked the other kinds of other volume).
         let no_copy = matches!(&r.target, Target::Path { .. })
             && matches!((&ctx.data_volume, crate::ops::path_id(&e.ident)), (Ok(v), Some(id)) if *v != id.volume)
             && !e.blocks.iter().any(|b| matches!(b.code, BlockCode::OtherVolume | BlockCode::Unverifiable));
-        let needs_rights = e.blocks.is_empty()
+        let needs_rights = !e.blocks.iter().any(|b| crate::safety::never_lifted_code(b.code))
             && matches!(&r.target, Target::Path { path, .. } if !env.folders.profile.as_deref().is_some_and(|p| same_or_inside(path, p)) && paths::delete_denied(path));
         Candidate {
             id: target_key(&r.target),

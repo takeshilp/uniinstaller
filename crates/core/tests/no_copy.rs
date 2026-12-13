@@ -170,6 +170,7 @@ fn interrupted(f: &Fixture, op: &mut Operation, c: &Candidate, tomb: &str) -> Pa
         restore_ms: None,
         displaced: None,
         no_copy: Some(NoCopy { id, tomb: Some(tomb.into()) }),
+        unblocked_ms: None,
     });
     ops::save(&f.env, op).unwrap();
     dir

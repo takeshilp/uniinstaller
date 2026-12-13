@@ -226,6 +226,7 @@ fn keep_step(env: &Env, op: &mut Operation, family: &str) -> Result<bool> {
         restore_ms: None,
         displaced: None,
         no_copy: None,
+        unblocked_ms: None,
     });
     save(env, op)?;
     let last = op.items.len() - 1;
@@ -314,7 +315,7 @@ fn restore_data_item(env: &Env, op: &mut Operation, idx: usize) -> (RestoreStatu
     if !is_inside(q, &q_root) || !q.parent().is_some_and(is_canonical) {
         return (RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into()), false);
     }
-    if let Some(why) = restore_block(env, path, Group::Package, None, None) {
+    if let Some(why) = restore_block(env, path, Group::Package, None, None, false) {
         return (RestoreStatus::Failed, Some(why), false);
     }
     let mut swapped = false;

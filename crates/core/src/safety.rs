@@ -112,6 +112,18 @@ pub fn default_selected(tier: Tier) -> bool {
     tier != Tier::Blocked
 }
 
+/// A block no lift ever passes: the path does not name the object it seems to (`NonCanonicalPath`), or the object lies on a drive that is not a local NTFS volume
+/// (`OtherVolume`; the identity and lock facts the delete relies on do not hold there). docs/safety.md "Lifting a block by hand".
+pub fn never_lifted_code(code: BlockCode) -> bool {
+    matches!(code, BlockCode::NonCanonicalPath | BlockCode::OtherVolume)
+}
+
+/// Whether the window and the CLI may offer to lift the row's blocks at all. The apply judges it again with the live state (`ops::apply_lifting`): Uniinstaller's own files
+/// and the sandbox scope are refused there, as they need the environment.
+pub fn can_lift(c: &Candidate) -> bool {
+    !c.blocks.iter().any(|b| never_lifted_code(b.code))
+}
+
 /// Top-level Classes keys that are no file type: never the base of a handler shell.
 const NOT_BASES: [&str; 4] = ["clsid", "wow6432node", "applications", "systemfileassociations"];
 /// Windows' own shared bases: their shells hold Windows verbs (`Directory\shell` = `none`), never a shape.

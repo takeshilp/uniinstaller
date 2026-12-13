@@ -191,3 +191,34 @@ type fixed or removable, `paths::local_ntfs`) is therefore deleted for good, wit
 - Shortcuts (`// shortcut:` in `paths.rs`, `scan.rs`): an interrupted folder delete is finished only by the next apply of that operation; a delete that fails part-way
   leaves the folder partly deleted; no-copy needs a local NTFS volume (upgrade: measure ReFS, exFAT, SMB); there is no per-volume quarantine (upgrade: one quarantine folder
   per volume if users want undo across drives).
+
+## Lifting a block by hand (roadmap simplify-review S3)
+A row the scan blocked is applied only when the user lifts it, and only with the plan they saw. `ops::apply_lifting(env, op_id, plan_ms, ids, unblock)` (the window's `apply`
+command and the helper's `Apply.unblock` carry the list; `ops::apply` and `apply_seen` never do) is `apply_seen` plus the ids the user ticked past their block.
+- **Binding.** An id in `unblock` that is not in `ids` is ignored. More than 1000 ids, or an id over 2048 characters, is refused whole (`UNBLOCK_TOO_MANY`). A startup, browser,
+  package or provision operation refuses a non-empty list (`UNBLOCK_KIND`). A plan-blocked row (any block, or tier `Blocked`) that is not lifted is `Blocked` with the plan's own
+  first block, whatever the live check says (a clean live check never frees a blocked row). A retry of the same plan (the window's retry, `uni apply --retry`,
+  `close_and_retry`) lifts again from `ItemRecord.unblocked_ms == plan.created_ms`; a rescan makes a newer plan and the lift lapses. `unblocked_ms` is written only when a lift
+  was accepted (after every check below, before the journal).
+- **What a lift is.** The generic removal of the target's type, with the same backup: a path goes to the quarantine (or is deleted without a copy), a key, value, service,
+  task or rule is captured first. Nothing about the removal itself is relaxed: identity compare, the handle checks, `force::check`, `forced_in_scope`, the startup `revived` check
+  and the vanished-value rule all stay.
+- **The live check.** The live blocks (after `browser::untie`) must be a subset, as a set of code, detail and path, of the plan row's blocks: a block the user never saw is
+  `Blocked` with `LIFT_UNSEEN` ("scan again"). If the plan row had an identity the live one must equal it (`Changed` otherwise). If the plan row had none (`Unsupported` and
+  `Unverifiable` rows are liftable) the identity is read at apply and used for the item and its backup; if it still cannot be read the item is `Failed` with
+  `CANNOT_READ_NOW` and nothing is deleted.
+- **Never lifted** (`Blocked`, no `unblocked_ms`; the window and the CLI refuse them up front through `safety::can_lift`): a plan or live `NonCanonicalPath` (the path does not name
+  the object it seems to); any `OtherVolume` block (a network drive or non-NTFS volume has none of the identity and lock facts the delete relies on); Uniinstaller's own files
+  (`ops::own_tree`: the data folder, the protected store and its folder, the folder of the running program; a path inside one of them or above one of them, `OWN_FILES`); a
+  changed object; a link or junction in the path (the handle checks); `DATA_VOLUME_UNKNOWN`; a split Chocolatey record (below); and in a sandbox anything outside its own root and
+  registry base (`Env.sandbox_scope`, `OUTSIDE_SANDBOX`; the key is compared by hive and path prefix at a backslash, so `<tag>x` is outside `<tag>`).
+- **Records.** A Chocolatey `together` record is one choice: when a chosen member's record has plan-blocked members, every blocked member must be lifted (explicitly or from the
+  record), else `MANAGER_RECORD_SPLIT`; the "all members chosen" rule stays.
+- **Restore.** A lifted item comes back past `ProtectedPath`, `OutsideAllowedZone` and the registry-shape blocks (the user removed it past exactly these); `NonCanonicalPath`,
+  `Unverifiable`, the quarantine-path check and the services' and tasks' own checks stay, and an object that cannot come back exactly (a firewall rule outside the folder, a
+  driver service) answers `Failed` or `Conflict`, never `Restored`.
+- **Rights.** The scan probes `needs_rights` for blocked path rows too (not `NonCanonicalPath` or `OtherVolume`), so a lifted row that needs the store's rights is routed to it.
+- **Look-alike rows.** A blocked look-alike row is walked (docs/lookalike-names.md), so it has an identity and can be lifted.
+- Tests: `crates/core/tests/unblock.rs` (15), `tests/helper.rs` `an_apply_lifts_through_the_pipe_and_the_list_is_capped`, the `helper.rs` request round-trip.
+- Threat model: docs/elevation.md, "Lifting a block".
+

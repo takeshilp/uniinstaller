@@ -1052,6 +1052,11 @@ pub struct ItemRecord {
     /// the next apply of this operation. Absent on every other item; an older build reads it as a removed item with no backup, which is right.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_copy: Option<NoCopy>,
+    /// The creation time of the plan whose blocked row the user lifted by hand for this item (`ops::apply_seen`, docs/safety.md "Lifting a block by hand"),
+    /// set only when the lift was accepted. A later apply of the same plan (a retry) re-applies the lift from here; a rescan makes a newer plan and lapses it.
+    /// Restore relaxes its zone checks for such an item. Absent on every other item; an older build ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unblocked_ms: Option<u64>,
 }
 
 /// What a no-copy delete needs to be finished or closed after a crash: the identity it was bound to, and the short name the folder was renamed to

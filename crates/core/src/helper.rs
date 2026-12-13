@@ -66,7 +66,12 @@ pub enum Request {
     BeginForced { picked: PathBuf, name: String, publisher: Option<String>, uninstaller: Option<PathBuf> },
     Native { op_id: String, run: NativeRun },
     Scan { op_id: String },
-    Apply { op_id: String, plan_ms: u64, ids: Vec<String> },
+    /// `unblock` is the blocked rows the user lifted by hand, a subset of `ids` (`ops::apply_seen`); absent in older clients. The helper takes no
+    /// fresh consent for a lift: the pipe's owner is the one who already may ask it for any removal.
+    // shortcut: a lift needs no fresh UAC consent in the helper, so a hijacked same-user connection can have a blocked row removed as administrator
+    // (bounded by plan binding, the never-lifted list and `force::check`, docs/elevation.md); ask once per apply on a secure desktop if accounts that
+    // use password UAC matter.
+    Apply { op_id: String, plan_ms: u64, ids: Vec<String>, #[serde(default, skip_serializing_if = "Vec::is_empty")] unblock: Vec<String> },
     Holders { op_id: String },
     CloseRetry { op_id: String, pids: Vec<u32> },
     Remind { op_id: String, on: bool },
@@ -449,7 +454,7 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::BeginForced { picked, name, publisher, uninstaller } => op_reply(ops::begin_forced(env, &picked, &name, publisher.as_deref(), uninstaller.as_deref())),
         Request::Native { op_id, run } => op_reply(ops::record_native(env, &op_id, run)),
         Request::Scan { op_id } => op_reply(ops::scan_leftovers(env, &op_id)),
-        Request::Apply { op_id, plan_ms, ids } => op_reply(ops::apply_seen(env, &op_id, plan_ms, &ids)),
+        Request::Apply { op_id, plan_ms, ids, unblock } => op_reply(ops::apply_lifting(env, &op_id, plan_ms, &ids, &unblock)),
         Request::Holders { op_id } => ops::lock_holders(env, &op_id).map(|items| {
             s.holders = Some((op_id, items.clone()));
             Reply::Holders { items }
@@ -812,7 +817,12 @@ mod tests {
         ] {
             assert!(parse_request(body.as_bytes()).is_err(), "{body}");
         }
-        assert_eq!(parse_request(br#"{"type":"apply","opId":"op-1","planMs":5,"ids":["a"]}"#).unwrap(), Request::Apply { op_id: "op-1".into(), plan_ms: 5, ids: vec!["a".into()] });
+        assert_eq!(parse_request(br#"{"type":"apply","opId":"op-1","planMs":5,"ids":["a"]}"#).unwrap(), Request::Apply { op_id: "op-1".into(), plan_ms: 5, ids: vec!["a".into()], unblock: vec![] });
+        // `unblock` is additive: an older client's request parses, a newer one's round-trips, and an unknown field next to it is still refused
+        let lift = Request::Apply { op_id: "op-1".into(), plan_ms: 5, ids: vec!["a".into()], unblock: vec!["a".into()] };
+        assert_eq!(parse_request(&serde_json::to_vec(&lift).unwrap()).unwrap(), lift);
+        assert!(!String::from_utf8(serde_json::to_vec(&Request::Apply { op_id: "o".into(), plan_ms: 1, ids: vec![], unblock: vec![] }).unwrap()).unwrap().contains("unblock"), "an empty list is not sent");
+        assert!(parse_request(br#"{"type":"apply","opId":"op-1","planMs":5,"ids":["a"],"unblock":["a"],"path":"C:\x"}"#).is_err());
         let native = Request::Native { op_id: "op-2".into(), run: NativeRun { exit_code: Some(0), started_ms: 1, ..Default::default() } };
         assert_eq!(parse_request(&serde_json::to_vec(&native).unwrap()).unwrap(), native, "a native run round-trips");
         let forced = Request::BeginForced { picked: PathBuf::from(r"C:\x\y.exe"), name: "N".into(), publisher: None, uninstaller: None };

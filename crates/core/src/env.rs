@@ -381,6 +381,9 @@ pub struct Env {
     pub mention_roots: Vec<MentionRoot>,
     pub data_dir: PathBuf,
     pub sandbox: bool,
+    /// Only a sandbox env: the folder and the registry base key a test or debug run may touch. A lifted block and a no-copy delete outside it are refused
+    /// (`OUTSIDE_SANDBOX`, docs/safety.md "Lifting a block by hand"): the sandbox uses the real Windows folders, so a lifted row could otherwise reach the real system.
+    pub sandbox_scope: Option<(PathBuf, RegPath)>,
     /// `data_dir` is the protected store, opened and checked by `store::open` (docs/elevation.md). Only `store::open` sets it.
     pub protected: bool,
 }
@@ -459,6 +462,7 @@ impl Env {
             ],
             data_dir,
             sandbox: false,
+            sandbox_scope: None,
             protected: false,
         })
     }
@@ -573,6 +577,7 @@ impl Env {
             },
             data_dir,
             sandbox: true,
+            sandbox_scope: Some((root.clone(), RegPath::new(Hive::Hkcu, View::V64, base.clone()))),
             protected: false,
         }
     }
