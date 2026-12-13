@@ -1,7 +1,7 @@
 //! Look-alike folders (docs/lookalike-names.md, roadmap 13): folders in the AppData and ProgramData roots whose names are a deterministic variant of a
 //! program's own name, found by four fixed rules. The rules are pure functions of names (`matches`); the disk is read once per scan (`listing`, two levels).
 //! Every row is reported (`Plan.lookalikes`). The rules `otherVendor` and `squashed` can also be offered as removable candidates (`Group::Lookalike`, Weak,
-//! never preselected), but only while `offering` is true, which is never so on the real system until `OFFER` is switched on (docs/lookalike-names.md "Removal").
+//! never preselected), while `offering` is true: everywhere since `OFFER` went on in 0.11 (docs/lookalike-names.md "Removal").
 use crate::env::Env;
 use crate::model::{Block, BlockCode, Candidate, Group, Hive, InstalledApp, Lookalike, LookalikeRule, Target};
 use crate::orphans::{RootKind, disk, rules};
@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // and `-desktop` only; upgrade: make a rule removable when its labelled rows pass the protocol's thresholds.
 
 /// The offer switch (docs/lookalike-names.md "The switch"; precedent `firewall::ENABLED`). Off: every row stays in the report and `eval_path` blocks any
-/// `Group::Lookalike` row, so the real system's plans are what they were. Flipped on only after the owner's labels of the data condition (G0).
-pub const OFFER: bool = false;
+/// `Group::Lookalike` row, so the real system's plans are what they were. On since 0.11 (the owner's choice of 2026-12-13,
+/// after the re-measurement): every row under LocalLow warns of user data (`likely_data`).
+pub const OFFER: bool = true;
 /// Set by the lab driver inside Windows Sandbox (after its guest check) and by the read-only measuring callers; nothing in the product's acting code sets it.
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -332,6 +333,12 @@ pub(crate) fn claimed_by(comps: &[&str], kids: &[&str], matched: &[Vec<String>],
 const SAVE_DIRS: &[&str] = &["saved", "savesystem", "saveslots", "savedata", "savedgames"];
 /// A Steam Cloud file: the folder holds a game's saves.
 const SAVE_FILE: &str = "steam_autocloud.vdf";
+
+/// The data warning of an offered row: every row under LocalLow (Unity and other engines keep saves there under any name: the owner's choice of
+/// 2026-12-13, docs/lookalike-names.md), or the save marks of `data_marks`.
+pub(crate) fn likely_data(env: &Env, path: &Path) -> bool {
+    place(env, path).is_some_and(|(root, ..)| root == RootKind::LocalLow) || data_marks(path)
+}
 
 /// The look-alike-only data check (D7): a bounded walk (`LOOKALIKE_WALK_MAX` entries) for a save folder name or the Steam Cloud file. A read that fails counts as data.
 pub(crate) fn data_marks(dir: &Path) -> bool {
@@ -842,11 +849,15 @@ mod tests {
         let mut machine = a.clone();
         machine.sources = vec![crate::model::RegPath::new(Hive::Hklm, crate::model::View::V64, r"SOFTWARE\Acme")];
         assert!(run(&machine, &env, &shared).is_empty());
-        // the offer is off outside the sandbox, the lab guest and a measuring run
+        // with the switch off the offer is off outside the sandbox, the lab guest and a measuring run
         let mut real = env.clone();
         real.sandbox = false;
         assert!(!ON.load(Ordering::SeqCst), "no test in this process switches the offer on");
-        assert_eq!(codes(&run(&a, &real, &ok)), [(BlockCode::Unsupported, "offering folders named like the program is not enabled yet".to_string())]);
+        if OFFER {
+            assert!(run(&a, &real, &ok).is_empty(), "the switch is on: the real system is judged like the sandbox");
+        } else {
+            assert_eq!(codes(&run(&a, &real, &ok)), [(BlockCode::Unsupported, "offering folders named like the program is not enabled yet".to_string())]);
+        }
         // the install folder is, holds or lies in it
         let ctx = ctx_of(&env, &a, &no, Some(ok.as_path()));
         assert!(has(&problem(&ctx, &ok), BlockCode::OutsideAllowedZone, "install folder"));
@@ -950,6 +961,18 @@ mod tests {
         assert!(data_marks(&t.path().join("missing")), "a read that fails counts as data");
     }
 
+    #[test]
+    fn every_locallow_row_warns_of_user_data() {
+        let t = tempfile::tempdir().unwrap();
+        let env = sandbox_env(t.path(), "lk_low");
+        let low = mk(&env.folders.named["LocalAppDataLow"].join("Vendor").join("Game"));
+        std::fs::write(low.join("prefs.bin"), b"x").unwrap();
+        assert!(!data_marks(&low) && likely_data(&env, &low), "no save mark, still warned under LocalLow");
+        let roaming = mk(&env.folders.named["RoamingAppData"].join("Vendor").join("Game"));
+        std::fs::write(roaming.join("prefs.bin"), b"x").unwrap();
+        assert!(!likely_data(&env, &roaming), "Roaming warns only on save marks");
+    }
+
     fn row(p: &Path, rule: LookalikeRule) -> Lookalike {
         Lookalike { path: p.to_path_buf(), rule, user_data: false }
     }
@@ -972,11 +995,12 @@ mod tests {
         assert_eq!(taken.len(), OFFER_ROWS);
         assert_eq!(many.len(), 5);
         assert!(taken.iter().all(|t| many.iter().all(|m| norm(&m.path) > norm(&t.path))));
-        // off: nothing is taken and every row stays
+        // off (the switch off and outside the sandbox): nothing is taken and every row stays
         let mut off = env.clone();
         off.sandbox = false;
         let mut all = vec![row(&outer, LookalikeRule::Squashed)];
-        assert!(take_offered(&off, &mut all).is_empty() && all.len() == 1);
+        assert_eq!(take_offered(&off, &mut all).is_empty(), !OFFER);
+        assert_eq!(all.len(), usize::from(!OFFER));
     }
 
     /// Only the read-only measuring commands switch the offer on for a process; the GUI and the acting CLI flows never call it.

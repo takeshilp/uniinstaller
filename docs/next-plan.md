@@ -380,12 +380,13 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   - **Fuzzy name matching.** Built as the four deterministic look-alike rules, report only, plus `uni lookalikes` (docs/lookalike-names.md). **Gate for removal:** the owner runs
     `uni lookalikes --csv` on two other machines and labels the rows; per rule at least 20 labelled rows over three machines, at least 90% true, no `data` row outside `userData`;
     then a new plan with its own critic (data loss, stored format). Edit-distance and free-prefix matching stay rejected.
-    Status 2026-12-13: removal built and switched off (S2b); re-measured on M2 and M3 with 0.9.1: no offered row of another program, the data condition still unproven
-    (Unity `LocalLow` folders and a VPN config folder offered without the data warning). Waits for the owner: turn `OFFER` on as is, or first warn on every `LocalLow` row.
+    Status 2026-12-13: removal built (S2b); re-measured on M2 and M3 with 0.9.1: no offered row of another program. The owner chose to warn on every `LocalLow` row and turn
+    `OFFER` on: done for 0.11 (docs/lookalike-names.md).
   - **`jwalk`.** Keep rejected (15-25 ms per preview at most).
   - **"Your files" for every program** (new, from the Everything measurement): the Documents places by name for every program, report only (docs/launchers.md).
 - **14 Known shortcuts (ongoing).** Triage docs/shortcuts.md by user impact; each upgrade is an S or M item. Do the ones that block other
-  items first (for example the package bundle and dependency shortcuts before 3a2).
+  items first (for example the package bundle and dependency shortcuts before 3a2). U0 to U4 are done (0.10.0). U5 (empty folder trees on another drive, deleted without a
+  backup and recreated on restore) was **rejected by the owner** (2026-12-13): the `OtherVolume` block stays (`paths.rs`), an upgrade goes only through a per-volume quarantine.
 - **15 Not checked yet:**
   - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
   - cold-cache timings;

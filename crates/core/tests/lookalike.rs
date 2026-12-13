@@ -183,7 +183,7 @@ fn restore_does_not_judge_anchors_again() {
 }
 
 #[test]
-fn with_the_offer_off_every_row_stays_in_the_report() {
+fn the_switch_decides_what_the_real_system_offers() {
     let f = Fixture::new();
     let (sq, ov) = folders(&f);
     let mut real = f.env.clone();
@@ -191,6 +191,15 @@ fn with_the_offer_off_every_row_stays_in_the_report() {
     let app = ops::describe(&f.env, NOTES).unwrap().app;
     let others = uni_core::inventory::list_apps(&f.env, true).unwrap().into_iter().filter(|a| a.id != NOTES).collect::<Vec<_>>();
     let plan = uni_core::scan::scan(&real, &app, None, &others, true, None, None, None).unwrap();
+    if uni_core::lookalike::OFFER {
+        let mut offered: Vec<PathBuf> = plan.candidates.iter().filter(|c| c.group == Group::Lookalike).filter_map(|c| match &c.target { Target::Path { path, .. } => Some(path.clone()), _ => None }).collect();
+        offered.sort();
+        let mut want = vec![sq.clone(), ov.clone()];
+        want.sort();
+        assert_eq!(offered, want, "the switch is on: the real system offers both rows");
+        assert!(plan.candidates.iter().filter(|c| c.group == Group::Lookalike).all(|c| !c.selected), "never pre-checked");
+        return;
+    }
     assert!(plan.candidates.iter().all(|c| c.group != Group::Lookalike));
     let mut got: Vec<PathBuf> = plan.lookalikes.iter().map(|l| l.path.clone()).collect();
     got.sort();

@@ -795,7 +795,7 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
             let rel = u.strip_prefix(path).unwrap_or(u);
             blocks.push(block(BlockCode::SharedWithOtherApp, format!("contains its own uninstaller {}", rel.display())));
         }
-        let user_data = w.user_data || DATA_DIR_NAMES.contains(&name.as_str()) || (group == Group::Lookalike && crate::lookalike::data_marks(path));
+        let user_data = w.user_data || DATA_DIR_NAMES.contains(&name.as_str()) || (group == Group::Lookalike && crate::lookalike::likely_data(ctx.env, path));
         Eval { blocks, ident: Ident::Dir { id, print: w.print() }, size: w.file_bytes, user_data }
     } else {
         let user_data = has_doc_ext(&name);

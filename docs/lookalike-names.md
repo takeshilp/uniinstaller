@@ -1,8 +1,8 @@
-# Look-alike folders (roadmap 13: report, and removal behind a switch)
+# Look-alike folders (roadmap 13: report, and removal of two rules)
 
 Folders in the AppData and ProgramData roots whose names are a deterministic variant of a listed program's name, found by four fixed rules, shown on the review as a card
-"Папки с похожим именем. Мы их не трогаем — проверьте сами" and listed by `uni lookalikes`. **Report only while the switch is off**: a row is never a candidate, never removed, moved or restored, and no
-score, anchor, evidence or hard block of the scan changes. Removal (roadmap 13, S2b) is **built and switched off** (`lookalike::OFFER = false`, section "Removal (S2b)" at the end of this file); with the switch off nothing below changes. The code is `crates/core/src/lookalike.rs`;
+"Папки с похожим именем. Мы их не трогаем — проверьте сами" and listed by `uni lookalikes`. The rules `suffix` and `noPublisher` are **report only**: such a row is never a candidate, never removed, moved or restored, and no
+score, anchor, evidence or hard block of the scan changes. Rows of `otherVendor` and `squashed` are **offered for removal since 0.11** (`lookalike::OFFER = true`, Weak, never pre-checked, section "Removal (S2b)" at the end of this file). The code is `crates/core/src/lookalike.rs`;
 `Plan.lookalikes` (`Vec<Lookalike { path, rule, userData }>`, `serde(default, skip_serializing_if = "Vec::is_empty")`) carries the rows.
 
 ## Why
@@ -94,13 +94,15 @@ two entries, one folder) must block its folder as shared; `ProgramData\Epic\Epic
 10 rows, all true; weak 7 (4 warned), report 2, blocked 1 (`TooLarge`). M1: weak 5, report 5, blocked 2. **No offered row belongs to another program.** The data condition is still
 not proven: the CSV cannot show what an offered folder holds, and some unwarned offered rows are of a kind that often holds user data: Unity `LocalLow\<vendor>\<game>` folders
 (2, 3 and 20 entries; Unity saves there under any file name, which `data_marks` does not see), a VPN client's server configurations (81 entries) and a game's `Roaming` folder.
-`OFFER` stays `false` until the owner decides (docs/next-plan.md).
+**The owner's decision (2026-12-13):** turn `OFFER` on, and first warn on **every** offered row under `LocalLow` (`lookalike::likely_data`: the root is LocalLow, or
+`data_marks`). With that, the two Unity rows carry `UserDataLikely` (-35, the data warning in words); the VPN folder and the `Roaming` game folder do not (no save mark there), they
+stay Weak and unticked like every offered row, and their removal goes to the quarantine and can be restored.
 
-## Removal (S2b, built, switched off)
-**The switch.** `lookalike::OFFER` is `false`. `offering(env)` is `OFFER || env.sandbox || ON`; `ON` is set only by `lookalike::allow_in_guest()` (`uni-lab`, after its guest check, like the
+## Removal (S2b, switched on in 0.11)
+**The switch.** `lookalike::OFFER` is `true` (it was `false` until the owner's decision of 2026-12-13). `offering(env)` is `OFFER || env.sandbox || ON`; `ON` is set only by `lookalike::allow_in_guest()` (`uni-lab`, after its guest check, like the
 firewall switch) and `lookalike::measure_only()` (read-only callers: `uni lookalikes`, the second pass of the real dump). A test greps `src-tauri/src/*.rs` and `crates/cli/src/flow.rs`
 and fails if either calls them. With the switch off a real plan has no look-alike candidate, the report rows are what they were, and the real dump is byte-equal to the build before
-(measured, below). The owner turns it on by changing the constant after the data condition of the old gate is met (below).
+(measured, below). Since the switch is on, `offering` is true everywhere and `allow_in_guest`/`measure_only` change nothing; they stay for a switch turned off again.
 
 **What may be offered.** Only the rules `otherVendor` and `squashed` (the two that met 20 rows and 90%). `suffix` and `noPublisher` stay report only. The offered row is a new group
 `Group::Lookalike` with the evidence `EvidenceCode::Lookalike` (`detail` = the rule's JSON name), both appended last to their enums, **no `serde(other)`**, SCHEMA stays 2: an older build
@@ -119,7 +121,8 @@ of one (4 letters or more), a sibling token contained in another program's name,
 install records of other games): `SharedWithOtherApp`. Every read is bounded and **fails closed**: a link, a read error or too many entries is `Unverifiable`, never "fine".
 
 **The walk and the data warning.** `eval_path` walks an offered folder with a budget of `LOOKALIKE_WALK_MAX = 10,000` entries (over it: TooLarge, "more than 10000 entries (a folder
-named like the program)"). `data_marks` (bounded) sets `UserDataLikely` when it finds a folder `saved`, `savesystem`, `saveslots`, `savedata` or `savedgames`, or a file
+named like the program)"). `likely_data` sets `UserDataLikely` for every offered row under `LocalLow` (the owner's decision, above), and otherwise
+`data_marks` (bounded) sets it when it finds a folder `saved`, `savesystem`, `saveslots`, `savedata` or `savedgames`, or a file
 `steam_autocloud.vdf` (a read error counts as data). That is the correction to the old gate: its data condition ("no `data` row outside `userData`") is **not measured on M2 to M5**
 (their labels carry no `data` column), and `squashed` **fails it on M1** (`SouthOfMidnight` holds `Saved\SaveSystem` and `userData` did not mark it); `UserDataLikely` now marks it, which is
 why the offered row can warn.
@@ -135,18 +138,19 @@ is `Blocked`. The folder goes to the quarantine like any other path and is resto
 budget). The command calls `measure_only()`, so it shows what a removal would offer without a sandbox. The real dump (`UNI_PREVIEW_OFFER=1`) writes a second file `<dump>.offer` after
 `measure_only()`; the first pass is the byte-equal check.
 
-**Before the switch goes on** (owner): re-run `uni lookalikes --csv` on M2 to M5 (new columns), label `data` rows or waive the column, check that no `blocked` row hides a `true` row that
-matters and no `weak` row is another program's. Lab scenario `lookalike` (rule 46; see docs/lab-scenarios.md) proves the real flow in the guest.
+**Before the switch went on** (done 2026-12-13): `uni lookalikes --csv` re-run on M2 and M3 with the new columns: no `weak` row is another program's; the
+`data` column was replaced by the owner's choice of the `LocalLow` warning. Lab scenario `lookalike` (rule 46; see docs/lab-scenarios.md) proves the real flow in the guest.
 
 **Tests.** Unit (`lookalike.rs`): `anchor_side_is_strictly_wider`, `problem_refuses_other_places`, `problem_sees_the_other_programs`, `problem_reads_fail_closed`, `epic_records_block`,
-`data_marks_find_unreal_and_steam_saves`, `nested_rows_keep_the_outer_and_the_plan_keeps_twenty`, `measure_only_is_not_called_by_acting_code`; `scan::heuristic_ignores_lookalike`.
+`data_marks_find_unreal_and_steam_saves`, `every_locallow_row_warns_of_user_data`, `nested_rows_keep_the_outer_and_the_plan_keeps_twenty`, `measure_only_is_not_called_by_acting_code`; `scan::heuristic_ignores_lookalike`.
 Sandbox (`tests/lookalike.rs`, 5): apply and restore round trip (hidden attribute kept), apply judges again after a sibling is registered, a changed folder, tampered rows, restore
-ignores anchors, switch off keeps the rows in the report and a forged row is Unsupported. `tests/scan.rs`: the test above was **renamed and its comparison narrowed on purpose**
+ignores anchors, and `the_switch_decides_what_the_real_system_offers` (on: a real-system plan offers both rows unticked; off: they stay in the report and a forged row
+is Unsupported). The off-path assertions of the unit tests run only while `OFFER` is false. `tests/scan.rs`: the test above was **renamed and its comparison narrowed on purpose**
 (`lookalike_folders_are_reported_per_rule_and_change_no_other_candidate`: it reads the rows through `lookalike::rows`, because the sandbox offers, and compares the candidates
 without the look-alike group); no safety rule or threshold was changed. CLI: `a_lookalike_folder_needs_its_own_confirmation_and_is_never_default`. Harness: scenes `lookalikecandsb`
 (11 checks) and `lookalikecands` (shots).
 
 ## Shortcuts
-Each is a `// shortcut:` comment in `lookalike.rs` and a line in docs/shortcuts-scan.md. Report only while the switch is off. Folders only (no registry key by look-alike name). Two levels only.
+Each is a `// shortcut:` comment in `lookalike.rs` and a line in docs/shortcuts-scan.md. `suffix` and `noPublisher` are report only. Folders only (no registry key by look-alike name). Two levels only.
 Registry programs only. Suffixes `-updater` and `-desktop` only. The generic-word and tool-manager lists come from one machine. `userData` knows the names of `DATA_DIR_NAMES` only
 (Unreal's `Saved` is not one; upgrade: add it for this report when the labels show it matters). The sibling guard compares whole words of at least three letters (`orphans::rules::tokens`).
