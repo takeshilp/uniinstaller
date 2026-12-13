@@ -189,7 +189,7 @@ h1.display { font: 600 var(--fs-xl)/1.2 var(--font-display); margin: 0; letter-s
 /* the detail panel: 414px (360 in the rail layout), a scrolling body and a pinned footer */
 #panel { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border: 1px solid var(--stroke); border-radius: var(--r-panel); overflow: hidden; }
 #panel .pscroll { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 24px 12px; }
-#panel .pfoot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px 24px; border-top: 1px solid var(--stroke); }
+#panel .pfoot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px 24px; border-top: 1px solid var(--stroke); }
 #panel .pfoot .btn { flex: 1; justify-content: center; min-height: 40px; }
 #panel .consq { margin: 0; padding: 12px 24px 0; color: var(--muted); font-size: var(--fs-meta); }
 #panel .pstrips { padding: 0 24px; }
