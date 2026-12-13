@@ -68,6 +68,7 @@ jobs:
           } finally { $z.Dispose() }
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           gh release upload $tag $zip --clobber
-          $body = gh release view $tag --json body -q .body
+          # a native command's output is an array of lines: join them, or the string below glues them with spaces (0.9.0 to 0.10.0 lost their line breaks)
+          $body = (gh release view $tag --json body -q .body) -join "`n"
           [IO.File]::WriteAllText("$PWD/notes.txt", "$body`n`nSHA-256 $zip`: $hash`n", [Text.UTF8Encoding]::new($false))
           gh release edit $tag --notes-file notes.txt
