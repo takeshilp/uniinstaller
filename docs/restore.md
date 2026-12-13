@@ -38,6 +38,7 @@ Built in slices on the branch `claude/per-item-restore`: the per-operation lock,
 - After a refusal (`RESTORE_CHANGED`, `RESTORE_NEEDS`, `OP_BUSY`, any other) the operation is read again with `load_op` and the error stays in the banner; the choice is kept.
 - Interrupted strip: "Возврат был прерван ..." and "Продолжить возврат" (hidden after a purge). Purge dialog: "Уже возвращённые объекты останутся на месте." for a mixed operation, a warning for an interrupted one.
 - Gates in the GUI use `restoreDone(op)` (the locks strip and `loadLocks`), not the status text.
+- An item removed without a copy (`noCopy`, a leftover on another local NTFS drive; docs/safety.md) shows the result pill "УДАЛЕНО БЕЗ КОПИИ" and has no restore box: there is nothing to restore. A lifted blocked row that was deleted with a copy is an ordinary restorable row.
 
 ## Checks
 - Tests: `crates/core/tests/restore.rs` (one file, 16 tests: one file leaves the rest, refusals change nothing, replay is a no-op, links table, a value needs its absent key, a present key is not pulled, a key restore settles

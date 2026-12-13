@@ -249,13 +249,21 @@ const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op
 // In an operation such a row cannot succeed: it is not ticked, not in the group tick, not retried.
 const candNeedsRights = (c) => needsRights(c.target) || !!c.needsRights;
 const noRightsRow = (c, op = state.op) => !!op && candNeedsRights(c) && rightsMissing(op);
-const okAlone = (c) => c.blocks.length === 0 && (c.tier === 'safe' || c.tier === 'review') && !noRightsRow(c);
+// A row the scan blocked is ticked only by hand, one by one (docs/safety.md "Lifting a block by hand"); every other row is ticked with its group (D1).
+const isBlocked = (c) => c.blocks.length > 0 || c.tier === 'blocked';
+// Blocks no lift passes: the path does not name the object it seems to, or it lies on a drive that is no local NTFS volume. The core refuses them again (and its own files, and
+// anything outside a sandbox) at apply and answers with a row status.
+// shortcut: mirrors `safety::can_lift` (like `needsRights` mirrors the CLI's rule); roadmap item 2 (interface overhaul) can move both into the core.
+const liftable = (c) => !c.blocks.some((b) => ['nonCanonicalPath', 'otherVolume'].includes(b.code));
+// A row can be ticked: a rights row this window cannot change never; a blocked row only when a lift may pass it (a record: every member).
+const tickable = (c) => !noRightsRow(c) && (!isBlocked(c) || liftable(c));
+const okAlone = (c) => !isBlocked(c) && !noRightsRow(c);
 // The Chocolatey record of a package is one choice (docs/package-managers.md): its parts are ticked, applied and restored together.
 const togetherOf = (c) => (c.together ? (state.plan?.candidates || []).filter((x) => x.together === c.together) : [c]);
 const groupable = (c) => okAlone(c) && togetherOf(c).every(okAlone);
 const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === g);
-const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && c.blocks.length === 0 && !noRightsRow(c));
-const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && c.blocks.length === 0 && !noRightsRow(c, op)).map((c) => c.id));
+const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && tickable(c));
+const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && !isBlocked(c) && !noRightsRow(c, op)).map((c) => c.id));
 const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
 // a folder deleted part-way (PARTLY_DELETED) is back under its own name: scan again, a retry would not help; a no-copy delete stopped under its tomb (inProgress) is finished by the retry
 const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ((['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && i.detail !== 'PARTLY_DELETED') || (i.status === 'inProgress' && i.noCopy)) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
@@ -1644,6 +1652,15 @@ function reviewGroupCard(g) {
   return `<div class="card">${head}${kids}</div>`;
 }
 
+// At most one status pill on a row, in this priority: blocked, needs rights, deleted without a copy, looks like the user's own data.
+function rowPill(c, tg) {
+  const p = tg.some(isBlocked) ? ['danger', S.pillBlocked]
+    : candNeedsRights(c) && rightsMissing(state.op) ? ['muted', S.needsRightsPill]
+      : tg.some((x) => x.noCopy) ? ['warn', S.pillNoCopy]
+        : tg.some((x) => x.evidence.some((e) => e.code === 'userDataLikely')) ? ['warn', S.pillUserData] : null;
+  return p ? ` ${pill(p)}` : '';
+}
+
 function childRow(c) {
   const tg = togetherOf(c);
   if (c.together && tg[0].id !== c.id) return ''; // the other parts of the record are in its one row
@@ -1653,7 +1670,7 @@ function childRow(c) {
   const lk = c.group === 'lookalike' ? c.evidence.find((e) => e.code === 'lookalike') : null;
   const why = lk ? [S.lookalikeRule[lk.detail] || S.lookalikeRule.unknown, ...(c.evidence.some((e) => e.code === 'userDataLikely') ? [S.lookalikeData] : [])].join(' · ')
     : c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
-  const blockWhy = c.blocks.map((b) => b.detail && (S.statusDetail[b.detail] || b.detail)).filter(Boolean).join('; ');
+  const blockWhy = c.blocks.map((b) => { const d = b.detail && (S.statusDetail[b.detail] || b.detail); return d && d !== S.blockCode[b.code] ? d : ''; }).filter(Boolean).join('; ');
   const blocked = c.blocks.length
     ? `<div class="bl" title="${esc(blockWhy)}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}${blockWhy ? `<span class="bldetail"> — ${esc(blockWhy)}</span>` : ''}</div>` : '';
   const folder = c.target.type === 'path'
@@ -1662,8 +1679,8 @@ function childRow(c) {
   const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
   const bnote = c.group === 'browser' ? `<div class="s bnote">${esc(S.browserRowNote)}</div>` : c.group === 'policies' ? `<div class="s bnote">${esc(S.policiesRowNote)}</div>` : '';
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}"` : ''}>
-    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.some((x) => x.blocks.length || noRightsRow(x)) ? 'disabled' : ''}>`}
-    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${candNeedsRights(c) && rightsMissing(state.op) ? ` ${pill(['muted', S.needsRightsPill])}` : ''}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>${was}${sys}
+    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.every(tickable) ? '' : 'disabled'}>`}
+    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${rowPill(c, tg)}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>${was}${sys}
       <div class="s">${esc(why)}</div>${bnote}${blocked}</span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
@@ -1964,6 +1981,8 @@ views.review = () => {
   strips.push(...rightsStrips(op, plan.candidates.some(candNeedsRights)));
   if (state.busage?.length) strips.push(strip('info', S.browserUsage(state.busage)));
   if (plan.packagesUnread) strips.push(strip('warn', S.packagesUnread));
+  const nNoCopy = plan.candidates.filter((c) => c.noCopy).length;
+  if (nNoCopy && !state.preview) strips.push(strip('info', S.noCopyStrip(nNoCopy)));
   const tu = plan.trace;
   if (tu) {
     const when = fmtDate(tu.createdMs);
@@ -2040,7 +2059,7 @@ views.result = () => {
   const pick = restSet.size >= 2, rsel = rselOf(op), intr = new Set(interrupted(op).map((i) => i.candidateId));
   // `lead` (the screen has checkboxes): a restorable row gets its checkbox, the others a gap of its width, so every card lines up
   const rowOf = (i, lead) => {
-    const p = intr.has(i.candidateId) ? S.restoreInterruptedPill : i.restore ? S.restoreStatus[i.restore] : S.itemStatus[i.status];
+    const p = intr.has(i.candidateId) ? S.restoreInterruptedPill : i.restore ? S.restoreStatus[i.restore] : i.noCopy && i.status === 'removed' ? S.noCopyPill : S.itemStatus[i.status];
     const name = candName({ target: i.target, ident: i.regBackup });
     const where = candWhere({ target: i.target, ident: i.regBackup });
     const note = pkgWaits(op, i) ? S.pkgReasons.PKG_DATA_WAITS : detailText(i.restoreDetail || i.detail);
@@ -2367,6 +2386,14 @@ function modalHtml() {
     const rows = bDeletable(), n = rows.filter((e) => state.bdel.has(e.id)).length, mixed = bMixed();
     const row = (e) => `<label class="check sdelrow"><input type="checkbox" data-act="bdel-tick" data-id="${esc(e.id)}" ${state.bdel.has(e.id) ? 'checked' : ''}> <span><span class="name">${esc(e.name)}</span> <span class="muted">${esc(S.browserKinds[e.kind] || '')}</span><div class="muted sline">${esc(e.place)}</div></span></label>`;
     return dialogHtml({ title: esc(S.browserDelTitle), body: `<div class="muted">${S.browserDelText}</div><div class="muted" style="margin-top:8px">${S.browserDelWarn}</div>${mixed ? `<div class="strip warn" role="alert" style="margin-top:8px">${S.browserMixed}</div>` : ''}<div class="sdellist">${rows.map(row).join('')}</div>`, goAct: 'browser-del-go', goLabel: `${S.browserDelOk} (${n})`, goId: 'mgo', goOff: !n || mixed, danger: true });
+  }
+  if (state.modal === 'risky') {
+    const sel = selectedCands(), nc = sel.filter((c) => c.noCopy), bl = sel.filter(isBlocked);
+    const data = nc.filter((c) => c.evidence.some((e) => e.code === 'userDataLikely')).length;
+    const why = (c) => `${candName(c)} — ${[...new Set(c.blocks.map((b) => S.blockCode[b.code] || b.code))].join('; ') || S.pillBlocked}`;
+    const body = `${nc.length ? `<p>${esc(S.riskyNoCopy(nc.length, fmtSize(nc.reduce((n, c) => n + c.size, 0))))}${data ? `<br>${esc(S.riskyData(data))}` : ''}</p>` : ''}
+      ${bl.length ? `<p>${esc(S.riskyBlocked(bl.length))}</p><div class="cmd" id="riskylist">${bl.slice(0, 10).map((c) => esc(why(c))).join('<br>')}${bl.length > 10 ? `<br>${esc(S.riskyMore(bl.length - 10))}` : ''}</div>` : ''}`;
+    return dialogHtml({ title: esc(S.riskyTitle), body, goAct: 'modal-risky-go', goLabel: S.riskyGo, danger: true });
   }
   if (state.modal === 'system') {
     const n = selectedCands().filter((c) => isSystem(c.target)).length;
@@ -3297,7 +3324,19 @@ async function remind(on) {
   try { set({ op: await invoke('remind_after_reboot', { opId: state.op.id, on }) }); } catch (e) { fail(e); }
 }
 
-function applySelected() { return runOp('apply', { opId: state.op.id, ids: selectedCands().map((c) => c.id), planMs: state.op.plan.createdMs }, 'apply'); }
+// `unblock` is every ticked row the scan blocked (members of a Chocolatey record are ticked together): the core lifts exactly the blocks shown, bound to this plan.
+function applySelected() {
+  const sel = selectedCands();
+  return runOp('apply', { opId: state.op.id, ids: sel.map((c) => c.id), planMs: state.op.plan.createdMs, unblock: sel.filter(isBlocked).map((c) => c.id) }, 'apply');
+}
+// The questions before "Удалить выбранное", in this order: rows that are blocked or deleted without a copy, services and tasks, values put back.
+const needsRisky = () => selectedCands().some((c) => isBlocked(c) || c.noCopy);
+function afterRisky() {
+  const sel = selectedCands();
+  if (sel.some((c) => isSystem(c.target))) set({ modal: 'system' });
+  else if (sel.some(isRevert)) set({ modal: 'revert' });
+  else { set({ modal: null }); applySelected(); }
+}
 
 async function traceOpen() {
   invoke('trace_cancel').catch(() => {});
@@ -3596,7 +3635,8 @@ const actions = {
   'scan-op': () => scanOp(state.op.id),
   // Steam may still be deleting: the same search as "scan-op", but a game still in the library keeps this screen and says so (the core refuses the search).
   'launcher-recheck': () => scanOp(state.op.id, true),
-  apply: () => (selectedCands().some((c) => isSystem(c.target)) ? set({ modal: 'system' }) : selectedCands().some(isRevert) ? set({ modal: 'revert' }) : applySelected()),
+  apply: () => (needsRisky() ? set({ modal: 'risky' }) : afterRisky()),
+  'modal-risky-go': () => afterRisky(),
   'modal-system-go': () => { if (selectedCands().some(isRevert)) set({ modal: 'revert' }); else { set({ modal: null }); applySelected(); } },
   'modal-revert-go': () => { set({ modal: null }); applySelected(); },
   'close-ask': () => set({ modal: 'close', closeList: uniqueHolders(state.locks.items) }),
@@ -3634,7 +3674,7 @@ const actions = {
   'rlinks-only': () => restoreWithLinks(false),
   rtoggle: (el) => setRsel([el.dataset.id], el.checked),
   'rtoggle-group': (el) => { const ids = restorableIn(el.dataset.group), all = ids.every((id) => rselOf(state.op).has(id)); setRsel(ids, !all); },
-  retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs }, 'retry'),
+  retry: () => runOp('apply', { opId: state.op.id, ids: retryable(state.op).map((i) => i.candidateId), planMs: state.op.plan.createdMs, unblock: [] }, 'retry'), // the record carries a lift of this plan
   sort: (el) => {
     const key = el.dataset.key;
     const dir = state.sort.key === key ? (state.sort.dir === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc';

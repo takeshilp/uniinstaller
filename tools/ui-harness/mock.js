@@ -65,7 +65,8 @@
   if (isProv) apps.push(...Object.values(pvApps));
   // PROV-MOCK-END
   const ev = (code, points) => ({ code, points, detail: '' });
-  const c = (id, group, target, tier, score, size, selected, evidence, ident) => ({ id, group, target, tier, score, size, selected, blocks: [], evidence, ident: ident || null });
+  // D1 (docs/safety.md): the scan pre-ticks every row that is not blocked, whatever its tier; the `selected` argument is kept for the old call sites and ignored.
+  const c = (id, group, target, tier, score, size, selected, evidence, ident) => ({ id, group, target, tier, score, size, selected: tier !== 'blocked', blocks: [], evidence, ident: ident || null });
   const path = (p, kind) => ({ type: 'path', path: p, kind });
   const key = (p, hive) => ({ hive: hive || 'hkcu', view: 64, path: p });
   const u16 = (s) => { const b = []; for (const ch of s + '\0') { const n = ch.charCodeAt(0); b.push(n & 255, n >> 8); } return b; };
@@ -96,6 +97,21 @@
     const lk = (id, p, rule, more, blocks) => ({ ...c(id, 'lookalike', path(p, 'dir'), blocks ? 'blocked' : 'weak', 15, 20480, false, [{ code: 'lookalike', points: 15, detail: rule }, ...more]), blocks: blocks || [] });
     plan.candidates.push(lk('lk1', P + '\\Local\\BlueNotes', 'squashed', []), lk('lk2', P + '\\Roaming\\Other Vendor\\Blue Notes', 'otherVendor', [ev('userDataLikely', -50)]),
       lk('lk3', P + '\\Local\\Foo\\Blue Notes', 'otherVendor', [], [{ code: 'sharedWithOtherApp', detail: 'holds the install records of other games' }]));
+  }
+  // UNBLOCK-MOCK: blocked rows a user can lift by hand (docs/safety.md "Lifting a block by hand") and rows deleted without a copy (D2); test data only
+  if (is('unblocksb', 'unblockreview', 'unblockdialog')) {
+    const blk = (code, detail) => [{ code, detail: detail || '' }];
+    const ub = (id, group, p, kind, size, blocks, extra) => ({ ...c(id, group, path(p, kind), blocks ? 'blocked' : 'review', 45, size, false, [ev('inInstallDir', 45)]), blocks: blocks || [], ...extra });
+    plan.candidates.push(
+      ub('ub1', 'programFiles', 'C:\\Program Files\\Blue Notes\\license.dat', 'file', 2097152, blk('outsideAllowedZone')),
+      ub('ub2', 'data', P + '\\Roaming\\Blue Notes Link', 'dir', 4096, blk('nonCanonicalPath')),
+      ub('ub3', 'programFiles', 'Z:\\Share\\Blue Notes\\cache', 'dir', 1048576, blk('otherVolume', 'NOT_LOCAL_NTFS')),
+      ub('nc1', 'programFiles', 'D:\\Games\\Blue Notes\\cache', 'dir', 3221225472, null, { noCopy: true }),
+      ub('nc2', 'data', 'D:\\Users\\user\\Documents\\Blue Notes', 'dir', 52428800, null, { noCopy: true, evidence: [ev('exactName', 20), ev('userDataLikely', -50)] }),
+      ub('rc1', 'data', P + '\\Roaming\\Blue Notes Pack\\a', 'file', 1024, blk('sharedWithOtherApp'), { together: 'choco:blue' }),
+      ub('rc2', 'data', P + '\\Roaming\\Blue Notes Pack\\b', 'file', 2048, blk('sharedWithOtherApp'), { together: 'choco:blue' }),
+    );
+    if (is('unblocksb')) for (let i = 1; i <= 12; i++) plan.candidates.push(ub('bm' + i, 'traces', 'C:\\Program Files\\Blue Notes\\extra' + i + '.bin', 'file', 1000 * i, blk('protectedPath')));
   }
   // every group, the two report cards and a trace strip
   if (is('reviewall', 'reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb')) {
@@ -145,7 +161,7 @@
       { kind: 'com', path: 'C:\\Program Files\\Blue Notes\\shellext.dll', missing: true, label: '{0000-1111}', key: key('Software\\Classes\\CLSID\\{0000-1111}\\InprocServer32'), value: null },
     ], unchecked: [], droppedKeys: 0, dropped: 0, error: null };
   }
-  if (is('blocked')) { plan.candidates[6].blocks = [{ code: 'sharedWithOtherApp', detail: 'another program uses this folder: Contoso Suite' }]; plan.candidates[6].tier = 'review'; }
+  if (is('blocked')) { plan.candidates[6].blocks = [{ code: 'sharedWithOtherApp', detail: 'another program uses this folder: Contoso Suite' }]; plan.candidates[6].tier = 'review'; plan.candidates[6].selected = false; }
   if (is('reviewempty')) plan.candidates = [];
   if (is('reviewbrowsersb')) {
     // browser extensions (docs/browser-extensions.md): an extension key and a policy value never ticked, a host key ticked (Safe), a key another program owns
@@ -157,6 +173,7 @@
       c('42', 'policies', { type: 'regValue', key: key('Software\\Policies\\Google\\Chrome\\ExtensionInstallForcelist', 'hklm'), name: '2' }, 'review', 60, 0, false, [ev('refersToInstallDir', 60)]),
       c('43', 'registry', { type: 'regKey', key: key('Software\\Google\\Chrome\\NativeMessagingHosts\\com.bluenotes.host') }, 'safe', 80, 0, true, [ev('targetMissing', 40), ev('refersToInstallDir', 60)]));
     plan.candidates[plan.candidates.length - 3].blocks = blk('sharedWithOtherApp', 'another program owns this extension');
+    plan.candidates[plan.candidates.length - 3].selected = false;
     plan.candidates[plan.candidates.length - 2].tier = 'review';
   }
   if (is('reviewwarn')) { plan.stillRunning = ['unins000.exe', 'au_.exe']; plan.installDirStatus = { type: 'notSet' }; }
@@ -175,7 +192,7 @@
     plan.saves = ['C:\\Sandbox\\Documents\\My Games\\Sandbox Game', 'C:\\Sandbox\\Steam\\userdata\\777\\4242'];
     plan.installDirStatus = { type: 'confirmed' };
   }
-  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb', 'lookalikecandsb', 'lookalikecands', 'sharedreviewsb')) { op.status = 'awaitingReview'; op.items = []; }
+  if (is('reviewop', 'applying', 'modalsb', 'reviewallsb', 'reviewfwsb', 'reviewallnarrow', 'focussb', 'keyssb', 'lookalikecandsb', 'lookalikecands', 'sharedreviewsb', 'unblocksb', 'unblockreview', 'unblockdialog')) { op.status = 'awaitingReview'; op.items = []; }
   if (is('restored')) { op.status = 'restored'; op.items.forEach((i, k) => { i.restore = k === 0 ? 'conflict' : 'restored'; }); }
   if (is('resultlocked', 'modalclose')) {
     op.status = 'partiallyCompleted'; op.statusDetail = 'some items were not removed';
@@ -324,7 +341,7 @@
     scan_leftovers: () => op,
     uninstall: () => (is('running', 'runningsb') || window.__holdUninstall ? never() : native()),
     load_op: () => op,
-    apply: () => (is('applying') ? never() : op),
+    apply: (a) => { window.__applyArgs = a; return is('applying') ? never() : window.__applyOp ? { ...op, ...window.__applyOp } : op; },
     restore: (a) => { window.__restoreArgs = a; return is('restoring') ? never() : is('rbusy') ? Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes') : op; },
     restore_links: () => (is('rlinks') || window.__links ? { needs: [{ from: '1', to: '8' }], uses: [{ from: '20', to: '9' }] } : { needs: [], uses: [] }),
     purge_backup: () => op,
@@ -1974,6 +1991,8 @@
       ok('review: asked once, by the operation; no import button after an uninstall', calls('shared_for_op').length === 1 && calls('shared_for_app').length === 0 && !card().querySelector('[data-act="shared-import"]') && !!card().querySelector('[data-act="shared-remove"]'));
       ok('review: no checkbox, no group box, no group toggle in the card', !card().querySelector('input, [data-group], .group-toggle'));
       ok('review: the card sits among the report cards, not among the groups', !!document.querySelector('#revlist #sharedlog') && !document.querySelector('.group-toggle[data-group*="hared"], input[data-group*="hared"]'));
+      // D1 ticks every unblocked row at the start: untick the group first, so Ctrl+A has something to tick
+      document.querySelector('input[data-act="toggle-group"][data-group="programFiles"]').click(); await wait(100);
       const before = checked(), n = boxes().length;
       ok('review: there are candidate checkboxes to compare with', n > 3);
       const gt = document.querySelector('.group-toggle[data-group="programFiles"]'); gt.focus();
@@ -2049,7 +2068,8 @@
       ok('saves: one focusable folder button per path', btns.length === 2 && btns.every((b) => !b.disabled && b.tabIndex >= 0) && /Documents/.test(btns[0].dataset.path));
       await expandAll();
       const on = [...document.querySelectorAll('input[data-act="toggle"]:checked')].map((i) => i.dataset.id);
-      ok('review: only the orphaned own key is preselected', on.length === 1 && on[0] === 'k1');
+      // D1: every unblocked row is ticked (the own key and the three folders); the saves of the game are a report, with no box at all
+      ok('review: every unblocked row is preselected, and nothing else', on.length === 4 && ['k1', 'k2', 'k3', 'k4'].every((id) => on.includes(id)) && !document.querySelector('#saves input'));
       ok('review: the Steam place evidence is Russian', /кэш|Steam больше не числит игру|Steam/.test(document.body.textContent) && !/Steam no longer lists/.test(document.body.textContent));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
@@ -2059,9 +2079,9 @@
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await openB();
-    if (['confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="confirm"]');
-    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands'].includes(s)) await click('[data-act="modal-run"]');
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands', 'unblocksb', 'unblockreview', 'unblockdialog'].includes(s)) await openB();
+    if (['confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands', 'unblocksb', 'unblockreview', 'unblockdialog'].includes(s)) await click('[data-act="confirm"]');
+    if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands', 'unblocksb', 'unblockreview', 'unblockdialog'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
     if (['previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
     if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
@@ -2094,21 +2114,101 @@
       const rowsOf = () => [...document.querySelectorAll('#grp-lookalike .child')], rows = rowsOf();
       ok('lookalike: the group card has its title and its warning', /Папки с похожим именем/.test(txt('#main')) && /прежде чем удалять/.test(txt('#main')));
       ok('lookalike: three rows', rows.length === 3);
-      ok('lookalike: the group box is disabled (nothing in it can be ticked as a group)', !!head && head.disabled && !head.checked);
-      ok('lookalike: no row is ticked at the start', !!row('lk1') && !row('lk1').checked && !row('lk2').checked);
+      // D1: the two unblocked rows are ticked with their group, the blocked one is not and is ticked by hand only
+      ok('lookalike: lk1 and lk2 start ticked, the blocked lk3 does not', !!row('lk1') && row('lk1').checked && row('lk2').checked && !row('lk3').checked);
+      ok('lookalike: the group box is enabled and checked (it covers the two unblocked rows)', !!head && !head.disabled && head.checked);
       const gt = document.querySelector('.group-toggle[data-group="lookalike"]'); gt.focus();
       gt.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })); await wait(120);
-      ok('lookalike: Ctrl+A ticks nothing in the group', !document.querySelector('input[data-act="toggle"][data-id^="lk"]:checked'));
+      ok('lookalike: Ctrl+A ticks no blocked row', !row('lk3').checked && row('lk1').checked && row('lk2').checked);
       row('lk1').focus(); row('lk1').click(); await wait(120);
-      ok('lookalike: a single tick works and keeps focus', row('lk1').checked && document.activeElement === row('lk1'));
-      ok('lookalike: the head box stays disabled after a tick', document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]').disabled);
+      ok('lookalike: a single untick works and keeps focus', !row('lk1').checked && document.activeElement === row('lk1'));
+      ok('lookalike: the group box is indeterminate after it', document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]').hasAttribute('data-indet') || document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]').indeterminate === true);
+      document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]').click(); await wait(120);
+      ok('lookalike: the group box ticks the unblocked rows and never the blocked one', row('lk1').checked && row('lk2').checked && !row('lk3').checked);
       const el = (id) => document.querySelector('input[data-act="toggle"][data-id="' + id + '"]')?.closest('.child'), r = [el('lk1'), el('lk2'), el('lk3')];
       ok('lookalike: the row names its rule in Russian', r[0] && /имя без пробелов и знаков/.test(r[0].textContent) && !/слабое совпадение/.test(r[0].textContent));
       ok('lookalike: the data warning is in the row that has it, only there', r[1] && /в папке другого производителя/.test(r[1].textContent) && /похоже на ваши данные/.test(r[1].textContent) && !/похоже на ваши данные/.test(r[0].textContent));
-      ok('lookalike: a blocked row has no usable box and says why in Russian', !!row('lk3') && row('lk3').disabled && /Заблокировано/.test(r[2].textContent) && /записи об установленных играх/.test(r[2].textContent));
+      ok('lookalike: a blocked row can be ticked by hand: an enabled box, the pill ЗАБЛОКИРОВАНО, the reason in Russian in its title', !!row('lk3') && !row('lk3').disabled && /заблокировано/i.test(r[2].querySelector('.pill')?.textContent || '') && /записи об установленных играх/.test(r[2].querySelector('.bl')?.title || ''));
+      ok('lookalike: an unblocked row has no blocked pill', !/заблокировано/i.test(r[0].querySelector('.pill')?.textContent || ''));
       ok('lookalike: nothing is undefined', !/NaN|undefined/.test(txt('#main')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
+    // lifting a block by hand and deletion without a copy (docs/safety.md "Lifting a block by hand", docs/ui.md "Review and result")
+    if (s === 'unblocksb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 500)));
+      const ae = () => document.activeElement;
+      const key = (target, k, extra) => (target || document).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+      const box = (id) => document.querySelector('input[data-act="toggle"][data-id="' + id + '"]');
+      const rowEl = (id) => box(id)?.closest('.child');
+      const gbox = (g) => document.querySelector('input[data-act="toggle-group"][data-group="' + g + '"]');
+      await wait(300); await expandAll(); await wait(100);
+      // the start: D1 ticks every unblocked row, a blocked row is never ticked by the scan, and what no lift passes has no usable box
+      ok('start: an unblocked review row and the no-copy rows are ticked', box('1').checked && box('nc1').checked && box('nc2').checked);
+      ok('start: a liftable blocked row is unticked with an enabled box', !!box('ub1') && !box('ub1').checked && !box('ub1').disabled);
+      ok('start: a nonCanonicalPath row and an otherVolume row have disabled boxes', box('ub2').disabled && box('ub3').disabled && !box('ub2').checked && !box('ub3').checked);
+      ok('start: every box has an accessible name', [...document.querySelectorAll('input[data-act="toggle"]')].every((b) => !!b.getAttribute('aria-label')));
+      ok('start: a blocked row has the pill ЗАБЛОКИРОВАНО, a no-copy row the pill БЕЗ КОПИИ, the user-data one says so in its title', /заблокировано/i.test(rowEl('ub1').querySelector('.pill')?.textContent) && /без копии/i.test(rowEl('nc1').querySelector('.pill')?.textContent) && /ваши данные/i.test(rowEl('nc2').textContent));
+      ok('start: the review says in a strip that rows are deleted without a copy', [...document.querySelectorAll('.strip')].some((e) => /без копии/.test(e.textContent) && /другом диске/.test(e.textContent)));
+      // the group box and Ctrl+A never tick a blocked row
+      gbox('programFiles').click(); await wait(100); gbox('programFiles').click(); await wait(100);
+      ok('group box: off and on again ticks no blocked row of the group', !box('ub1').checked && !box('ub3').checked && box('nc1').checked);
+      const gt = document.querySelector('.group-toggle[data-group="programFiles"]'); gt.focus(); key(gt, 'a', { ctrlKey: true }); await wait(100);
+      ok('Ctrl+A ticks the unblocked rows of the group and no blocked one', box('nc1').checked && !box('ub1').checked && !box('ub3').checked);
+      ok('a group of blocked rows has a disabled group box and Ctrl+A ticks nothing in it', gbox('traces').disabled && !gbox('traces').checked);
+      const gt2 = document.querySelector('.group-toggle[data-group="traces"]'); gt2.focus(); key(gt2, 'a', { ctrlKey: true }); await wait(100);
+      ok('Ctrl+A in the blocked group ticks nothing', ![...document.querySelectorAll('input[data-act="toggle"][data-id^="bm"]')].some((b) => b.checked));
+      // a no-copy row alone: the dialog opens with its count and size, no blocked line
+      delete window.__applyArgs;
+      const applyBtn = () => document.querySelector('[data-act="apply"]');
+      applyBtn().focus(); applyBtn().click(); await wait(150);
+      let dlg = document.querySelector('.dialog');
+      ok('no-copy only: the risky dialog opens with focus on Cancel', !!dlg && ae()?.id === 'mcancel' && /Удалить без резервной защиты/.test(dlg.textContent));
+      ok('no-copy only: it says how many and how big, and how many look like data, and has no blocked line', /без копии: 2 \(3(?:[,.]\d)?\s*ГБ\)/.test(dlg.textContent) && /похожи на ваши данные: 1/.test(dlg.textContent) && !/Заблокировано/.test(dlg.textContent));
+      ok('no-copy only: it is a modal dialog with a title and a danger button', dlg.getAttribute('aria-modal') === 'true' && !!document.getElementById('mt') && !!dlg.querySelector('.btn.danger') && document.querySelector('#main').inert === true);
+      key(document, 'Escape'); await wait(150);
+      ok('Escape applies nothing and returns focus to the button', !document.querySelector('.dialog') && !window.__applyArgs && ae() === applyBtn());
+      // blocked rows ticked by hand: a record lifts all its members, more than ten are listed as ten plus "и ещё N"
+      const tick = async (id) => { const b = box(id); b.focus(); b.click(); await wait(60); };
+      await tick('ub1'); await tick('rc1');
+      ok('a record is one row with one box (its parts are ticked together)', !!box('rc1') && !box('rc2') && box('rc1').checked && !box('ub1').disabled);
+      for (let i = 1; i <= 12; i++) await tick('bm' + i);
+      ok('a tick keeps focus on the box', ae() === box('bm12'));
+      applyBtn().focus(); applyBtn().click(); await wait(150);
+      dlg = document.querySelector('.dialog');
+      ok('blocked rows: the dialog counts them (ub1, the record of two, twelve)', !!dlg && /Заблокировано, удалить всё равно: 15/.test(dlg.textContent) && ae()?.id === 'mcancel');
+      const list = document.querySelector('#riskylist');
+      ok('blocked rows: ten rows are listed and the rest as "и ещё 5"', !!list && list.innerHTML.split('<br>').length === 11 && /и ещё 5/.test(list.textContent));
+      ok('blocked rows: each listed row has a name and a short reason in Russian', !!list && /license\.dat — вне разрешённых мест/.test(list.textContent) && !/[a-z]{4,} [a-z]{4,} [a-z]{4,}/.test(list.textContent.replace(/[A-Za-z]:\\\S+|\S*\.\w+/g, '')));
+      ok('blocked rows: the dialog also has the no-copy line', /без копии: 2/.test(dlg.textContent));
+      const nci = { volume: 1, index: 1 }, P1 = (p, k) => ({ type: 'path', path: p, kind: k });
+      window.__applyOp = { status: 'completed', items: [
+        { candidateId: 'ub1', target: P1('C:\\Program Files\\Blue Notes\\license.dat', 'file'), status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null, atMs: 11, unblockedMs: 1795000000000 },
+        { candidateId: '1', target: P1('C:\\Program Files\\Blue Notes\\cache.db', 'file'), status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null, atMs: 12 },
+        { candidateId: 'nc1', target: P1('D:\\Games\\Blue Notes\\cache', 'dir'), status: 'removed', detail: 'DELETED_NO_COPY', quarantine: null, regBackup: null, restore: null, restoreDetail: null, atMs: 13, noCopy: { id: nci, tomb: null } },
+        { candidateId: 'nc2', target: P1('D:\\Users\\user\\Documents\\Blue Notes', 'dir'), status: 'failed', detail: 'PARTLY_DELETED', quarantine: null, regBackup: null, restore: null, restoreDetail: null, atMs: 14, noCopy: { id: nci, tomb: null } },
+        { candidateId: 'bm1', target: P1('C:\\Program Files\\Blue Notes\\extra1.bin', 'file'), status: 'inProgress', detail: 'PARTLY_DELETED', quarantine: null, regBackup: null, restore: null, restoreDetail: null, atMs: 15, noCopy: { id: nci, tomb: '~uni4' } },
+      ] };
+      document.querySelector('[data-act="modal-risky-go"]').click(); await wait(250);
+      const a = window.__applyArgs;
+      ok('go: the call carries the ids and the unblock list', !!a && a.opId === 'op-1' && Array.isArray(a.ids) && Array.isArray(a.unblock));
+      const want = ['ub1', 'rc1', 'rc2', ...Array.from({ length: 12 }, (_, i) => 'bm' + (i + 1))].sort();
+      ok('go: unblock is exactly the ticked blocked rows, the record expanded', !!a && JSON.stringify([...a.unblock].sort()) === JSON.stringify(want));
+      ok('go: ids hold the unblocked rows and the no-copy rows too, and unblock is a subset of ids', !!a && ['1', 'nc1', 'nc2'].every((id) => a.ids.includes(id)) && a.unblock.every((id) => a.ids.includes(id)) && !a.unblock.includes('nc1') && !a.ids.includes('ub2') && !a.ids.includes('ub3'));
+      // the result: a delete without a copy has its own pill and nothing to restore; a part-way delete says "scan again" and is not retried, a stranded one is
+      const resRow = (id) => [...document.querySelectorAll('#main .child')].find((r) => r.querySelector('input[data-act="rtoggle"][data-id="' + id + '"]') || r.textContent.includes(id === 'nc1' ? 'Games' : id === 'nc2' ? 'Documents' : id === 'bm1' ? 'extra1' : 'license'));
+      ok('result: the screen is the result', /Blue Notes/.test(txt('#main')) && !!resRow('nc1'));
+      ok('result: a no-copy item has the pill УДАЛЕНО БЕЗ КОПИИ and no restore box', /удалено без копии/i.test(resRow('nc1').querySelector('.pill')?.textContent || '') && !document.querySelector('input[data-act="rtoggle"][data-id="nc1"]'));
+      ok('result: the lifted item with a backup has a restore box, like any other', !!document.querySelector('input[data-act="rtoggle"][data-id="ub1"]') && !!document.querySelector('input[data-act="rtoggle"][data-id="1"]'));
+      ok('result: a part-way delete says to scan again', /сканируйте снова/.test(resRow('nc2').textContent) && !/удалено без копии/i.test(resRow('nc2').querySelector('.pill')?.textContent || ''));
+      ok('result: Повторить is offered (the stranded no-copy item), and it sends an empty unblock list', !!document.querySelector('[data-act="retry"]'));
+      delete window.__applyArgs; document.querySelector('[data-act="retry"]').click(); await wait(250);
+      ok('retry: only the stranded item, no unblock (the record carries the lift)', !!window.__applyArgs && JSON.stringify(window.__applyArgs.ids) === '["bm1"]' && Array.isArray(window.__applyArgs.unblock) && window.__applyArgs.unblock.length === 0);
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    // shots of the review with blocked and no-copy rows, and of the dialog before a lift
+    if (s === 'unblockreview' || s === 'unblockdialog') { await wait(300); await expandAll(); await wait(100); }
+    if (s === 'unblockdialog') { for (const id of ['ub1', 'rc1']) { const b = document.querySelector('input[data-act="toggle"][data-id="' + id + '"]'); b.click(); await wait(60); } await click('[data-act="apply"]'); }
     if (s === 'lookalikecands') { await wait(300); await click('[data-act="expand"][data-group="lookalike"]'); document.querySelector('#grp-lookalike').scrollIntoView({ block: 'center' }); await wait(100); }
     if (s === 'blocked') await click('[data-act="expand"][data-group="data"]');
     if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewfwsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
