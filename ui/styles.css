@@ -322,7 +322,6 @@ input[type=checkbox]:disabled { opacity: .4; }
 .card.row[data-act=brow] { cursor: default; }
 .group-head.prev .group-title { margin-left: 0; }
 .child[data-act=row] { cursor: default; }
-.bldetail { color: var(--muted); }
 .rowend { display: flex; align-items: center; gap: 8px; flex: none; }
 .menuitem { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: inherit; text-align: left; }
 .menuitem:hover { background: var(--hover); }
@@ -368,7 +367,6 @@ input[type=checkbox]:disabled { opacity: .4; }
 .child { display: flex; align-items: center; gap: 16px; padding: 8px 0; }
 .child .t { overflow-wrap: anywhere; }
 .child .s { color: var(--muted); font-size: var(--fs-s); overflow-wrap: anywhere; }
-.child .bl { color: var(--danger); font-size: var(--fs-s); }
 .child.weakrow .t { color: var(--muted); }
 /* result: a restorable row has a checkbox, the others keep its place; the group head of a result is a plain title with its tick */
 /* mentions in the registry (docs/mentions.md): a report, one button per key opens its entries */

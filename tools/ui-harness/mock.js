@@ -1152,7 +1152,7 @@
           row('b').focus(); row('b').click(); await wait(300);
           ok('a click selects into the panel and the focus stays on the row', /Blue Notes/.test(txt('#ptitle')) && is_('#list [data-act="open"][data-id="HKCU64:b"]') && /Выбрано: Blue Notes/.test(txt('#live')));
           ok('the selected row has aria-current and the panel is a named region', row('b').getAttribute('aria-current') === 'true' && q('#panel').getAttribute('role') === 'region' && q('#panel').getAttribute('aria-labelledby') === 'ptitle');
-          ok('the five rows and the consequence line are there', qa('#panel .prows > div').length === 5 && /Предпросмотр ничего не удаляет/.test(txt('#panel .consq')));
+          ok('the five rows and the consequence line are there', qa('#panel .prows > div').length === 5 && /понадобится подтверждение/.test(txt('#panel .consq')) && !/ничего не удаляет/.test(txt('#panel .consq')));
           await click('[data-act="tech-toggle"]'); await wait(80);
           ok('Сведения expands (aria-expanded)', q('[data-act="tech-toggle"]').getAttribute('aria-expanded') === 'true' && !!q('#ptech'));
           emit('helper-state', { state: 'on' }); await wait(120); ok('...and survives a redraw', !!q('#ptech'));
@@ -2112,7 +2112,7 @@
       await click('[data-act="expand"][data-group="lookalike"]'); await wait(150);
       const head = document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]'), row = (id) => document.querySelector('input[data-act="toggle"][data-id="' + id + '"]');
       const rowsOf = () => [...document.querySelectorAll('#grp-lookalike .child')], rows = rowsOf();
-      ok('lookalike: the group card has its title and its warning', /Папки с похожим именем/.test(txt('#main')) && /прежде чем удалять/.test(txt('#main')));
+      ok('lookalike: the group card has its title and its warning', /Папки с похожим именем/.test(txt('#main')) && /проверьте перед удалением/.test(document.querySelector('.group-toggle[data-group="lookalike"]').title));
       ok('lookalike: three rows', rows.length === 3);
       // D1: the two unblocked rows are ticked with their group, the blocked one is not and is ticked by hand only
       ok('lookalike: lk1 and lk2 start ticked, the blocked lk3 does not', !!row('lk1') && row('lk1').checked && row('lk2').checked && !row('lk3').checked);
@@ -2126,9 +2126,12 @@
       document.querySelector('input[data-act="toggle-group"][data-group="lookalike"]').click(); await wait(120);
       ok('lookalike: the group box ticks the unblocked rows and never the blocked one', row('lk1').checked && row('lk2').checked && !row('lk3').checked);
       const el = (id) => document.querySelector('input[data-act="toggle"][data-id="' + id + '"]')?.closest('.child'), r = [el('lk1'), el('lk2'), el('lk3')];
-      ok('lookalike: the row names its rule in Russian', r[0] && /имя без пробелов и знаков/.test(r[0].textContent) && !/слабое совпадение/.test(r[0].textContent));
-      ok('lookalike: the data warning is in the row that has it, only there', r[1] && /в папке другого производителя/.test(r[1].textContent) && /похоже на ваши данные/.test(r[1].textContent) && !/похоже на ваши данные/.test(r[0].textContent));
-      ok('lookalike: a blocked row can be ticked by hand: an enabled box, the pill ЗАБЛОКИРОВАНО, the reason in Russian in its title', !!row('lk3') && !row('lk3').disabled && /заблокировано/i.test(r[2].querySelector('.pill')?.textContent || '') && /записи об установленных играх/.test(r[2].querySelector('.bl')?.title || ''));
+      ok('lookalike: the row names its rule in Russian', r[0] && /имя без пробелов и знаков/.test(r[0].title) && !/слабое совпадение/.test(r[0].title));
+      ok('lookalike: the data warning is in the row that has it, only there', r[1] && /в папке другого производителя/.test(r[1].title) && /похоже на ваши данные/.test(r[1].title) && !/похоже на ваши данные/.test(r[0].title));
+      ok('lookalike: a blocked row can be ticked by hand: an enabled box, the pill ЗАБЛОКИРОВАНО, the reason in Russian in its title', !!row('lk3') && !row('lk3').disabled && /заблокировано/i.test(r[2].querySelector('.pill')?.textContent || '') && /записи об установленных играх/.test(r[2].title));
+      // D4: the reason is not a line of the row any more: it is in the tooltip and in a hidden description the box points at
+      const desc = (id) => document.getElementById(row(id).getAttribute('aria-describedby') || '-');
+      ok('lookalike: the reasons are not drawn in the rows, a hidden description carries them', !document.querySelector('#grp-lookalike .bl') && !!desc('lk3') && desc('lk3').classList.contains('sr') && /записи об установленных играх/.test(desc('lk3').textContent) && /имя без пробелов и знаков/.test(desc('lk1').textContent) && r[0].querySelectorAll('.s').length === 1);
       ok('lookalike: an unblocked row has no blocked pill', !/заблокировано/i.test(r[0].querySelector('.pill')?.textContent || ''));
       ok('lookalike: nothing is undefined', !/NaN|undefined/.test(txt('#main')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
@@ -2150,6 +2153,10 @@
       ok('start: every box has an accessible name', [...document.querySelectorAll('input[data-act="toggle"]')].every((b) => !!b.getAttribute('aria-label')));
       ok('start: a blocked row has the pill ЗАБЛОКИРОВАНО, a no-copy row the pill БЕЗ КОПИИ, the user-data one says so in its title', /заблокировано/i.test(rowEl('ub1').querySelector('.pill')?.textContent) && /без копии/i.test(rowEl('nc1').querySelector('.pill')?.textContent) && /ваши данные/i.test(rowEl('nc2').textContent));
       ok('start: the review says in a strip that rows are deleted without a copy', [...document.querySelectorAll('.strip')].some((e) => /без копии/.test(e.textContent) && /другом диске/.test(e.textContent)));
+      // D4: a row shows its title, one location line, a size and at most one pill; the reasons are in the tooltip and a hidden description
+      ok('copy: no review subtitle, no red block line and no evidence line in a row', !document.querySelector('.head .subtitle') && !/Отмечено только то/.test(txt('#main')) && !document.querySelector('.child .bl') && rowEl('ub1').querySelectorAll('.s').length === 1 && rowEl('ub1').querySelectorAll('.pill').length === 1);
+      ok('copy: the block reason is in the row title and in the hidden description the box points at', /вне разрешённых мест/.test(rowEl('ub1').title) && /Заблокировано/.test(document.getElementById(box('ub1').getAttribute('aria-describedby'))?.textContent || '') && document.getElementById(box('ub1').getAttribute('aria-describedby')).classList.contains('sr'));
+      ok('copy: a group description is the tooltip of its title, not a line', !!document.querySelector('.group-toggle[data-group="programFiles"]').title && !document.querySelector('.group-head .desc'));
       // the group box and Ctrl+A never tick a blocked row
       gbox('programFiles').click(); await wait(100); gbox('programFiles').click(); await wait(100);
       ok('group box: off and on again ticks no blocked row of the group', !box('ub1').checked && !box('ub3').checked && box('nc1').checked);
@@ -2715,6 +2722,7 @@
       ok('Ctrl+A in the card ticks nothing', [txt('h1.big'), txt('p.count')].join('|') === before);
       ment.resolvers.shift()(); await wait(300);
       ok('the answer fills the card: a summary, groups, and the first group open', /упоминан/.test(txt('[data-group="mentions"]')) && !!document.querySelector('.mgroup[data-group="mentions-program"] .mrow') && !document.querySelector('.mgroup[data-group="mentions-other"] .mrow'));
+      ok('the notes of the card are one closed "Подробнее", the summary, the rows and "Search again" stay outside it', document.querySelectorAll('#grp-mentions details.cardnotes').length === 1 && !document.querySelector('#grp-mentions details.cardnotes').open && /Подробнее/.test(txt('#grp-mentions details.cardnotes summary')) && !!document.querySelector('#grp-mentions details.cardnotes .s') && !document.querySelector('#grp-mentions details.cardnotes [data-act]') && !!document.querySelector('[data-act="mention-again"]') && !!document.querySelector('.mrow'));
       ok('no checkbox and no folder button anywhere in the card', !document.querySelector('#grp-mentions input') && !document.querySelector('#grp-mentions [data-act="folder"]'));
       ok('the card names no candidate group (data-group never matches a plan group)', [...document.querySelectorAll('#grp-mentions [data-group]')].every((e) => /^mentions-/.test(e.dataset.group)));
       const row = document.querySelector('.mrow'); const was = row.getAttribute('aria-expanded');

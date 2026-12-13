@@ -103,7 +103,7 @@ when a later build adds kinds. Records are sorted by kind, key, value and path.
 The card "Ссылки в системе" follows "Другие пользователи" in the review. It is shown only when something was found, a key was not checked or the
 read failed. Collapsed: a summary of records, distinct files and files not on disk, and the badge "ТОЛЬКО ОТЧЁТ". Expanded: one row per kind and
 file (a program can register 144 ProgIDs for one exe), files that are not on disk first within a kind, a tooltip with up to 20 labels and keys, then
-the notes (nothing found, the read failed, each key not checked, the dropped counts, and that the Security event log is not looked at). It has no
+the notes, in one closed "Подробнее" since S6 (nothing found, the read failed, each key not checked, the dropped counts, and that the Security event log is not looked at). It has no
 checkbox and no folder button, every string goes through `esc()`, and the header total, the selection and the bar do not change. The text of a "not
 checked" detail is Windows' own error text, in the system language, shown in parentheses like other users' details.
 

@@ -332,6 +332,8 @@ const lockLines = (i) => {
 };
 // shown only when the wait is longer than 200 ms (CSS), so a quick answer does not flash a bar
 const loadingBlock = (text) => `<div class="loading" role="status"><p class="count">${esc(text)}</p><div class="bar"></div></div>`;
+// The explanatory notes of a report card: one closed disclosure, the summary and the rows stay visible.
+const notesMore = (items) => (items.length ? `<div class="child"><details class="more cardnotes"><summary>${S.more}</summary>${items.map((t) => `<div class="s">${esc(t)}</div>`).join('')}</details></div>` : '');
 const moreBlock = (raw, mono = true) => (raw ? `<details class="more"><summary>${S.more}</summary><div class="${mono ? 'mono ' : ''}muted pre">${esc(raw)}</div></details>` : '');
 // A text is one sentence; a pair [sentence, detail] keeps the detail behind "Подробнее". `raw` is a technical text (monospace).
 const strip = (kind, text, btn = '', raw = '') => {
@@ -1336,8 +1338,8 @@ function orphRow(o) {
 function orphGroup(g, rows, o) {
   const open = !o.closed.has(g);
   const total = rows.reduce((a, r) => a + (r.size || 0), 0);
-  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="orph-group" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="orph-${g}"` : ''} aria-labelledby="gt-orph-${g}">
-    <span class="grow"><span class="gname" id="gt-orph-${g}">${esc(S.orphGroup[g])}</span><span class="desc">${esc(S.orphGroupDesc[g])}</span></span>
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button title="${esc(S.orphGroupDesc[g])}" class="group-toggle" data-act="orph-group" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="orph-${g}"` : ''} aria-labelledby="gt-orph-${g}">
+    <span class="grow"><span class="gname" id="gt-orph-${g}">${esc(S.orphGroup[g])}</span></span>
     <span class="sizeval">${N(rows.length)} · ${esc(fmtSize(total))}</span>
     <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
   return `<div class="card">${head}${open ? `<div class="children" id="orph-${g}">${rows.map(orphRow).join('')}</div>` : ''}</div>`;
@@ -1638,9 +1640,9 @@ function reviewGroupCard(g) {
   // a preview selects nothing, so it has no checkboxes at all (a ticked but disabled box looked like a choice)
   const head = `<div class="group-head${state.preview ? ' nocheck prev' : ''}">
     ${state.preview ? '' : `<input type="checkbox" data-act="toggle-group" data-group="${g}" ${checked ? 'checked' : ''} ${indet ? 'data-indet' : ''} ${!toggleable.length ? 'disabled' : ''} aria-label="${esc(title)}">`}
-    <h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="grp-${g}"` : ''} aria-labelledby="gt-${g}">
+    <h3 class="group-title"><button title="${esc(desc)}" class="group-toggle" data-act="expand" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="grp-${g}"` : ''} aria-labelledby="gt-${g}">
     <span class="tile ${allSafe ? '' : 'warn'}">${ic(S.groupIcon[g])}</span>
-    <span class="grow"><span class="gname" id="gt-${g}">${esc(title)}</span><span class="desc">${esc(desc)}</span></span>
+    <span class="grow"><span class="gname" id="gt-${g}">${esc(title)}</span></span>
     <span class="sizeval">${size ? fmtSize(size) : esc(S.objects(cands.length))}</span>
     <span class="badge ${allSafe ? 'safe' : 'call'}">${allSafe ? S.badgeSafe : S.badgeCall}</span>
     <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
@@ -1671,17 +1673,19 @@ function childRow(c) {
   const why = lk ? [S.lookalikeRule[lk.detail] || S.lookalikeRule.unknown, ...(c.evidence.some((e) => e.code === 'userDataLikely') ? [S.lookalikeData] : [])].join(' · ')
     : c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
   const blockWhy = c.blocks.map((b) => { const d = b.detail && (S.statusDetail[b.detail] || b.detail); return d && d !== S.blockCode[b.code] ? d : ''; }).filter(Boolean).join('; ');
-  const blocked = c.blocks.length
-    ? `<div class="bl" title="${esc(blockWhy)}">${esc(S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')))}${blockWhy ? `<span class="bldetail"> — ${esc(blockWhy)}</span>` : ''}</div>` : '';
+  const blocked = c.blocks.length ? S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')) + (blockWhy ? ` — ${blockWhy}` : '') : '';
   const folder = c.target.type === 'path'
     ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" tabindex="-1" title="${S.showInFolder} (Enter)" aria-label="${S.showInFolder}">${ic('')}</button>` : '';
-  const was = c.target.type === 'regRevert' ? `<div class="s">${esc(S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)))}</div>` : '';
-  const sys = isSystem(c.target) ? `<div class="s">${esc(sysLines(c.target, c.ident).state)}</div>` : '';
-  const bnote = c.group === 'browser' ? `<div class="s bnote">${esc(S.browserRowNote)}</div>` : c.group === 'policies' ? `<div class="s bnote">${esc(S.policiesRowNote)}</div>` : '';
-  return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}"` : ''}>
-    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.every(tickable) ? '' : 'disabled'}>`}
-    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${rowPill(c, tg)}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>${was}${sys}
-      <div class="s">${esc(why)}</div>${bnote}${blocked}</span>
+  const was = c.target.type === 'regRevert' ? S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)) : '';
+  const sys = isSystem(c.target) ? sysLines(c.target, c.ident).state : '';
+  const bnote = c.group === 'browser' ? S.browserRowNote : c.group === 'policies' ? S.policiesRowNote : '';
+  // shortcut: the reasons of a row (evidence, block, revert, service state) sit in its tooltip and a hidden description, not inline; upgrade: a per-row disclosure if a tooltip is too hidden for touch
+  const reasons = [blocked, was, sys, bnote, why].filter(Boolean);
+  const rid = `rd-${String(c.id).replace(/[^\w-]/g, '_')}`;
+  return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc([...reasons, tip].join('\n'))}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}" aria-describedby="${rid}"` : ''}>
+    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" aria-describedby="${rid}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.every(tickable) ? '' : 'disabled'}>`}
+    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${rowPill(c, tg)}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>
+      <span class="sr" id="${rid}">${esc(reasons.join('. '))}</span></span>
     <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
 }
 
@@ -1691,9 +1695,9 @@ function otherUsersCard(plan) {
   if (!ps.length) return '';
   const open = state.expanded.has('otherUsers');
   const n = ps.reduce((s, p) => s + p.found.length, 0);
-  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="otherUsers" aria-expanded="${open}"${open ? ' aria-controls="grp-otherUsers"' : ''} aria-labelledby="gt-otherUsers">
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button title="${esc(S.otherUsersDesc)}" class="group-toggle" data-act="expand" data-group="otherUsers" aria-expanded="${open}"${open ? ' aria-controls="grp-otherUsers"' : ''} aria-labelledby="gt-otherUsers">
     <span class="tile warn">${ic(S.otherUsersIcon)}</span>
-    <span class="grow"><span class="gname" id="gt-otherUsers">${esc(S.otherUsersTitle)}</span><span class="desc">${esc(S.otherUsersDesc)}</span></span>
+    <span class="grow"><span class="gname" id="gt-otherUsers">${esc(S.otherUsersTitle)}</span></span>
     <span class="sizeval">${esc(S.otherUsersSummary(ps.length, n))}</span>
     <span class="badge call">${S.otherUsersBadge}</span>
     <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></button></h3></div>`;
@@ -1709,7 +1713,7 @@ function otherUsersCard(plan) {
         <div class="s">${esc(f.evidence.map((e) => evText(e.code)).join(' · '))}</div></span>
         <span class="sizeval muted">${f.target.type === 'path' ? fmtSize(f.size) : ''}</span></div>`;
     }).join('');
-    return `<div class="child"><span class="grow"><div class="t">${esc(S.profileTitle(lastPart(p.path) || p.sid))}</div>${notes.map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span></div>${rows}`;
+    return `<div class="child"><span class="grow"><div class="t">${esc(S.profileTitle(lastPart(p.path) || p.sid))}</div></span></div>${notesMore(notes)}${rows}`;
   };
   return `<div class="card">${head}${open ? `<div class="children" id="grp-otherUsers">${ps.map(profile).join('')}</div>` : ''}</div>`;
 }
@@ -1773,8 +1777,8 @@ function sharedCard() {
   const del = (x) => `<button class="btn secondary" data-act="shared-remove" data-id="${esc(x.id)}">${S.sharedRemove}</button>`;
   const stale = d.stale.map((x) => `<div class="child"><span class="grow s muted">${esc(S.sharedStale(fmtIso(x.traced)))}</span>${del(x)}</div>`).join('');
   const ask = state.shAsk ? strip('warn', S.sharedReplaceAsk(fmtIso(state.shAsk.date)), `<button class="btn secondary" data-act="shared-import-replace">${S.sharedReplace}</button> <button class="btn secondary" data-act="shared-ask-no">${S.sharedKeep}</button>`) : '';
-  return `<div class="card" id="sharedlog"><h3 style="margin-bottom:8px">${esc(S.sharedTitle)}</h3><div class="s muted" style="margin-bottom:8px">${esc(S.sharedSub)}</div>
-    ${head}${why}${ask}${rows}${none}${stale}${d.rows.length ? `<div class="s faint" style="margin-top:8px">${esc(S.sharedFootnote)}</div>` : ''}
+  return `<div class="card" id="sharedlog"><h3 style="margin-bottom:8px" title="${esc(S.sharedSub)}">${esc(S.sharedTitle)}</h3>
+    ${head}${why}${ask}${rows}${none}${stale}${d.rows.length ? notesMore([S.sharedFootnote]) : ''}
     <div class="acts" style="margin-top:12px">${d.log ? del(d.log) : ''}${canImport ? `<button class="btn secondary" data-act="shared-import">${S.sharedImport}</button>` : ''}</div></div>`;
 }
 async function sharedImport(replace) {
@@ -1819,9 +1823,9 @@ function referencesCard(plan) {
   const files = new Set(r.found.map(fileKey)).size;
   const gone = new Set(r.found.filter((x) => x.missing).map(fileKey)).size;
   const partial = r.unchecked.length > 0 || r.droppedKeys > 0 || !!r.error;
-  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="references" aria-expanded="${open}"${open ? ' aria-controls="grp-references"' : ''} aria-labelledby="gt-references">
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button title="${esc(S.refsDesc)}" class="group-toggle" data-act="expand" data-group="references" aria-expanded="${open}"${open ? ' aria-controls="grp-references"' : ''} aria-labelledby="gt-references">
     <span class="tile warn">${ic(S.refsIcon)}</span>
-    <span class="grow"><span class="gname" id="gt-references">${esc(S.refsTitle)}</span><span class="desc">${esc(S.refsDesc)}</span></span>
+    <span class="grow"><span class="gname" id="gt-references">${esc(S.refsTitle)}</span></span>
     <span class="sizeval">${esc(S.refsSummary(r.found.length, files, gone, partial))}</span>
     <span class="badge call">${S.refsBadge}</span>
     <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></button></h3></div>`;
@@ -1851,8 +1855,8 @@ function referencesCard(plan) {
     ...(r.dropped ? [S.refDropped(r.dropped)] : []),
     ...(r.droppedKeys ? [S.refDroppedKeys(r.droppedKeys)] : []),
     S.refSecurityLog,
-  ].map((t) => `<div class="child"><span class="grow"><div class="s">${esc(t)}</div></span></div>`);
-  return `<div class="card">${head}<div class="children" id="grp-references">${groups.map(row).join('')}${notes.join('')}</div></div>`;
+  ];
+  return `<div class="card">${head}<div class="children" id="grp-references">${groups.map(row).join('')}${notesMore(notes)}</div></div>`;
 }
 
 // Mentions in the registry (docs/mentions.md): a report only, so no checkbox and no folder button anywhere in the card. Started once per review (`startMentions`) and
@@ -1903,9 +1907,9 @@ function mentionsCard(plan) {
   const nrows = r ? MENT_GROUPS.reduce((n, g) => n + rowsOf(g).length, 0) : 0;
   const summary = m.status === 'busy' ? S.mentBusy : m.status === 'failed' ? S.mentFailed
     : r.why ? S.mentNotRun : r.found.length ? S.mentSummary(r.found.length, nrows, mentPartial(r)) : S.mentNone + (mentPartial(r) ? S.mentPartial : '');
-  const head = `<div class="group-head nocheck"><h3 class="group-title"><button class="group-toggle" data-act="expand" data-group="mentions" aria-expanded="${open}"${open ? ' aria-controls="grp-mentions"' : ''} aria-labelledby="gt-mentions">
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button title="${esc(S.mentDesc)}" class="group-toggle" data-act="expand" data-group="mentions" aria-expanded="${open}"${open ? ' aria-controls="grp-mentions"' : ''} aria-labelledby="gt-mentions">
     <span class="tile warn">${ic(S.mentIcon)}</span>
-    <span class="grow"><span class="gname" id="gt-mentions">${esc(S.mentTitle)}</span><span class="desc">${esc(S.mentDesc)}</span></span>
+    <span class="grow"><span class="gname" id="gt-mentions">${esc(S.mentTitle)}</span></span>
     <span class="sizeval" role="status">${m.status === 'busy' ? '<span class="spinner sm" aria-hidden="true"></span> ' : ''}${esc(summary)}</span>
     <span class="badge call">${S.mentBadge}</span>
     <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
@@ -1934,7 +1938,7 @@ function mentionsCard(plan) {
     const rows = rowsOf(g);
     if (!rows.length) return '';
     const gopen = state.mopen.has(`g:${g}`), [title, desc] = S.mentGroups[g];
-    return `<div class="mgroup" data-group="mentions-${g}"><button class="group-toggle mgtoggle" data-act="mention-group" data-id="g:${g}" aria-expanded="${gopen}"><span class="grow"><span class="gname">${esc(title)}</span><span class="desc">${esc(desc)}</span></span>
+    return `<div class="mgroup" data-group="mentions-${g}"><button title="${esc(desc)}" class="group-toggle mgtoggle" data-act="mention-group" data-id="g:${g}" aria-expanded="${gopen}"><span class="grow"><span class="gname">${esc(title)}</span></span>
       <span class="sizeval">${esc(S.mentRowCount(rows.reduce((n, x) => n + x.items.length, 0)))}</span><span class="ic chev" aria-hidden="true">${gopen ? '' : ''}</span></button>${gopen ? rows.map(row).join('') : ''}</div>`;
   }).join('');
   const sk = r.skipped, offered = sk.offered + sk.references + sk.targeted;
@@ -1958,9 +1962,9 @@ function mentionsCard(plan) {
     ...(r.cut ? [S.mentCut[r.cut] || r.cut] : []),
     ...(r.userSkipped ? [S.mentUserSkipped] : []),
     ...(r.why ? [] : [S.mentNotSearched, S.mentStats(r.keys, r.ms)]),
-  ].map(note);
+  ];
   const again = r.why ? '' : `<div class="child"><button class="btn secondary" data-act="mention-again" ${dis()}>${S.mentAgain}</button></div>`;
-  return `<div class="card">${head}<div class="children" id="grp-mentions">${groups}${notes.join('')}${again}</div></div>`;
+  return `<div class="card">${head}<div class="children" id="grp-mentions">${groups}${notesMore(notes)}${again}</div></div>`;
 }
 
 // The uninstaller of the program that was previewed can be started from the preview (its card is loaded, the command is usable).
@@ -1999,7 +2003,7 @@ views.review = () => {
   const who = state.preview ? state.details?.app : op?.app; // the identity line: the program the preview or the removal is about
   const head = `<div class="head"><div>${who ? `<div class="ident">${appTile(who, 'sm')}<span>${esc(who.displayName)}</span></div>` : ''}<p class="eyebrow">${esc(eyebrow)}</p>
     ${bigLine}
-    <p class="subtitle hideshort">${op?.forced ? S.forceReviewSub : S.reviewSub}</p></div>
+</div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
   const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .mrow">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
