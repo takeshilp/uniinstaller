@@ -387,7 +387,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 - **14 Known shortcuts (ongoing).** Triage docs/shortcuts.md by user impact; each upgrade is an S or M item. Do the ones that block other
   items first (for example the package bundle and dependency shortcuts before 3a2). U0 to U4 are done (0.10.0). U5 (empty folder trees on another drive, deleted without a
   backup and recreated on restore) was **rejected by the owner** (2026-12-13): the `OtherVolume` block stays (`paths.rs`), an upgrade goes only through a per-volume quarantine.
-- **15 Not checked yet:**
+- **15 Not checked yet** (Windows 10 deferred by the owner 2026-12-14 until a machine is available):
   - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
   - cold-cache timings;
   - what MSI tables add over key paths.
