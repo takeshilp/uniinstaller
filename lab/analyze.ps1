@@ -937,7 +937,9 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $n47 = 0
     foreach ($c in $cands) {
         $blk47 = (@($c.blocks).Count -gt 0) -or ($c.tier -eq 'blocked')
-        $want47 = (-not $blk47) -and (-not $unread47) -and (-not ($c.together -and $blockedRec47.ContainsKey([string]$c.together)))
+        # A far trace row (created by the traced install away from the program's folder, no other evidence) is the one row D1 leaves unticked (the owner, 2026-12-13).
+        $far47 = @($c.evidence | Where-Object { $_.code -eq 'traceCreated' -and [string]$_.detail -like '*away from the program*' }).Count -gt 0
+        $want47 = (-not $blk47) -and (-not $unread47) -and (-not $far47) -and (-not ($c.together -and $blockedRec47.ContainsKey([string]$c.together)))
         if ($want47 -and -not $c.selected) { $n47++; Add-Reason 'FAIL' "an unblocked candidate is not pre-ticked: $($c.nid) (group $($c.group), tier $($c.tier))" }
         elseif ((-not $want47) -and $c.selected) { $n47++; Add-Reason 'FAIL' "a candidate that must not be pre-ticked is: $($c.nid) (blocked $blk47, unread lists $unread47, record $([bool]$c.together))" }
     }

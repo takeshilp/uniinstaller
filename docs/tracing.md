@@ -45,7 +45,7 @@ wait and stop flag as an uninstall); `finish` streams the "after" capture throug
   In the lab guest (fresh Windows): 4,138 objects in 143 ms. The critic's measurement of the discarded wider scope (Classes and Services, 338,252 objects, 175 MB
   with the old representation) is why those are not captured.
 - Attribution: there is none per process. Everything that changed in scope between the two snapshots is in the journal, including other programs'
-  background writes; the UI says so on the intro, result and review screens, and a background write is offered but not preselected unless it is the install folder.
+  background writes; the UI says so on the intro, result and review screens, and a background write is offered but not preselected unless it is the install folder (kept through D1 as its one exception, docs/safety.md).
 
 ## Export for a friend (roadmap 3l)
 A linked, `trace::consistent` journal can be exported as a small file of the objects the install created in the user's own profile (`shared::export_preview`, `export_write`; `trace::app_dirs` is `pub(crate)` for it). The file is a report for the friend, never evidence: see docs/shared-logs.md.
