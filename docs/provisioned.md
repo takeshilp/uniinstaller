@@ -86,7 +86,7 @@ stops that and keeps the app and the data of every existing user. The files Wind
 - History: pill "НОВЫМ ПОЛЬЗОВАТЕЛЯМ", no item count; opening it reads `provision_options` once.
 - Harness: shots `provcard provonly provblocked provwarn provconfirm provconfirmloss provconfirmunknown provrights provrunning provresult provfailed provunknown provlate provundo
   provundounknown provnotstored provhistory pkgremovedprov pkgremovedeprov`, self-tests `provkeyssb` (card flow: focus, trap, Escape, loss gating, no rights, `lossOk` sent, undo
-  dialog) and `pkgprovkeyssb` (the post-removal strip flow); docs/ui.md.
+  dialog) and `pkgprovkeyssb` (the post-removal strip flow); docs/ui-mocks.md.
 
 ## Lab (rule 41)
 See `docs/lab-scenarios-managers.md`, scenario `msix-provisioned`: the lab's bundle and plain twin are provisioned with DISM; the checks and the measured run are there.

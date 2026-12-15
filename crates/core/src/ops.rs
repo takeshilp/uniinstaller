@@ -291,7 +291,7 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
 /// own settings). A package read that fails does not stop the scan: the registry list is returned with the error, which the plan records
 /// (`Plan.packages_unread`) and which preselects nothing.
 pub(crate) fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Unread)> {
-    // shortcut: every scan reads the whole package list again (about 175 ms warm, release; more while the prefetch threads run beside it, docs/research.md section 12;
+    // shortcut: every scan reads the whole package list again (about 175 ms warm, release; more while the prefetch threads run beside it, docs/research-results.md section 12;
     // 293 previews took 137 s instead of 85 s); nothing is cached across scans, and it is now the largest single cost of a preview (35-40%); upgrade: cache the read for
     // the length of a batch or an apply, or read only the fields this function and `anchors_of` use.
     let mut v: Vec<InstalledApp> = list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect();
@@ -358,7 +358,7 @@ pub fn is_provision_op(op: &Operation) -> bool {
 /// Dry run, read-only.
 pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let d = describe(env, app_id)?;
-    // the reads that do not depend on the other programs start now and run while `others` reads the package list (docs/research.md, section 12)
+    // the reads that do not depend on the other programs start now and run while `others` reads the package list (docs/research-results.md, section 12)
     let pre = crate::scan::prefetch(env, &d.app, d.launch.as_ref(), None, None);
     let (others, unread) = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);

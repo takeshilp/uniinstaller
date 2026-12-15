@@ -78,7 +78,7 @@ denied, deniedKeys (20 at most), vanished, tooLong, tooDeep, dropped, links, key
 `package` or `noFolder`: no walk was made (Store and MSIX packages and programs without a confirmed folder get none). `complete()` is true only when nothing
 was cut, denied, dropped or failed.
 
-Caps (`Limits`): 20 s deadline, 1,500,000 keys, depth 64, 64 KiB data per value, 3,000 rows per worker and in all, 8 threads over depth-2 work items (4 until roadmap 12: median 1472 ms on 4 threads, 1230 ms on 8, 1205 and 1226 ms on 12 and 16 for six folders; see docs/research.md section 12) (the
+Caps (`Limits`): 20 s deadline, 1,500,000 keys, depth 64, 64 KiB data per value, 3,000 rows per worker and in all, 8 threads over depth-2 work items (4 until roadmap 12: median 1472 ms on 4 threads, 1230 ms on 8, 1205 and 1226 ms on 12 and 16 for six folders; see docs/research-results.md section 12) (the
 coordinator reads the root and depth-1 values). A key that vanishes during the walk is `vanished`, not `denied`.
 
 ### Another administrator
@@ -146,7 +146,7 @@ than 20% of the units of a decision.
   uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded.
 - `src-tauri/src/mention_slot.rs` (5 tests): same key shares, another key cancels, a cancelled waiter errors, `fresh`, a cancel of a key that is not running.
 - `real_system_mentions` (ignored, read only): no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
-- UI: the `mentionsself` self-test and the `mentions*` shots (docs/ui.md). Lab: none, by design (docs/lab.md "When to run the lab": a report-only feature, like
+- UI: the `mentionsself` self-test and the `mentions*` shots (docs/ui-mocks.md). Lab: none, by design (docs/lab.md "When to run the lab": a report-only feature, like
   `who`); a lab scenario becomes necessary with a removal stage.
 
 ## Shortcuts

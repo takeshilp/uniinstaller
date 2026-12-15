@@ -1,7 +1,7 @@
 # Quiet batch scenario (scenario key batch, docs/quiet.md), dot-sourced by run.ps1 right after the s1 snapshot. Keep this file ASCII-only.
 # One queue of programs through uni-lab's `batch` (the core's own batch::run, the GUI's route without the window): s1 (after the installs) -> queue -> s2.
 # No scan and no apply: the scenario judges how the uninstallers were started and that each one finished before the next began (analyzer rule 33).
-# shortcut: the queue runs in uni-lab, not through the GUI (WebView2 does not start in the guest, docs/bugs-lab.md), so the confirmation dialog is covered by
+# shortcut: the queue runs in uni-lab, not through the GUI (WebView2 does not start in the guest, docs/bugs-lab-scenarios.md), so the confirmation dialog is covered by
 # the UI harness only; upgrade when the GUI can run in the guest.
 
 function Invoke-BatchScenario {
@@ -9,7 +9,7 @@ function Invoke-BatchScenario {
     try {
         if ($sc.batch.holdFile) {
             # A window program outside the program's folder holds one file inside it: the Windows Installer must not close it (MSIRESTARTMANAGERCONTROL=Disable).
-            # It holds the file with sharing ("share"): an exclusive hold makes the quiet MSI run fail with 1306 -> 1603 (docs/bugs-lab.md).
+            # It holds the file with sharing ("share"): an exclusive hold makes the quiet MSI run fail with 1306 -> 1603 (docs/bugs-lab-scenarios.md).
             $ready = "$out\lock-ready.txt"
             $holder = Start-Process "$bin\lockholder.exe" -PassThru -ArgumentList "`"$(X $sc.batch.holdFile)`"", "`"$ready`"", '3600', 'share'
             $null = $holder.Handle

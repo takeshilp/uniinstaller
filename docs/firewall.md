@@ -58,7 +58,7 @@ name `Lab Svc Tool` for `C:\LabControl\control.exe`. `lab/guest/inventory.ps1` `
 as `firewall:<lowercase id>` with the hash of the normalized body; `lab/analyze.ps1` folds a pure-GUID id to `firewall:{random-guid}` and reports
 "rule ids changed: N" after the restore (pass = 0). Pass: the three rules removed with the helper and `default+system`, the control rule intact, restore
 puts all back with the same ids and equal bodies. If only the firewall part fails, `ENABLED` stays false and a second run follows the fix.
-Runs 2026-12-09: 20261209-012001 FAIL only because the helper process had not enabled the guest path (docs/bugs-lab.md); after that fix
+Runs 2026-12-09: 20261209-012001 FAIL only because the helper process had not enabled the guest path (docs/bugs-lab-scenarios.md); after that fix
 20261209-012122 PASS: 17 leftovers found of 17, 10 removed, the three rules removed and `restored` with the same ids and equal bodies ("rule ids
 changed" 0), the control rule untouched, restore exact. `ENABLED` was flipped in its own commit after this run.
 Port lists (2026-12-12): the same scenario with `LabPorts`, `LabRange` and `LabMix` (docs/lab-scenarios.md): 20261212-073710 FAIL on `LabRange` only (a lone range as a plain BSTR; the two list rules restored), 20261212-073909 PASS after `LocalPort` and `RemotePort` went always as string arrays: six rules removed and restored with the same ids and equal bodies, the control rule untouched. `PORT_LISTS` was then flipped to `true` in its own commit.

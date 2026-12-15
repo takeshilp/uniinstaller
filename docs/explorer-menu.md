@@ -90,7 +90,7 @@ build on the real system) or `sb<16 hex of sha256(norm(data_dir))>` (a sandbox: 
   elevated window: it starts a normal window of its own. A path is accepted in an elevated window (unlike a drop, UIPI does not matter here).
 
 ## The hang and the startup watchdog (`src-tauri/src/watchdog.rs`)
-Found by the lab `own-menu` (docs/bugs-lab.md): where WebView2 never comes up, Tauri builds the configured window before the `setup` hook and wry waits for the environment with no timeout,
+Found by the lab `own-menu` (docs/bugs-lab-scenarios.md): where WebView2 never comes up, Tauri builds the configured window before the `setup` hook and wry waits for the environment with no timeout,
 so the process stays alive with no window, no message, and (the pipe is created in `setup`) no hand-off. Every Explorer click then started one more such process.
 - `main()` starts a watchdog thread just before the Tauri builder (the GUI path only: `--helper` and the hand-off client leave earlier). `setup` sets a flag at its top.
 - If the flag is not set within 30 s (`TIMEOUT`: a cold WebView2 start on a slow machine takes seconds, so 30 s is not a slow start), the thread shows a native `MessageBoxW` (title "Uniinstaller", error icon, topmost, no owner window) with
@@ -154,7 +154,7 @@ tests outside the sandbox roots.
   `Start-Process` for 30 s to compare. The detail names the start method that produced a pipe. The second process is started as before (8 s bound).
   Runs 20261211-220039 and -220345 (the second with the virtual GPU, `lab.ps1 -VGpu`): no pipe by either method; the first window alive and responding, no `msedgewebview2` process, no `EBWebView` folder, no dump, no event.
   WebView2 never starts in the guest, so the hand-off to a running window cannot be verified in the lab. The two rows are now a known gap ("not verifiable: WebView2 did not start in the guest") only while that
-  precondition is measured (no `EBWebView` folder and no `msedgewebview2` process); if WebView2 did start and there is still no pipe, they fail. Rule 32 lists the gap and does not fail the verdict (docs/bugs-lab.md).
+  precondition is measured (no `EBWebView` folder and no `msedgewebview2` process); if WebView2 did start and there is still no pipe, they fail. Rule 32 lists the gap and does not fail the verdict (docs/bugs-lab-scenarios.md).
   The hand-off to a running window (a normal and an elevated window, a Cyrillic name) is an owner's manual check. The pipe and peer logic is covered by `cargo test -p uni-core --test open`.
 
 ## Owner's manual checks (real machine, installed release; never by an agent)

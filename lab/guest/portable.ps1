@@ -4,7 +4,7 @@
 #   C:\Users\WDAGUtilityAccount\PortPrivate\Uni    only SYSTEM, Administrators and the user: the rule must not refuse, and the GUI must make portable-data;
 #   C:\Program Files\PortRO\Uni                    written by this elevated runner, read-only for the medium token: the GUI must refuse to start (read-only box).
 # Every program under test runs with a medium-integrity, non-administrator token (uni-lab spawn-medium), the way a real user starts it. Output: portable.json
-# (one row per step: name, ok, detail). Nothing here touches the host. Known limit: WebView2 never starts in the guest (docs/bugs-lab.md), so rows 2 and 3 prove the
+# (one row per step: name, ok, detail). Nothing here touches the host. Known limit: WebView2 never starts in the guest (docs/bugs-lab-scenarios.md), so rows 2 and 3 prove the
 # start plan and the folder it makes, not a window.
 
 $script:Rows = @()

@@ -81,7 +81,7 @@ not make the report incomplete. A cancelled pass returns nothing to the view; a 
 Tools menu, "Остатки без программы". The first open of a session starts the search, leaving and returning keeps the result, "Проверить снова" runs a
 new one, "Отмена" stops it and shows nothing. Groups are collapsible (C and D closed by default); under "Не показаны" the excluded folders per
 reason are listed up to 200 each. Every name and path goes through `vis()`. Harness shots `orphans`, `orphansopen`, `orphansbusy`, `orphansnone`,
-`orphansinc`, `orphansun`, `orphansbidi`, self-test `orphanssb` (docs/ui.md).
+`orphansinc`, `orphansun`, `orphansbidi`, self-test `orphanssb` (docs/ui-mocks.md).
 Export: `ops::export_orphans` writes `<data dir>\reports\orphans-<createdMs>.json` (the only write the feature makes, only on the user's click).
 
 ## CSV (`uni orphans --csv`)

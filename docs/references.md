@@ -183,7 +183,7 @@ The 100 previews took about 39.3 s in total instead of 36.6 s (about 27 ms per p
 
 **Budget.** The plan set the median at most +60 ms and p90 at most +100 ms over the build before, and expected about +29 ms. The median was over in
 three of the five comparisons, so the work stopped there. **The owner's decision (2026-11-27):** the cost is accepted, because +57 to +64 ms is not
-noticeable and the preview is still twice as fast as before stage 1 (docs/research.md section 9: median 957 ms). **The budget of this stage is now
+noticeable and the preview is still twice as fast as before stage 1 (docs/research-results.md section 9: median 957 ms). **The budget of this stage is now
 median at most +75 ms; p90 stays at +100 ms.** The code was not changed to chase the number.
 
 Why it is more than the planner's +29 ms is not verified. His figure is over the 64 programs with a folder, the timing test takes the median of all

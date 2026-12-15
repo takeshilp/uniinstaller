@@ -27,7 +27,7 @@ function Invoke-Capture([string]$Name, [string]$Exe, [string[]]$ArgList, [hashta
 
 function Expand-LabZip([string]$Zip, [string]$Dest) {
     New-Item $Dest -ItemType Directory -Force | Out-Null
-    # .NET, not Expand-Archive: the Microsoft.PowerShell.Archive module does not load in the guest (docs/bugs-lab.md); a .nupkg is a zip too.
+    # .NET, not Expand-Archive: the Microsoft.PowerShell.Archive module does not load in the guest (docs/bugs-lab-scenarios.md); a .nupkg is a zip too.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Dest)
 }
@@ -149,7 +149,7 @@ function Install-LabChocoPackages {
     if (-not (Test-Path $setup)) { throw 'labmachine.exe is not in the build' }
     $inst = "`$ErrorActionPreference = 'Stop'`r`n`$f = Join-Path (Split-Path -Parent `$MyInvocation.MyCommand.Definition) 'labmachine.exe'`r`nInstall-ChocolateyInstallPackage -PackageName 'labchoco.install' -FileType 'exe' -SilentArgs '/S' -File `$f"
     # The uninstall script community packages ship for an exe installer: the free auto uninstaller cannot tell the NSIS type and, under -y, takes the
-    # default No and removes nothing while reporting success (run 20261212-014919, docs/bugs-lab.md).
+    # default No and removes nothing while reporting success (run 20261212-014919, docs/bugs-lab-scenarios.md).
     $uninst = "`$ErrorActionPreference = 'Stop'`r`n`$k = @(Get-UninstallRegistryKey -SoftwareName 'Lab Machine')`r`nif (`$k.Count -eq 1) { Uninstall-ChocolateyPackage -PackageName 'labchoco.install' -FileType 'exe' -SilentArgs '/S' -File (`$k[0].UninstallString -replace '`"', '') }"
     New-LabChocoPackage 'labchoco.install' '1.0.0' @() @{ 'labmachine.exe' = $setup } $inst $uninst
     New-LabChocoPackage 'labchoco' '1.0.0' @('labchoco.install') @{} $null $null

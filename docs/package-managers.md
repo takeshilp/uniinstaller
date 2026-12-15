@@ -30,7 +30,7 @@ Written from the plan of 2026-12-11 (revision 2, the owner's decisions Q1 to Q5)
 - No kill, no `--purge`, no `--force`, no `-x`; tool output and winget data never choose what is removed.
 
 ## GUI (`ui/app.js`, `ui/strings.js`)
-Source filter (Все / Программы / Scoop / Chocolatey), pills in the list, the card strips (label only, upgrade, refused, dependencies), the "Как удалить" radio, the batch box, the output `<details>` on the outcome screen, the review row that folds the Chocolatey record, the upgrade dialog and outcome, the History row, the settings fieldset. Harness: mock block `MGR-MOCK`, shots `mgr*`, self-test `mgrsb` (see `docs/ui.md`).
+Source filter (Все / Программы / Scoop / Chocolatey), pills in the list, the card strips (label only, upgrade, refused, dependencies), the "Как удалить" radio, the batch box, the output `<details>` on the outcome screen, the review row that folds the Chocolatey record, the upgrade dialog and outcome, the History row, the settings fieldset. Harness: mock block `MGR-MOCK`, shots `mgr*`, self-test `mgrsb` (see `docs/ui-mocks.md`).
 
 ## Tests and measurements
 - `crates/core/tests/managers.rs` (27 tests on the sandbox stand-ins that `sandbox::seed_managers` lays out under `<sandbox>\managers`: a Scoop root with a stand-in `scoop.ps1`, a Chocolatey root with a `choco.cmd`, a `winget.cmd`), `tests/native.rs` (tool runs: 2 MB of output, a late-printing descendant, the explicit environment, the stop flag), unit tests in `manager/*`, `settings.rs`, `native.rs`; the ignored `real_system_managers`.

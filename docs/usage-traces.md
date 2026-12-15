@@ -31,7 +31,7 @@ folder when the icon sits beside it; `scan::links_into`, the same read as scan s
 into `Operation.links`. A UserAssist value whose decoded path equals one of them (`norm`, case-insensitive) and whose shortcut is gone now is a trace, with
 the same rules as above (`usage::find` in the scan, `usage::problem` again at apply through `Anchors.links`, which carries the list; a preview has none).
 A shortcut that is back blocks `AppStillInstalled`. MuiCache, the Compatibility Assistant store and Layers are not matched this way (they hold exe paths).
-The field is additive (`serde(default, skip_serializing_if)`), see docs/architecture.md. Tests: `crates/core/tests/usage.rs` (`links_are_recorded_at_begin`,
+The field is additive (`serde(default, skip_serializing_if)`), see docs/data-model.md. Tests: `crates/core/tests/usage.rs` (`links_are_recorded_at_begin`,
 `userassist_by_recorded_link_is_offered`, `link_still_present_blocks`, `manifest_without_links_is_byte_identical`).
 
 ## Measured (2026-12-07, owner's machine, read only)
@@ -87,7 +87,7 @@ alike, COM bound), paid at `begin` once and at scan only when a recorded ID matc
 **BAM stays out (measured 2026-12-12, read only, Medium token).** `HKLM\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings` gives "Requested registry access is not allowed"; the ACL of
 `bam\State` cannot be read (its parent `bam` gives Users ReadKey, so `State` has its own restrictive ACL). The window cannot read it, the helper is an administrator and not SYSTEM (that an
 administrator can read or delete it is unverified), and Windows rewrites a value at the next run of any file and ages old ones out (unverified); the user never sees BAM. No probe was run
-with an administrator token (not elevated, by rule). Details: docs/research.md section 13.
+with an administrator token (not elevated, by rule). Details: docs/research-results.md section 13.
 
 **Known limits** are `// shortcut:` comments and lines in docs/shortcuts-scan.md: the Electron ID is the exe stem (no `productName` from `app.asar`), an ID set only at run time is not
 recorded, Microsoft products' own IDs are never offered, an ID another program uses without a shortcut or pin is not seen, the emptied parent keys of a tree stay, a tree with a file

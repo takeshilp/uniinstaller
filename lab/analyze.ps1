@@ -20,12 +20,12 @@ function Norm-Id([string]$id) {
     $x = (($id.ToLower() -replace '^revert:', 'value:') -replace '^service:', 'key:hklm64:system\currentcontrolset\services\') -replace '^(key|value):hkcu32:', '$1:hkcu64:'
     # A rule made by netsh has a random GUID for an id: the lab app makes exactly one such rule, so all of them fold to one name (docs/firewall.md).
     $x = $x -replace '^firewall:\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$', 'firewall:{random-guid}'
-    # HKLM\SOFTWARE\Policies is shared between the views (not redirected): the 32-bit snapshot read is the 64-bit key (docs/bugs-lab.md).
+    # HKLM\SOFTWARE\Policies is shared between the views (not redirected): the 32-bit snapshot read is the 64-bit key (docs/bugs-lab-scenarios.md).
     $x = $x -replace '^(key|value):hklm32:(software\\policies\\)', '$1:hklm64:$2'
     return ($x -replace '^(key|value):hklm32:(software\\microsoft\\windows\\currentversion\\app paths\\)', '$1:hklm64:$2')
 }
 function New-Map { New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal) }
-# Windows adds and removes empty locale folders (xx-yy) of its own components in the background (docs/bugs-lab.md): the folder entries
+# Windows adds and removes empty locale folders (xx-yy) of its own components in the background (docs/bugs-lab-scenarios.md): the folder entries
 # themselves are not compared; files inside still are, and rule 17 fails a removed item that covers or lies inside one of these parents.
 $script:LocaleParents = @('c:\program files (x86)\common files\microsoft shared\msinfo', 'c:\program files (x86)\windows media player',
     'c:\program files (x86)\windows nt\tabletextservice', 'c:\program files\windows defender advanced threat protection',

@@ -180,7 +180,7 @@ fn real_system_review_timing() {
 }
 
 /// Read-only: the scheduled-tasks reader with workers (`sysobj::tasks`) returns exactly what the one-connection walk returns (`sysobj::tasks_sequential`),
-/// and times both (docs/research.md, section 12). A task may run between the two reads and change its last run time: on a difference both are read once more
+/// and times both (docs/research-results.md, section 12). A task may run between the two reads and change its last run time: on a difference both are read once more
 /// and only a second difference fails.
 /// `cargo test --release -p uni-core --test real_system real_system_tasks_parallel -- --ignored --nocapture`.
 #[test]

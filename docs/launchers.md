@@ -92,7 +92,7 @@ folder and the other account's folder and neither is a candidate, only the orpha
 `steam-cold` (scenario key `expectLaunchRefusal`) has no client: the elevated guest must be refused with `STEAM_START_FIRST`, no `steam.exe` started, nothing changed.
 Run 20261209-192755 (2026-12-09): both PASS. `steam-handoff`: the hand-off returned at once and the wait saw the game go about 7 s after `begin`
 (the client's 5 s delay plus settling); 6 of 6 leftovers found, 0 false deletions, restore ok, 2 save folders reported and not offered, nothing preselected
-(the fake client empties the key, so the key is `Gone`, not an orphan with values). Two lab fixes on the way (docs/bugs-lab.md): app ids with spaces
+(the fake client empties the key, so the key is `Gone`, not an orphan with values). Two lab fixes on the way (docs/bugs-lab-scenarios.md): app ids with spaces
 were split by `Start-Process`, and the game's acf was missing from the scenario's `owned` list.
 
 ## Shortcuts (every one is a `// shortcut:` comment; the list is also in docs/shortcuts-scan.md "Launchers")

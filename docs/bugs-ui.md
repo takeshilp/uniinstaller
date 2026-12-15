@@ -14,7 +14,7 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
   `msedgewebview2` of the app). The same command started through WMI rendered normally and answered UI Automation (the process is not a child of the agent shell):
   `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'cmd.exe /c "set UNIINSTALLER_SANDBOX=<dir>&& set PATH=<cargo>;<nodejs>;%PATH%&& cd /d <repo>&& npm run tauri dev > <log> 2>&1"' }`.
   Stop it with `taskkill /PID <cmd pid> /T /F`, then `sandbox-clean`.
-- Windows Sandbox guest (2026-12-11, lab `own-menu`): there `Start-Process` and WMI made no difference: the GUI hung without a window, no `msedgewebview2` and no `EBWebView` folder, with or without the virtual GPU (docs/bugs-lab.md). The trap is therefore not specific to `Start-Process`; WebView2 does not start in the guest at all. A hang with no window is now ended by the startup watchdog after 30 s with a message box (docs/explorer-menu.md, "The hang").
+- Windows Sandbox guest (2026-12-11, lab `own-menu`): there `Start-Process` and WMI made no difference: the GUI hung without a window, no `msedgewebview2` and no `EBWebView` folder, with or without the virtual GPU (docs/bugs-lab-scenarios.md). The trap is therefore not specific to `Start-Process`; WebView2 does not start in the guest at all. A hang with no window is now ended by the startup watchdog after 30 s with a message box (docs/explorer-menu.md, "The hang").
 
 ## Opening the traced program froze the GUI (install tracing screen)
 - Symptom: after "Журнал установки сохранён" the button "Открыть программу" did nothing and every later click was dead.

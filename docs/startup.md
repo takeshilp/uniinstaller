@@ -60,7 +60,7 @@ A history row of a deleted-entries operation shows the pill "АВТОЗАГРУ�
 - `crates/core/tests/startup.rs`: 19 tests plus the ignored `real_system_startup` (read only, `-- --ignored --nocapture`). Every write runs in the sandbox stand-ins: HKCU `uniinstaller-tests\<tag>`
   (the machine places keep the scope Machine), stand-in tasks (triggers, logon type, user, last run, restored from the Xml marker) and services. `uni sandbox-seed` seeds them (`sandbox::seed_startup`).
 - `crates/core/tests/helper.rs`: three pipe tests (list, set, begin). `src-tauri`: `startup_route_table`. UI: `startupkeyssb` (36 checks) and the shots `startupsb`, `startupsyssb`, `startuprightssb`,
-  `startupdelsb`, `startupsvcsb`, `startuptoastsb`, `startupemptysb`, `startuploadsb`, `startupunreadsb`, `startuppkgsb` (docs/ui.md).
+  `startupdelsb`, `startupsvcsb`, `startuptoastsb`, `startupemptysb`, `startuploadsb`, `startupunreadsb`, `startuppkgsb` (docs/ui-mocks.md).
 - Rights-dependent tests state both cases (CI runners are elevated, this machine is not).
 
 ## Lab

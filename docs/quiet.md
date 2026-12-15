@@ -81,7 +81,7 @@ visible-window hint (the `PendingFileRenameOperations` diff came later, docs/loc
 of no known type with a Yes/No box answered by the guest clicker, Lab Msi last with a bystander window program holding a file in its folder with sharing; `uni-lab batch --quiet`).
 Both PASS on 2026-12-11 (runs 20261211-224912 and 20261211-225632). Known outcome: a file held exclusively (`FileShare.None`) by another program inside an MSI
 program's folder fails the quiet run (`Error 1306`, Cancel taken under `/qb-!`, exit 1603, rolled back); the result shows the 1603 text and the program stays installed. Running it
-with its window lets the user close the holder and press Retry (docs/bugs-lab.md).
+with its window lets the user close the holder and press Retry (docs/bugs-lab-scenarios.md).
 The GUI cannot run in the guest, so the confirmation is covered by the harness only. The `/qb-!` UAC prompt is not provable in the guest (elevated token): `docs/manual-checks.md`.
 
 ## Shortcuts (each is a `// shortcut:` comment at the named place)

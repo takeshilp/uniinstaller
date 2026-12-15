@@ -45,7 +45,7 @@ function Start-Listener([int]$Port) {
 $script:Logs = 'Microsoft-Windows-CAPI2/Operational', 'Microsoft-Windows-DNS-Client/Operational', 'Microsoft-Windows-SMBClient/Connectivity'
 # The event logs are read incrementally (by record id) and accumulated: each event is looked at once. CAPI2 messages carry no URL, so the URLs come from the event XML
 # (namespace attributes stripped). SMBClient events of the sandbox's own mapped folders (share \\VSMB-{guid}, transport VMBUS, server 0.0.0.0: the host-guest share of C:\lab and
-# C:\out, docs/bugs-lab.md) are counted apart as smbVsmb; `smb` counts every other SMB connection.
+# C:\out, docs/bugs-lab-scenarios.md) are counted apart as smbVsmb; `smb` counts every other SMB connection.
 $script:LogRec = @{}
 $script:Acc = [ordered]@{ capiOther = 0; capiUrls = 0; capiIp = 0; capiAia = 0; capiNx = 0; capiFile = 0; capiLdap = 0; capiMs = 0; dnsLab = 0; dnsNx = 0; smb = 0; smbVsmb = 0 }
 function Read-NewEvents([string]$Log) {

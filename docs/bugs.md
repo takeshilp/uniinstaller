@@ -6,4 +6,5 @@ New entries go into the file of their area.
 - `docs/bugs-operations.md`: uninstall runs, applying removals, locked files (Restart Manager), restore, the store.
 - `docs/bugs-scan.md`: detection and scanning: name variants, registry views, suites and versions, hidden programs, forced removal scans, profiles.
 - `docs/bugs-lab.md`: the Windows Sandbox lab, scenario files, PowerShell 5.1 traps, the guest's tokens.
+- `docs/bugs-lab-scenarios.md`: the findings of single lab scenarios (helper and restore point, browser and menu probes, quiet MSI, managers, signatures, portable, look-alike, guard-junction).
 - `docs/bugs-ui.md`: the GUI: the black window from an agent shell, a frozen window, layout.

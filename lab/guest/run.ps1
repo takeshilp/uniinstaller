@@ -459,7 +459,7 @@ try {
     if ($sc.restorePoint -and -not $sc.force -and -not $sc.expect_begin_error) {
         # The restore point step runs after the last snapshot (s5) and nothing is compared after it: a real point makes Windows remove empty locale folders under
         # Program Files in the background shortly afterwards, which rule 10 (the scan changed the system) reads as a change when the point comes before a snapshot
-        # (docs/bugs-lab.md). The scenario's own program is gone by now, and the helper refuses an id it does not know, so a small extra program is installed
+        # (docs/bugs-lab-scenarios.md). The scenario's own program is gone by now, and the helper refuses an id it does not know, so a small extra program is installed
         # (labmachine.exe, per machine) and the point is requested for it, in a helper session of its own that restores nothing (helper-point.json).
         # Nothing here may stop the scenario: any failure is logged and the analyzer (rule 27) reports it.
         try {

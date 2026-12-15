@@ -69,6 +69,6 @@ saves the manifest.
 
 ## Lab
 Scenario `nsis-machine-svc` (key `restorePoint`): after the last snapshot (`s5`) the guest runs `Enable-ComputerRestore -Drive C:\` (logged, not fatal), installs a small extra program (`labmachine.exe`; the scenario's own program is gone and the helper refuses an unknown id) and starts a helper session of its own: `uni-lab helper-client ... --point=<app id>`
-sends only `RestorePoint` and writes `helper-point.json`; a failure there is logged and cannot stop the scenario. The step must stay after the last snapshot (docs/bugs-lab.md: Windows removes empty locale folders after a point). The restores at `s4r` use another helper session, whose COM security
+sends only `RestorePoint` and writes `helper-point.json`; a failure there is logged and cannot stop the scenario. The step must stay after the last snapshot (docs/bugs-lab-scenarios.md: Windows removes empty locale folders after a point). The restores at `s4r` use another helper session, whose COM security
 (`com-keeper`, started with every helper) is shown not to break the firewall and task restores. Analyzer rule 27: any answer passes and is reported; `unknown`, a
 created point without a sequence number, or a helper error is FAIL; a `comCode` is RISK. Run 20261209-143318 (2026-12-09): PASS; in the Sandbox guest System Restore works: outcome `created`, sequence number 2, no `comCode`; the `s4r` helper restores (firewall rules, the task) passed with the COM security set.

@@ -33,7 +33,7 @@ UNI_PREVIEW_DUMP=<absolute file> cargo test -p uni-core --test real_system real_
 UNI_PREVIEW_DUMP=<absolute file> UNI_TEST_GUARD=enforce cargo test -p uni-core --test real_system real_system_preview_dump -- --ignored --exact --nocapture
 # timing of every dry run and of the walks of the Program Files child folders (counts, ms and a walk digest only; compare runs taken back to back):
 cargo test --release -p uni-core --test real_system real_system_preview_timing -- --ignored --nocapture
-# roadmap 12 (docs/research.md section 12): the dump also for the scan a review runs (`ops::review_probe`; its lines start with `R<tab>`), timings of the review scan,
+# roadmap 12 (docs/research-results.md section 12): the dump also for the scan a review runs (`ops::review_probe`; its lines start with `R<tab>`), timings of the review scan,
 # the scheduled-tasks reader against the one-connection walk (equal result), and `batch::prepare` against the per-id `describe` (equal entries):
 UNI_PREVIEW_REVIEW=1 UNI_PREVIEW_DUMP=<absolute file> cargo test --release -p uni-core --test real_system real_system_preview_dump -- --ignored --exact --nocapture
 cargo test --release -p uni-core --test real_system real_system_review_timing -- --ignored --nocapture
@@ -86,7 +86,7 @@ result with an independent inventory (recall, false deletions, restore, resume a
   `-TimeoutMin <n>` caps a scenario (default 20; a guest finishes in about 10 s, so only `-TimeoutMin 0` exercises the timeout path); `-StopStale` stops a Windows Sandbox that is already running (only Windows Sandbox
   processes and `wsb stop` are ever used).
 - Runtime: a build takes about 30 s, a sandbox boot plus scenario about 30 s; a full run is a few minutes. Each launch opens a sandbox
-  window on the desktop. Agents should run it in the background. `-VGpu` gives the guest the virtual GPU (`<vGPU>Enable</vGPU>` in the `.wsb`); it was added to diagnose WebView2, which does not start in the guest even with it (docs/bugs-lab.md), so leave it off.
+  window on the desktop. Agents should run it in the background. `-VGpu` gives the guest the virtual GPU (`<vGPU>Enable</vGPU>` in the `.wsb`); it was added to diagnose WebView2, which does not start in the guest even with it (docs/bugs-lab-scenarios.md), so leave it off.
 - The scenarios `own-menu` and `portable` also build the product's own NSIS installer (`lab/build.ps1 -OwnSetup`, passed by `lab.ps1`; `portable` uses the release `uniinstaller.exe`, kept as `uniinstaller-release.exe`, because a debug build never elevates and the location rule of docs/portable.md is reached only by a release build): keyless (`target\lab\tauri-lab.json` sets
   `createUpdaterArtifacts: false`, `TAURI_SIGNING_PRIVATE_KEY*` is removed from the process), a few extra minutes; other scenarios skip it. Outside the lab,
   `npm run tauri build -- --bundles nsis --config target/lab/tauri-lab.json --config src-tauri/tauri.release.json` (after `cargo build --release -p uni-cli`) only checks that `src-tauri/nsis/hooks.nsh` compiles (never run the installer on the host).
@@ -149,7 +149,7 @@ npm run tauri build -- --config src-tauri/tauri.release.json     # after cargo b
 - Rotating the key: generate a new pair, put the new pubkey into `tauri.conf.json`, reset both secrets. Installed versions signed with
   the old key cannot auto-update and must be reinstalled manually.
 
-Moved out (2026-12-07): screenshots, the UI harness and the UI style are in docs/ui.md; the manual checks are in docs/manual-checks.md.
+Moved out (2026-12-07): screenshots, the UI harness and the UI style are in docs/ui.md; the manual checks are in docs/manual-checks.md and docs/manual-checks-sandbox.md.
 
 ## The signature worker's profile (roadmap 6b)
 `cargo test -p uni-core --test sig` (and any test that checks a signature with the default `WorkerCmd`) creates the per-user AppContainer profile `Uniinstaller.SigWorker` on the machine that runs it (registry keys under `HKCU\...\AppContainer` and `%LOCALAPPDATA%\Packages\uniinstaller.sigworker`). Remove it with `cargo test -p uni-core --test sig remove_the_profile -- --ignored` or `uniinstaller.exe --remove-sig-container`. `docs/measure/container-state.ps1` lists what a profile adds (read-only). See docs/signatures.md.

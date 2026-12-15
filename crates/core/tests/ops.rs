@@ -1228,7 +1228,7 @@ fn apply_at_ms_is_monotonic() {
     assert!(rec.at_ms > ahead, "{} must exceed {ahead}", rec.at_ms);
 }
 
-/// The variants added for firewall rules and usage traces serialize with fixed names and read back (docs/architecture.md).
+/// The variants added for firewall rules and usage traces serialize with fixed names and read back (docs/data-model.md).
 #[test]
 fn new_variants_round_trip() {
     let t = Target::FirewallRule { id: "{ID-1}".into() };

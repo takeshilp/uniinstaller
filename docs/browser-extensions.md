@@ -98,7 +98,7 @@ Scenario `browser-ext` (rule 30): see `docs/lab-scenarios-managers.md`.
 - S7: other users' signed-in profiles are not read for extensions (the plan's section I).
 - S8: Firefox `.xpi` files in the install folder and `distribution\` are not offered.
 - S9b: the lab steps `uni-lab browser list` and `delete` and the fixture-profile check in the lab. The manager is covered by sandbox tests with fixture profiles only.
-- The lab scenario `browser-ext`: run 20261211-210838 PASS after the lab fixes in docs/bugs-lab.md (15 found, 0 missed, 0 false deletions, one expected gap).
+- The lab scenario `browser-ext`: run 20261211-210838 PASS after the lab fixes in docs/bugs-lab-scenarios.md (15 found, 0 missed, 0 false deletions, one expected gap).
 
 ## Known limits
 Every limit is a `// shortcut:` comment in `browser.rs` and is listed in `docs/shortcuts-scan.md`, section "Browser extensions".

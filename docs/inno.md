@@ -8,7 +8,7 @@ scan offers afterwards. Code: `crates/core/src/inno.rs` (parser, capture, tiers)
 ## Value (honest)
 Measured on the owner's machine (2026-12-12, 9 programs with a log): after a clean uninstall the log adds **1** finding (`Roaming\com.skydimo.desktop`, user
 layouts); after a failed or partial uninstall 5 more paths at most (No Hesi's three `[UninstallDelete]` folders, `SendTo\ShareX.lnk`, Cheat Engine's
-`Lua documentation.lnk`). The research of 2026-11 said the same (docs/research.md section 11); the item was built because of the no-compromise rule.
+`Lua documentation.lnk`). The research of 2026-11 said the same (docs/research-results.md section 11); the item was built because of the no-compromise rule.
 What each trust tier keeps of this is in "Trust".
 
 ## Capture (`inno::capture`, called in `ops::begin` next to `msi::capture`)

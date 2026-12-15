@@ -393,7 +393,7 @@ fn link_targets(env: &Env) -> Vec<(PathBuf, PathBuf)> {
 }
 
 /// The reads of a scan that do not depend on the other programs, started as soon as the request knows its program, so they run while `others` and
-/// `anchors_of` run (docs/research.md, section 12). Each is the call the scan would make itself; a read the scan does not need or whose input differs
+/// `anchors_of` run (docs/research-results.md, section 12). Each is the call the scan would make itself; a read the scan does not need or whose input differs
 /// from the guess is dropped (its thread only reads and ends on its own) and the scan reads again, so a wrong guess costs time only. One per request:
 /// nothing is kept across requests and nothing is read before the uninstaller has finished (`scan_leftovers` starts it after its live-entry check).
 #[derive(Default)]

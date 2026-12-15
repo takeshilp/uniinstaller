@@ -537,9 +537,9 @@ const sNoSwitch = (e) => (e.reportOnly ? S.startupReadOnly[e.reportOnly] || S.st
 // Signatures (docs/signatures.md): display only, never a block or a permission. `SIG_OFFLINE_BUILD` is the Windows build of the lab run `sig-offline` that proved
 // the no-network claim; the page never says "без сети" about the check before it passes.
 // shortcut: the lab did not demonstrate the download of a missing Microsoft root (Windows never attempted it in the guest), so the line claims only revocation and issuer certificates, upgrade: a control that fires on a real machine or a newer build.
-const SIG_OFFLINE_BUILD = '26100.10075'; // run 20261212-044355, docs/lab-scenarios.md
+const SIG_OFFLINE_BUILD = '26100.10075'; // run 20261212-044355, docs/lab-scenarios-security.md
 // `SIG_CONTAINER_BUILD` is the Windows build of the lab run `sig-container` that proved the isolation (docs/signatures.md); the page never says "изолированном" before it passes.
-const SIG_CONTAINER_BUILD = '26100.10075'; // run 20261212-131032, docs/lab-scenarios.md
+const SIG_CONTAINER_BUILD = '26100.10075'; // run 20261212-131032, docs/lab-scenarios-security.md
 const looksMs = (g) => !g.microsoft && /microsoft/i.test(visRaw(g.name));
 const sigLine = (g) => (g.state === 'valid' ? S.sigValid(visRaw(g.name)) : g.state === 'none' ? S.sigNone : g.state === 'bad' ? S.sigBad[g.why] || S.sigBad.malformed : g.state === 'untrusted' ? S.sigUntrusted[g.why] || S.sigUntrusted.other : S.sigSkip[g.why] || S.sigSkip.failed);
 const sigKey = (p) => String(p).toLowerCase();

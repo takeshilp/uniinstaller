@@ -32,9 +32,12 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 
 ## Docs
 - `docs/development.md`: setup, commands, sandbox, lab, release and key management.
-- `docs/ui.md`: screenshots, the UI harness and the UI style.
-- `docs/manual-checks.md`: the manual checks that are not automated.
-- `docs/architecture.md`: crates, pipeline, data model, storage, statuses.
+- `docs/ui.md`: screenshots, running the UI harness and its self-tests, the UI style, the redesign notes.
+- `docs/ui-mocks.md`: what each feature's harness mock and self-test holds.
+- `docs/manual-checks.md`: the owner's manual checks on the real machine.
+- `docs/manual-checks-sandbox.md`: the manual GUI walks in sandbox mode.
+- `docs/architecture.md`: crates, pipeline, storage, statuses, icons, services and tasks.
+- `docs/data-model.md`: the data model: operations, plans, candidates, items, their fields and downgrade notes.
 - `docs/shortcuts.md`: the known-shortcuts list (every `// shortcut:` comment) for operations, elevation, the helper, backups, restore, locked files, batch, quiet, the command line and hidden programs, and the index of the other shortcut files.
 - `docs/shortcuts-scan.md`: the same for the scan side: scan, safety, references, handlers, protocols, tracing, installed together, MSI, Inno, MSIX, usage traces, firewall, launchers, look-alike folders, browser extensions.
 - `docs/shortcuts-force.md`: the same for forced removal and the window finder.
@@ -57,7 +60,7 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/helper.md`: the elevated helper: start and arguments, what runs where, the pipe, authentication, the request list, the session end, exit codes, GUI states.
 - `docs/elevation-checks.md`: elevation measurements, the lab probe and results, the owner's manual checks.
 - `docs/lab.md`: Windows Sandbox lab: commands, guard, snapshots, trace and hidden-entry scenarios.
-- `docs/lab-scenarios.md` and `docs/lab-scenarios-managers.md`: what each lab scenario and analyzer rule proves, with the measured runs (the second: Store packages, launchers, startup manager, browser extensions).
+- `docs/lab-scenarios.md`, `docs/lab-scenarios-security.md` and `docs/lab-scenarios-managers.md`: what each lab scenario and analyzer rule proves, with the measured runs (the second: store probe, helper, restore point, other users, RedirectionGuard, signatures, portable; the third: Store packages, launchers, startup manager, browser extensions).
 - `docs/locked.md`: locked files: who holds them (Restart Manager), close and retry, continuing after a restart, measurements.
 - `docs/services.md`: Windows services and scheduled tasks as leftovers: detection, blocks, apply, restore, measurements.
 - `docs/profiles.md`: other users' leftovers (report only): what is read, access states, never loading a hive, invariants, next steps, shortcuts.
@@ -88,9 +91,11 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/provisioned.md`: packages Windows installs for every new user (row 3a2): the `AppxAllUserStore` read, the provisioned-only hidden kind, "do not install for new users" (deprovision) and its undo, schema 4, the loss gate, the helper requests, the GUI, the lab scenario, the shortcuts.
 - `docs/redesign.md`: the owner's redesign specification (roadmap row R): layout, navigation, detail panel, removal steps, window sizes, three themes, colours, type, checks.
 - `docs/roadmap.md`: the owner's goal (no compromises, 2026-12-04) and every planned item in order, rejected and deferred ones included.
-- `docs/next-plan.md`: the detailed plan after 0.4.1: housekeeping, then releases 0.5 to 1.0 item by item, budget notes, owner decisions.
+- `docs/next-plan.md`: the detailed plan after 0.4.1: housekeeping, recall gaps, releases 0.8 to 1.0, budget notes, owner decisions.
+- `docs/next-plan-built.md`: the items of releases 0.5 to 0.7 as planned, all built.
 - `docs/competitors.md`: what Revo, BCU, Geek, IObit, HiBit and Wise do that we don't (roadmap rows 3a to 3r) and what was not taken, with reasons.
 - `docs/research.md`: research on speed and detection (2026-11): measurements, junction protection, installer file lists, rejected ideas, staged plan.
+- `docs/research-results.md`: the measured results of the research stages (speed, handle-based moves, Inno, speed after the scan features, rejected ideas re-evaluated).
 - `docs/bugs.md`: index of the verified pitfalls and fixed bugs, split by area:
   `docs/bugs-operations.md` (operations, locked files, restore, the store), `docs/bugs-scan.md` (detection and scanning),
-  `docs/bugs-lab.md` (the lab, Windows Sandbox, PowerShell 5.1), `docs/bugs-ui.md` (the GUI).
+  `docs/bugs-lab.md` (the lab, Windows Sandbox, PowerShell 5.1), `docs/bugs-lab-scenarios.md` (single lab scenarios' findings), `docs/bugs-ui.md` (the GUI).
