@@ -79,8 +79,7 @@ function Invoke-ProvisionedScenario {
     $null = Lab 'prov-state-app-0.json' @('prov-state', $appFamily)
     # Drift check of msix::NON_REMOVABLE (rule 41, a RISK only): Windows' NonRemovable families of this user against the families uni-lab warns about.
     $nr = @(Get-AppxPackage | Where-Object { $_.NonRemovable -and -not $_.IsFramework } | ForEach-Object { $_.PackageFamilyName } | Sort-Object)
-    [ordered]@{ families = $nr } | ConvertTo-Json | Set-Content "$out
-onremovable.json" -Encoding UTF8
+    [ordered]@{ families = $nr } | ConvertTo-Json | Set-Content "$out\nonremovable.json" -Encoding UTF8
     $null = Lab 'nonremovable-uni.json' @('non-removable')
     $list = Read-Json 'prov-list-0.json'
     $twinE = Get-PvEntry $list $pv.twinName; $appE = Get-PvEntry $list $pv.appName

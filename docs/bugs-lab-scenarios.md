@@ -126,3 +126,8 @@ Symptom: run 20261212-230658 ended FAIL with "the look-alike row ... is not a ca
 
 ## Rule 39 (guard-junction): the client read the helper's guard flags before the helper set them
 Symptom: the full run 20261213-000426 ended FAIL with "the helper started through a junction has RedirectionGuard flags '0'" although the helper's own `helper-serve.err` said `redirection guard: On`; earlier runs passed. Cause: `lab/guest/run.ps1` starts `helper-serve` and the client at once, and `helper_client` read `redirection_flags(server_pid)` as its first act. A helper started through a junction starts a little slower, so the read could land before the helper's first act turned the guard on. A race in the measurement, not in the product. Fix: the client polls the flags every 50 ms for up to 10 s until they are non-zero (`crates/lab/src/main.rs`); a helper that never sets them still reads 0 and fails. Verified: rerun 20261213-011618 PASS (`helperGuard` 1 for the junction-started helper).
+
+## msix-provisioned stopped with "Illegal characters in path" (2026-12-16)
+- Symptom: the full run 20261216-002825 gave ERROR for msix-provisioned: `Illegal characters in path.`, and every state after p0 was missing.
+- Cause: the edit that added the NonRemovable drift check wrote a real line break into the path string (`"$out` + newline + `onremovable.json"`): the `\n` of `$out\nonremovable.json` was read as an escape by the tool that wrote the file. A string may span lines in PowerShell, so the parser check reports 0 errors.
+- Fix: the path is on one line again. A parse check does not prove a lab script; a changed guest script needs its own scenario run.
