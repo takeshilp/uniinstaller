@@ -56,6 +56,10 @@ Journals are never deleted; the newest journal linked to a program supersedes ol
 `batches\b-<ms>.json` (sandbox: `<root>\data\batches`): one batch uninstall record each, ids `^b-[0-9]{1,20}$`, in the store of the process that ran it, never purged. See docs/batch.md.
 
 ## Data model
+Shortcuts round 3 (U1): `AppDetails.uninstaller_gone` (JSON `uninstallerGone`, skipped when None, display only: the uninstaller's file the core judged gone, docs/force.md),
+`NativeRun.uninstaller_missing` (JSON `uninstallerMissing`, skipped when false, stored in the manifest: the operation never ran an uninstaller; set only by
+`ops::begin_leftovers` before the first save, cleared from a client's run by `record_native`) and `OpSummary.uninstaller_missing` (History pill). Downgrade: an older build
+reads such an operation as one whose uninstaller ran and exited with no code.
 Rust sends codes (EvidenceCode, BlockCode, ItemStatus, OpStatus, Group); `ui/strings.js` maps them to Russian. Candidate ids are
 `target_key(target)`: `path:<norm>`, `key:<hive><view>:<lower path>`, `value:<same>|<lower name>`, stable across rescans.
 Schema 2 (stage 2) adds `Target::RegRevert { key, name, previous }` (ids `revert:<hive><view>:<lower path>|<lower name>`), `Group::Revert`,

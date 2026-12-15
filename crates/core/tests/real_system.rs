@@ -1593,3 +1593,20 @@ fn real_system_no_remove() {
         println!("  {} {}", a.id, a.display_name);
     }
 }
+
+/// Read-only (roadmap 14 round 3, U1): the programs whose uninstaller file is gone for no other reason (`ops::uninstallers_gone`), with the path, and how many
+/// listed programs name an uninstaller on each drive. Expected on the owner's machine (2026-12-14): LM Studio and the Silent Hill 2 mod.
+#[test]
+#[ignore = "reads the real registry and file system"]
+fn real_system_uninstallers_gone() {
+    let env = Env::system().unwrap();
+    let all = uni_core::inventory::list_programs(&env, true).unwrap();
+    let gone = ops::uninstallers_gone(&env, &all);
+    println!("{} of {} programs have a gone uninstaller:", gone.len(), all.len());
+    for (id, p) in &gone {
+        let name = all.iter().find(|a| a.id == *id).map_or("?", |a| a.display_name.as_str());
+        let d = ops::describe(&env, id).unwrap();
+        println!("  {id} | {name} | {} | describe agrees: {} | folder present: {:?}", p.display(), d.uninstaller_gone.as_deref() == Some(p.as_path()), all.iter().find(|a| a.id == *id).and_then(|a| a.install_location.as_ref()).map(|l| l.exists()));
+        assert_eq!(d.uninstaller_gone.as_deref(), Some(p.as_path()));
+    }
+}

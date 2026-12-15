@@ -33,6 +33,8 @@ mod quiet_run;
 pub use quiet_run::*;
 mod manager_run;
 pub use manager_run::*;
+mod leftovers;
+pub use leftovers::*;
 
 // shortcut: `OP_LOCK` is per process and `lock_op`'s file lock is per operation: a window that holds an operation's lock longer than
 // `OP_BUSY_WAIT` (an uninstaller run, a Restart Manager shutdown) makes another window answer `OP_BUSY` instead of waiting; what stays
@@ -225,7 +227,7 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
     };
     // A family only provisioned has no package of the current user: nothing to remove, only to stop installing for new users (docs/provisioned.md).
     if app.hidden == Some(HiddenReason::ProvisionedOnly) {
-        return Ok(AppDetails { app, launch: None, launch_error: Some(provision::PROV_ONLY.into()), trace: None, manager_refused: None, pkg_non_removable: false });
+        return Ok(AppDetails { app, launch: None, launch_error: Some(provision::PROV_ONLY.into()), trace: None, manager_refused: None, pkg_non_removable: false, uninstaller_gone: None });
     }
     if let Some(p) = &app.package {
         // A package has no uninstall command: the "launch" only binds the version the user saw (`package_full_name`); a blocked kind is a
@@ -241,7 +243,7 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
             ..Default::default()
         });
         let pkg_non_removable = crate::msix::likely_non_removable(p);
-        return Ok(AppDetails { app, launch, launch_error: blocked, trace: None, manager_refused: None, pkg_non_removable });
+        return Ok(AppDetails { app, launch, launch_error: blocked, trace: None, manager_refused: None, pkg_non_removable, uninstaller_gone: None });
     }
     // A Scoop or Chocolatey program without an Uninstall entry: the manager's command is its launch (docs/package-managers.md).
     if crate::manager::is_manager_id(&app.id) {
@@ -250,7 +252,7 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
             Err(e) => (None, Some(e)),
         };
         let manager_refused = refused(env, launch.as_ref());
-        return Ok(AppDetails { app, launch, launch_error, trace: None, manager_refused, pkg_non_removable: false });
+        return Ok(AppDetails { app, launch, launch_error, trace: None, manager_refused, pkg_non_removable: false, uninstaller_gone: None });
     }
     let (launch, launch_error) = match app.uninstall_string.as_deref() {
         None => (None, Some("no uninstall command".to_string())),
@@ -276,7 +278,9 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
     };
     let trace = trace::find_for(env, &app, false).map(|x| x.1);
     let manager_refused = refused(env, launch.as_ref());
-    Ok(AppDetails { app, launch, launch_error, trace, manager_refused, pkg_non_removable: false })
+    // the file the command names is gone: the card offers the leftovers of the program instead of an uninstall (`leftovers::uninstallers_gone`)
+    let uninstaller_gone = if launch_error.as_deref() == Some(crate::command::EXE_NOT_FOUND) { leftovers::gone_of(env, &app, programs) } else { None };
+    Ok(AppDetails { app, launch, launch_error, trace, manager_refused, pkg_non_removable: false, uninstaller_gone })
 }
 
 /// Every other listed program, hidden ones included (an entry Apps & Features hides is still installed software that may own what we
@@ -358,7 +362,7 @@ pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let pre = crate::scan::prefetch(env, &d.app, d.launch.as_ref(), None, None);
     let (others, unread) = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);
-    let mut plan = crate::scan::scan_pre(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None, None, &[], &[], &[], pre)?;
+    let mut plan = crate::scan::scan_pre(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None, None, &[], &[], &[], pre, false)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     Ok(plan)
@@ -567,7 +571,7 @@ pub fn review_probe(env: &Env, app_id: &str) -> Result<Plan> {
     let (others, unread) = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);
     let ext_ids = c.ext_ids.unwrap_or_default();
-    let mut plan = crate::scan::scan_pre(env, &d.app, Some(&launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, c.msi.as_ref(), c.inno.as_ref(), &c.links.unwrap_or_default(), &ext_ids, &c.aumids, pre)?;
+    let mut plan = crate::scan::scan_pre(env, &d.app, Some(&launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, c.msi.as_ref(), c.inno.as_ref(), &c.links.unwrap_or_default(), &ext_ids, &c.aumids, pre, false)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     Ok(plan)
@@ -791,6 +795,7 @@ pub fn record_native(env: &Env, op_id: &str, run: NativeRun) -> Result<Operation
     native_runnable(&op)?;
     // a tool's output is the client's word: kept within the size a run keeps itself
     let mut run = run;
+    run.uninstaller_missing = false; // only `begin_leftovers` says an uninstaller was missing; a client's word is not taken
     run.pending_renames = crate::pending::bound(std::mem::take(&mut run.pending_renames));
     if let Some(t) = run.tool.as_mut() {
         t.output = t.output.chars().take(crate::native::TOOL_OUTPUT_MAX).collect();
@@ -939,7 +944,11 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     let (others, unread) = others(env, &op.app)?;
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
-    let mut plan = crate::scan::scan_pre(env, &op.app, Some(&op.launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids, &op.aumids, pre)?;
+    // No uninstaller ran (`begin_leftovers`): a program folder that is still there is never confirmed, and the install journal is used only when the program's
+    // files are gone (its facts stay on the plan for display either way).
+    let leftovers_only = native.as_ref().is_some_and(|n| n.uninstaller_missing);
+    let journal = tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j).filter(|_| !(leftovers_only && crate::scan::leftovers_folder_present(env, &op.app, &op.launch)));
+    let mut plan = crate::scan::scan_pre(env, &op.app, Some(&op.launch), &others, false, journal, op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids, &op.aumids, pre, leftovers_only)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
@@ -2424,9 +2433,16 @@ pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
         };
     }
     // A launcher run has no exit code to judge (the hand-off's code means nothing); it counts as seen to the end when the game was seen going.
-    let bad_exit = n.is_some_and(|n| n.launcher_gone_ms.is_none() && !matches!(n.exit_code, Some(0) | Some(3010) | Some(1641)));
+    // A leftovers-only operation (no uninstaller ran): no exit code and an orphaned entry are what it starts from; the warnings are the entry that stayed
+    // (`verify.app_still_listed`) and a program folder that is still on disk, which the operation never removes.
+    let missing = n.is_some_and(|n| n.uninstaller_missing);
+    let bad_exit = !missing && n.is_some_and(|n| n.launcher_gone_ms.is_none() && !matches!(n.exit_code, Some(0) | Some(3010) | Some(1641)));
     let unfinished = n.is_some_and(|n| n.timed_out || n.stopped_by_user);
-    if op.verify.as_ref().is_some_and(|v| v.app_still_listed || !v.reappeared.is_empty()) || op.entry_after == Some(EntryState::Orphaned) || bad_exit || unfinished {
+    let folder_left = missing && op.plan.as_ref().is_some_and(|p| matches!(&p.install_dir_status, DirStatus::Rejected { reason } if reason == LEFTOVERS_FOLDER_PRESENT));
+    if folder_left && !op.verify.as_ref().is_some_and(|v| v.app_still_listed || !v.reappeared.is_empty()) {
+        return (OpStatus::CompletedWithWarnings, Some(LEFTOVERS_FOLDER_PRESENT.into()));
+    }
+    if op.verify.as_ref().is_some_and(|v| v.app_still_listed || !v.reappeared.is_empty()) || (op.entry_after == Some(EntryState::Orphaned) && !missing) || bad_exit || unfinished {
         return (OpStatus::CompletedWithWarnings, Some("verification found something to look at".into()));
     }
     (OpStatus::Completed, None)
@@ -2452,6 +2468,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         browser: is_browser_op(op),
         provision: is_provision_op(op),
         manager: op.native.as_ref().and_then(|n| n.tool.as_ref()).and_then(|t| t.kind),
+        uninstaller_missing: op.native.as_ref().is_some_and(|n| n.uninstaller_missing),
         retention_from_ms: None,
     }
 }
@@ -2807,6 +2824,26 @@ mod tests {
         let mut o = op(Some(run()), Some(Gone), vec![item(Removed), item(NotFound)]);
         o.verify = Some(Verify { app_still_listed: false, reappeared: vec![], rescan_may_find: 0 });
         assert_eq!(st(&o), OpStatus::Completed);
+        // leftovers only (no uninstaller ran): no exit code and an orphaned entry do not warn by themselves; the entry that stayed and a folder that is still there do
+        let missing = NativeRun { exit_code: None, uninstaller_missing: true, ..run() };
+        assert_eq!(st(&op(Some(missing.clone()), Some(Orphaned), vec![])), OpStatus::AwaitingReview);
+        let mut o = op(Some(missing.clone()), Some(Orphaned), vec![item(Removed)]);
+        assert_eq!(st(&o), OpStatus::Completed);
+        o.entry_after = Some(Gone);
+        assert_eq!(st(&o), OpStatus::Completed);
+        o.verify = Some(Verify { app_still_listed: true, reappeared: vec![], rescan_may_find: 0 });
+        assert_eq!(overall_status(&o), (OpStatus::CompletedWithWarnings, Some("verification found something to look at".to_string())));
+        o.verify = Some(Verify { app_still_listed: false, reappeared: vec![], rescan_may_find: 0 });
+        let plan: Plan = serde_json::from_str(&format!(
+            r#"{{"schema":1,"createdMs":1,"appId":"x","dryRun":false,"installDir":null,"installDirStatus":{{"type":"rejected","reason":"{LEFTOVERS_FOLDER_PRESENT}"}},"corroborated":false,"stillRunning":[],"candidates":[]}}"#
+        ))
+        .unwrap();
+        o.plan = Some(plan);
+        assert_eq!(overall_status(&o), (OpStatus::CompletedWithWarnings, Some(LEFTOVERS_FOLDER_PRESENT.to_string())));
+        // the same plan on an operation that did run an uninstaller says nothing of the kind
+        let mut o2 = op(Some(run()), Some(Gone), vec![item(Removed)]);
+        o2.plan = o.plan.clone();
+        assert_eq!(st(&o2), OpStatus::Completed);
         // restore: requires at least one restorable item, all with a restore result
         let mut a = item(Removed);
         a.quarantine = Some(PathBuf::from(r"C:\q\1_a"));

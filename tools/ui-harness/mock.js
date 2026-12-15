@@ -176,9 +176,12 @@
     plan.candidates[plan.candidates.length - 3].selected = false;
     plan.candidates[plan.candidates.length - 2].tier = 'review';
   }
+  const DEAD = 'C:\\Sandbox\\Blue Notes\\unins000.exe', isDead = is('listdead', 'carddead', 'confirmdead', 'reviewdead', 'deadsb'); // U1: the uninstaller file is gone
+  if (is('reviewdead', 'deadsb')) { plan.installDirStatus = { type: 'rejected', reason: 'LEFTOVERS_FOLDER_PRESENT' }; plan.installDir = 'C:\\Sandbox\\Blue Notes'; }
   if (is('reviewwarn')) { plan.stillRunning = ['unins000.exe', 'au_.exe']; plan.installDirStatus = { type: 'notSet' }; }
   const items = plan.candidates.filter((x) => x.selected).map((x) => ({ candidateId: x.id, target: x.target, status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null }));
   const op = { id: 'op-1', createdMs: 1795000000000, app: apps[1], status: 'completed', statusDetail: null, plan, items, native: { exitCode: 0 }, forced: null, protected: false, launch: { exe: 'x', args: '' }, verify: { appStillListed: false, reappeared: [] }, backupBytes: 52428800 };
+  if (isDead) op.native = { exitCode: 0, uninstallerMissing: true };
   const steamLaunch = { raw: '"C:\\Sandbox\\Steam\\steam.exe" steam://uninstall/4242', exe: 'C:\\Sandbox\\Steam\\steam.exe', args: 'steam://uninstall/4242', argv: ['steam://uninstall/4242'], msiProduct: null, packageFullName: null,
     launcher: { kind: 'steam', appId: '4242', library: 'C:\\Sandbox\\Steam2\\steamapps', installDir: 'C:\\Sandbox\\Steam2\\steamapps\\common\\Sandbox Game' } };
   if (isSteam) {
@@ -333,7 +336,9 @@
     reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
     batch_interrupted: () => (is('bannerbatch', 'bannerstack') ? [{ ...batchRecord, endedMs: null, items: [batchRecord.items[0], { appId: 'HKCU64:a', name: 'Audio Studio' }, { appId: 'HKCU64:c', name: 'Cloud Sync Client' }] }] : []),
     update_check: () => { (window.__calls = window.__calls || []).push({ name: 'update_check' }); return is('bannerupdate', 'bannerstack') ? '0.4.0' : null; },
-    describe_app: (a) => (is('cardloading') ? never() : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
+    dead_entries: () => (isDead ? [['HKCU64:b', DEAD]] : []),
+    leftovers_only: (a) => { window.__leftArgs = a; return { ...op, status: 'awaitingReview' }; },
+    describe_app: (a) => (is('cardloading') ? never() : isDead ? { app: apps[1], launch: null, launchError: 'executable not found', uninstallerGone: DEAD, trace: null} : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
       : is('cardmachine') ? { app: apps[0], launch: { exe: 'C:\\Program Files\\Audio Studio\\unins000.exe', args: '/SILENT' }, launchError: null, trace: null }
       : is('cardhidden', 'confirmhidden', 'cardnoremove') ? { app: { ...apps[1], hidden: is('cardnoremove') ? 'noRemove' : 'systemComponent' }, launch: { exe: 'MsiExec.exe', args: '/X{00000000-1111-2222-3333-444444444444}' }, launchError: null, trace: null }
       : { app: is('looksb', 'progsb', 'panelsb', 'panelrailsb', 'panelnarrowsb') && a && apps.find((q) => q.id === a.id) || apps[1], launch: { exe, args: '' }, launchError: null, trace: is('cardtrace') ? { trusted: true, createdMs: 1794000000000 } : null }),
@@ -2074,12 +2079,15 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     if (s === 'menu') await click('[data-act="more-menu"]');
+    if (s === 'listdead') await wait(300);
     if (s === 'search') await type('#q', 'no');
     if (s === 'searchnone') await type('#q', 'zzz');
     if (s === 'hidden') await click('[data-act="show-hidden"]');
     if (s === 'pick') { await click('[data-act="pick-start"]'); await click('[data-act="pick"][data-id="HKCU64:b"]'); }
     if (s === 'pick3') { await click('[data-act="pick-start"]'); for (const id of ['b', 'a', 'f']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]'); }
-    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardnoremove', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands', 'unblocksb', 'unblockreview', 'unblockdialog'].includes(s)) await openB();
+    if (['card', 'carderr', 'cardmachine', 'cardhidden', 'cardnoremove', 'carddead', 'confirmdead', 'reviewdead', 'cardtrace', 'cardloading', 'confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands', 'unblocksb', 'unblockreview', 'unblockdialog'].includes(s)) await openB();
+    if (['confirmdead', 'reviewdead'].includes(s)) await click('[data-act="confirm"]');
+    if (s === 'reviewdead') await click('[data-act="modal-leftovers"]');
     if (['confirm', 'confirmhidden', 'confirmcomponent', 'running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands', 'unblocksb', 'unblockreview', 'unblockdialog'].includes(s)) await click('[data-act="confirm"]');
     if (['running', 'runningsb', 'outreboot', 'outfail', 'outfailos', 'outforce', 'outforcegone', 'rightsop', 'rightsopsb', 'reviewop', 'reviewallsb', 'reviewfwsb', 'applying', 'modalsb', 'lookalikecandsb', 'lookalikecands', 'unblocksb', 'unblockreview', 'unblockdialog'].includes(s)) await click('[data-act="modal-run"]');
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
@@ -2316,6 +2324,28 @@
     if (s === 'startupdelsb') { await click('[data-act="startup-del-ask"]'); await wait(150); }
     if (s === 'startupsvcsb') { await click('[data-act="stoggle"][data-id="service:18"]'); await wait(150); }
     if (s === 'startuptoastsb') { await click('[data-act="stoggle"][data-id="run:1"]'); await wait(200); }
+    // U1 (docs/force.md): a program whose uninstaller file is gone: the list marker, the card, the dialog, then straight to the leftovers review
+    if (s === 'deadsb') try {
+      const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 600)));
+      const q = (sel) => document.querySelector(sel);
+      await wait(400);
+      const rowText = (id) => txt('[data-act="open"][data-id="HKCU64:' + id + '"]');
+      ok('list: the dead program has the marker, a live one has none', /нет деинсталлятора/.test(rowText('b')) && !/нет деинсталлятора/.test(rowText('a')));
+      { const p = q('[data-act="open"][data-id="HKCU64:b"] .deadmark'), nl = q('[data-act="open"][data-id="HKCU64:b"] .pub'); const pr = p && p.getBoundingClientRect(), nr = nl && nl.getBoundingClientRect(); ok('list: the marker is visible in the publisher line (' + JSON.stringify([pr && [pr.top, pr.bottom, pr.right], nr && [nr.top, nr.bottom, nr.right]]) + ')', !!pr && pr.width > 0 && pr.right <= nr.right + 1); }
+      await openB(); await wait(150);
+      ok('card: the strip names the missing file, no launch error title', /Деинсталлятор не найден: C:\\Sandbox\\Blue Notes\\unins000\.exe/.test(txt('#panel')) && !/не удаётся запустить/.test(txt('#panel')));
+      const bt = q('#panel [data-act="confirm"]');
+      ok('card: the destructive button says "remove the leftovers" and is enabled', !!bt && /Удалить остатки/.test(bt.textContent) && !bt.disabled);
+      await click('[data-act="confirm"]'); await wait(100);
+      const dl = txt('.dialog');
+      ok('dialog: the full path, the one honest sentence, no command line box', /unins000\.exe/.test(dl) && /не может проверить, что программа удалена/.test(dl) && !q('.dialog [data-act="quiet-on"]') && !q('.dialog [data-act="rp-want"]'));
+      ok('dialog: the go button is the leftovers one', !!q('.dialog [data-act="modal-leftovers"]') && !q('.dialog [data-act="modal-run"]'));
+      await click('[data-act="modal-leftovers"]'); await wait(300);
+      ok('flow: leftovers_only got the shown path, no uninstall ran', !!window.__leftArgs && window.__leftArgs.shown === 'C:\\Sandbox\\Blue Notes\\unins000.exe' && window.__leftArgs.id === 'HKCU64:b');
+      ok('review: the folder strip names the folder and does not offer its files', /Папка программы на месте: C:\\Sandbox\\Blue Notes\./.test(txt('#main')));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
     if (s === 'startupkeyssb') try {
       const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
       let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));

@@ -52,6 +52,10 @@ Checks only a person can do on the real machine (an agent never elevates here). 
 - References card in the GUI (sandbox only, ПЕСОЧНИЦА pill): see "Manual walk" in `docs/references.md`.
 - "Кто ссылается на файл" in the GUI (sandbox only, ПЕСОЧНИЦА pill): see "Manual walk" in `docs/who-references.md`.
 - Running screen with a slow uninstaller and "Не ждать дальше".
+- Leftovers only (shortcuts round 3 U1; the owner, with the release build, on the real machine: LM Studio's dead entry, uninstaller on a disk that is gone): the list
+  row shows "нет деинсталлятора" in the publisher line; the card says "Деинсталлятор не найден: <path>." and the button is "Удалить остатки…"; the dialog shows the
+  path and the one sentence; run, review (no "Файлы программы" group for a folder that is still there, the strip names it), apply, then restore from History and see the
+  entry and the files return. Not run by an agent.
 - Mark-of-the-Web on an installer (NOT run by the agent: it can pop a security dialog on the desktop). In the sandbox GUI: write
   `Set-Content -LiteralPath "<sandbox>\installers\sandbox-traced-setup.cmd" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"`, trace the
   installer again and note whether a security prompt appears, whether the run fails or waits, and what the result screen shows; then

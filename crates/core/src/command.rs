@@ -7,7 +7,10 @@ use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::UI::Shell::CommandLineToArgvW;
 use windows::core::PCWSTR;
 
-const EXE_EXT: &[&str] = &["exe", "com", "bat", "cmd"];
+pub const EXE_EXT: &[&str] = &["exe", "com", "bat", "cmd"];
+
+/// The text of the error when the file a command names is not there (`ops::uninstaller_gone` tells this error from every other one).
+pub const EXE_NOT_FOUND: &str = "executable not found";
 
 /// The text of the refusal when a path cannot be looked at (access denied, an untrusted junction): "present" would grant a launch here, so the
 /// command is not parsed at all and never falls back to a shorter prefix (docs/redirection-guard.md, class B).
@@ -42,7 +45,7 @@ pub fn split_command(s: &str, system_dir: &Path, look: &dyn Fn(&Path) -> Look) -
         if is_local_abs(&p) {
             (p, tail)
         } else {
-            (resolve_bare(first, system_dir, look)?.ok_or("executable not found")?, tail)
+            (resolve_bare(first, system_dir, look)?.ok_or(EXE_NOT_FOUND)?, tail)
         }
     } else {
         // Probe from the longest prefix to the shortest, so `C:\Program Files\x.exe` never resolves to `C:\Program`.
@@ -67,7 +70,7 @@ pub fn split_command(s: &str, system_dir: &Path, look: &dyn Fn(&Path) -> Look) -
             Some(f) => f,
             None => {
                 let (tok, tail) = s.split_once(' ').unwrap_or((s, ""));
-                (resolve_bare(tok, system_dir, look)?.ok_or("executable not found")?, tail.trim_start().to_string())
+                (resolve_bare(tok, system_dir, look)?.ok_or(EXE_NOT_FOUND)?, tail.trim_start().to_string())
             }
         }
     };
@@ -126,7 +129,7 @@ pub fn parse_with(raw: &str, system_dir: &Path, product_code: Option<&str>, look
     match look(&exe) {
         Look::File => {}
         Look::Unknown => return Err(CANNOT_LOOK.into()),
-        _ => return Err("executable not found".into()),
+        _ => return Err(EXE_NOT_FOUND.into()),
     }
     let argv = argv_of(&tail);
     Ok(Launch { raw: raw.to_string(), exe, args: tail, argv, msi_product, package_full_name: None, launcher: None, ..Default::default() })

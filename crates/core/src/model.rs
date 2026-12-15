@@ -409,6 +409,10 @@ pub struct AppDetails {
     /// A package Windows most likely refuses to remove (`msix::likely_non_removable`): a warning before the click, never a block. Display only; not stored in a manifest.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pkg_non_removable: bool,
+    /// The file the program's uninstall command names is gone from a mounted local NTFS volume (`ops::uninstaller_gone`): the card offers "Удалить остатки"
+    /// instead of an uninstall. Display and routing only; `ops::begin_leftovers` judges again. Not stored in a manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uninstaller_gone: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -454,6 +458,10 @@ pub struct NativeRun {
     /// `ops::record_locked`, never taken from a client. Absent when 0.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub restart_finishes: usize,
+    /// The uninstaller's file was gone and no uninstaller ran: a leftovers-only operation (`ops::begin_leftovers`, docs/force.md). Set by the core when it makes the
+    /// operation, never taken from a client (`record_native` clears it). Absent (false) otherwise; an older build reads the operation as one whose uninstaller ran.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uninstaller_missing: bool,
 }
 
 /// What a package manager's command printed: the first and last 32 KB (`native::run_tool`), decoded and cleaned.
@@ -1751,6 +1759,9 @@ pub struct OpSummary {
     /// The operation ran a package manager's command (the History list shows its pill).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<ManagerKind>,
+    /// The operation never ran an uninstaller: its file was gone and the leftovers were searched alone (the History list shows its pill).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uninstaller_missing: bool,
     /// Set only by `ops::history`: when the backup starts to age (`ops::retention_from`); None when the sweep never ages it out. Never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_from_ms: Option<u64>,

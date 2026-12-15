@@ -68,6 +68,12 @@ Moved to `docs/helper.md`: start, the pipe, authentication, the requests, the se
   removed for good, stop and delete non-Windows services and tasks that reference a gone program's folder (backed up), delete the user's own and machine-wide file-type keys the scan offered (command shells, protocol and ProgID keys, extension keys or their default values, docs/protocols.md; backed up), delete the `Software\Microsoft\<product>` key of an allow-list product (docs/safety.md) and usage-trace values (docs/usage-traces.md; backed up), remove firewall rules of a gone program's folder by id and, at restore, create again only the rules the helper removed, from the protected store's backup, only for an `App` inside the operation's confirmed folder (docs/firewall.md), close window programs that hold an operation's locked files, restore, delete the backup of an operation of the protected store (`ops::purge`: only that operation's own `q` folder, found by its id), and turn automatic deletion of the protected store's backups on or shorten its period down to 7 days (`SetBackupSettings`: strictly weaker than `Purge`, which deletes a chosen backup now).
   It cannot run any program elevated, write chosen data (the one exception is the protected store's backup settings: two bounded fields, a switch and a period of 7 to 3650 days), create services or tasks, read other users' stores or touch the user store.
 
+## Leftovers-only operations in the protected store (shortcuts round 3, U1)
+A same-user process that writes an HKCU Uninstall entry gets only a user-store operation (`BeginLeftovers` refuses it in the protected store with `LEFTOVERS_USER_ENTRY`).
+One that deletes a user-writable uninstaller of a per-machine program, or a hijacked helper connection, can start a protected leftovers-only operation for a listed
+program whose rows are name-matched machine-wide places, with no vendor uninstaller in between. Every hard block, the shown-path binding and the user's review still
+apply; this is the same class as the threat model above (a hijacked connection can start operations for listed programs).
+
 ## Debug builds and tests
 - `elevation::run_elevated` (the only place that asks Windows for rights; `relaunch_elevated` and `restart_as_admin` are gone) returns `DEBUG_NO_ELEVATION` in a debug build before it touches the API. The
   unit test uses a missing exe, so a broken guard fails with "file not found" instead of elevating.

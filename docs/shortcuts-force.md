@@ -36,3 +36,10 @@ finder; the index and the other areas are in `docs/shortcuts.md`. Moved here unc
   9. The page keeps one finder state; a second pick replaces the first. Upgrade: none needed, the core runs one pick or mapping at a time.
   10. The picker has no automated test of the live overlay (it needs a running Tauri app and an unlocked desktop); the watchdog and the panic guard are checked by reading only. Upgrade: a mock-runtime test with an injected restore callback.
   11. The minimize after `Ready` and the restore are queued to the main thread separately; a pick ended within a few milliseconds of `Ready` could restore before the minimize is handled. Upgrade: send the minimize through the same `run_on_main_thread` queue as the restore.
+
+- Leftovers only (`ops/leftovers.rs`, docs/force.md; four comments `// shortcut:` at `uninstaller_gone`):
+  1. The verdict needs the uninstaller's file absent on a mounted local NTFS volume; another disk given the same letter makes a program on the missing disk look gone when
+     other programs on that letter still resolve (the dialog shows the path; everything is backed up). The drive rule catches a whole missing disk. Upgrade: the volume serial at install time.
+  2. Launcher URLs, Burn, InstallShield and shared hosts are never judged gone, so their dead entries keep the dead end. Upgrade: a rule per kind with its own test.
+  3. A present program folder is not removed here; the user goes to "Удалить по пути" (the result screen offers it).
+  4. A dead program is removed in the window only: no batch, no CLI, no restore point. Upgrade: `uni uninstall --leftovers-only` with its own `--seen` binding.

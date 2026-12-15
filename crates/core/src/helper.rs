@@ -22,7 +22,7 @@ use std::io::{self, Read, Write};
 use crate::wide;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
@@ -63,6 +63,10 @@ pub mod exit {
 pub enum Request {
     Hello { proto: u32, nonce: String },
     Begin { app_id: String, hidden_ok: bool },
+    /// Starts a leftovers-only operation for a program whose uninstaller file is gone (`ops::begin_leftovers`, docs/force.md): an id, the hidden confirmation and the
+    /// path the user was shown (the core compares it with its own verdict and uses its own path). HKCU-only entries are refused (`LEFTOVERS_USER_ENTRY`: the user
+    /// store's). Additive, so `PROTO` stays 1.
+    BeginLeftovers { app_id: String, hidden_ok: bool, shown: PathBuf },
     BeginForced { picked: PathBuf, name: String, publisher: Option<String>, uninstaller: Option<PathBuf> },
     Native { op_id: String, run: NativeRun },
     Scan { op_id: String },
@@ -470,6 +474,7 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
     let r: Result<Reply> = match req {
         Request::Hello { .. } => Err(Error("hello was already sent".into())),
         Request::Begin { app_id, hidden_ok } => begin(env, s, &app_id, hidden_ok),
+        Request::BeginLeftovers { app_id, hidden_ok, shown } => begin_leftovers(env, s, &app_id, hidden_ok, &shown),
         Request::RestorePoint { app_ids } => point(env, s, app_ids),
         Request::BeginForced { picked, name, publisher, uninstaller } => op_reply(ops::begin_forced(env, &picked, &name, publisher.as_deref(), uninstaller.as_deref())),
         Request::Native { op_id, run } => op_reply(ops::record_native(env, &op_id, run)),
@@ -520,14 +525,26 @@ fn begin_browser(env: &Env, items: &[SeenEntry]) -> Result<Operation> {
     ops::begin_browser(env, items)
 }
 
-/// Starts an operation, but never for the program the client itself lives in.
-fn begin(env: &Env, s: &mut Session, app_id: &str, hidden_ok: bool) -> Result<Reply> {
+/// Refuses the program the client itself lives in.
+fn refuse_own_client(env: &Env, s: &Session, app_id: &str) -> Result<()> {
     if let Ok(d) = ops::describe(env, app_id)
         && let Some(dir) = d.app.install_location.as_deref()
         && paths::same_or_inside(&s.client_exe, dir)
     {
         return Err(Error("refusing to uninstall Uniinstaller itself".into()));
     }
+    Ok(())
+}
+
+/// A leftovers-only operation (the helper's own verdict, bound to the shown path), never for the program the client lives in.
+fn begin_leftovers(env: &Env, s: &Session, app_id: &str, hidden_ok: bool, shown: &Path) -> Result<Reply> {
+    refuse_own_client(env, s, app_id)?;
+    Ok(Reply::Op { op: Box::new(ops::begin_leftovers(env, app_id, hidden_ok, shown)?) })
+}
+
+/// Starts an operation, but never for the program the client itself lives in.
+fn begin(env: &Env, s: &mut Session, app_id: &str, hidden_ok: bool) -> Result<Reply> {
+    refuse_own_client(env, s, app_id)?;
     let op = ops::begin(env, app_id, hidden_ok)?;
     // The point the client asked for before this program (display only): a failed note never fails the begin.
     let op = match restore_point::take(&mut s.point, app_id, now_ms()) {
@@ -847,6 +864,9 @@ mod tests {
         assert_eq!(parse_request(&serde_json::to_vec(&native).unwrap()).unwrap(), native, "a native run round-trips");
         let forced = Request::BeginForced { picked: PathBuf::from(r"C:\x\y.exe"), name: "N".into(), publisher: None, uninstaller: None };
         assert_eq!(parse_request(&serde_json::to_vec(&forced).unwrap()).unwrap(), forced);
+        let leftovers = Request::BeginLeftovers { app_id: "HKLM64:X".into(), hidden_ok: false, shown: PathBuf::from(r"D:\x\un.exe") };
+        assert_eq!(parse_request(&serde_json::to_vec(&leftovers).unwrap()).unwrap(), leftovers);
+        assert!(parse_request(br#"{"type":"beginLeftovers","appId":"a","hiddenOk":false,"shown":"D:\\x","exe":"C:\\y"}"#).is_err(), "an unknown field is refused");
     }
 
     /// The size limits of a restore point request are the helper's own, checked before anything is described or made.

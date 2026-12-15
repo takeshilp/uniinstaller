@@ -135,7 +135,7 @@ const state = {
   update: null, updating: false,
   trace: null,
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
-  source: 'all', pkgSizes: {}, packagesError: null, pkg: null,
+  source: 'all', pkgSizes: {}, deadEntries: {}, packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null, prov: null,
   mentions: null, mopen: new Set(['g:program']),
   force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
@@ -829,7 +829,7 @@ const historyRow = (h) => {
     <span class="grow"><div class="name">${esc(op.startup ? S.startupOpName : op.browser ? S.browserOpName : op.appName)}</div>
       <div class="muted">${esc([fmtDate(op.createdMs), op.provision ? '' : S.objects(op.itemCount), backupNote(op), due?.note].filter(Boolean).join(' · '))}</div></span>
     ${due?.due ? pill(['warn', S.histDuePill]) : ''}${op.package ? pill(['muted', S.srcStore]) : ''}${op.provision ? pill(['muted', S.provHistPill]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
-    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${op.startup ? pill(['muted', S.startupOpPill]) : ''}${op.browser ? pill(['muted', S.browserOpPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
+    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${op.uninstallerMissing ? pill(['muted', S.noUninstallerOpPill]) : ''}${op.startup ? pill(['muted', S.startupOpPill]) : ''}${op.browser ? pill(['muted', S.browserOpPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
 };
 
 // The search and the total of the history: a plain filter by program name, the sum counts only backups that still exist.
@@ -868,6 +868,8 @@ function filtered() {
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
 // A game that Steam removes: told from the uninstall command alone (no describe per row), the card reads the launcher's own files.
 const isSteamEntry = (a) => /steam:\/\/uninstall\/\d+/i.test(a.uninstallString || '');
+// the marker sits in the publisher line: a pill beside the name would be wrapped out of sight in a narrow row (the name line clips)
+const deadMark = (a) => (state.deadEntries[a.id] ? `<span class="deadmark" title="${esc(S.uninstallerGone(state.deadEntries[a.id]))}">${S.noUninstallerMark} · </span>` : '');
 const hiddenPill = (a) => (isSteamEntry(a) ? `<span class="pill muted">${S.launcherPill}</span>` : '') + (a.hidden && !provOnly(a) ? `<span class="pill warn" title="${esc(S.hiddenReason[a.hidden] || a.hidden)}">${S.hiddenPill}</span>` : '') + sourcePill(a) + provPill(a) + mgrPills(a);
 // Scoop and Chocolatey (a program of the list a Chocolatey package owns gets the pill too) and what winget knows: its id and an offered upgrade.
 const mgrPills = (a) => {
@@ -899,7 +901,7 @@ const progRow = (a) => `
     <button class="prow" data-act="open" data-id="${esc(a.id)}" ${a.id === state.appId ? 'aria-current="true"' : ''}>
       ${appTile(a, 'sm')}
       <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span>
-        <span class="pub">${esc(a.publisher || S.unknown)}</span></span>
+        <span class="pub">${deadMark(a)}${esc(a.publisher || S.unknown)}</span></span>
       <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>${ic('\uE76C')}
     </button>`;
 function renderList() {
@@ -949,12 +951,13 @@ function cardPanel(d) {
   const kv = [[S.kVersion, a.displayVersion ? esc(a.displayVersion) : S.unknown], [S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown],
     [S.kDate, esc(longYmd(a.installDate) || S.unknown)], [S.kAccess, a.perUser ? S.onlyMe : S.forAll], [S.kSource, esc(sourceName)]];
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn() ? strip('warn', S.perMachineWarn, grantBtn()) : '';
-  const err = d.launchError && !po ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
+  const gone = d.uninstallerGone && !pkg ? d.uninstallerGone : null;
+  const err = gone ? strip('danger', S.uninstallerGone(gone)) : d.launchError && !po ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))
       : strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))) : '';
   const hid = a.hidden && !po ? strip('warn', pkg ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
-  const off = d.launchError || (isMgrOnly(d.launch) && d.managerRefused) || (pkg && state.pkg?.id === a.id && state.pkg.running.length);
+  const off = (d.launchError && !gone) || (isMgrOnly(d.launch) && d.managerRefused) || (pkg && state.pkg?.id === a.id && state.pkg.running.length);
   const tech = !state.techOpen ? '' : `<div class="ptech" id="ptech"><dl class="kv">
       ${pkg ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
       ${mgrRows(a, row)}
@@ -967,7 +970,7 @@ function cardPanel(d) {
       ${d.launch ? row(S.kWillRun, esc([d.launch.exe, d.launch.args].filter(Boolean).join(' ')), true) : ''}
       ${row(S.kQuiet, a.quietUninstallString ? `${esc(a.quietUninstallString)} <span class="faint">(${d.launch?.quiet?.from === 'registered' ? S.kQuietUsed : S.kQuietUnused})</span>` : S.kQuietUnused, !!a.quietUninstallString)}
       ${d.launch?.quiet ? row(S.kQuietRun, esc(quietCmd(d.launch)), true) : ''}`}</dl></div>`;
-  const consq = po ? S.consqProv : d.launch?.launcher ? S.consqLauncher : pkg ? S.consqPackage : isMgrOnly(d.launch) ? S.consqManager : S.consqDesktop;
+  const consq = po ? S.consqProv : gone ? S.consqLeftovers : d.launch?.launcher ? S.consqLauncher : pkg ? S.consqPackage : isMgrOnly(d.launch) ? S.consqManager : S.consqDesktop;
   const inner = `<div class="phd">${appTile(a, 'lg')}<div><h2 id="ptitle" tabindex="-1">${esc(a.displayName)}</h2><div class="pubn">${esc(a.publisher || S.unknown)}</div></div></div>
     <dl class="prows">${kv.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
     <div class="ptools">${path ? `<button class="link" data-act="folder" data-path="${esc(path)}">${ic('\uE838')} ${S.showInFolder}</button>` : '<span></span>'}
@@ -975,7 +978,7 @@ function cardPanel(d) {
     <div style="margin-top:16px">${finderCardStrips(a)}${mgrCardStrips(d, 'info')}${pkgStrips(d, 'info')}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${tr}</div>`;
   const foot = `<div class="pstrips" style="padding-top:12px">${hid}${warn}${mgrCardStrips(d, 'act')}${pkgStrips(d, 'act')}${err}</div><p class="consq">${consq}</p>
     ${po ? '' : `<div class="pfoot"><button class="btn primary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
-    <button class="btn destructive" data-act="confirm" ${dis()} ${off ? 'disabled' : ''}>${pkg ? S.removePackage : S.removeDesktop}</button></div>`}`;
+    <button class="btn destructive" data-act="confirm" ${dis()} ${off ? 'disabled' : ''}>${pkg ? S.removePackage : gone ? S.removeLeftovers : S.removeDesktop}</button></div>`}`;
   return panelRegion(inner, foot);
 }
 function pickPanel() {
@@ -1977,7 +1980,10 @@ views.review = () => {
   const eyebrow = state.preview ? S.previewEyebrow : isPkgOp(op) ? S.pkgRemovedEyebrow(op.app.displayName) : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : op.launch?.launcher ? S.steamRemovedEyebrow(op.app.displayName) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
   const strips = [];
   if (plan.stillRunning?.length) strips.push(strip('warn', S.stillRunning(plan.stillRunning.join(', '))));
-  if (plan.installDirStatus.type === 'rejected') strips.push(strip('warn', S.dirRejected(S.statusDetail[plan.installDirStatus.reason] || plan.installDirStatus.reason)));
+  if (plan.installDirStatus.type === 'rejected') {
+    const st = plan.installDirStatus;
+    strips.push(st.reason === 'LEFTOVERS_FOLDER_PRESENT' ? strip('warn', S.leftoversFolder(plan.installDir || state.op?.app.installLocation || '')) : strip('warn', S.dirRejected(S.statusDetail[st.reason] || st.reason)));
+  }
   const msiN = !state.preview && op?.msi ? op.msi.paths.length : 0;
   if (plan.installDirStatus.type === 'notSet') strips.push(strip('warn', op?.forced ? S.forceFileOnly(op.forced.picked) : msiN ? S.dirNotSetMsi : S.dirNotSet));
   if (op?.forced) {
@@ -2058,6 +2064,8 @@ views.result = () => {
   const vLines = verify
     ? [verify.appStillListed ? S.verifyListed : S.verifyGone, verify.reappeared.length ? S.verifyReappeared(verify.reappeared.length) : S.verifyClean].slice(op.forced ? 1 : 0) : [];
   const forcedStrip = op.forced ? strip('info', op.native ? S.forceResultRan(op.launch.exe) : S.forceResultSkipped) : '';
+  // leftovers only, the program's folder still there: the folder is not offered, so the way on is the forced removal (the entry is gone now, so rule 4 no longer fires)
+  const folderStrip = op.native?.uninstallerMissing && op.plan?.installDirStatus?.reason === 'LEFTOVERS_FOLDER_PRESENT' ? strip('warn', S.leftoversFolder(op.plan.installDir || op.app.installLocation || ''), forceOpBtn(op)) : '';
   const verCard = vLines.length ? `<div class="card"><h3 style="margin-bottom:8px">${S.verification}</h3>${vLines.map((l) => `<div class="muted">${esc(l)}</div>`).join('')}</div>` : '';
   const denied = op.items.some((i) => i.status === 'accessDenied' && i.target.type === 'path' && !lockFound(i)) && !state.info.elevated && !op.protected
     ? strip('warn', S.deniedStrip, forceOpBtn(op)) : '';
@@ -2101,11 +2109,11 @@ views.result = () => {
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn ${hint ? 'secondary' : 'primary'}" data-act="home">${S.done}</button>`}</div>`;
   const intrStrip = intr.size ? strip('warn', S.restoreInterrupted, `<button class="btn secondary" data-act="restore-resume" ${dis()}>${S.restoreResume}</button>`) : '';
   const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
-  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}${pkgBack(op) ? ` ${pill(['accent', S.reinstalledPill])}` : ''}</p>
+  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}${op.native?.uninstallerMissing ? ` ${pill(['muted', S.noUninstallerOpPill])}` : ''}${pkgBack(op) ? ` ${pill(['accent', S.reinstalledPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
     <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${restartStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
+    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${restartStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${folderStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 
@@ -2463,6 +2471,14 @@ function modalHtml() {
   }
   const d = state.details;
   if (d.app.package) return pkgDialog(d);
+  if (d.uninstallerGone) {
+    return dialogHtml({
+      title: esc(S.leftoversTitle(d.app.displayName)),
+      body: `<div class="muted">${S.leftoversWill}</div><div class="cmd">${esc(d.uninstallerGone)}</div><div class="muted">${S.leftoversNote}</div>
+      ${d.app.hidden ? `<label class="check"><input type="checkbox" data-act="hidden-ok" ${state.hiddenOk ? 'checked' : ''}> ${S.hiddenConfirm}</label>` : ''}`,
+      goAct: 'modal-leftovers', goLabel: S.removeLeftovers, goId: 'mrun', goOff: !!d.app.hidden && !state.hiddenOk, danger: true,
+    });
+  }
   const mgr = mgrRoute(d), iwOn = iwN() > 0;
   // while a program of the same installer is ticked, the next screen is the batch confirmation, which has these choices itself: they are greyed here
   const frozen = (h) => (iwOn ? `<fieldset class="iwoff" disabled>${h}</fieldset>` : h);
@@ -3022,6 +3038,8 @@ async function loadApps() {
 // After the list is shown: why the packages could not be read (the programs are listed anyway) and the packages' installed sizes.
 async function loadPackageExtras(apps) {
   invoke('packages_status').then((t) => { if (t !== state.packagesError) set({ packagesError: t || null }); }).catch(() => {});
+  // the programs whose uninstaller file is gone (read only, once per list): the marker and the card's "remove the leftovers" route
+  invoke('dead_entries').then((got) => set({ deadEntries: Object.fromEntries(got || []) })).catch(() => { /* no marker */ });
   const ids = apps.filter((a) => a.package && state.pkgSizes[a.id] == null).map((a) => a.id);
   if (!ids.length) return;
   try {
@@ -3171,6 +3189,18 @@ async function startUninstall(noPoint = false) {
   state.runQuiet = false;
   state.runMgr = null;
   await afterNative(op);
+}
+
+// The program's uninstaller file is gone: no uninstaller runs; the core makes the operation and the scan looks for what is left (docs/force.md).
+async function startLeftovers() {
+  const shown = state.details?.uninstallerGone;
+  if (!shown) return;
+  set({ modal: null, busy: true });
+  let op;
+  try { op = await invoke('leftovers_only', { id: state.appId, hiddenOk: state.hiddenOk, shown }); } catch (e) { set({ view: 'card', busy: false, error: errText(e) }); return; }
+  state.busy = false;
+  state.op = op;
+  return scanOp(op.id);
 }
 
 async function afterNative(op) {
@@ -3610,6 +3640,7 @@ const actions = {
   'modal-cancel': () => set({ modal: null }),
   'modal-cancel-overlay': (el, e) => { if (e.target === el) set({ modal: null }); },
   'modal-run': () => startUninstall(),
+  'modal-leftovers': () => startLeftovers(),
   'iw-tick': (el) => {
     const w = state.iw, t = new Set(w?.ticked);
     if (!w) return;
@@ -3879,7 +3910,7 @@ const openUninstall = () => { set({ modal: 'uninstall', iw: null, hiddenOk: fals
 async function uninstallFromList(id) {
   await openCard(id);
   const d = state.details;
-  if (state.appId === id && d?.app.id === id && !state.detailsError && !d.launchError) openUninstall();
+  if (state.appId === id && d?.app.id === id && !state.detailsError && (!d.launchError || d.uninstallerGone)) openUninstall();
 }
 
 document.addEventListener('keydown', (e) => {

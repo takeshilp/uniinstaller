@@ -1123,6 +1123,36 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
     .await
 }
 
+/// A leftovers-only operation for a program whose uninstaller file is gone (docs/force.md): nothing is run, the core judges the verdict again and compares it with
+/// `shown`, the path the dialog showed. A machine-wide entry goes through the helper when it is connected (the operation then lives in the protected store); a
+/// per-user entry is the user store's. The window goes on with `scan` as after any run.
+#[tauri::command]
+async fn leftovers_only(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, id: String, hidden_ok: bool, shown: String) -> Res<Operation> {
+    let env = env.inner().clone();
+    let protected = env.protected;
+    let helper = helper.inner().clone();
+    blocking(move || {
+        let shown = PathBuf::from(shown);
+        let machine = ops::describe(&env, &id).is_ok_and(|d| d.app.sources.iter().any(|x| x.hive == Hive::Hklm));
+        if helper.connected() && machine {
+            return helper.op(&app, &Request::BeginLeftovers { app_id: id, hidden_ok, shown });
+        }
+        s(ops::begin_leftovers(&env, &id, hidden_ok, &shown)).map(|o| mark(o, protected))
+    })
+    .await
+}
+
+/// The programs whose uninstaller file is gone, `(id, path)`, for the list marker (read only, lazy: the UI asks after the list is shown).
+#[tauri::command]
+async fn dead_entries(env: State<'_, Env>) -> Res<Vec<(String, String)>> {
+    let env = env.inner().clone();
+    blocking(move || {
+        let all = s(inventory::list_programs(&env, true))?;
+        Ok(ops::uninstallers_gone(&env, &all).into_iter().map(|(id, p)| (id, p.display().to_string())).collect())
+    })
+    .await
+}
+
 /// What the dialog showed must be what the operation stored: the quiet command, and the package manager command (always for a manager-only program,
 /// never silently the program's own uninstaller instead).
 fn shown_checks(op: &Operation, quiet: &Option<String>, via: &Option<String>) -> uni_core::Result<()> {
@@ -2107,6 +2137,8 @@ fn main() {
             list_apps,
             app_icon,
             package_sizes,
+            dead_entries,
+            leftovers_only,
             packages_status,
             package_running,
             package_data,

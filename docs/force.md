@@ -65,3 +65,37 @@ removal with the operation's install folder already picked; the usual check and 
 - The manifest is user-writable, so its path is a hint: a forged record that names a protected root or another program's folder passes `force_start` and is refused by
   `force::check` (here and in `begin_forced`). The confirmation shows the full checked path and the line "Путь взят из записи операции. Проверьте, что это папка нужной программы."
   (`forceFromOpNote`). UI harness scenes: `outforce` (confirmation with the note), `outforcegone` (the folder is gone), `rightsresult` and `rightsop` (the buttons).
+
+## Leftovers only (the uninstaller is gone) (`ops::begin_leftovers`, roadmap shortcuts round 3, U1)
+A program whose Uninstall entry names an uninstaller file that no longer exists used to be a dead end: the card said "Деинсталлятор не удаётся запустить" and the
+button was off. Now the card says "Деинсталлятор не найден: <path>." and the button is "Удалить остатки…", when the core can say with confidence that the file is gone and
+nothing else explains it.
+- **The verdict** (`ops::uninstaller_gone` for one program, `ops::uninstallers_gone` for the list; `describe` calls the first when the launch error is
+  `executable not found`). It is derived from the raw command and the source key, not from the failed launch. `None` (no verdict, today's dead end) when: the command is
+  a launcher URL (`://`), a Burn bundle (`BundleProviderKey`, a `Package Cache` path), an InstallShield cache path, a shared host (two entries name the same missing file),
+  `rundll32`, `MsiExec` or any command without a file path, a UNC path, a path with a wildcard, a path through a reparse point, the Windows folder; or the path cannot be
+  expanded the way the source says (HKLM: `expand_agreed`, the process and the user's environment must agree; a 32-bit view with `%ProgramFiles%` gives `None`); or the
+  file is present, or the volume is not a mounted local NTFS volume. **The drive rule**: two or more programs whose uninstallers are all absent on one drive say the drive is
+  gone, not the programs, and none of them is judged gone. Measured on the owner's machine (`real_system_uninstallers_gone`, ignored, read only): 2 of 319 programs judged gone on 2026-12-14 (LM Studio and the
+  Silent Hill 2 Russifier mod), 3 of 325 on 2026-12-16 (RecompLauncher joined, its `uninstall.exe` is absent and its folder is gone too); `describe` agrees every time.
+- **The operation** (`begin_leftovers(env, app_id, hidden_ok, shown)`): the same guard and lock as `begin`; the verdict is computed again and the shown path must equal
+  it (`LEFTOVERS_CHANGED` otherwise; `UNINSTALLER_PRESENT` when the verdict is `None`); the hidden confirmation applies; in the protected store an entry whose sources
+  are all HKCU is refused (`LEFTOVERS_USER_ENTRY`: its leftovers belong to the user store). The operation is created with `native = NativeRun { uninstaller_missing:
+  true }` before its first save, so there is no window in which `native_runnable` could start anything. Nothing is run; the page goes straight to the scan.
+  `record_native` clears the flag of any run a client records, so a client cannot claim it.
+- **The scan** passes `leftovers_only` (from `native.uninstaller_missing`, no stored field). A program folder that is **present** is never confirmed:
+  `find_anchor` rejects it with `LEFTOVERS_FOLDER_PRESENT`, so no row inside it is offered and no reference row into it (the uninstaller did not run, so the files are
+  not ours to guess about). The trusted install journal is used only when the folder is gone. The review shows "Папка программы на месте: <path>"; the result screen
+  adds the button "Удалить остальное по пути" (`outcome-force`), because after the apply the entry is gone and the forced-removal rules judge the folder.
+- **Status**: for such a run a missing exit code and an `Orphaned` entry are expected; the warning comes from a key that stayed (`app_still_listed`) or from a present
+  folder (`CompletedWithWarnings`, detail `LEFTOVERS_FOLDER_PRESENT`).
+- **GUI**: a muted-warn "нет деинсталлятора" in the publisher line of the list row (a pill beside the name was clipped out of sight in a narrow row; `dead_entries`
+  is asked lazily after the list), the card strip and button, the dialog (the full path, one honest sentence: Uniinstaller cannot check that the program is removed;
+  no command line, quiet or restore-point box), the pill "БЕЗ ДЕИНСТАЛЛЯТОРА" on the result and in History (`OpSummary.uninstaller_missing`). Harness shots `listdead`,
+  `carddead`, `confirmdead`, `reviewdead` and the self-test `deadsb` (8 checks).
+- **Rejected**: B, a dedicated "adopt the dead entry" flow with its own plan type (a second state machine for what the ordinary scan already does); C, running the
+  forced removal on the registered folder (it would delete files of a program the user never confirmed). Batch, the CLI and restore points do not take a dead
+  program (shortcuts, docs/shortcuts-force.md).
+- `uni show <id> --json` carries `uninstallerGone` (it prints `ops::describe`); the CLI otherwise refuses such a program with the launch error.
+- Tests: `crates/core/tests/leftovers.rs` (8: the round trip with restore, a present folder, the journal rule, every `None` case, the drive rule, the refusals, the
+  client's flag, the helper request) and the unit tests in `ops/leftovers.rs`.

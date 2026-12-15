@@ -341,7 +341,18 @@ fn anchor_candidate(env: &Env, app: &InstalledApp, launch: Option<&Launch>) -> O
     launch.and_then(|l| l.exe.parent()).filter(|p| icon.as_deref().and_then(Path::parent).is_some_and(|ip| norm(ip) == norm(p)) && !is_inside(p, &env.folders.windows_dir)).map(Path::to_path_buf)
 }
 
-fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: &Anchors) -> Anchor {
+/// The code of the plan's folder status for a leftovers-only operation (`ops::begin_leftovers`) whose program folder is still on disk: the uninstaller did not
+/// run, so that folder is never confirmed and no row inside it is offered (the user goes to "Удалить по пути").
+pub const LEFTOVERS_FOLDER_PRESENT: &str = "LEFTOVERS_FOLDER_PRESENT";
+
+/// Whether a folder of the program is still on disk in a leftovers-only operation: the folder `find_anchor` would take, or the folder the missing uninstaller
+/// sat in (a trusted install journal is used only when the program's files are gone).
+pub(crate) fn leftovers_folder_present(env: &Env, app: &InstalledApp, launch: &Launch) -> bool {
+    let real = |d: &Path| is_local_abs(d) && !is_drive_root(d) && paths::present(d);
+    anchor_candidate(env, app, Some(launch)).is_some_and(|d| real(&d)) || launch.exe.parent().is_some_and(real)
+}
+
+fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: &Anchors, leftovers_only: bool) -> Anchor {
     if let Some(l) = launch
         && let Some(id) = crate::launcher::steam_id(l)
     {
@@ -352,6 +363,10 @@ fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: 
     let d = dir.as_path();
     if let Some(why) = dir_problem(env, d, anchors) {
         return rejected(d, why);
+    }
+    // no uninstaller ran: a folder that is still there is not the program's confirmed folder (an absent one gives the rows of any finished uninstall)
+    if leftovers_only && paths::present(d) {
+        return rejected(d, LEFTOVERS_FOLDER_PRESENT);
     }
     let corroborated = launch.and_then(|l| l.exe.parent()).is_some_and(|p| norm(p) == norm(d)) || icon.as_deref().and_then(Path::parent).is_some_and(|p| norm(p) == norm(d));
     Anchor { dir: Some(d.to_path_buf()), status: DirStatus::Confirmed {}, corroborated }
@@ -1017,17 +1032,17 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
 #[allow(clippy::too_many_arguments)]
 pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid]) -> Result<Plan> {
     let pre = prefetch(env, app, launch, forced, msi);
-    scan_pre(env, app, launch, others, dry_run, trace, forced, msi, inno, links, ext_ids, aumids, pre)
+    scan_pre(env, app, launch, others, dry_run, trace, forced, msi, inno, links, ext_ids, aumids, pre, false)
 }
 
 /// `scan_links` with reads that were started earlier (`prefetch`); a caller that read its programs list after starting them overlaps the two.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid], mut pre: Prefetch) -> Result<Plan> {
+pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid], mut pre: Prefetch, leftovers_only: bool) -> Result<Plan> {
     let mut anchors = anchors_of(env, others);
     anchors.links = links.to_vec();
     anchors.ext_ids = ext_ids.to_vec();
     anchors.aumids = aumids.to_vec();
-    let anchor = find_anchor(env, app, launch, &anchors);
+    let anchor = find_anchor(env, app, launch, &anchors, leftovers_only);
     let confirmed: Option<PathBuf> = matches!(anchor.status, DirStatus::Confirmed {}).then(|| anchor.dir.clone()).flatten();
     // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated (pre-ticked like every unblocked row, Q1).
     let corroborated = anchor.corroborated && forced.is_none();
@@ -1886,10 +1901,10 @@ mod tests {
         let notes = apps.iter().find(|a| a.display_name == "Sandbox Notes").cloned().expect("the seeded program");
         apps.push(InstalledApp { id: "HKCU64:same-folder".into(), key_name: "same-folder".into(), sources: vec![], display_name: "Same Folder".into(), ..notes });
         let plan_of = |a: &InstalledApp, empty: bool| {
-            let d = crate::ops::describe(&env, &a.id).unwrap_or_else(|_| crate::model::AppDetails { app: a.clone(), launch: None, launch_error: None, trace: None, manager_refused: None, pkg_non_removable: false });
+            let d = crate::ops::describe(&env, &a.id).unwrap_or_else(|_| crate::model::AppDetails { app: a.clone(), launch: None, launch_error: None, trace: None, manager_refused: None, pkg_non_removable: false, uninstaller_gone: None });
             let others = crate::ops::others(&env, &d.app).unwrap().0;
             let pre = if empty { Prefetch::default() } else { prefetch(&env, &d.app, d.launch.as_ref(), None, None) };
-            let mut p = scan_pre(&env, &d.app, d.launch.as_ref(), &others, true, None, None, None, None, &[], &[], &[], pre).unwrap();
+            let mut p = scan_pre(&env, &d.app, d.launch.as_ref(), &others, true, None, None, None, None, &[], &[], &[], pre, false).unwrap();
             p.created_ms = 0;
             serde_json::to_string(&p).unwrap()
         };

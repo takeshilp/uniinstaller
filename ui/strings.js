@@ -217,6 +217,16 @@ export const S = {
   kSize: 'Размер',
   unknown: 'неизвестно',
   launchErrorTitle: 'Деинсталлятор не удаётся запустить',
+  // leftovers only (docs/force.md): the uninstaller file is gone, so the program is cleaned up without running anything
+  noUninstallerMark: 'нет деинсталлятора',
+  noUninstallerOpPill: 'БЕЗ ДЕИНСТАЛЛЯТОРА',
+  uninstallerGone: (p) => `Деинсталлятор не найден: ${p}.`,
+  removeLeftovers: 'Удалить остатки…',
+  consqLeftovers: 'Деинсталлятор не запускается: удалятся запись программы и найденные следы; перед этим понадобится подтверждение.',
+  leftoversTitle: (n) => `Удалить остатки «${n}»?`,
+  leftoversWill: 'Деинсталлятор программы не найден:',
+  leftoversNote: 'Uniinstaller не может проверить, что программа удалена. Будут удалены её запись и найденные следы; файлы в папке программы не удаляются.',
+  leftoversFolder: (p) => `Папка программы на месте: ${p}. Её файлы не предлагаются; удалите папку через «Удалить по пути».`,
   sizeEstimate: 'Оценка размера',
   previewLeftovers: 'Предпросмотр остатков',
   runUninstaller: 'Запустить деинсталлятор',
@@ -660,6 +670,9 @@ export const S = {
   storeError: (e) => `Защищённая папка недоступна (${e}). С правами администратора удаление и восстановление отключены.`,
   // fixed English errors of the core (and of main.rs), keyed by the exact text
   errors: {
+    UNINSTALLER_PRESENT: 'Деинсталлятор программы снова на месте или диск недоступен. Откройте карточку ещё раз.',
+    LEFTOVERS_CHANGED: 'Путь деинсталлятора изменился с тех пор, как его показали. Откройте карточку ещё раз.',
+    LEFTOVERS_USER_ENTRY: 'Эту запись нельзя убрать из защищённой операции: она принадлежит текущему пользователю. Запустите Uniinstaller без прав администратора.',
     'with administrator rights, Uniinstaller changes the system only through its protected store': 'С правами администратора Uniinstaller меняет систему только через защищённую папку. Операции, начатые без прав, с правами можно только просмотреть.',
     'an earlier step of this operation did not finish; finish or restore it before searching again': 'Прошлый шаг этой операции не закончен. Сначала завершите или восстановите его, потом ищите остатки снова.',
     'the plan changed since it was shown; look at it again': 'План изменился с тех пор, как его показали. Посмотрите его ещё раз.',
