@@ -4,6 +4,7 @@
 use crate::env::{Env, RootKind};
 use crate::model::*;
 use crate::references::{clean, squash, wow32};
+use crate::registry::nt_name;
 use crate::who::{Needle, names};
 use crate::Result;
 use serde::{Deserialize, Serialize};
@@ -12,10 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE};
+use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::Registry::*;
-use windows::Wdk::System::Registry::{KeyNameInformation, NtQueryKey};
 use windows::core::{PCWSTR, PWSTR};
 
 // shortcut: report only: nothing here is selectable or removable; removal waits for the measuring protocol of docs/mentions.md and the owner's word.
@@ -384,27 +384,6 @@ fn info_of(h: HKEY) -> std::result::Result<Info, u32> {
     // SAFETY: every out pointer is a field of `i`.
     let r = unsafe { RegQueryInfoKeyW(h, None, None, None, Some(&mut i.subkeys), Some(&mut i.max_sub), None, Some(&mut i.values), Some(&mut i.max_name), Some(&mut i.max_data), None, None) };
     if r == ERROR_SUCCESS { Ok(i) } else { Err(r.0) }
-}
-
-/// The key's own object-manager name, lower case (`\registry\machine\software\...`): the physical identity of a key whatever its view or links.
-fn nt_name(h: HKEY) -> Option<String> {
-    let mut buf = vec![0u8; 1024];
-    loop {
-        let mut need = 0u32;
-        // SAFETY: the buffer is passed with its length; the information is a length followed by UTF-16.
-        let st = unsafe { NtQueryKey(HANDLE(h.0), KeyNameInformation, Some(buf.as_mut_ptr() as *mut _), buf.len() as u32, &mut need) };
-        if st.0 == 0 {
-            let n = u32::from_le_bytes(buf[..4].try_into().ok()?) as usize;
-            let u: Vec<u16> = buf.get(4..4 + n)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-            return Some(String::from_utf16_lossy(&u).to_lowercase());
-        }
-        let (small, overflow) = (st.0 as u32 == 0xC000_0023, st.0 as u32 == 0x8000_0005);
-        if (small || overflow) && (need as usize) > buf.len() && need < 1 << 20 {
-            buf = vec![0u8; need as usize];
-            continue;
-        }
-        return None;
-    }
 }
 
 /// A key that holds only `SymbolicLinkValue` of type REG_LINK and resolves elsewhere is a registry link; one that merely holds such a value is an ordinary key.

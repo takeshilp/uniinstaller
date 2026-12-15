@@ -8,7 +8,10 @@ use std::io;
 use winreg::RegKey;
 use winreg::RegValue;
 use winreg::enums::*;
+use windows::Wdk::System::Registry::{KeyNameInformation, NtQueryKey};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+use windows::Win32::System::Registry::HKEY;
 use windows::core::PCWSTR;
 
 pub const MAX_NODES: usize = 5000;
@@ -40,15 +43,122 @@ fn guard_users(p: &RegPath, access: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub fn open(p: &RegPath, access: u32) -> io::Result<RegKey> {
-    guard_users(p, access)?;
-    hive_key(p.hive).open_subkey_with_flags(&p.path, access | view_flag(p.view))
+/// The key's own object-manager name, lower case (`\registry\machine\software\...`): the physical identity of a key whatever its view or links.
+pub(crate) fn nt_name(h: HKEY) -> Option<String> {
+    let mut buf = vec![0u8; 1024];
+    loop {
+        let mut need = 0u32;
+        // SAFETY: the buffer is passed with its length; the information is a length followed by UTF-16.
+        let st = unsafe { NtQueryKey(HANDLE(h.0), KeyNameInformation, Some(buf.as_mut_ptr() as *mut _), buf.len() as u32, &mut need) };
+        if st.0 == 0 {
+            let n = u32::from_le_bytes(buf[..4].try_into().ok()?) as usize;
+            let u: Vec<u16> = buf.get(4..4 + n)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            return Some(String::from_utf16_lossy(&u).to_lowercase());
+        }
+        let (small, overflow) = (st.0 as u32 == 0xC000_0023, st.0 as u32 == 0x8000_0005);
+        if (small || overflow) && (need as usize) > buf.len() && need < 1 << 20 {
+            buf = vec![0u8; need as usize];
+            continue;
+        }
+        return None;
+    }
 }
 
-/// Creates the key (and parents) if missing, or opens it.
+pub const LEAVES_HIVE: &str = "the key lies outside its own hive (a registry link)";
+
+/// Pure part of `stay_in_hive`: HKCU is the user's root or its `_Classes` root (and what lies below them), HKLM is `\registry\machine`. A name that merely starts with
+/// the user's root (`...-1000` against `...-10001`) is another hive. Names are lower case.
+fn contained(hive: Hive, name: &str, user_root: &str) -> bool {
+    let at = |root: &str| name == root || name.strip_prefix(root).is_some_and(|r| r.starts_with('\\'));
+    match hive {
+        Hive::Hkcu => at(user_root) || at(&format!("{user_root}_classes")),
+        Hive::Hklm => at(r"\registry\machine"),
+        Hive::Hku => true, // HKU is never opened for writing (`guard_users`)
+    }
+}
+
+/// The name of the user's own hive root (the predefined HKCU handle has no name of its own, so the real key is opened).
+fn user_root_name() -> Option<String> {
+    use windows::Win32::System::Registry::{RegCloseKey, RegOpenCurrentUser};
+    let mut h = HKEY::default();
+    // SAFETY: `h` receives the handle, which is closed below.
+    unsafe {
+        if RegOpenCurrentUser(KEY_READ, &mut h).0 != 0 {
+            return None;
+        }
+        let n = nt_name(h);
+        let _ = RegCloseKey(h);
+        n
+    }
+}
+
+/// Every key a registry write goes through must lie in the hive it was asked for. `open` follows registry links, so a link inside the user's hive could lead an
+/// elevated helper into another loaded user's hive, past `guard_users`. The check is on the handle that is then written: the key's own name, so there is no gap
+/// between the check and the write. Fails closed when the name cannot be read.
+// shortcut: the kernel's own refusal to follow a user-hive link into HKLM is relied on, not measured; upgrade: one lab probe (an HKCU link into HKLM opened by an elevated process).
+fn stay_in_hive(hive: Hive, k: &RegKey) -> io::Result<()> {
+    let denied = || io::Error::new(io::ErrorKind::PermissionDenied, LEAVES_HIVE);
+    let name = nt_name(HKEY(k.raw_handle() as *mut _)).ok_or_else(denied)?;
+    let user_root = if hive == Hive::Hkcu { user_root_name().ok_or_else(denied)? } else { String::new() };
+    if contained(hive, &name, &user_root) { Ok(()) } else { Err(denied()) }
+}
+
+/// Read only: opens `p` for reading and applies the check a write open applies (`stay_in_hive`). `NotFound` for a key that is not there.
+pub fn check_hive(p: &RegPath) -> io::Result<()> {
+    stay_in_hive(p.hive, &open(p, KEY_READ)?)
+}
+
+pub fn open(p: &RegPath, access: u32) -> io::Result<RegKey> {
+    open_as(p, access, p.hive)
+}
+
+/// `open`, with the hive the handle must stay in given apart from the path (the test seam: a real link out of the hive needs rights a test does not have).
+fn open_as(p: &RegPath, access: u32, hive: Hive) -> io::Result<RegKey> {
+    guard_users(p, access)?;
+    let k = hive_key(p.hive).open_subkey_with_flags(&p.path, access | view_flag(p.view))?;
+    // the hive root itself (an empty path) cannot be a link, and the predefined handle has no name to check
+    if access & !KEY_READ != 0 && !p.path.is_empty() {
+        stay_in_hive(hive, &k)?;
+    }
+    Ok(k)
+}
+
+/// Creates the key (and parents) if missing, or opens it. A missing tail is created below the deepest existing ancestor, which is checked first, so a link on the
+/// way leaves no empty keys behind it; the result is checked too. The way down is one component at a time: a one-call open of a very long path is refused with
+/// ERROR_INVALID_PARAMETER where a create is not.
 pub fn create(p: &RegPath, access: u32) -> io::Result<RegKey> {
     guard_users(p, KEY_ALL_ACCESS)?;
-    Ok(hive_key(p.hive).create_subkey_with_flags(&p.path, access | view_flag(p.view))?.0)
+    let parts: Vec<&str> = p.path.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return open(p, access);
+    }
+    let (root, flag) = (hive_key(p.hive), view_flag(p.view));
+    let mut chain: Vec<RegKey> = vec![]; // chain[i] is the key `parts[..=i]`
+    for part in &parts {
+        match chain.last().unwrap_or(&root).open_subkey_with_flags(part, KEY_READ | flag) {
+            Ok(k) => chain.push(k),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let done = chain.len();
+    let above = |n: usize| if n == 0 { &root } else { &chain[n - 1] }; // the key `parts[..n]`
+    let k = if done == parts.len() {
+        above(done - 1).open_subkey_with_flags(parts[done - 1], access | flag)?
+    } else {
+        let base = above(done);
+        let base_w;
+        let base = if done == 0 {
+            base
+        } else {
+            base_w = above(done - 1).open_subkey_with_flags(parts[done - 1], KEY_READ | KEY_CREATE_SUB_KEY | flag)?;
+            stay_in_hive(p.hive, &base_w)?;
+            &base_w
+        };
+        base.create_subkey_with_flags(parts[done..].join("\\"), access | flag)?.0
+    };
+    stay_in_hive(p.hive, &k)?;
+    Ok(k)
 }
 
 /// The owner SID (`S-1-5-...`) of an open key. The handle needs READ_CONTROL, which `KEY_READ` includes.
@@ -233,10 +343,10 @@ pub fn capture(p: &RegPath) -> io::Result<RegNode> {
 /// Merge semantics: recreate keys, set a value only if it is absent.
 pub fn restore_node(p: &RegPath, node: &RegNode) -> io::Result<()> {
     let k = create(p, KEY_ALL_ACCESS)?;
-    restore_into(&k, node)
+    restore_into(p.hive, &k, node)
 }
 
-fn restore_into(k: &RegKey, node: &RegNode) -> io::Result<()> {
+fn restore_into(hive: Hive, k: &RegKey, node: &RegNode) -> io::Result<()> {
     for v in &node.values {
         let Some(t) = to_regtype(v.kind) else { return Err(io::Error::other("unknown value type in backup")) };
         match k.get_raw_value(&v.name) {
@@ -249,17 +359,56 @@ fn restore_into(k: &RegKey, node: &RegNode) -> io::Result<()> {
     }
     for sub in &node.keys {
         let (child, _) = k.create_subkey_with_flags(&sub.name, KEY_ALL_ACCESS)?;
-        restore_into(&child, sub)?;
+        stay_in_hive(hive, &child)?;
+        restore_into(hive, &child, sub)?;
     }
     Ok(())
 }
 
+pub const LINK_IN_TREE: &str = "the key is or holds a registry link";
+
+/// Whether `name` below `parent`, or any key under it, is a registry link. Everything is opened with REG_OPTION_OPEN_LINK, so a link is seen, not followed.
+/// A key that holds a REG_LINK `SymbolicLinkValue` counts as a link. A key that cannot be opened (missing, or no right) is not one: the delete reports that itself.
+fn holds_link(parent: HKEY, name: &str) -> bool {
+    use windows::Win32::System::Registry::{REG_LINK, REG_OPTION_OPEN_LINK, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, KEY_READ as READ};
+    let w = crate::wide(name);
+    let mut h = HKEY::default();
+    // SAFETY: `w` is NUL-terminated; `h` receives the handle and is closed before return; the enum buffer is passed with its length in characters.
+    unsafe {
+        if RegOpenKeyExW(parent, PCWSTR(w.as_ptr()), Some(REG_OPTION_OPEN_LINK.0), READ, &mut h).0 != 0 {
+            return false;
+        }
+        let v = crate::wide("SymbolicLinkValue");
+        let mut t = REG_VALUE_TYPE(0);
+        let mut found = RegQueryValueExW(h, PCWSTR(v.as_ptr()), None, Some(&mut t), None, None).0 == 0 && t == REG_LINK;
+        let mut i = 0;
+        while !found {
+            let mut buf = [0u16; 256];
+            let mut n = buf.len() as u32;
+            if RegEnumKeyExW(h, i, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut n, None, None, None, None).0 != 0 {
+                break;
+            }
+            found = holds_link(h, &String::from_utf16_lossy(&buf[..n as usize]));
+            i += 1;
+        }
+        let _ = RegCloseKey(h);
+        found
+    }
+}
+
+/// Deletes the key with everything below it. `RegDeleteTreeW` follows registry links (measured, `delete_key_refuses_links`: deleting a link deleted its target's
+/// whole tree), so a tree that is or holds one is refused.
+// shortcut: the walk and the delete are two steps, so a link planted in between is followed; upgrade: delete bottom up with REG_OPTION_OPEN_LINK handles.
 pub fn delete_key(p: &RegPath) -> io::Result<()> {
     let (parent, name) = match p.path.rsplit_once('\\') {
         Some((a, b)) => (RegPath::new(p.hive, p.view, a), b),
         None => (RegPath::new(p.hive, p.view, ""), p.path.as_str()),
     };
-    open(&parent, KEY_ALL_ACCESS)?.delete_subkey_all(name)
+    let parent = open(&parent, KEY_ALL_ACCESS)?;
+    if holds_link(HKEY(parent.raw_handle() as *mut _), name) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, LINK_IN_TREE));
+    }
+    parent.delete_subkey_all(name)
 }
 
 pub fn read_value(p: &RegPath, name: &str) -> io::Result<RegVal> {
@@ -325,6 +474,137 @@ mod tests {
 
     fn cleanup(p: &RegPath) {
         let _ = delete_key(&RegPath::new(p.hive, p.view, format!(r"Software\uniinstaller-tests\{}", p.path.split('\\').nth(2).unwrap())));
+    }
+
+    /// A registry link `name` below `parent` that points at the key named `target` (an object-manager name). Created in the user's hive only, by the test.
+    fn make_link(parent: &RegKey, name: &str, target: &str) {
+        use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, REG_LINK, REG_OPTION_CREATE_LINK, KEY_CREATE_LINK, KEY_ALL_ACCESS as ALL};
+        let w = crate::wide(name);
+        let mut h = HKEY::default();
+        // SAFETY: `w` is NUL-terminated and `h` receives the handle, closed below.
+        unsafe {
+            let r = RegCreateKeyExW(HKEY(parent.raw_handle() as *mut _), PCWSTR(w.as_ptr()), None, PCWSTR::null(), REG_OPTION_CREATE_LINK, ALL | KEY_CREATE_LINK, None, &mut h, None);
+            assert_eq!(r.0, 0, "create the link");
+            let bytes: Vec<u8> = target.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+            let v = crate::wide("SymbolicLinkValue");
+            let r = RegSetValueExW(h, PCWSTR(v.as_ptr()), None, REG_LINK, Some(&bytes));
+            assert_eq!(r.0, 0, "set the link target");
+            let _ = RegCloseKey(h);
+        }
+    }
+
+    fn name_of(k: &RegKey) -> String {
+        nt_name(HKEY(k.raw_handle() as *mut _)).unwrap()
+    }
+
+    /// Removes a link key itself (not its target): opened with REG_OPTION_OPEN_LINK and deleted through its handle, the only way that does not follow it.
+    fn drop_link(parent: &RegKey, name: &str) {
+        use windows::Wdk::System::Registry::NtDeleteKey;
+        use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, REG_OPTION_OPEN_LINK, KEY_READ as READ};
+        let w = crate::wide(name);
+        let mut h = HKEY::default();
+        // SAFETY: `w` is NUL-terminated and `h` receives the handle, closed below.
+        unsafe {
+            if RegOpenKeyExW(HKEY(parent.raw_handle() as *mut _), PCWSTR(w.as_ptr()), Some(REG_OPTION_OPEN_LINK.0), windows::Win32::System::Registry::REG_SAM_FLAGS(READ.0 | 0x10000), &mut h).0 == 0 {
+                let _ = NtDeleteKey(HANDLE(h.0));
+                let _ = RegCloseKey(h);
+            }
+        }
+    }
+
+    #[test]
+    fn containment_table() {
+        let me = r"\registry\user\s-1-5-21-1-2-3-1000";
+        let ok = |h, n: &str| contained(h, n, me);
+        assert!(ok(Hive::Hkcu, me));
+        assert!(ok(Hive::Hkcu, &format!(r"{me}\software\x")));
+        assert!(ok(Hive::Hkcu, &format!("{me}_classes")), "the user's classes root");
+        assert!(ok(Hive::Hkcu, &format!(r"{me}_classes\clsid")));
+        assert!(!ok(Hive::Hkcu, r"\registry\user\s-1-5-21-1-2-3-1001\software"), "another SID");
+        assert!(!ok(Hive::Hkcu, r"\registry\user\s-1-5-21-1-2-3-10001\software"), "a SID that has ours as a prefix");
+        assert!(!ok(Hive::Hkcu, &format!(r"{me}_classes_x\a")), "a name that has the classes root as a prefix");
+        assert!(!ok(Hive::Hkcu, r"\registry\machine\software"));
+        assert!(!ok(Hive::Hkcu, r"\registry\user\.default\software"));
+        assert!(ok(Hive::Hklm, r"\registry\machine\software\wow6432node\x"));
+        assert!(ok(Hive::Hklm, r"\registry\machine\system\controlset001\services"), "CurrentControlSet is ControlSet001");
+        assert!(ok(Hive::Hklm, r"\registry\machine"));
+        assert!(!ok(Hive::Hklm, r"\registry\machine2\x"));
+        assert!(!ok(Hive::Hklm, &format!(r"{me}\software")));
+        assert!(!ok(Hive::Hklm, ""));
+    }
+
+    #[test]
+    fn writes_stay_in_their_hive() {
+        let p = test_key(&format!("reg_hive_{}", std::process::id()));
+        let k = create(&p, KEY_ALL_ACCESS).unwrap();
+        // own hive, and its classes root through a link, are fine
+        let classes = RegPath::new(Hive::Hkcu, View::V64, r"Software\Classes");
+        assert!(open(&classes, KEY_READ).is_ok());
+        assert!(stay_in_hive(Hive::Hkcu, &k).is_ok());
+        assert!(stay_in_hive(Hive::Hkcu, &open(&classes, KEY_READ).unwrap()).is_ok(), "HKCU\\Software\\Classes is `<root>_Classes`");
+        // the same handle asked to be in another hive is refused: this is what a link out of the hive looks like to the check
+        let leaves = |e: io::Error| {
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(e.to_string(), LEAVES_HIVE);
+        };
+        leaves(stay_in_hive(Hive::Hklm, &k).unwrap_err());
+        let machine = open(&RegPath::new(Hive::Hklm, View::V64, "SOFTWARE"), KEY_READ).unwrap();
+        leaves(stay_in_hive(Hive::Hkcu, &machine).unwrap_err());
+        // the wiring: a write open that lands outside the hive it was asked for is refused, a read open is not looked at
+        leaves(open_as(&p, KEY_SET_VALUE, Hive::Hklm).unwrap_err());
+        leaves(open_as(&p, KEY_ALL_ACCESS, Hive::Hklm).unwrap_err());
+        assert!(open_as(&p, KEY_READ, Hive::Hklm).is_ok());
+        cleanup(&p);
+    }
+
+    #[test]
+    fn create_checks_its_ancestor_and_leaves_nothing_behind() {
+        let p = test_key(&format!("reg_cr_{}", std::process::id()));
+        let k = create(&p, KEY_ALL_ACCESS).unwrap();
+        let deep = RegPath::new(p.hive, p.view, format!(r"{}\a\b\c", p.path));
+        let made = create(&deep, KEY_ALL_ACCESS).unwrap();
+        assert!(name_of(&made).ends_with(r"\a\b\c"));
+        assert!(create(&deep, KEY_ALL_ACCESS).is_ok(), "an existing key is opened");
+        // a link in the way to a key of the same hive is followed (nothing leaves the hive) and the tail is made behind it
+        let target = create(&RegPath::new(p.hive, p.view, format!(r"{}\target", p.path)), KEY_ALL_ACCESS).unwrap();
+        make_link(&k, "lnk", &name_of(&target));
+        let via = RegPath::new(p.hive, p.view, format!(r"{}\lnk\new", p.path));
+        create(&via, KEY_ALL_ACCESS).unwrap();
+        assert!(target.open_subkey("new").is_ok());
+        drop_link(&k, "lnk");
+        cleanup(&p);
+    }
+
+    #[test]
+    fn delete_key_refuses_links() {
+        let p = test_key(&format!("reg_lk_{}", std::process::id()));
+        let k = create(&p, KEY_ALL_ACCESS).unwrap();
+        let at = |n: &str| RegPath::new(p.hive, p.view, format!(r"{}\{n}", p.path));
+        let target = create(&at("target"), KEY_ALL_ACCESS).unwrap();
+        set_string(&target, "keep", "me", false).unwrap();
+        target.create_subkey("sub").unwrap().0.set_value("v", &"1").unwrap();
+        let before = capture(&at("target")).unwrap();
+        let refused = |e: io::Error| {
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(e.to_string(), LINK_IN_TREE);
+        };
+        // the link itself: `RegDeleteTreeW` would follow it and delete the target's whole tree
+        make_link(&k, "lnk", &name_of(&target));
+        refused(delete_key(&at("lnk")).unwrap_err());
+        assert_eq!(capture(&at("target")).unwrap(), before, "the target of a link is untouched");
+        // a link inside the tree
+        let tree = create(&at(r"tree\deeper"), KEY_ALL_ACCESS).unwrap();
+        make_link(&tree, "inner", &name_of(&target));
+        refused(delete_key(&at("tree")).unwrap_err());
+        refused(delete_key(&at(r"tree\deeper")).unwrap_err());
+        assert_eq!(capture(&at("target")).unwrap(), before);
+        // an ordinary tree is still deleted, a missing key is the same error as before
+        assert!(delete_key(&at("target")).is_ok());
+        assert_eq!(delete_key(&at("target")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        drop_link(&tree, "inner");
+        drop_link(&k, "lnk");
+        cleanup(&p);
+        assert!(!exists(&p), "the test key is gone, links included");
     }
 
     #[test]

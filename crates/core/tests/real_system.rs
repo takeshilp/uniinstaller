@@ -1385,6 +1385,56 @@ fn real_system_mentions() {
     assert!(keys < 300_000, "{keys} keys: a link was followed");
 }
 
+/// Read only (KEY_READ, nothing is written): every registry place `Env` holds, and the Classes places in both views, pass the check a registry write applies
+/// (the handle's own name lies in the hive that was asked for, `registry::check_hive`). A place that is not on this machine is skipped and counted; any other
+/// failure, a refusal included, fails the test. Run: `cargo test -p uni-core --test real_system real_system_registry_hives -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads the real registry"]
+fn real_system_registry_hives() {
+    use std::io::ErrorKind;
+    use uni_core::model::{Hive, RegPath, View};
+    use uni_core::registry;
+    let env = Env::system().unwrap();
+    let mut places: Vec<RegPath> = vec![];
+    places.extend(env.uninstall_roots.iter().chain(&env.run_roots).chain(&env.autoruns).chain(&env.ifeo).chain(&env.winlogon).chain(&env.appinit).chain(&env.app_compat).cloned());
+    places.extend(env.app_paths_roots.iter().chain(&env.software_roots).chain(&env.shared_dlls).chain(&env.classes).chain(&env.clsid).chain(&env.firewall_policy).chain(&env.installer_products).cloned());
+    places.extend(env.orphans.env_vars.iter().chain(&env.orphans.installer_deps).chain(env.mention_roots.iter().map(|r| &r.key)).cloned());
+    places.extend(env.startup.keys.iter().flat_map(|k| std::iter::once(k.key.clone()).chain(k.approved.clone())));
+    places.extend([&env.installer_data, &env.services, &env.profile_list, &env.firewall_rules, &env.provisioned, &env.event_log, &env.package_repo, &env.mui_cache, &env.user_assist].map(Clone::clone));
+    places.extend([&env.tile_props, &env.feature_usage, &env.notify_settings, &env.aumid_classes, &env.steam, &env.pending_renames, &env.menu.classes, &env.menu.marker, &env.startup.packages].map(Clone::clone));
+    places.extend([&env.orphans.installer_folders, &env.orphans.current_version].map(Clone::clone));
+    // the places a removal of a registry record would write: both views of both Classes roots, and the registration places below them
+    for (hive, root) in [(Hive::Hkcu, r"Software\Classes"), (Hive::Hklm, r"SOFTWARE\Classes")] {
+        for view in [View::V64, View::V32] {
+            for sub in ["", r"\TypeLib", r"\Applications", r"\CLSID", r"\*\shell", r"\Directory\shell", r"\Folder\shell", r"\AllFilesystemObjects\shell"] {
+                places.push(RegPath::new(hive, view, format!("{root}{sub}")));
+            }
+        }
+    }
+    for hive in [Hive::Hkcu, Hive::Hklm] {
+        for view in [View::V64, View::V32] {
+            places.push(RegPath::new(hive, view, ""));
+            places.push(RegPath::new(hive, view, "Software"));
+        }
+    }
+    places.push(RegPath::new(Hive::Hkcu, View::V64, "Environment"));
+    places.push(RegPath::new(Hive::Hklm, View::V64, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"));
+    let (mut passed, mut skipped, mut refused) = (0, 0, vec![]);
+    for p in &places {
+        match registry::check_hive(p) {
+            Ok(()) => passed += 1,
+            Err(e) if e.kind() == ErrorKind::NotFound => skipped += 1,
+            Err(e) => refused.push(format!("{:?} {:?} {}: {e}", p.hive, p.view, p.path)),
+        }
+    }
+    println!("{} places: {passed} pass the hive check, {skipped} not on this machine, {} refused", places.len(), refused.len());
+    for r in &refused {
+        println!("REFUSED {r}");
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(passed > 40, "{passed} places passed: the list did not reach the real keys");
+}
+
 const REDIRECTED: [&str; 5] = ["clsid", "directshow", "interface", "media type", "mediafoundation"];
 
 /// Read-only and unelevated: the documented sources of the components page (WMI features, hot fixes, the update history), with timings. Writes nothing.

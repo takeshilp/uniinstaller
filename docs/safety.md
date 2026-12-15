@@ -64,6 +64,13 @@ SharedWithOtherApp (`safety::Anchors`, applied in `scan::evaluate`, so a scan an
   `sources`, hidden programs included) is such a key too, so a trace can never propose it.
 - A registry value (a Run value or a revert) is blocked when its key equals or lies inside another app's settings key or Uninstall entry
   (`Anchors::key_inside`).
+- Registry writes stay in their own hive (`registry.rs`, `stay_in_hive`). `registry::open` follows registry links, so a link inside the user's hive could lead an elevated
+  helper into another loaded user's hive, past the read-only `guard_users`. Every `open` with write access, every `create` (below the deepest existing ancestor, which is
+  checked first, so a link leaves no empty keys behind it) and every key `restore_node` creates is checked on the handle that is then written: its own name (`NtQueryKey`)
+  must be the user's root or its `_Classes` root and below (HKCU), or below `\registry\machine` (HKLM). The test is containment, not equality with the expected name:
+  `HKCU\Software\Classes` is `<root>_Classes`, `CurrentControlSet` is `ControlSet001`, and view 32 is redirected for some keys and not for others. A failed name read
+  refuses (fail closed). `delete_key` also refuses a key that is, or holds, a link: `RegDeleteTreeW` follows links (measured), so deleting a link would delete its target's
+  whole tree.
 - A registry key or Run value is blocked when any REG_SZ, REG_EXPAND_SZ or REG_MULTI_SZ text in it (the whole captured tree for a key)
   equals or points into another app's install or derived folder. The text is expanded twice, in the process environment and in the system one
   (`expand.rs`; `scan::value_refers`), and either match blocks: blocks only add, so a variable that differs cannot hide a reference. An app whose folder contains ours (a host and its plugin) claims
