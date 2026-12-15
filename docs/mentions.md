@@ -89,8 +89,10 @@ administrator's registry; they are skipped and the report says so (`userSkipped`
 The card sits after the references card in the review (not in the preview, not in the result or history). It starts by itself (Q1) once per review in
 `scanOp` (`startMentions`) and is collapsed; the header shows a spinner and the summary ("11 упоминаний в 7 разделах", "проверено не всё" when partial).
 Groups are collapsible, rows are the key up to its third component with entries listed (50 at most) and pills "Список", "Двоичные данные", "Имя раздела".
-Notes under the groups (since S6 of the simplify review, in one closed "Подробнее" `details`; the header description is the tooltip of the header) say what was not shown: spellings searched, short forms dropped, offered elsewhere, installer records, not walked, denied keys, vanished,
+Notes under the groups (since S6 of the simplify review, in one closed "Подробнее" `details`; the header description is the tooltip of the header) say what was not shown: spellings searched, short forms dropped, offered elsewhere, installer records, not walked, vanished,
 dropped, links, the cut reason, "Не ищется: ..." and the key and time counts. "Проверить снова" walks again with `fresh`.
+Keys that could not be read (108 on the owner's machine, all Windows' own) are not mentioned in the window, neither in the notes nor as "проверено не всё" in the header
+(the owner, 2026-12-16); `uni mentions`, `--json` and `--csv` still report them. A walk that was cut still says so.
 
 The data-group names are `mentions` and `mentions-<group>`, never a plan group name: Ctrl+A in a card ticks `groupOf(data-group)`. A single cancel point is the
 start of `render()` (`mentionsGuard`): leaving the review while the walk runs calls `mentions_cancel` once; an answer counts only for the (opId, planMs, seq)

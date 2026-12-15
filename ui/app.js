@@ -1894,7 +1894,8 @@ const mentTop = (k) => {
   const p = state.info?.sandbox ? String(k.path).replace(/^Software\\uniinstaller-tests\\[^\\]+\\/i, '') : String(k.path);
   return p.split('\\').slice(0, 3).join('\\');
 };
-const mentPartial = (r) => !!(r.cut || r.denied || r.dropped || r.error || r.userSkipped);
+// keys Windows does not let us read are not mentioned in the window (the owner, 2026-12-16); `uni mentions` counts them
+const mentPartial = (r) => !!(r.cut || r.dropped || r.error || r.userSkipped);
 function mentionsCard(plan) {
   const m = state.mentions;
   if (state.preview || !m || m.opId !== state.op?.id || m.planMs !== plan.createdMs) return '';
@@ -1958,7 +1959,6 @@ function mentionsCard(plan) {
     ...(sk.installer ? [S.mentInstallerRecords(sk.installer)] : []),
     ...(sk.nested ? [S.mentNested(sk.nested)] : []),
     ...(r.notWalked.length ? [S.mentNotWalked(r.notWalked.map((k) => visRaw(regDisplay(k))).join('; '))] : []),
-    ...(r.denied ? [S.mentDenied(r.denied), ...r.deniedKeys.map((k) => S.mentDeniedKey(visRaw(regDisplay(k))))] : []),
     ...(r.vanished ? [S.mentVanished(r.vanished)] : []),
     ...(r.tooLong ? [S.mentTooLong(r.tooLong)] : []),
     ...(r.tooDeep ? [S.mentTooDeep(r.tooDeep)] : []),

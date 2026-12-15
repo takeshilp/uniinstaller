@@ -916,7 +916,7 @@
       if (is('mentionsbidi')) return rep({ found: [m(hk('Software\\Contoso\\Evil\u202Etxt.exe\\Key'), 'Val\u202Eue', 'data', 'program', F + '\\a\u202Eb.exe'), m(hk('Software\\Contoso\\=HYPERLINK("http://e")'), null, 'keyName', 'program', 'C:#Program Files#Blue Notes')] });
       if (is('mentionsadmin')) return rep({ userSkipped: true, found: found.filter((x) => x.key.hive === 'hklm') });
       if (is('mentionsnotrun')) return rep({ why: 'noFolder', folder: null, spellings: [], found: [], links: 0, keys: 0, ms: 0 });
-      return rep();
+      return rep({ denied: 108, deniedKeys: [hk('SAM', 'hklm')] });
     };
     const ment = window.__ment = { hold: is('mentionsself'), resolvers: [], fails: 0 };
     Object.assign(handlers, {
@@ -2753,6 +2753,7 @@
       ment.resolvers.shift()(); await wait(300);
       ok('the answer fills the card: a summary, groups, and the first group open', /упоминан/.test(txt('[data-group="mentions"]')) && !!document.querySelector('.mgroup[data-group="mentions-program"] .mrow') && !document.querySelector('.mgroup[data-group="mentions-other"] .mrow'));
       ok('the notes of the card are one closed "Подробнее", the summary, the rows and "Search again" stay outside it', document.querySelectorAll('#grp-mentions details.cardnotes').length === 1 && !document.querySelector('#grp-mentions details.cardnotes').open && /Подробнее/.test(txt('#grp-mentions details.cardnotes summary')) && !!document.querySelector('#grp-mentions details.cardnotes .s') && !document.querySelector('#grp-mentions details.cardnotes [data-act]') && !!document.querySelector('[data-act="mention-again"]') && !!document.querySelector('.mrow'));
+      ok('keys Windows does not let us read are not mentioned: not in the head, not in the notes', !/проверено не всё/.test(txt('[data-group="mentions"]')) && !/Не проверено|Не удалось прочитать|SAM/.test(txt('#grp-mentions')));
       ok('no checkbox and no folder button anywhere in the card', !document.querySelector('#grp-mentions input') && !document.querySelector('#grp-mentions [data-act="folder"]'));
       ok('the card names no candidate group (data-group never matches a plan group)', [...document.querySelectorAll('#grp-mentions [data-group]')].every((e) => /^mentions-/.test(e.dataset.group)));
       const row = document.querySelector('.mrow'); const was = row.getAttribute('aria-expanded');
