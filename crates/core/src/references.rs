@@ -964,6 +964,9 @@ fn finish_report(mut found: Vec<Reference>, mut unchecked: Vec<Unchecked>, mut d
 }
 
 #[cfg(test)]
+mod measurement;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;

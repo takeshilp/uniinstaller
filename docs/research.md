@@ -124,7 +124,8 @@ restore, and a lab scenario. Ship them **report only first** (as for other users
 BCU's confidence score is a sum of small weights with Sift4 name similarity. We should not take fuzzy matching: it trades precision for recall, and
 precision is our rule.
 
-Re-measured with the product's anchor rules and parsed paths: docs/references.md.
+A [fresh comparison](references.md#reference-coverage) on 2026-12-17 used all five sources on the same 42 registered local folders.
+Of 36 programs with a text match, 35 had a confirmed folder and 34 had a match in the preview. The original 48-program sample cannot be reconstructed.
 
 ## 5. Dependencies
 - `tauri` 2.12.6: patched for [GHSA-w28w-mhc8-qvjv](https://github.com/tauri-apps/tauri/security/advisories/GHSA-w28w-mhc8-qvjv) (fixed in 2.11.6)
@@ -200,6 +201,6 @@ Built: docs/who-references.md; the signature check moved to an opt-in stage 5c, 
 
 ## Not checked
 Windows 10 for RedirectionGuard; its effect on restore and COM; the MSI table comparison beyond the three lab packages; whether the Inno record numbers hold for versions before 1048;
-cold-cache timings (all runs were warm); how many of the 41 programs' references survive the anchor rules; BCU's scanner bodies and its drive
+cold-cache timings (all runs were warm); BCU's scanner bodies and its drive
 scanners; commercial tools' internals (nothing public found); Everything's own speed and its 1.5 pipe IPC (not installed here); BAM readability with an administrator token (not
 elevated, by rule).

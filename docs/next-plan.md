@@ -178,9 +178,10 @@ The owner reported "0 registry findings" after every real uninstall.
   Cross-volume restore would need per-volume quarantine (3f-7).
   - 2026-12-17. Registry report export is available in the window. Leaving the review retires even a search waiting to start.
     [Exact Run commands for absent MSI key files](msi.md#missing-msi-startup-target) can be shown without an install folder.
-- **15 Not checked yet** (Windows 10 deferred by the owner 2026-12-14 until a machine is available):
+- **15 Remaining measurements** (Windows 10 deferred by the owner 2026-12-14 until a machine is available):
   - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
   - [cold-cache timings](research-results.md#first-and-repeat-preview-timings) after a normal reboot by the owner.
+  - [Registry references](references.md#reference-coverage) measured 2026-12-17. Of 36 programs with a substring match, 34 had a match in the preview.
   - [MSI tables vs key paths](msi.md#msi-table-comparison) measured 2026-12-17 in three guest scenarios. Of 15 additional
     targets only three controls survived. Keep using the manifest. Revisit with a missed target known to be authored by an installer.
 - **3l Shared install logs (M), built as a report only (2026-12-12, docs/shared-logs.md).**

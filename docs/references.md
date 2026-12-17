@@ -120,7 +120,7 @@ when a later build adds kinds. Records are sorted by kind, key, value and path.
 - Report records have no candidate IDs. The helper protocol and plan binding (`created_ms`) are unchanged.
   With a confirmed folder, [handler shells](handlers.md) and [local firewall rules](firewall.md) have separate
   candidate checks. The no-folder MSI report is appended after both sections.
-- `tests/references.rs::only_dangling_records_become_candidates`: every candidate under a reference root is a `Handlers` `RegKey` accepted by
+- In the seeded `tests/references.rs::only_dangling_records_become_candidates` fixture, every candidate under a reference root is a `Handlers` `RegKey` accepted by
   `safety::handler_base` and there are exactly the two seeded shells; ids built from the records (`<verb>\command` keys and values) are ignored by apply;
   the CLSID-32 and EventLog stand-ins are equal after the scan, the apply and the restore, and `classes[0]` after the scan and the restore. The firewall rules
   of the folder are candidates since docs/firewall.md (`tests/firewall.rs`).
@@ -155,7 +155,7 @@ for a key not checked, a failed read, nothing found and the dropped counts (the 
 - Unit tables in `references.rs`: `program_of`, `hits`, `rule_field`, `wow32`, lists, labels and the prefilter; caps and order (counts the probe
   calls); `disk_is_touched_only_inside_the_target`, whose probe panics on any path outside the target.
 - `tests/references.rs` (sandbox): the seeded records, a file target, a drive root, nested programs, no folder, `Directory\Background` and the
-  skipped logs, and `only_dangling_handler_shells_become_candidates`.
+  skipped logs, and `only_dangling_records_become_candidates`.
 - `class_readers_preserve_the_probe_sequence_and_the_report` compares zero, one and two readers with
   both server kinds, more matches per view than the buffer holds, and no-disk reads.
   `class_views_share_caps_and_keep_the_first_unreadable_keys` checks the disk probe limit and key overflow.
@@ -183,6 +183,43 @@ Owner's machine, 2026-11-27, release build, not elevated. Counts only.
 - Of the 9 keys under `EventLog`, `Security` and `State` cannot be read without rights.
 - With the whole reference read on a parallel thread the median of the 64 programs with a folder went from 468 to 497 ms (+29 ms), p90 from 617 to
   625 ms; the read alone had a median of 309 ms; matching one folder against everything read took at most 3 ms.
+
+### Reference coverage
+
+The November [substring count](research.md) had 41 matches in 48 programs. The original registry snapshot
+was unavailable. On 2026-12-17 a new comparison used the **same programs for every column**. It took
+visible registry programs with a local, non-root `InstallLocation`. Of 42 folders, the product confirmed
+41 at the registered path. Each cell below counts programs, once per source. A program may have several
+sources. The final row counts each program once across all five.
+
+| Source | Substring | Same folder confirmed | Parsed path | In preview |
+|---|---:|---:|---:|---:|
+| Firewall | 18 | 18 | 18 | 18 |
+| Handler | 21 | 20 | 20 | 20 |
+| COM | 8 | 7 | 7 | 7 |
+| Event source | 2 | 2 | 2 | 2 |
+| AppCompat | 23 | 22 | 22 | 2 |
+| Any | 36 | 35 | 35 | 34 |
+
+The initial match searches normalized texts in the four reference sources and value names in Layers and
+Compatibility Assistant Store. It excludes `DefaultIcon`. Parsed paths use the reference reader before
+nested programs are excluded. [AppCompat](usage-traces.md) uses the trace decoder. Its preview also
+requires the file to be gone. A preview match may be a report or a blocked row. These counts establish
+neither removal eligibility nor the number of items an uninstall would leave behind.
+
+Run `cargo test --locked --release -p uni-core --lib references::measurement::real_reference_coverage -- --ignored --nocapture --exact`.
+The check rejects incomplete reference reads, missing ownership inputs and changes to the compared program
+paths or normalized registry texts between the starting and ending snapshots. It writes no details to disk.
+
+The separate `real_system_references` check covers the whole visible list including Store applications.
+The shared `Software\Classes` root contains [MuiCache](usage-traces.md) values as well as [shells](handlers.md)
+and [whole types and extensions](protocols.md). Each candidate needs its own shape, a missing target and
+the expected evidence and selection. Whole types need a matching command. An extension must point to a
+whole ProgID in this plan. No direct registry edit may target a COM, firewall or event source root.
+The 156-program run verified 106 MuiCache values, three whole types and 90 shells (76 blocked).
+The two `reference_rows` fixture tests cover invalid rows and both extension shapes. With `UNI_PREVIEW_HIDDEN=1`,
+491 rows yielded 221 sections. Some framework rows shared a family ID, so those counts did not prove
+that each installed architecture had been checked separately.
 
 ### The product (`real_system_references`)
 100 programs, 64 with a section; 0 keys not checked, 0 records and 0 keys dropped, 0 failed reads.

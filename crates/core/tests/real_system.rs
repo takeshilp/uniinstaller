@@ -336,45 +336,36 @@ fn real_system_profiles() {
     assert_eq!(denied.to_string(), registry::USERS_READ_ONLY);
 }
 
+mod common;
+#[path = "real_system/reference_rows.rs"]
+mod reference_rows;
+
 /// Read-only: references into program folders (docs/references.md). Counts only (no names, paths or keys): sections, records, programs, distinct
 /// files and missing records per kind, keys not checked, dropped records and keys, failed reads, and the milliseconds of `references::find` per
-/// confirmed folder. Asserts that every record of a confirmed folder lies in it and that the only candidates under a reference root are dangling handler shells
-/// (`Group::Handlers`, never preselected, seeded by a `missing` record), whose counts it prints too.
+/// confirmed folder. Checks containment, candidate shapes and their originating evidence, live eligibility and D1/D4 selection.
 /// `cargo test --release -p uni-core --test real_system real_system_references -- --ignored --nocapture` (`UNI_PREVIEW_HIDDEN=1` adds hidden entries).
 #[test]
 #[ignore = "reads the real registry and file system"]
 fn real_system_references() {
     use std::collections::{BTreeMap, HashSet};
-    use uni_core::model::{DirStatus, Group, RefKind, Target};
-    use uni_core::safety::{handler_base, handler_shell};
+    use uni_core::model::DirStatus;
     use uni_core::{paths, references};
     let env = Env::system().unwrap();
     let apps = list_apps(&env, std::env::var_os("UNI_PREVIEW_HIDDEN").is_some()).unwrap();
-    let roots: Vec<_> = [&env.firewall_rules, &env.event_log].into_iter().chain(&env.classes).chain(&env.clsid).cloned().collect();
+    let (mut types, mut extensions, mut mui) = (0, 0, 0);
     let (mut sections, mut unchecked, mut denied, mut failed, mut ms) = (0, 0, 0, 0, Vec::new());
     let (mut dropped, mut dropped_keys) = (0u32, 0u32);
     let (mut offered, mut blocked, mut shell_programs) = (0, 0, 0);
     let mut per: BTreeMap<String, (usize, usize, usize, HashSet<String>)> = BTreeMap::new();
     for a in &apps {
-        let Ok(p) = ops::preview(&env, &a.id) else { continue };
-        // The only candidates under a reference root are dangling handler shells (docs/handlers.md): never preselected, a shape, and seeded by a
-        // `missing` handler record of this plan.
-        let mut shells = 0;
-        for c in &p.candidates {
-            if let Target::RegKey { key } | Target::RegValue { key, .. } | Target::RegRevert { key, .. } = &c.target {
-                if !roots.iter().any(|r| key.same(r) || key.below(r).is_some()) {
-                    continue;
-                }
-                let Target::RegKey { key } = &c.target else { panic!("a candidate under a reference root that is not a key") };
-                assert!(c.group == Group::Handlers && !c.selected && handler_base(&env, key).is_some(), "a candidate under a reference root");
-                let seeded = p.references.as_ref().is_some_and(|r| r.found.iter().any(|x| x.kind == RefKind::Handler && x.missing && handler_shell(&env, &x.key).is_some_and(|s| s.same(key))));
-                assert!(seeded, "a handler shell without a missing handler record");
-                shells += 1;
-                offered += usize::from(c.blocks.is_empty());
-                blocked += usize::from(!c.blocks.is_empty());
-            }
-        }
-        shell_programs += usize::from(shells > 0);
+        let p = ops::preview(&env, &a.id).unwrap_or_else(|_| panic!("program preview failed during reference checks"));
+        let checked = reference_rows::check(&env, a, &p).expect("invalid reference-root candidate");
+        offered += checked.shells - checked.blocked_shells;
+        blocked += checked.blocked_shells;
+        shell_programs += usize::from(checked.shells > 0);
+        types += checked.types;
+        extensions += checked.extensions;
+        mui += checked.mui;
         let Some(r) = &p.references else { continue };
         sections += 1;
         unchecked += r.unchecked.len();
@@ -407,6 +398,7 @@ fn real_system_references() {
         println!("{k}: {n} records, {progs} programs, {} files, {missing} missing", files.len());
     }
     println!("handler shells: {offered} offered, {blocked} blocked, {shell_programs} programs");
+    println!("other verified rows under Classes: {types} types, {extensions} extensions, {mui} MuiCache values");
     if !ms.is_empty() {
         println!("references::find per folder: median {} ms, max {} ms", ms[ms.len() / 2], ms[ms.len() - 1]);
     }

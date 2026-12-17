@@ -226,3 +226,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause. The walk sampled cancellation only every 256 keys. The window could send cancel before the worker registered or as its result reached the cache.
 - Fix. Check cancellation while enumerating keys and values and before returning the classified report. Reserve a ticket before dispatch, retire it on exit, and publish under the same lock as cancellation.
 - Verified. `a_short_search_observes_cancellation_before_and_during_the_walk` and the window export test reproduced the missed flag. `mention_slot` and `mentionscancelself` cover late tickets, queued requests, publication and reopening the same plan.
+
+## Shared Classes root (2026-12-17)
+- Symptom. `real_system_references` failed on a registry value.
+- Cause. A shell-only assertion predated MuiCache, whole file types and selection rule D1.
+- Fix. Check each [supported shape](references.md#reference-coverage), its missing file and its selection. Reject unknown edits.
+- Verified. Two runs stopped on MuiCache before the change. Fixtures reject a selected blocked shell, a foreign key, a live target and an orphan extension.
