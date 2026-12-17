@@ -69,7 +69,7 @@ ID was recorded it is a plan candidate and is dropped as `offered`; an untied on
 - `other`: under another listed program's vendor key (`Software\<Vendor>` in HKCU, the first component under HKLM\SOFTWARE); the owner is named. A vendor is
   recognised by the vendor name of another installed program (names as written, trimmed, because `usable_name` rejects names ending in a dot).
 
-Each hit is a `Mention { key, value (None = a key name matched), where (data|valueName|keyName), group, owner, list, binary, text }`. `list` marks a value
+Each hit is a `Mention { key, value (None = a key name matched), where (data|valueName|keyName), group, owner, list, binary, text, offered, ticked }`. `list` marks a value
 with items outside the folder (never removable whole); `binary` marks a blob match.
 
 ## The report
@@ -78,7 +78,7 @@ denied, deniedKeys (20 at most), vanished, tooLong, tooDeep, dropped, links, key
 `package` or `noFolder`: no walk was made (Store and MSIX packages and programs without a confirmed folder get none). `complete()` is true only when nothing
 was cut, denied, dropped or failed.
 
-Caps (`Limits`): 20 s deadline, 1,500,000 keys, depth 64, 64 KiB data per value, 3,000 rows per worker and in all, 8 threads over depth-2 work items (4 until roadmap 12: median 1472 ms on 4 threads, 1230 ms on 8, 1205 and 1226 ms on 12 and 16 for six folders; see docs/research-results.md section 12) (the
+Caps (`Limits`): 20 s deadline, 1,500,000 keys, depth 64, 64 KiB data per value, 20,000 raw hits or 16 MiB of raw strings per worker, 3,000 visible rows per worker and in all, 8 threads over depth-2 work items (4 until roadmap 12: median 1472 ms on 4 threads, 1230 ms on 8, 1205 and 1226 ms on 12 and 16 for six folders; see docs/research-results.md section 12) (the
 coordinator reads the root and depth-1 values). A key that vanishes during the walk is `vanished`, not `denied`.
 
 ### Another administrator
@@ -106,8 +106,68 @@ no-op for a key that is not running. The walk runs in the GUI process with its o
 
 ## CLI
 `uni mentions <op-id>` reads a stored operation (its plan); `uni mentions --app <id>` previews the plan of a program that is still installed (a note says so,
-the result is only a rehearsal); `--json` prints the report, `--csv` one row per mention (columns: group, view, key, value, where, owner, list, binary, text;
+the result is only a rehearsal); `--json` prints the report, `--csv` one row per mention (columns: kind, group, where, view, key, value, owner, list, binary, text, offered, ticked;
 cells starting with `=`, `+`, `-`, `@` are guarded). A summary line goes to stderr.
+
+### Eligibility measurements (mentions-remove S2)
+
+CSV and JSON predict which records could be considered after an uninstall. They never add a candidate to a plan.
+Text output is unchanged. The two new columns are empty on CSV metadata rows. The pre-existing `skipped.offered`
+still counts hits already covered by ordinary plan candidates.
+
+- `offered=yes` means the simulated record passed. A vendor value with no strong tie can pass with `ticked=false`.
+- `waits` means a referenced path is still present. A waiting row is never ticked.
+- `no: ...` gives the first rejection, including incomplete inventory or lack of a verified context.
+- `--app` intentionally simulates absence of the program entry for measurement. Files, Windows ownership and the other programs are real.
+  A stored operation also checks the live entry and launcher state. Neither mode can authorize a write.
+
+The walk buffers raw hits. Each worker's visible row limit is applied after deduplication against the plan, targeted sections and nested programs.
+The checks read the original registry names and current values. Binary hits, abbreviated identities, other programs' keys and paths, unverified owners
+and TrustedInstaller-owned machine keys are rejected. A TypeLib containing a sibling Windows-only registration is shared. A directory inside
+a nested Steam or RecompLauncher library is not attributed to the launcher, even after the game's registration disappears.
+
+| Place | Unit tested |
+| --- | --- |
+| Non-reserved vendor under Software | Text value. A first-level product or publisher name, a value named by an owned path, Khronos or Mozilla NativeMessagingHosts can establish a tie. |
+| ProgID DefaultIcon | The key if only the default exists, otherwise the default value. |
+| TypeLib, Applications and Explorer verbs | The captured tree. Each library platform default and each selected verb's command must name the program. |
+| User and machine Environment | One variable or a simulated list edit. Custom indirection in either Environment key is protected. Empty entries, order, value type and trailing bytes are preserved. |
+| GPU preferences, Jump List and error reporting | A path-named value with the observed numeric settings, QWORD or DWORD format respectively. |
+| NonPackaged consent and NotifyIconSettings | The path encoded in the key name or stored in ExecutablePath. A tray IconSnapshot alone proves nothing. |
+| UFH SHC | A shortcut and executable in a multi-string. Both must be gone. |
+
+### Read-only check of S2 (2026-12-17)
+
+Release CLI, one machine. Of 123 non-package entries, 57 had a confirmed folder. All 2,971 rows matched the baseline build
+on the original CSV columns, including multiplicity. No rows were dropped. The highest denied-key count was 108.
+The median search reported 1,253 ms (baseline 1,116 ms), maximum 2,024 ms. Tests and compilation ran during part of the
+repeat, so these numbers do not isolate the cost of the new rules.
+
+| Result | Rows |
+| --- | ---: |
+| Passed and hypothetically ticked | 15 |
+| Waiting for files | 445 |
+| Outside the closed table | 2,471 |
+| Nested game library | 15 |
+| List outside Environment | 8 |
+| Unsupported value | 7 |
+| Another vendor | 6 |
+| Binary or abbreviated identity | 2 |
+| Shared path | 2 |
+
+The first simulation attributed game records to their launchers (see `docs/bugs-scan.md`). After the exclusion, all 15 remaining
+ticks were inspected. Twelve were consent or error-reporting records for earlier versions of one app, and three were file-type
+icons pointing inside a development suite. No incorrect tick was identified in the repeat. This is a sample of only two products.
+
+A separate `--json` check of eight completed or partially completed operations skipped one package. Four had no hits.
+The other three had 17 hits combined, two simulated ticks, three waiting and twelve rejected. These historical reads are
+not labelled post-uninstall trials. The multi-machine and held-out checks below remain open.
+
+### Follow-up work
+
+Before any write integration, keep the removal conditions below in force. Re-evaluate the exact record at scan and apply, bind it to the backup,
+test changed records and restore in the sandbox, then verify the window and CLI together. An Environment list edit needs its own restore tests
+for later user changes. The report and its measurements cannot substitute for those checks.
 
 ## Measurements (owner's machine, 16 logical CPUs, read only, not elevated, 2026-12-12)
 Plan phase (one-thread probe): HKCU 8,950 keys 129 ms, the user's classes 9,234 keys 121 ms, HKLM\SOFTWARE 368,913 keys about 5.1 s; with the skip list and 4
@@ -139,13 +199,13 @@ than 20% of the units of a decision.
    restore, never a new delete path, never preselected. Time: median walk at most 2 s, the 20 s deadline never fires.
 
 ## Tests
-- `crates/core/src/mentions.rs` (8 unit tests): the WOW64 mapping table, value decoding (both byte alignments), the `#` key-name form, skip-list prefixes, the
-  user-root rule, places and shapes, name boundaries, the CSV columns and the formula guard.
-- `crates/core/tests/mentions.rs` (16 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
+- `crates/core/src/mentions.rs` and `mentions/places` (unit tests): the WOW64 mapping table, value decoding (both byte alignments), the `#` key-name form, skip-list prefixes, the
+  user-root rule, places and shapes, name boundaries, the CSV columns and the formula guard, current-user root identity, game libraries, environment indirection and byte-preserving list edits.
+- `crates/core/tests/mentions.rs` (18 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
   mention of the suite; our own product is targeted and another one is shown; the walk writes nothing; the JSON round trip and a manifest without forms
   staying byte-identical; the CSV; spellings recorded at `begin` find a mixed spelling after the folder is gone; a short name now taken by another folder is
   dropped; a failing install-location gate records no forms; no walk for a package, without a folder or without a plan; what the scan offers after an
-  uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded.
+  uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded. Measurement fixtures cover owned, waiting, foreign and shared records in the table above.
 - `src-tauri/src/mention_slot.rs` (5 tests): same key shares, another key cancels, a cancelled waiter errors, `fresh`, a cancel of a key that is not running.
 - `real_system_mentions` (ignored, read only): no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
 - UI: the `mentionsself` self-test and the `mentions*` shots (docs/ui-mocks.md). Lab: none, by design (docs/lab.md "When to run the lab": a report-only feature, like

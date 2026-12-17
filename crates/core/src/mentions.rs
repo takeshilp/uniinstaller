@@ -1,6 +1,8 @@
 //! Mentions in the registry (docs/mentions.md, roadmap 13b): after a program is removed, a read-only walk of HKCU, the user's classes and HKLM\SOFTWARE
 //! for value data, value names and key names that name the program's folder. What the scan's own sections offer or judge is dropped (counted); the rest
 //! is reported, grouped. Report only: nothing here is a candidate, selected, removed or restored, and the walk writes nothing.
+mod places;
+
 use crate::env::{Env, RootKind};
 use crate::model::*;
 use crate::references::{clean, squash, wow32};
@@ -24,7 +26,7 @@ use windows::core::{PCWSTR, PWSTR};
 // upgrade: add a root to `Env.mention_roots` when a measured case needs it.
 // shortcut: not walked: `Classes\Interface` (both views), SideBySide, Component Based Servicing and AppModel\StateRepository (no program paths, 200k keys);
 // in `Installer\UserData` only the `Components` values count; upgrade: shrink the list if a program's own record is found there.
-// shortcut: caps: 20 s, 1,500,000 keys, depth 64, 64 KiB of data per value (the name is still matched), 3,000 rows per worker and in all, 20 unreadable keys
+// shortcut: caps: 20,000 raw hits or 16 MiB of raw strings per worker, 20 s, 1,500,000 keys, depth 64, 64 KiB of data per value (the name is still matched), 3,000 rows per worker and in all, 20 unreadable keys
 // listed, names cut by `references::clean`, key paths at 1,000 characters; upgrade: raise them if a real machine hits one.
 // shortcut: matching is lexical (`who::names`): URL-encoding, escapes, relative paths, ASCII or compressed binary data and a folder followed by a space are
 // missed; 8.3 spellings only as recorded at `begin` (up to 16 forms); upgrade: parse the value per host if a real case needs it.
@@ -125,6 +127,11 @@ pub struct Mention {
     pub list: bool,
     pub binary: bool,
     pub text: String,
+    /// Read-only prediction for this record. No candidate or authority to write is created.
+    #[serde(default)]
+    pub offered: String,
+    #[serde(default)]
+    pub ticked: bool,
 }
 
 /// What was matched but not shown, by the reason (docs/mentions.md).
@@ -136,16 +143,6 @@ pub struct Skipped {
     pub targeted: u32,
     pub installer: u32,
     pub nested: u32,
-}
-
-impl Skipped {
-    fn add(&mut self, o: &Skipped) {
-        self.offered += o.offered;
-        self.references += o.references;
-        self.targeted += o.targeted;
-        self.installer += o.installer;
-        self.nested += o.nested;
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -492,6 +489,11 @@ fn phys_of(p: &RegPath, user_prefix: &str) -> String {
     }
 }
 
+fn current_user_prefix() -> String {
+    // Use the real root handle also used by the write guard. Never guess a different user's hive.
+    crate::registry::user_root_name().unwrap_or_else(|| "hkcu".into())
+}
+
 fn is_under(phys: &str, key: &str) -> bool {
     phys == key || (phys.len() > key.len() && phys.starts_with(key) && phys.as_bytes()[key.len()] == b'\\')
 }
@@ -510,11 +512,16 @@ pub struct Subject<'a> {
 
 impl Ctx {
     pub fn new(env: &Env, s: &Subject) -> Ctx {
+        Self::with_anchors(env, s).0
+    }
+
+    fn with_anchors(env: &Env, s: &Subject) -> (Ctx, Option<crate::safety::Anchors>) {
+        let mut inventory = None;
         let needle = |t: &str| Needle { text: squash(t), bare: false };
         let mut seen = HashSet::new();
         let needles: Vec<Needle> = s.forms.iter().map(|f| needle(f)).filter(|n| seen.insert(n.text.clone())).collect();
         let origs = s.forms.iter().map(|f| f.to_lowercase()).collect();
-        let user_prefix = crate::registry::open(&RegPath::new(Hive::Hkcu, View::V64, ""), KEY_READ.0).ok().and_then(|k| nt_name(HKEY(k.raw_handle() as *mut _))).unwrap_or_else(|| r"\registry\user\.default".into());
+        let user_prefix = current_user_prefix();
         let ph = |p: &RegPath| phys_of(p, &user_prefix);
         let mut c = Ctx {
             needles,
@@ -559,32 +566,29 @@ impl Ctx {
         c.installer_data = Some(ph(&env.installer_data));
         // the other programs: nested folders, vendor names, product codes
         if let (Some(app), true) = (s.app, s.is_folder) {
-            let mut own: Vec<String> = crate::scan::name_variants(&app.display_name);
-            own.extend(app.publisher.as_deref().map(crate::scan::publisher_variants).unwrap_or_default());
-            own.extend(s.forced.map(|f| f.search_names.clone()).unwrap_or_default());
-            own.extend([app.display_name.trim().to_string()].into_iter().chain(app.publisher.as_deref().map(|p| p.trim().to_string())));
-            c.own_names = own.iter().map(|n| n.to_lowercase()).collect();
-            if let Ok((others, _)) = crate::ops::others(env, app) {
+            c.own_names.extend(crate::scan::vendor_names(app));
+            if let Some(f) = s.forced {
+                c.own_names.extend(f.search_names.iter().map(|n| n.to_lowercase()));
+            }
+            if let Ok((others, unread)) = crate::ops::others(env, app) {
                 let anchors = crate::scan::anchors_of(env, &others);
                 c.nested = anchors.dirs.iter().chain(&anchors.derived_dirs).filter(|o| crate::paths::is_inside(o, s.path)).map(|o| needle(&o.to_string_lossy())).collect();
-                for o in &others {
-                    // a registry key may end in a dot (`Vendor Inc.`), which the folder rules refuse: the names as written count too
-                    let mut names = crate::scan::name_variants(&o.display_name);
-                    names.extend(o.publisher.as_deref().map(crate::scan::publisher_variants).unwrap_or_default());
-                    names.extend([o.display_name.trim().to_string()].into_iter().chain(o.publisher.as_deref().map(|p| p.trim().to_string())));
-                    for n in names {
-                        let n = n.to_lowercase();
-                        if !c.own_names.contains(&n) {
-                            c.other_names.entry(n).or_insert_with(|| clean(&o.display_name));
-                        }
+                for (n, owner) in &anchors.vendors {
+                    if !c.own_names.contains(n) {
+                        c.other_names.insert(n.clone(), owner.clone());
                     }
+                }
+                if unread == (None, None) {
+                    inventory = Some(anchors);
+                }
+                for o in &others {
                     if let Some(p) = &o.product_code {
                         c.other_products.insert(p.to_uppercase(), clean(&o.display_name));
                     }
                 }
             }
         }
-        c
+        (c, inventory)
     }
 
     fn matches(&self, text: &str) -> bool {
@@ -673,8 +677,9 @@ struct Item {
 
 #[derive(Default)]
 struct Acc {
-    rows: Vec<Mention>,
-    skipped: Skipped,
+    hits: Vec<Hit>,
+    batches: Vec<usize>,
+    raw_bytes: usize,
     denied: u32,
     denied_keys: Vec<RegPath>,
     vanished: u32,
@@ -689,8 +694,8 @@ struct Acc {
 
 impl Acc {
     fn merge(&mut self, o: Acc) {
-        self.rows.extend(o.rows);
-        self.skipped.add(&o.skipped);
+        self.batches.push(o.hits.len());
+        self.hits.extend(o.hits);
         self.denied += o.denied;
         self.denied_keys.extend(o.denied_keys);
         self.vanished += o.vanished;
@@ -749,7 +754,7 @@ impl Walk<'_> {
             (false, true) => root.key.path.clone(),
             (false, false) => format!("{}\\{lrel}", root.key.path),
         };
-        (view, RegPath::new(root.key.hive, view, clean_path(&path)))
+        (view, RegPath::new(root.key.hive, view, path))
     }
 
     fn failed(&self, acc: &mut Acc, root: &RootCtx, rel: &str, code: u32) {
@@ -758,7 +763,9 @@ impl Walk<'_> {
         } else {
             acc.denied += 1;
             if acc.denied_keys.len() < MAX_DENIED_LISTED {
-                acc.denied_keys.push(self.logical_key(root, rel).1);
+                let mut key = self.logical_key(root, rel).1;
+                key.path = clean_path(&key.path);
+                acc.denied_keys.push(key);
             }
         }
     }
@@ -773,16 +780,15 @@ impl Walk<'_> {
         root.patterns.iter().find(|p| under_ci(rel, p)).copied()
     }
 
-    fn push(&self, acc: &mut Acc, root: &RootCtx, rel: &str, hit: Hit) {
-        match self.ctx.judge(&hit) {
-            Verdict::Drop(f) => f(&mut acc.skipped),
-            Verdict::Show(group, owner) if acc.rows.len() < self.limits.rows_per_worker => {
-                let Hit { key, value, at, text, list, binary, .. } = hit;
-                let _ = (root, rel);
-                acc.rows.push(Mention { key, value: value.map(|v| clean(&v)), at, group, owner, list, binary, text: show_text(&text) });
-            }
-            Verdict::Show(..) => acc.dropped += 1,
+    fn push(&self, acc: &mut Acc, hit: Hit) {
+        // Bound memory independently of the visible row cap. A raw value can occupy 64 KiB.
+        let bytes = hit.text.len() + hit.phys.len() + hit.key.path.len() + hit.value.as_ref().map_or(0, String::len);
+        if acc.hits.len() >= 20_000 || acc.raw_bytes + bytes > 16 * 1024 * 1024 {
+            acc.dropped += 1;
+            return;
         }
+        acc.raw_bytes += bytes;
+        acc.hits.push(hit);
     }
 
     /// The values of one open key, and its name when `name` is given.
@@ -809,30 +815,28 @@ impl Walk<'_> {
             && n.contains(':')
             && self.ctx.matches(&key_name_text(n))
         {
-            self.push(acc, root, rel, hit_for(None, MentionWhere::KeyName, n.to_string(), false, false));
+            self.push(acc, hit_for(None, MentionWhere::KeyName, n.to_string(), false, false));
         }
         if info.values == 0 {
             return;
         }
-        let mut hits: Vec<(Option<String>, MentionWhere, String, bool, bool)> = vec![];
+        let mut count = 0;
         let v32 = || matches!(root.kind, RootKind::MachineSoftware | RootKind::UserClasses) && logical(root.kind, rel).0 == View::V32;
         let (too_long, err) = each_value(h, info, |vname, vtype, data| {
-            acc.values += 1;
+            count += 1;
             let name_hit = vname.contains(':') && self.ctx.matches(vname);
             let decoded = data.and_then(|d| decode_value(vtype, d, &v32, &self.ctx.windows_dir));
             if let Some((text, binary)) = decoded.filter(|(t, _)| t.contains(':') && self.ctx.matches(t)) {
                 let items: Vec<&str> = text.split(['\n', ';']).map(str::trim).filter(|i| !i.is_empty()).collect();
                 let list = items.len() > 1 && items.iter().any(|i| !self.ctx.matches(i));
                 let shown = if binary { self.binary_snippet(&text) } else { text };
-                hits.push((Some(vname.to_string()), MentionWhere::Data, shown, list, binary));
+                self.push(acc, hit_for(Some(vname), MentionWhere::Data, shown, list, binary));
             } else if name_hit {
-                hits.push((Some(vname.to_string()), MentionWhere::ValueName, vname.to_string(), false, false));
+                self.push(acc, hit_for(Some(vname), MentionWhere::ValueName, vname.to_string(), false, false));
             }
         });
         acc.too_long += too_long;
-        for (v, at, text, list, binary) in hits {
-            self.push(acc, root, rel, hit_for(v.as_deref(), at, text, list, binary));
-        }
+        acc.values += count;
         if let Some(code) = err {
             self.failed(acc, root, rel, code);
         }
@@ -965,6 +969,7 @@ fn walk(env: &Env, ctx: &Ctx, limits: &Limits, cancel: &AtomicBool, user_roots: 
         h();
     }
     let next = AtomicUsize::new(0);
+    acc.batches.push(acc.hits.len());
     let merged = Mutex::new(acc);
     let n = limits.threads.max(1).min(items.len().max(1));
     std::thread::scope(|s| {
@@ -1003,17 +1008,39 @@ fn rank(g: MentionGroup) -> u8 {
 }
 
 /// Runs one search and assembles the report: sorted by group, key, value; the denied keys, the rows and the not-walked list capped.
-fn run(env: &Env, ctx: &Ctx, limits: &Limits, cancel: &AtomicBool, user_roots: bool, mut m: Mentions) -> Mentions {
+fn run(env: &Env, ctx: &Ctx, measure: Option<&places::Rules>, limits: &Limits, cancel: &AtomicBool, user_roots: bool, mut m: Mentions) -> Mentions {
     let t = Instant::now();
     let Walked { acc, cut } = walk(env, ctx, limits, cancel, user_roots);
-    let mut rows = acc.rows;
-    rows.sort_by_cached_key(|r| (rank(r.group), r.key.path.to_lowercase(), r.key.view as u8, r.value.clone().unwrap_or_default().to_lowercase()));
+    let mut rows = Vec::new();
+    let mut hits = acc.hits.into_iter();
+    for count in acc.batches {
+        let start = rows.len();
+        for h in hits.by_ref().take(count) {
+            match ctx.judge(&h) {
+                Verdict::Drop(f) => f(&mut m.skipped),
+                Verdict::Show(group, owner) if rows.len() - start < limits.rows_per_worker => rows.push((h, group, owner)),
+                Verdict::Show(..) => m.dropped += 1,
+            }
+        }
+    }
+    rows.sort_by_cached_key(|(r, group, _)| (rank(*group), r.key.path.to_lowercase(), r.key.view as u8, r.value.clone().unwrap_or_default().to_lowercase()));
     if rows.len() > limits.rows_total {
         m.dropped += (rows.len() - limits.rows_total) as u32;
         rows.truncate(limits.rows_total);
     }
-    m.found = rows;
-    m.skipped = acc.skipped;
+    for (h, group, owner) in rows {
+        let (offered, ticked) = if cancel.load(Ordering::Relaxed) {
+            ("no: cancelled".into(), false)
+        } else if let Some(rules) = measure {
+            rules.predict(&h)
+        } else {
+            ("no: no verified context".into(), false)
+        };
+        // Use the original names for every lookup. Display labels can be truncated or stripped of controls.
+        let mut key = h.key;
+        key.path = clean_path(&key.path);
+        m.found.push(Mention { key, value: h.value.map(|v| clean(&v)), at: h.at, group, owner, list: h.list, binary: h.binary, text: show_text(&h.text), offered, ticked });
+    }
     m.denied = acc.denied;
     m.denied_keys = acc.denied_keys;
     m.denied_keys.truncate(MAX_DENIED_LISTED);
@@ -1111,6 +1138,7 @@ fn spellings(path: &Path, recorded: Option<&PathForms>) -> (Vec<String>, Vec<Str
 
 struct Input<'a> {
     op_id: &'a str,
+    launch: Option<&'a Launch>,
     app: &'a InstalledApp,
     plan: Option<&'a Plan>,
     forced: Option<&'a Forced>,
@@ -1150,8 +1178,9 @@ fn search(env: &Env, i: Input, limits: &Limits, cancel: &AtomicBool) -> Mentions
     m.forms_cut = cut;
     let user_roots = env.sandbox || user_roots_allowed(crate::elevation::is_elevated(), crate::elevation::user_sid().ok().as_deref(), crate::open::shell_user_sid().as_deref());
     m.user_skipped = !user_roots;
-    let ctx = Ctx::new(env, &Subject { path, is_folder, forms: &forms, plan: Some(plan), app: Some(i.app), forced: i.forced, msi: i.msi });
-    run(env, &ctx, limits, cancel, user_roots, m)
+    let (ctx, anchors) = Ctx::with_anchors(env, &Subject { path, is_folder, forms: &forms, plan: Some(plan), app: Some(i.app), forced: i.forced, msi: i.msi });
+    let rules = anchors.as_ref().filter(|_| user_roots).map(|a| places::Rules::new(env, &i, path, a, &ctx));
+    run(env, &ctx, rules.as_ref(), limits, cancel, user_roots, m)
 }
 
 /// The mentions for an operation's current plan (a package, or an operation with no confirmed folder, gets `why`).
@@ -1161,7 +1190,7 @@ pub fn for_op(env: &Env, op: &Operation, cancel: &AtomicBool) -> Mentions {
 
 pub fn for_op_with(env: &Env, op: &Operation, limits: &Limits, cancel: &AtomicBool) -> Mentions {
     let package = crate::ops::is_package_op(op);
-    let i = Input { op_id: &op.id, app: &op.app, plan: op.plan.as_ref(), forced: op.forced.as_ref(), msi: op.msi.as_ref(), forms: op.path_forms.as_ref(), package };
+    let i = Input { op_id: &op.id, launch: Some(&op.launch), app: &op.app, plan: op.plan.as_ref(), forced: op.forced.as_ref(), msi: op.msi.as_ref(), forms: op.path_forms.as_ref(), package };
     search(env, i, limits, cancel)
 }
 
@@ -1169,7 +1198,7 @@ pub fn for_op_with(env: &Env, op: &Operation, limits: &Limits, cancel: &AtomicBo
 pub fn for_app(env: &Env, app_id: &str, cancel: &AtomicBool) -> Result<Mentions> {
     let d = crate::ops::describe(env, app_id)?;
     let plan = crate::ops::preview(env, app_id)?;
-    let i = Input { op_id: "", app: &d.app, plan: Some(&plan), forced: None, msi: None, forms: None, package: d.app.package.is_some() };
+    let i = Input { op_id: "", launch: d.launch.as_ref(), app: &d.app, plan: Some(&plan), forced: None, msi: None, forms: None, package: d.app.package.is_some() };
     Ok(search(env, i, &Limits::default(), cancel))
 }
 
@@ -1178,7 +1207,7 @@ pub fn search_folder(env: &Env, path: &Path, is_folder: bool, limits: &Limits, c
     let (forms, ..) = spellings(path, None);
     let ctx = Ctx::new(env, &Subject { path, is_folder, forms: &forms, plan: None, app: None, forced: None, msi: None });
     let m = Mentions { folder: Some(path.to_string_lossy().into_owned()), spellings: forms, ..Default::default() };
-    run(env, &ctx, limits, cancel, true, m)
+    run(env, &ctx, None, limits, cancel, true, m)
 }
 
 // ---------- CSV ----------
@@ -1186,7 +1215,7 @@ pub fn search_folder(env: &Env, path: &Path, is_folder: bool, limits: &Limits, c
 /// One row per mention plus `meta` rows for the counts, so the owner can label the rows (docs/mentions.md, "Measuring protocol").
 pub fn csv(m: &Mentions) -> String {
     use crate::orphans::csv_cell;
-    let mut out = String::from("kind,group,where,view,key,value,owner,list,binary,text\n");
+    let mut out = String::from("kind,group,where,view,key,value,owner,list,binary,text,offered,ticked\n");
     for r in &m.found {
         let g = format!("{:?}", r.group).to_lowercase();
         let at = match r.at {
@@ -1196,14 +1225,16 @@ pub fn csv(m: &Mentions) -> String {
         };
         let hive = if r.key.hive == Hive::Hklm { "HKLM" } else { "HKCU" };
         out.push_str(&format!(
-            "mention,{g},{at},{},{},{},{},{},{},{}\n",
+            "mention,{g},{at},{},{},{},{},{},{},{},{},{}\n",
             if r.key.view == View::V32 { 32 } else { 64 },
             csv_cell(&format!("{hive}\\{}", r.key.path)),
             csv_cell(r.value.as_deref().unwrap_or("")),
             csv_cell(r.owner.as_deref().unwrap_or("")),
             r.list,
             r.binary,
-            csv_cell(&r.text)
+            csv_cell(&r.text),
+            csv_cell(&r.offered),
+            r.ticked
         ));
     }
     let s = &m.skipped;
@@ -1224,7 +1255,7 @@ pub fn csv(m: &Mentions) -> String {
         ("ms", m.ms),
     ];
     for (k, v) in meta {
-        out.push_str(&format!("meta,,,,{},{v},,,,\n", csv_cell(k)));
+        out.push_str(&format!("meta,,,,{},{v},,,,,,\n", csv_cell(k)));
     }
     out
 }
@@ -1232,6 +1263,19 @@ pub fn csv(m: &Mentions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_user_root_is_walked() {
+        let mut env = Env::system().unwrap();
+        env.mention_roots.retain(|r| r.kind == RootKind::User);
+        assert_eq!(env.mention_roots.len(), 1);
+        env.mention_roots[0].recurse = false;
+        let report = search_folder(&env, Path::new(r"C:\UniMentionsTest"), true, &Limits::default(), &AtomicBool::new(false));
+        assert_eq!((report.keys, report.denied), (1, 0));
+        let key = RegPath::new(Hive::Hkcu, View::V64, "Software");
+        let physical = phys_of(&key, "unknown");
+        assert_eq!(format!(r"{}\software", current_user_prefix()), physical);
+    }
 
     #[test]
     fn logical_mapping_table() {
@@ -1331,14 +1375,16 @@ mod tests {
     #[test]
     fn csv_columns_and_formula_guard() {
         let m = Mentions {
-            found: vec![Mention { key: RegPath::new(Hive::Hkcu, View::V64, r"Software\Vendor"), value: Some("=cmd".into()), at: MentionWhere::Data, group: MentionGroup::Program, owner: None, list: false, binary: false, text: "+x".into() }],
+            found: vec![Mention { key: RegPath::new(Hive::Hkcu, View::V64, r"Software\Vendor"), value: Some("=cmd".into()), at: MentionWhere::Data, group: MentionGroup::Program, owner: None, list: false, binary: false, text: "+x".into(), offered: "yes".into(), ticked: true }],
             ..Default::default()
         };
         let c = csv(&m);
         let mut lines = c.lines();
-        assert_eq!(lines.next().unwrap().split(',').count(), 10);
+        assert_eq!(lines.next().unwrap(), "kind,group,where,view,key,value,owner,list,binary,text,offered,ticked");
         let row = lines.next().unwrap();
         assert!(row.starts_with("mention,program,data,64,"), "{row}");
+        assert!(row.ends_with(",\"yes\",true"), "{row}");
+        assert!(lines.all(|l| l.split(',').count() == 12));
         assert!(row.contains("\"'=cmd\"") && row.contains("\"'+x\""), "the formula guard prefixes both cells: {row}");
         assert!(c.contains("meta,,,,\"keys\",0"));
     }

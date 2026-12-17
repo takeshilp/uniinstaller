@@ -47,10 +47,11 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `app.js` (`SIG_OFFLINE_BUILD`) and lab rule 37: the download of a missing Microsoft root by Windows was never seen in the guest even with the root, the cryptnet caches and `EncodedCtl` removed (the root came back with no request from the process), so the AuthRoot class is a known gap and the "no network" line claims revocation and issuer certificates only; upgrade: a control that fires on another build or machine.
 
 ## Registry mentions (docs/mentions.md)
+- `mentions/places.rs`: predictions probe up to 256 paths per hit on fixed drives or RAM disks. Reassess the cap if command lines hit it. Nested library exclusions cover Steam and RecompLauncher. Extend them after measuring another launcher.
 - `mentions.rs`: report only; nothing is selectable or removable; removal waits for the measuring protocol (docs/mentions.md) and the owner's word.
 - `mentions.rs` (`Env.mention_roots`): the roots are HKCU, the user's classes, HKLM\SOFTWARE and two single SYSTEM keys (machine environment, AppCertDlls); not the rest of HKLM\SYSTEM (services, firewall, event sources have their own sections), not other users' hives, not `HKU\.DEFAULT`; links are never followed.
 - `mentions.rs` (skip list): `Classes\Interface` (both views), SideBySide, Component Based Servicing and `AppModel\StateRepository` are not walked; in `Installer\UserData` only `Components` values count.
-- `mentions.rs` (`Limits`): 20 s, 1,500,000 keys, depth 64, 64 KiB of data per value (the name is still matched), 3,000 rows per worker and in all, 20 unreadable keys listed, key paths at 1,000 characters.
+- `mentions.rs` (`Limits`): 20 s, 1,500,000 keys, depth 64, 64 KiB of data per value (the name is still matched), 20,000 raw hits or 16 MiB of raw strings per worker, 3,000 rows per worker and in all, 20 unreadable keys listed, key paths at 1,000 characters.
 - `mentions.rs`: matching is lexical (`who::names`): URL-encoding, escapes, relative paths, ASCII or compressed binary data and a folder followed by a space are missed.
 - `mentions.rs` and `ops.rs` (`begin`): the path forms come from `begin`; an operation of an older build gets them only while the folder exists, a volume without 8.3 names has only the long form, a short form now taken by another folder is dropped and reported.
 - `mentions.rs`: `%VAR%` expands with our own environment (32-bit keys through `references::wow32`); another user's variables are not known.

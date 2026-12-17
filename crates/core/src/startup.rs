@@ -135,7 +135,7 @@ fn attrs(p: &Path) -> io::Result<u32> {
 }
 
 /// The drive letter's type: `Some(true)` fixed or RAM disk, `Some(false)` removable, network, optical or missing, `None` when the path has no drive.
-fn drive_fixed(p: &Path) -> Option<bool> {
+pub(crate) fn drive_fixed(p: &Path) -> Option<bool> {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     let s = p.to_string_lossy();
     let b = s.as_bytes();

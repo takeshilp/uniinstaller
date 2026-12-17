@@ -78,7 +78,7 @@ fn contained(hive: Hive, name: &str, user_root: &str) -> bool {
 }
 
 /// The name of the user's own hive root (the predefined HKCU handle has no name of its own, so the real key is opened).
-fn user_root_name() -> Option<String> {
+pub(crate) fn user_root_name() -> Option<String> {
     use windows::Win32::System::Registry::{RegCloseKey, RegOpenCurrentUser};
     let mut h = HKEY::default();
     // SAFETY: `h` receives the handle, which is closed below.

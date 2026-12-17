@@ -16,7 +16,7 @@ fn hive_name(h: Hive) -> &'static str {
     }
 }
 
-fn is_guid(s: &str) -> bool {
+pub(crate) fn is_guid(s: &str) -> bool {
     let b = s.as_bytes();
     s.len() == 38
         && b[0] == b'{'

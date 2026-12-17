@@ -270,6 +270,146 @@ fn after_an_uninstall_what_the_scan_offers_is_dropped_and_the_rest_is_shown() {
         assert!(!offered, "{r:#?} is offered by the plan");
     }
     assert!(!at(&m, &format!(r"Software\{MENTIONS_VENDOR}\Product")).is_empty());
+
+    // A real operation must recheck the entry. Only the installed-app rehearsal skips this check.
+    let key = f.env.software_roots[0].child(r"Sandbox Soft\NewAfterReview");
+    put_str(&key, "Path", &notes_dir(&f.env).join("gone.dll").display().to_string());
+    let before = mentions::for_op(&f.env, &op, &no());
+    assert!(one(&before, "NewAfterReview").ticked);
+    put_str(&op.app.sources[0], "DisplayName", "Sandbox Notes");
+    // In the fixture the uninstaller may be a system shell. Never create or touch anything outside the fixture.
+    if op.launch.exe.starts_with(notes_dir(&f.env)) {
+        std::fs::create_dir_all(op.launch.exe.parent().unwrap()).unwrap();
+        std::fs::write(&op.launch.exe, b"fixture").unwrap();
+    }
+    let after = mentions::for_op(&f.env, &op, &no());
+    let row = one(&after, "NewAfterReview");
+    assert!(!row.ticked && row.offered.starts_with("no:"), "{row:?}");
+}
+
+#[test]
+fn predictions_require_a_whole_owned_record() {
+    let f = seeded();
+    let env = &f.env;
+    let soft = &env.software_roots[0];
+    let classes = &env.classes[0];
+    let dir = notes_dir(env);
+    let exe = dir.join("gone.exe").display().to_string();
+    let live = dir.join("Sandbox Notes.exe").display().to_string();
+    let foreign = r"C:\Different\app.exe";
+    let common = soft.child(r"SomeIDE\Tools\Sandbox Notes");
+    put_str(&common, "Path", &exe);
+    put_str(&soft.child(r"Launcher\LastGame"), "app", &exe);
+    put_str(&soft.child(r"Sandbox Soft\Unlisted"), "app", &exe);
+    put_str(&soft.child(r"Unknown\Escapes"), "Path", &format!(r"{}\..\Different\app.exe", dir.display()));
+    put_str(&soft.child(r"Unknown\Args"), "Cmd", &format!("{live} -run"));
+    put_str(&soft.child(r"Unknown\Mixed"), "Cmd", &format!("\"{exe}\" \"{foreign}\""));
+    put_str(&soft.child(r"Unknown\List"), "Cmd", &format!("{exe};{exe}"));
+    put_str(&soft.child(r"Policies\Bad"), "Path", &exe);
+    put_str(&classes.child(r"Acme.File\DefaultIcon"), "", &format!("{exe},0"));
+    put_str(&classes.child(r"Bad.File\DefaultIcon"), "", &format!("{exe};{foreign}"));
+    let lib = classes.child(r"TypeLib\{12345678-0000-4000-8000-000000000001}");
+    let shared = classes.child(r"TypeLib\{12345678-0000-4000-8000-000000000002}");
+    for k in [&lib, &shared] {
+        put_str(&k.child(r"1.0\0\win32"), "", &exe);
+    }
+    put_str(&shared.child(r"2.0\0\win32"), "", &env.folders.windows_dir.join(r"SysWOW64\library.ocx").display().to_string());
+    for (name, cmd) in [("Own", exe.as_str()), ("Shared", foreign)] {
+        let app = classes.child(&format!(r"Applications\{name}.exe"));
+        put_str(&app, "Icon", &exe);
+        put_str(&app.child(r"shell\open\command"), "", cmd);
+        let verb = classes.child(&format!(r"Directory\Background\shell\{name}"));
+        put_str(&verb, "Icon", &exe);
+        put_str(&verb.child("command"), "", cmd);
+    }
+    let report = for_app(&f, NOTES);
+    let check = |tail, offered: &str, ticked| {
+        let r = one(&report, tail);
+        assert!(r.offered.starts_with(offered) && r.ticked == ticked, "{r:?}");
+    };
+    check(r"SomeIDE\Tools\Sandbox Notes", "yes", false);
+    check(r"Launcher\LastGame", "yes", false);
+    check(r"Sandbox Soft\Unlisted", "yes", true);
+    check(r"Unknown\Args", "waits", false);
+    check(r"Acme.File\DefaultIcon", "yes", true);
+    check(r"000000000001}\1.0\0\win32", "yes", true);
+    check(r"Applications\Own.exe", "yes", true);
+    check(r"Directory\Background\shell\Own", "yes", true);
+    for tail in [
+        r"Policies\Bad",
+        r"Unknown\Escapes",
+        r"Unknown\Mixed",
+        r"Unknown\List",
+        r"Bad.File\DefaultIcon",
+        r"000000000002}\1.0\0\win32",
+        r"Applications\Shared.exe",
+        r"Directory\Background\shell\Shared",
+        r"Orphan Inc.\Settings",
+        r"\Big",
+        r"\Blob",
+    ] {
+        check(tail, "no:", false);
+    }
+}
+
+#[test]
+fn measurements_for_environment_and_usage() {
+    let f = seeded();
+    let env = &f.env;
+    let soft = &env.software_roots[0];
+    let dir = notes_dir(env);
+    let exe = dir.join("gone.exe").display().to_string();
+    let hash = exe.replace('\\', "#");
+    let foreign = r"C:\Different\app.exe";
+    let user = &env.orphans.env_vars[0];
+    put_str(user, "Path", &format!(r#";"{}";;C:\Different"#, dir.join("bin").display()));
+    put_str(user, "INSTALL_HOME", &dir.join("bin").display().to_string());
+    put_str(user, "TMP", &exe);
+    put_str(user, "Broken", &format!("\"{exe};X"));
+    let gpu = soft.child(r"Microsoft\DirectX\UserGpuPreferences");
+    put_str(&gpu, &exe, "GpuPreference=2;");
+    let game = dir.join(r"steamapps\common\Old game\gone.exe").display().to_string();
+    put_str(&gpu, &game, "GpuPreference=1;");
+    let wer = soft.child(r"Microsoft\Windows\Windows Error Reporting\RuntimeExceptionHelperModules");
+    let module = format!(r"\\?\{exe}");
+    registry::set_dword(&registry::create(&wer, KEY_ALL_ACCESS).unwrap(), &module, 0).unwrap();
+    let jump = soft.child(r"Microsoft\Windows\CurrentVersion\Search\JumplistData");
+    registry::create(&jump, KEY_ALL_ACCESS).unwrap().set_value(&exe, &123u64).unwrap();
+    put_str(&gpu, foreign, &exe);
+    let consent = soft.child(r"Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\NonPackaged");
+    put_str(&consent.child(&hash), "Value", "Allow");
+    put_str(&consent.child(&foreign.replace('\\', "#")), "Value", &exe);
+    let tray = env.mention_roots[0].key.child(r"Control Panel\NotifyIconSettings");
+    put_str(&tray.child("12"), "ExecutablePath", &exe);
+    put_str(&tray.child("13"), "Other", &exe);
+    let shc = soft.child(r"Microsoft\Windows\CurrentVersion\UFH\SHC");
+    let k = registry::create(&shc, KEY_ALL_ACCESS).unwrap();
+    for (name, link) in [("1", dir.join("gone.lnk")), ("2", dir.join("gone.txt"))] {
+        let bytes = format!("{}\0{exe}\0\0", link.display()).encode_utf16().flat_map(u16::to_le_bytes).collect();
+        k.set_raw_value(name, &winreg::RegValue { bytes: std::borrow::Cow::Owned(bytes), vtype: winreg::enums::REG_MULTI_SZ }).unwrap();
+    }
+    let m = for_app(&f, NOTES);
+    let check = |key: &RegPath, name: Option<&str>, yes| {
+        let r = m.found.iter().find(|r| r.key.same(key) && r.value.as_deref() == name).unwrap();
+        assert_eq!((r.offered == "yes", r.ticked), (yes, yes), "{r:?}");
+    };
+    for name in ["Path", "INSTALL_HOME"] {
+        check(user, Some(name), true);
+    }
+    for name in ["TMP", "Broken"] {
+        check(user, Some(name), false);
+    }
+    check(&gpu, Some(&exe), true);
+    check(&gpu, Some(&game), false);
+    check(&wer, Some(&module), true);
+    check(&jump, Some(&exe), true);
+    check(&gpu, Some(foreign), false);
+    check(&consent.child(&hash), None, true);
+    check(&consent.child(&foreign.replace('\\', "#")), Some("Value"), false);
+    check(&tray.child("12"), Some("ExecutablePath"), true);
+    check(&tray.child("13"), Some("Other"), false);
+    check(&shc, Some("1"), true);
+    check(&shc, Some("2"), false);
 }
 
 // ---------- the walker ----------

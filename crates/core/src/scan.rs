@@ -184,14 +184,30 @@ fn anchors_in(env: &Env, others: &[InstalledApp], threads: usize) -> Anchors {
         a.keys.extend(p.keys);
         a.derived_dirs.extend(p.derived_dirs);
         a.names.extend(p.names);
+        for (name, owner) in p.vendors {
+            a.vendors.entry(name).or_insert(owner);
+        }
     }
     a
+}
+
+/// Registry components can end in a dot ("Vendor Inc."), so keep the original spelling too.
+pub(crate) fn vendor_names(app: &InstalledApp) -> impl Iterator<Item = String> + '_ {
+    name_variants(&app.display_name).into_iter()
+        .chain(app.publisher.as_deref().map(publisher_variants).unwrap_or_default())
+        .chain(std::iter::once(app.display_name.clone()))
+        .chain(app.publisher.clone())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
 }
 
 fn anchors_seq(env: &Env, others: &[InstalledApp]) -> Anchors {
     let mut a = Anchors::default();
     for o in others {
         a.names.push(crate::lookalike::Other::of(o));
+        for name in vendor_names(o) {
+            a.vendors.entry(name).or_insert_with(|| crate::references::clean(&o.display_name));
+        }
         if let Some(d) = o.install_location.as_deref().filter(|d| is_local_abs(d)) {
             a.dirs.push(canon_if_exists(d));
         }
@@ -859,7 +875,7 @@ fn display_key(t: &Target) -> String {
 
 /// Why a registry value's text points into another app's install dir, if it does.
 /// Both expansions are tried (the process environment and the system one): blocks only add, so a variable that differs cannot hide a reference.
-fn value_refers(ctx: &Ctx, v: &RegVal) -> Option<String> {
+pub(crate) fn value_refers(ctx: &Ctx, v: &RegVal) -> Option<String> {
     [registry::val_text(v), registry::val_text_system(v)]
         .into_iter()
         .flatten()
@@ -870,7 +886,7 @@ fn value_refers(ctx: &Ctx, v: &RegVal) -> Option<String> {
 /// The same for every value of a captured key tree.
 // shortcut: a key or settings folder shared with another app is blocked whole, so the target's own values and files inside it
 // are not offered; add per-value and per-file candidates if lab recall asks for them.
-fn tree_refers(ctx: &Ctx, n: &RegNode) -> Option<String> {
+pub(crate) fn tree_refers(ctx: &Ctx, n: &RegNode) -> Option<String> {
     n.values.iter().find_map(|v| value_refers(ctx, v)).or_else(|| n.keys.iter().find_map(|k| tree_refers(ctx, k)))
 }
 
@@ -1883,6 +1899,9 @@ mod tests {
         let one = anchors_in(&env, &apps, 1);
         let four = anchors_in(&env, &apps, 4);
         let seven = anchors_in(&env, &apps, 7);
+        assert_eq!(one.vendors, four.vendors);
+        assert_eq!(one.vendors, seven.vendors);
+        assert_eq!(one.vendors["acme"], "Anchor Program 0");
         let show = |a: &Anchors| format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}", a.dirs, a.files, a.data_dirs, a.keys, a.derived_dirs, a.names);
         let _ = crate::sandbox::clean(dir.path(), &tag);
         assert!(!one.dirs.is_empty() && !one.files.is_empty() && !one.data_dirs.is_empty() && !one.keys.is_empty() && !one.derived_dirs.is_empty() && one.names.len() == apps.len(), "the fixture reaches every vector");

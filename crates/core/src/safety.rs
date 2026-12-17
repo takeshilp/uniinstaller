@@ -268,6 +268,8 @@ pub struct Anchors {
     pub live_links: std::cell::OnceCell<Vec<crate::usage::LiveLink>>,
     /// Every other program's names as a look-alike folder is judged against them (`lookalike::claimed_by`); read by nothing else, so no other rule changes.
     pub names: Vec<crate::lookalike::Other>,
+    /// First-level Software key names of other programs, including publisher variants.
+    pub vendors: std::collections::BTreeMap<String, String>,
 }
 
 impl Anchors {
