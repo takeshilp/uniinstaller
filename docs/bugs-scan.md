@@ -208,3 +208,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause: the game paths were below the launcher folder and their former owners were absent from the installed-program inventory.
 - Fix: reject a path whose portion below a confirmed folder contains a `steamapps` or `RecompLibrary` component. A confirmed game's own folder starts below that component.
 - Verified: the `games_are_not_the_launcher` unit test, the sandbox GPU preference fixture and a repeat of the installed-program measurement (docs/mentions.md).
+
+## A simulated 32-bit machine value could not be reviewed (2026-12-17)
+- Symptom. The report found the correct vendor value in view 32 but predicted `no: outside table`.
+- Cause. A sandbox HKCU subtree has no WOW64 redirection. The logical report path also names the physical 64-bit twin. Only the user's Software branch was checked.
+- Fix. Keep the physical test address from the walk for vendor values, and the logical view for display and expansion.
+- Verified. `mention_rows::the_32_bit_vendor_row_edits_only_its_physical_stand_in` checks prediction, selection, removal and exact restore with distinct twin bytes, a sibling, reserved and foreign vendors, and a literal user Wow6432Node.

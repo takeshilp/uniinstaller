@@ -176,7 +176,8 @@ impl Judge<'_> {
             if !self.owned(&path) || !local(&path) || path.contains(['"', ';', '%', '\n']) || indirect(item, &ctx.env.orphans.env_vars)? {
                 return Ok(false);
             }
-            if references::user_dependent_block(key.hive, item).is_some() {
+            let machine = ctx.env.sandbox && ctx.env.mention_roots.iter().any(|r| r.kind == crate::env::RootKind::Machine && r.key.same(key));
+            if references::user_dependent_block(if machine { Hive::Hklm } else { key.hive }, item).is_some() {
                 return Err("user-dependent expansion");
             }
             let data = item.encode_utf16().flat_map(u16::to_le_bytes).collect();

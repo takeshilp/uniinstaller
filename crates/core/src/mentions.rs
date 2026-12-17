@@ -613,6 +613,9 @@ struct Hit {
     /// Physical name of the key, lower case.
     phys: String,
     key: RegPath,
+    /// The simulated HKLM view has no Windows redirection. The report still uses the
+    /// logical key, but the live checks need the exact HKCU address visited by the walk.
+    fixture_key: Option<RegPath>,
     value: Option<String>,
     at: MentionWhere,
     text: String,
@@ -797,7 +800,8 @@ impl Walk<'_> {
 
     fn push(&self, acc: &mut Acc, hit: Hit) {
         // Bound memory independently of the visible row cap. A raw value can occupy 64 KiB.
-        let bytes = hit.text.len() + hit.phys.len() + hit.key.path.len() + hit.value.as_ref().map_or(0, String::len);
+        let bytes = hit.text.len() + hit.phys.len() + hit.key.path.len() + hit.value.as_ref().map_or(0, String::len)
+            + hit.fixture_key.as_ref().map_or(0, |k| k.path.len());
         if acc.hits.len() >= 20_000 || acc.raw_bytes + bytes > 16 * 1024 * 1024 {
             acc.dropped += 1;
             return;
@@ -811,6 +815,7 @@ impl Walk<'_> {
         let hit_for = |value: Option<&str>, at: MentionWhere, text: String, list: bool, binary: bool| Hit {
             phys: format!("{}\\{}", root.phys, rel.to_lowercase()).trim_end_matches('\\').to_string(),
             key: self.logical_key(root, rel).1,
+            fixture_key: (root.kind == RootKind::MachineSoftware && root.key.hive == Hive::Hkcu && !rel.is_empty()).then(|| root.key.child(rel)),
             value: value.map(str::to_string),
             at,
             text,

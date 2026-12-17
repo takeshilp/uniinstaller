@@ -198,6 +198,51 @@ fn every_place_uses_the_review_journal_and_restore_keeps_survivors() {
     assert_eq!(snapshot(&f).1, before, "all values, bytes, kinds and subkeys must match");
 }
 
+#[test]
+fn the_32_bit_vendor_row_edits_only_its_physical_stand_in() {
+    let f = Fixture::new();
+    let env = &f.env;
+    let base = &env.sandbox_scope.as_ref().unwrap().1;
+    let machine = base.child("MachineSoft");
+    let path = sandbox::notes_dir(env).join("gone.exe").display().to_string();
+    let own = machine.child(r"WOW6432Node\Sandbox Soft\Review");
+    let twin = machine.child(r"Sandbox Soft\Review");
+    let unknown = machine.child(r"WOW6432Node\UnknownVendor\Review");
+    let foreign = machine.child(r"WOW6432Node\Orphan Inc.\History");
+    let reserved = machine.child(r"WOW6432Node\Microsoft\History");
+    let literal = env.software_roots[0].child(r"Wow6432Node\Sandbox Soft\Review");
+    for key in [&own, &unknown, &foreign, &reserved, &literal] {
+        put(key, "File", &path);
+    }
+    put(&twin, "File", r"C:\Unrelated\other.exe");
+    put(&own, "Keep", "sentinel");
+    let report = uni_core::mentions::for_app(env, NOTES, &Default::default()).unwrap();
+    let prediction = report.found.iter().find(|r| r.key.view == View::V32 && r.key.path == twin.path && r.value.as_deref() == Some("File")).unwrap();
+    assert_eq!(prediction.offered, "yes", "{prediction:?}");
+    assert!(prediction.ticked);
+    let op = uninstall_notes(&f);
+    let before = snapshot(&f).1;
+    let plan = ops::scan_leftovers(env, &op.id).unwrap().plan.unwrap();
+    let target = value(&own, "File");
+    let c = row(&plan, &target);
+    assert!(c.selected && c.blocks.is_empty());
+    assert!(!row(&plan, &value(&unknown, "File")).selected);
+    let controls = [value(&own, "Keep"), value(&twin, "File"), value(&foreign, "File"), value(&reserved, "File"), value(&literal, "File")].map(|t| {
+        assert!(!plan.candidates.iter().any(|r| r.target == t), "{t:?}");
+        let bytes = read(&t).unwrap();
+        (t, bytes)
+    });
+    let applied = ops::apply_seen(env, &op.id, plan.created_ms, std::slice::from_ref(&c.id)).unwrap();
+    assert_eq!(item(&applied, &target).status, ItemStatus::Removed);
+    assert_eq!(read(&target), None);
+    for (t, bytes) in controls {
+        assert_eq!(read(&t), Some(bytes), "{t:?}");
+    }
+    let restored = ops::restore(env, &op.id).unwrap();
+    assert_eq!(item(&restored, &target).restore, Some(RestoreStatus::Restored));
+    assert_eq!(snapshot(&f).1, before);
+}
+
 fn put_owned(f: &Fixture, name: &str, path: &std::path::Path) -> Target {
     let key = f.env.software_roots[0].child(r"Khronos\Review");
     put(&key, name, &path.display().to_string());

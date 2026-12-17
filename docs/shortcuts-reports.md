@@ -47,6 +47,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `app.js` (`SIG_OFFLINE_BUILD`) and lab rule 37: the download of a missing Microsoft root by Windows was never seen in the guest even with the root, the cryptnet caches and `EncodedCtl` removed (the root came back with no request from the process), so the AuthRoot class is a known gap and the "no network" line claims revocation and issuer certificates only; upgrade: a control that fires on another build or machine.
 
 ## Registry mentions (docs/mentions.md)
+- `mentions/places.rs` simulates machine vendor values in both views. Add further machine shapes only with their own view and ownership tests.
 - `mentions/places.rs`: predictions probe up to 256 paths per hit on fixed drives or RAM disks. Reassess the cap if command lines hit it. Nested library exclusions cover Steam and RecompLauncher. Extend them after measuring another launcher.
 - `mentions.rs` keeps the real system report only. Integration on real machines needs the measuring protocol in docs/mentions.md and the owner's decision.
 - `mentions/review.rs` limits the sandbox walk to ten seconds and skips file-only picks. Revisit the deadline with larger registries and measure exact-file rules separately.

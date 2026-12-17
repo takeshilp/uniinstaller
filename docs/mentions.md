@@ -25,11 +25,16 @@ subkeys and a name length of at most 17; the candidate is confirmed by comparing
 Measured: following the 78 links in HKLM\SOFTWARE walked 91,786 extra keys (the 85k-key 32-bit Classes tree twice).
 
 ## The WOW64 mapping
-Paths in this crate never contain `Wow6432Node` (`registry.rs`). `mentions::logical(kind, rel)` maps a physical path to (view, logical path):
+Registry reports use logical views (`registry.rs`). `mentions::logical(kind, rel)` maps a physical path to (view, logical path):
 - `User` is never mapped (HKCU\Software is shared by both views; a literal `HKCU\Software\Wow6432Node` stays literal);
 - `MachineSoftware`: `WOW6432Node\...` becomes view 32; `Classes\WOW6432Node\<X>` becomes view 32 `Classes\<X>` only for the five names Windows redirects
   (CLSID, DirectShow, Interface, Media Type, MediaFoundation); every other child of `Classes\WOW6432Node` is a literal key and stays view 64;
 - `UserClasses`: the same five names under `WOW6432Node`.
+
+In the sandbox, `MachineSoft\WOW6432Node\Vendor` and `MachineSoft\Vendor` are distinct HKCU keys.
+The former reports as `MachineSoft\Vendor` in view 32. The candidate and its journal retain the actual HKCU
+address for comparison and restore. The stand-in applies machine-wide expansion checks, including the 32-bit
+expansion rule. Only vendor values are modeled there. A literal user `Software\Wow6432Node` never maps.
 
 ## The skip list
 Not walked: `Classes\Interface` (both views), SideBySide, Component Based Servicing, `AppModel\StateRepository` (no program paths; about 200k keys).

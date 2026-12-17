@@ -67,6 +67,20 @@ fn class_place(c: &[&str]) -> Option<(Place, usize)> {
     }
 }
 
+/// In a seeded sandbox the two simulated machine views are ordinary distinct HKCU
+/// subtrees. Never translate a literal WOW6432Node in the user's own Software branch.
+// shortcut: machine stand-ins cover vendor values only. Add more shapes with their own
+// view and ownership tests when the lab measures those records.
+fn fixture_vendor(env: &Env, key: &RegPath) -> Option<(View, String)> {
+    if !env.sandbox || key.hive != Hive::Hkcu {
+        return None;
+    }
+    let root = env.mention_roots.iter().find(|r| r.kind == RootKind::MachineSoftware)?;
+    let c = key.below(&root.key)?;
+    let (view, vendor) = if c[0] == "wow6432node" { (View::V32, c.get(1)?) } else { (View::V64, &c[0]) };
+    (!RESERVED_SOFTWARE.contains(&vendor.as_str())).then(|| (view, vendor.clone()))
+}
+
 fn place_of(env: &Env, key: &RegPath, value: Option<&str>) -> Option<Unit> {
     if key.hive == Hive::Hku
         || key.path.split('\\').any(|p| p.is_empty() || p.contains(['\0', '\u{fffd}']))
@@ -98,6 +112,9 @@ fn place_of(env: &Env, key: &RegPath, value: Option<&str>) -> Option<Unit> {
     {
         return tree(Place::Tray, key.clone());
     }
+    if let Some((_, vendor)) = fixture_vendor(env, key) {
+        return val(Place::Vendor(vendor));
+    }
     let c = env.software_roots.iter().find_map(|r| key.below(r))?;
     let rel = c.join("\\");
     match rel.as_str() {
@@ -127,8 +144,9 @@ pub(crate) struct Checked {
 
 impl Unit {
     pub(super) fn from_hit(env: &Env, hit: &Hit) -> Check<Self> {
-        let u = place_of(env, &hit.key, hit.value.as_deref()).ok_or("outside table")?;
-        if hit.binary || clean_changed(&hit.key.path, hit.value.as_deref()) {
+        let key = hit.fixture_key.as_ref().unwrap_or(&hit.key);
+        let u = place_of(env, key, hit.value.as_deref()).ok_or("outside table")?;
+        if hit.binary || clean_changed(&key.path, hit.value.as_deref()) {
             return Err("binary or abbreviated identity");
         }
         Ok(u)
@@ -460,10 +478,11 @@ impl Judge<'_> {
         if raw.contains([';', '\n']) || v.kind == 7 {
             return Err("list outside Environment");
         }
-        if references::user_dependent_block(key.hive, &raw).is_some() {
+        let (hive, view) = fixture_vendor(self.rules.ctx.env, key).map_or((key.hive, key.view), |(v, _)| (Hive::Hklm, v));
+        if references::user_dependent_block(hive, &raw).is_some() {
             return Err("user-dependent expansion");
         }
-        let data = if key.view == View::V32 { references::wow32(&raw, &self.rules.ctx.env.folders.windows_dir) } else { registry::expand_env(&raw) };
+        let data = if view == View::V32 { references::wow32(&raw, &self.rules.ctx.env.folders.windows_dir) } else { registry::expand_env(&raw) };
         let mut own = false;
         let mut windows = false;
         for s in [&v.name, &data] {
