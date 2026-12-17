@@ -123,3 +123,9 @@ Symptom (shots of 30 screens at 900x620, the minimum, and 720x496, the minimum a
 - Cause. Hiding an empty mode indicator left a single item in a flex row with `space-between`.
 - Fix. Give the window control group an automatic left margin.
 - Verified. The right-edge check failed in the normal review before the change. `mentionscsvself` and `mentrowsself` cover the ordinary and sandbox windows at full and narrow widths.
+
+## Store refresh and missing source filter (2026-12-17)
+- Symptom. When a refresh lost the last Store package, the active filter hid desktop programs and its menu disappeared. Overlapping refreshes could also leave the wrong warning, size or broken-entry marker.
+- Cause. Menu choices came only from the latest rows. The package warning used a second enumeration. Responses shared a hidden-program flag across refreshes and sizes were keyed by family alone.
+- Fix. Keep the chosen source available, pair rows with their actual read error, and ignore older list and detail replies. Reuse a size only for the same full package name and location. Show the Windows error behind «Подробнее».
+- Verified. `pkgrefreshsb` reproduced the missing menu and the untranslated warning. It exercises two rapid F5 requests, stale success and failure, slow sizes, a move, an update, Win32 and WinRT errors, switching back to all sources and retrying. Core and Tauri tests cover the serialized response and the native lookup order.

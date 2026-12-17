@@ -333,7 +333,8 @@
       side.corrupt = null;
       return bkview();
     },
-    list_apps: (a) => (is('listloading') ? never() : is('listerr') ? Promise.reject('Access is denied. (os error 5)') : is('listempty') ? [] : apps.filter((x) => a?.includeHidden || !x.hidden)),
+    list_apps: (a) => (is('listloading') ? never() : is('listerr') ? Promise.reject('Access is denied. (os error 5)')
+      : { apps: is('listempty') ? [] : apps.filter((x) => a?.includeHidden || !x.hidden), packagesError: null }),
     app_icon: () => null,
     history: () => (is('historyloading') ? never() : is('bkupsb') ? new Promise((r) => setTimeout(() => r(history), 400)) : history),
     reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
@@ -466,7 +467,7 @@
       },
       batch_prepare: (a) => (a && a.ids && a.ids.length ? a.ids : ['HKCU64:b', 'HKCU64:a', 'HKCU64:c', 'HKCU64:i', 'HKCU64:f']).map((id) => (id === 'HKCU64:f' ? { appId: id, app: apps[5], launch: null, excluded: 'no uninstall command' } : entry(id))),
       batch_run: (a) => (is('quietbatchrun') ? never() : record(!!a.quiet)),
-      list_apps: (a) => apps.filter((x) => a?.includeHidden || !x.hidden),
+      list_apps: (a) => ({ apps: apps.filter((x) => a?.includeHidden || !x.hidden), packagesError: null }),
     });
   }
   // QUIET-HANDLERS-END
@@ -525,8 +526,7 @@
   if (isPkg) {
     const origList = handlers.list_apps, origDescribe = handlers.describe_app;
     Object.assign(handlers, {
-      list_apps: (a) => (is('pkgunread') ? origList(a).filter((x) => !x.package) : origList(a)),
-      packages_status: () => (is('pkgunread') ? 'Access is denied. (os error 5)' : null),
+      list_apps: (a) => (is('pkgunread') ? { apps: origList(a).apps.filter((x) => !x.package), packagesError: 'Access is denied. (os error 5)' } : origList(a)),
       package_sizes: (a) => (is('pkgsizesslow') ? never() : Object.entries(pkgSizes).filter(([id]) => (a.ids || []).includes(id))),
       package_running: () => (is('pkgrunning') ? ['ContosoNotes.exe', 'RuntimeBroker.exe'] : []),
       package_data: () => ({ path: 'C:' + BSL + 'Users' + BSL + 'user' + BSL + 'AppData' + BSL + 'Local' + BSL + 'Packages' + BSL + 'Contoso.Notes_8wekyb3d8bbwe', size: 6291456 }),
@@ -1022,6 +1022,31 @@
           ? { ...i, restore: 'conflict', restoreDetail: 'environment list changed or missing: ' + base + '\\tools' }
           : { ...i, restore: 'restored', restoreDetail: i.candidateId === 'path' ? 'put at the end of the list' : null }) };
       },
+    });
+  }
+  if (is('pkgrefreshsb')) {
+    const t = window.__refresh = { lists: 0, statusCalls: 0, sizes: 0, dead: 0 };
+    const installed = (version, path) => ({ ...pkgs[0], package: { ...pkgs[0].package, fullName: version, installedPath: path } });
+    Object.assign(handlers, {
+      list_apps: () => {
+        const n = ++t.lists;
+        const row = installed(n < 5 ? 'Notes-1' : 'Notes-2', n < 6 ? 'C:\\Old' : 'D:\\New');
+        const ok = { apps: [apps[1], row], packagesError: null };
+        if (n === 2) return new Promise((resolve) => { t.oldList = () => resolve(ok); });
+        if (n === 3) return { apps: [apps[1]], packagesError: 'Store <unavailable>' };
+        if (n === 7) return new Promise((_, reject) => { t.oldError = () => reject('stale list error'); });
+        if (n === 9 || n === 10) return { apps: [apps[1]], packagesError: n === 9 ? 'Access is denied. (os error 5)' : 'Access is denied. (0x80070005)' };
+        return ok;
+      },
+      packages_status: () => { t.statusCalls++; return null; },
+      package_sizes: () => {
+        const n = ++t.sizes;
+        const value = (mb) => [[pkgs[0].id, mb * 1048576]];
+        if (n === 1) return new Promise((resolve) => { t.oldSize = () => resolve(value(46)); });
+        if (n === 3) return new Promise((resolve) => { t.freshSize = () => resolve(value(19)); });
+        return value(n === 2 ? 9 : 23);
+      },
+      dead_entries: () => ++t.dead === 1 ? new Promise((resolve) => { t.oldDead = () => resolve([[apps[1].id, 'C:\\Missing.exe']]); }) : [],
     });
   }
   window.__op = op; window.__plan = plan;
@@ -1856,6 +1881,51 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // PROV-KEYS-END
+    if (s === 'pkgrefreshsb') try {
+      const t = window.__refresh;
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const refresh = async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true }));
+        await wait(100);
+      };
+      const main = () => document.querySelector('#main')?.textContent || '';
+      const warns = () => main().includes('Store <unavailable>') && !document.querySelector('#main unavailable');
+      const row = () => document.querySelector('#list [data-id="' + pkgs[0].id + '"]');
+      const size = () => row()?.querySelector('.colsize')?.textContent.trim();
+      await wait(180);
+      ok('first list starts one size request', !!row() && t.sizes === 1 && !size());
+      await refresh(); await refresh();
+      ok('same-filter F5 shows the newest rows with their literal error', t.lists === 3 && !row() && warns() && main().includes(apps[1].displayName));
+      t.oldList(); await wait(90);
+      ok('an older successful list cannot mask the error or start extras', !row() && warns() && t.sizes === 1 && t.dead === 2);
+      await click('#main .strip [data-act="reload"]');
+      ok('retry restores the package and clears its warning', t.lists === 4 && !warns() && /^9\D/.test(size()));
+      t.oldSize(); t.oldDead(); await wait(100);
+      ok('late sizes and dead markers cannot replace newer data', /^9\D/.test(size()) && !document.querySelector('#list .deadmark'));
+      await refresh();
+      ok('a new full name clears the old size while its read is pending', t.sizes === 3 && size() === '');
+      t.freshSize(); await wait(90);
+      ok('the new version gets its own size', /^19\D/.test(size()));
+      await refresh();
+      ok('moving the same version to another folder refreshes its size', t.sizes === 4 && /^23\D/.test(size()));
+      await refresh(); await refresh(); t.oldError(); await wait(100);
+      ok('a stale list failure cannot hide the latest rows', !!row() && !main().includes('stale list error'));
+      ok('unchanged versions reuse sizes and no second package read runs', t.lists === 8 && t.sizes === 4 && t.statusCalls === 0);
+      await srcPick('store');
+      ok('the Store filter only shows packages', !!row() && !main().includes(apps[1].displayName));
+      await refresh();
+      const warning = () => document.querySelector('#main .strip [data-act="reload"]')?.closest('.strip');
+      const denied = () => warning()?.innerText.includes('Нет доступа') && !warning().innerText.includes('Access is denied');
+      ok('a missing source stays visible and the active filter is explicit', document.querySelector('#srcmenu')?.textContent.includes('Store') && !row() && !main().includes(apps[1].displayName));
+      ok('a permission error is Russian with the raw message under Details', denied() && warning().querySelector('details:not([open])')?.textContent.includes('(os error 5)'));
+      if (document.querySelector('#srcmenu')) await srcPick('all');
+      ok('the source menu can show the desktop programs while Store is down', main().includes(apps[1].displayName) && !row() && !!warning());
+      await click('#main .strip [data-act="reload"]');
+      ok('a WinRT access failure shows the same reason and retains its HRESULT', denied() && warning().querySelector('details')?.textContent.includes('0x80070005'));
+      await click('#main .strip [data-act="reload"]');
+      ok('recovery after a failed retry clears the notice and keeps both sources', !warning() && !!row() && main().includes(apps[1].displayName) && t.lists === 11 && t.statusCalls === 0);
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;background:#fff;color:#000;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;background:#fff;color:#c00;z-index:999">' + e.stack + '</pre>'); }
     // PKG-KEYS-BEGIN
     if (s === 'pkgkeyssb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);

@@ -571,8 +571,9 @@ const menuItem = (act, attrs, label, checked) => `<button role="menuitemradio" c
 const sourceMenu = () => {
   if (!state.apps || state.appsError) return '';
   const has = { all: true, programs: true, store: state.apps.some((a) => a.package), scoop: state.apps.some((a) => mgrKind(a) === 'scoop'), choco: state.apps.some((a) => mgrKind(a) === 'chocolatey') };
-  const ids = SOURCES.filter((id) => has[id]);
-  if (ids.length < 3) return '';
+  // A refresh can lose the last package or manager entry. Keep the current filter visible and reversible.
+  const ids = SOURCES.filter((id) => has[id] || id === state.source);
+  if (ids.length < 3 && state.source === 'all') return '';
   const label = { all: S.allSources, programs: S.filterPrograms, store: S.filterPackages, scoop: S.filterScoop, choco: S.filterChoco };
   const open = state.menu === 'source';
   return `<div class="menuwrap">${menuBtn('srcmenu', 'source-menu', esc(label[state.source] || S.allSources), open, `aria-label="${esc(S.filterLabel)}: ${esc(label[state.source] || S.allSources)}"`)}${open
@@ -585,7 +586,12 @@ const sortMenu = () => {
   return `<div class="menuwrap">${menuBtn('sortmenu', 'sort-menu', `${S.sortChoose}: ${esc(cur)}`, open, `aria-label="${esc(S.sortMenuLabel(cur, state.sort.dir))}"`)}${open
     ? `<div class="menu left" id="sortmenulist" role="menu" aria-label="${S.sortLabel}" data-rove="button[role=menuitemradio]">${Object.entries(L).map(([k, t]) => menuItem('sort', `data-key="${k}" data-id="${k}"`, t, state.sort.key === k)).join('')}</div>` : ''}</div>`;
 };
-const packagesErrorLine = () => (state.packagesError ? strip('info', S.packagesError(state.packagesError), `<button class="btn secondary" data-act="reload">${S.retry}</button>`) : '') + wingetLine();
+const packagesErrorLine = () => {
+  const raw = state.packagesError;
+  if (!raw) return wingetLine();
+  const reason = osText(raw) || (/\b0x80070005\b/i.test(raw) ? S.osErrors[5] : '');
+  return strip('info', S.packagesError(reason), `<button class="btn secondary" data-act="reload">${S.retry}</button>`, raw) + wingetLine();
+};
 // The winget read of the list (docs/package-managers.md): a note while it runs, the code of why it did not, what it found.
 const wingetLine = () => (state.wingetBusy ? `<p class="muted" role="status">${S.wingetReading}</p>` : state.wingetErr ? strip('info', S.errors[state.wingetErr] || S.wingetFailed, `<button class="btn secondary" data-act="winget-load">${S.retry}</button>`) : '');
 
@@ -936,8 +942,13 @@ const sortApps = (apps) => {
   });
 };
 // A program's size in bytes: the registry's estimate, or the installed size of a package once `package_sizes` answered.
-// shortcut: package sizes are lazy (one call after each load), so a sort by size puts packages last until they are known; upgrade: none needed unless the call gets slow.
-const sizeBytes = (a) => (a.estimatedSizeKb != null ? a.estimatedSizeKb * 1024 : state.pkgSizes[a.id] ?? null);
+// shortcut: lazy package sizes last for the session per family, full name and path. Invalidate sooner if installs change in place without updating.
+function sizeBytes(a) {
+  if (a.estimatedSizeKb != null) return a.estimatedSizeKb * 1024;
+  // A package id survives updates and moves. A folder size belongs to this version at this location.
+  const current = a.package, saved = state.pkgSizes[a.id];
+  return current && saved && current.fullName === saved.fullName && current.installedPath === saved.installedPath ? saved.bytes : null;
+}
 const inSource = (a) => state.source === 'all' || (state.source === 'scoop' ? mgrKind(a) === 'scoop' : state.source === 'choco' ? mgrKind(a) === 'chocolatey' : (state.source === 'store') === !!a.package);
 function filtered() {
   const q = state.query.trim().toLowerCase();
@@ -3148,26 +3159,36 @@ function render() {
 }
 
 // ---------- actions ----------
+// F5 can overlap another refresh with the same filter. Only the newest request owns the list and its extra reads.
+let listRequest = 0;
 async function loadApps() {
-  const hidden = state.showHidden;
-  set({ apps: null, appsError: null });
+  const hidden = state.showHidden, request = ++listRequest;
+  set({ apps: null, appsError: null, packagesError: null, deadEntries: {} });
   try {
-    const apps = await invoke('list_apps', { includeHidden: hidden });
-    if (hidden === state.showHidden) { set({ apps }); loadPackageExtras(apps); } // a later toggle wins over a slow answer
-  } catch (e) { if (hidden === state.showHidden) set({ appsError: String(e) }); }
+    const { apps, packagesError } = await invoke('list_apps', { includeHidden: hidden });
+    if (request !== listRequest || hidden !== state.showHidden) return;
+    set({ apps, packagesError });
+    loadPackageExtras(apps, request);
+  } catch (e) {
+    if (request === listRequest && hidden === state.showHidden) set({ appsError: String(e) });
+  }
 }
 
-// After the list is shown: why the packages could not be read (the programs are listed anyway) and the packages' installed sizes.
-async function loadPackageExtras(apps) {
-  invoke('packages_status').then((t) => { if (t !== state.packagesError) set({ packagesError: t || null }); }).catch(() => {});
-  // the programs whose uninstaller file is gone (read only, once per list): the marker and the card's "remove the leftovers" route
-  invoke('dead_entries').then((got) => set({ deadEntries: Object.fromEntries(got || []) })).catch(() => { /* no marker */ });
-  const ids = apps.filter((a) => a.package && state.pkgSizes[a.id] == null).map((a) => a.id);
-  if (!ids.length) return;
+// Read missing uninstaller markers and installed sizes only after showing the rows.
+async function loadPackageExtras(apps, request) {
+  invoke('dead_entries').then((got) => {
+    if (request === listRequest) set({ deadEntries: Object.fromEntries(got || []) });
+  }).catch(() => { /* no marker */ });
+  const pending = new Map(apps.filter((a) => a.package && sizeBytes(a) == null).map((a) => [a.id, a.package]));
+  if (!pending.size) return;
   try {
-    const got = await invoke('package_sizes', { ids });
+    const got = await invoke('package_sizes', { ids: [...pending.keys()] });
+    if (request !== listRequest) return;
     const sizes = { ...state.pkgSizes };
-    for (const [id, bytes] of got || []) sizes[id] = bytes;
+    for (const [id, bytes] of got || []) {
+      const pkg = pending.get(id);
+      if (pkg) sizes[id] = { fullName: pkg.fullName, installedPath: pkg.installedPath, bytes };
+    }
     set({ pkgSizes: sizes });
   } catch { /* sizes stay unknown */ }
 }

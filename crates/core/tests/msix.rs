@@ -2,7 +2,7 @@
 mod common;
 use common::Fixture;
 use uni_core::env::Env;
-use uni_core::inventory::{find_app, list_apps, list_programs};
+use uni_core::inventory::{find_app, list_apps, list_programs, list_with_status};
 use uni_core::model::*;
 use uni_core::sandbox::{self, RUNTIME_FULL, SPARSE_FULL, STORE_NOTES_FAMILY, STORE_NOTES_FULL, SYSTEM_FULL};
 use uni_core::{msix, ops, registry};
@@ -151,6 +151,28 @@ fn registry_manifests_stay_byte_identical() {
     let apps = list_apps(&f.env, true).unwrap();
     let json = serde_json::to_string(&by_name(&apps, "Sandbox Notes")).unwrap();
     assert!(!json.contains("package"));
+}
+
+#[test]
+fn list_status_belongs_to_the_rows_even_across_a_package_read_failure() {
+    let f = with_packages();
+    let broken = Env { packages: None, ..f.env.clone() };
+    for hidden in [false, true] {
+        let partial = list_with_status(&broken, hidden).unwrap();
+        assert!(partial.packages_error.as_deref().is_some_and(|e| e.contains("stand-in")));
+        assert!(partial.apps.iter().all(|a| a.package.is_none()));
+        assert!(partial.apps.iter().any(|a| a.display_name == "Sandbox Notes"));
+        let current = list_with_status(&f.env, hidden).unwrap();
+        assert!(current.packages_error.is_none());
+        assert!(current.apps.iter().any(|a| a.package.is_some()));
+        let rows = serde_json::to_value(list_apps(&f.env, hidden).unwrap()).unwrap();
+        let reply = serde_json::to_value(current).unwrap();
+        assert!(rows.is_array());
+        assert_eq!(reply["apps"], rows);
+        assert!(reply.get("packagesError").unwrap().is_null());
+        let stale = serde_json::to_value(partial).unwrap();
+        assert!(stale["packagesError"].as_str().unwrap().contains("stand-in"));
+    }
 }
 
 #[test]

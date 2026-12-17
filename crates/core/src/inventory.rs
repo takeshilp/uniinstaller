@@ -125,25 +125,41 @@ pub fn list_programs(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp
     Ok(apps)
 }
 
-/// Registry programs plus the current user's Store and MSIX packages (`msix:<family>` ids), plus the Scoop and Chocolatey programs the managers know
-/// (`scoop:`, `scoop-global:`, `choco:` ids; a registry program Chocolatey installed gets its `manager`), sorted by name. A package read that fails does not
-/// fail the list: the programs are returned (`ops::others` and the GUI's `packages_status` ask the package read again to learn why).
-// shortcut: the package read runs after the registry read, one after the other (about 190 ms warm in a release build, docs/store-apps.md); upgrade: read them on two threads if the list gets slower.
+/// Rows and the status of the same package read. This response is never persisted in a plan or operation.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppList {
+    pub apps: Vec<InstalledApp>,
+    pub packages_error: Option<String>,
+}
+
+/// Registry programs, Store and MSIX packages and the Scoop and Chocolatey programs, sorted by name.
+/// The CLI and core consumers still receive just the rows. Ownership checks always read their own live list.
 pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
+    Ok(list_with_status(env, include_hidden)?.apps)
+}
+
+/// A failed package read keeps the other rows visible. A second read could give a different answer.
+// shortcut: the package read follows the registry read. Measure parallel reads if list latency grows.
+pub fn list_with_status(env: &Env, include_hidden: bool) -> Result<AppList> {
     let mut apps = list_programs(env, include_hidden)?;
-    if let Ok(read) = crate::msix::read(env) {
-        // the provisioned list is merged only into a package list that was read: a failed read must not turn every package into "provisioned only"
-        let mut pk = read.apps;
-        attach_provisioned(env, &mut pk, None);
-        apps.extend(pk.into_iter().filter(|a| include_hidden || a.hidden.is_none()));
-    }
+    let packages_error = match crate::msix::read(env) {
+        Ok(read) => {
+            // A failed read must never turn every provisioned family into a "provisioned only" entry.
+            let mut pk = read.apps;
+            attach_provisioned(env, &mut pk, None);
+            apps.extend(pk.into_iter().filter(|a| include_hidden || a.hidden.is_none()));
+            None
+        }
+        Err(e) => Some(e.0),
+    };
     // shortcut: the manager reads run after the registry and package reads, one after the other, and a Chocolatey read keeps a 60 s per-process cache; upgrade:
     // read them on their own threads if the list gets slower.
     apps.extend(crate::manager::scoop::read(env));
     crate::manager::choco::attach(env, &mut apps, true);
     apps.retain(|a| include_hidden || a.hidden.is_none());
     apps.sort_by_key(|a| a.display_name.to_lowercase());
-    Ok(apps)
+    Ok(AppList { apps, packages_error })
 }
 
 /// Merges the provisioned list (packages Windows installs for every new user, docs/provisioned.md) into a list of the current user's packages: a package

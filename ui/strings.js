@@ -75,7 +75,7 @@ export const S = {
   filterPrograms: 'Программы',
   filterPackages: 'Store',
   storeCount: (n) => `, из них приложений Store: ${N(n)}`,
-  packagesError: (t) => `Приложения Store не прочитаны: ${t}`,
+  packagesError: (reason) => 'Не удалось получить список приложений Store.' + (reason ? ` ${reason}.` : ''),
   pkgNonRemovable: 'Windows, скорее всего, не даст удалить этот пакет.',
   pkgCardNote: 'Приложение из пакета: Windows удалит его сама. Папку пакета в WindowsApps Uniinstaller не трогает.',
   pkgRun: 'Удалить приложение',

@@ -23,7 +23,9 @@ runs (lab rule 26g); "staged" = `<InstalledPath>\AppxManifest.xml` exists and is
   recognised. Rejected: a separate type with its own screens.
 - D2. `inventory::list_apps` = registry programs plus packages; `inventory::list_programs` is the registry-only reader, used by `profiles` (another
   user's hive), `trace` (trace linking) and `force`. `find_app("msix:<family>")` reads only that family; a registry id never reads packages, so
-  `describe` and `begin` of a Win32 program cost nothing new. A package read that fails does not fail the list.
+  `describe` and `begin` of a Win32 program cost nothing new. A package read that fails still returns the other programs.
+  `inventory::list_with_status` returns both the rows and the package error from that read. `inventory::list_apps` keeps its rows-only contract.
+  Ownership checks continue to read the current package state independently.
 - D3. Hidden and blocked kinds (first match wins): resource package and bundle record: not listed, not counted. Invalid identity: not listed, counted
   (the real check says 0). `SignatureKind::System`: hidden `systemPackage`, blocked `PKG_SYSTEM`. `IsFramework`: hidden `framework`, blocked
   `PKG_FRAMEWORK`. Sparse (`EffectiveExternalPath` set): hidden `sparse`; blocked `PKG_OWNED:<owner or folder>` while the external folder exists, after
@@ -98,9 +100,14 @@ The program list and package card keep their own field sets. See [measurements](
 
 ## GUI read side (S3)
 - The list shows packages with a Store tile (the package's own PNG logo through `app_icon`, a letter tile when there is none), a `Store` pill, and a
-  filter radiogroup All / Programs / Store (one Tab stop, arrows and Home/End with wrap). Sizes arrive lazily: `package_sizes` once after each load,
-  `packages_status` re-reads state, `package_running` and `package_data` (data folder and its size) serve the card. Sort by size puts unknown sizes last.
-- Verified in the headless harness (dark, light, high contrast, 900x620) with mock states; self-tests focussb, keyssb, reskeyssb and the new pkgkeyssb pass.
+  source menu (one Tab stop, arrows and Home/End with wrap). The active filter remains available when the last matching row disappears.
+- The GUI's `list_apps` returns `{apps, packagesError}` together. A failed package read shows a warning with the Windows message behind
+  «Подробнее» and a retry that refreshes the entire list. Each new refresh supersedes older lists, unreadable-entry markers and size replies.
+  The native icon and size lookup also ignores older list completions.
+- `package_sizes` runs lazily for unknown sizes only. A size is reusable for the same family, full package name and installation path.
+  An update or a move requests it again. Unknown sizes sort last. `package_running` and `package_data` serve the card.
+- Verified in the headless harness (dark, light, high contrast, 900x620) with mock states. Self-tests include `pkgkeyssb` and
+  [`pkgrefreshsb`](bugs-ui.md#store-refresh-and-missing-source-filter-2026-12-17).
   The private-use glyphs of `ui/app.js` and `ui/strings.js` were compared with the base commit: identical.
 
 ## Safety and scan (S4)

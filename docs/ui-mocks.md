@@ -51,3 +51,6 @@ and never starts a walk. `mentionscsv` and `mentionscsverr` show the save contro
 `mentionscsvself` (13 checks) covers picker cancellation, repeated saves, errors, empty and partial reports,
 keeping the selection, a delayed answer and scrolling without moving the title bar. The mock records only
 ids and a localized picker title. The real picker is part of the [manual checks](manual-checks.md).
+
+`pkgrefreshsb` runs 11 list requests with delayed responses and checks the package warning, filter and size cache.
+`pkgunread` shows the Windows permission error. `pkgfilter` shows the Store filter. See [Store refresh](store-apps.md#gui-read-side-s3).

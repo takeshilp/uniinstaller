@@ -396,8 +396,24 @@ impl HolderSlot {
 // shortcut: the cache lives for the session, so an updated program shows its old icon until the app restarts; key it by file time if that matters.
 #[derive(Default)]
 struct Icons {
+    list_generation: u64,
     apps: HashMap<String, InstalledApp>,
     urls: HashMap<(PathBuf, i32), Option<String>>,
+}
+
+impl Icons {
+    fn start_list(&mut self) -> u64 {
+        self.list_generation = self.list_generation.wrapping_add(1);
+        self.list_generation
+    }
+
+    fn remember_list(&mut self, generation: u64, apps: &[InstalledApp]) {
+        // A slow refresh cannot overwrite the paths used for the current package sizes and icons.
+        // Extend rather than replacing so earlier hidden ids still work.
+        if self.list_generation == generation {
+            self.apps.extend(apps.iter().map(|a| (a.id.clone(), a.clone())));
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -546,12 +562,12 @@ fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdr
 }
 
 #[tauri::command]
-async fn list_apps(env: State<'_, Env>, icons: State<'_, IconSlot>, include_hidden: bool) -> Res<Vec<InstalledApp>> {
+async fn list_apps(env: State<'_, Env>, icons: State<'_, IconSlot>, include_hidden: bool) -> Res<inventory::AppList> {
+    let generation = icons.get().start_list();
     let env = env.inner().clone();
-    let apps = blocking(move || s(inventory::list_apps(&env, include_hidden))).await?;
-    // extend, not replace: ids from an earlier hidden list keep working
-    icons.get().apps.extend(apps.iter().map(|a| (a.id.clone(), a.clone())));
-    Ok(apps)
+    let list = blocking(move || s(inventory::list_with_status(&env, include_hidden))).await?;
+    icons.get().remember_list(generation, &list.apps);
+    Ok(list)
 }
 
 /// The program's icon as a PNG data URL, or None (the UI keeps the letter tile). Read-only: icon resources are read as data.
@@ -581,17 +597,13 @@ async fn app_icon(env: State<'_, Env>, icons: State<'_, IconSlot>, id: String) -
 async fn package_sizes(icons: State<'_, IconSlot>, ids: Vec<String>) -> Res<Vec<(String, u64)>> {
     let icons = icons.inner().clone();
     blocking(move || {
-        let apps: Vec<InstalledApp> = ids.iter().filter_map(|i| icons.get().apps.get(i).cloned()).filter(|a| a.package.is_some()).collect();
+        let apps: Vec<InstalledApp> = {
+            let icons = icons.get();
+            ids.iter().filter_map(|i| icons.apps.get(i)).filter(|a| a.package.is_some()).cloned().collect()
+        };
         Ok(uni_core::msix::sizes(&apps))
     })
     .await
-}
-
-/// Why the packages could not be read (the list still shows the programs), or None.
-#[tauri::command]
-async fn packages_status(env: State<'_, Env>) -> Res<Option<String>> {
-    let env = env.inner().clone();
-    blocking(move || Ok(uni_core::msix::packages(&env).err().map(|e| e.0))).await
 }
 
 /// The image names of the running processes of a package (empty when none), for the card's "close it first" strip. Read only.
@@ -2133,7 +2145,6 @@ fn main() {
             package_sizes,
             dead_entries,
             leftovers_only,
-            packages_status,
             package_running,
             package_data,
             describe_app,
@@ -2304,6 +2315,25 @@ mod tests {
         let root = std::env::temp_dir().join(format!("uni-route-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
         std::fs::create_dir_all(&root).unwrap();
         (Env::sandbox(&root, tag), root)
+    }
+
+    #[test]
+    fn old_list_cannot_replace_newer_app_paths_in_the_icon_slot() {
+        let app = |id: &str, name: &str| -> InstalledApp {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "keyName": id, "sources": [], "displayName": name,
+                "windowsInstaller": false, "perUser": true, "installLocation": format!(r"C:\{name}")
+            })).unwrap()
+        };
+        let mut icons = Icons::default();
+        let hidden = icons.start_list();
+        icons.remember_list(hidden, &[app("hidden", "previous")]);
+        let old = icons.start_list();
+        let new = icons.start_list();
+        icons.remember_list(new, &[app("shown", "new")]);
+        icons.remember_list(old, &[app("shown", "old")]);
+        assert_eq!(icons.apps["shown"].install_location, Some(PathBuf::from(r"C:\new")));
+        assert!(icons.apps.contains_key("hidden"));
     }
 
     /// I3: a run acts only on the path the last check answered `Ok` for.
