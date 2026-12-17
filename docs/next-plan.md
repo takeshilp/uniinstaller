@@ -131,7 +131,8 @@ The owner reported "0 registry findings" after every real uninstall.
 - **13b Registry mentions, system report and seeded review.**
   - The [stage list and next steps](mentions-next.md) cover S0 through S7. The system keeps its read-only card.
     Integrated registry rows, PATH edits, backups and restoration are available in the seeded sandbox.
-  - The system review can now save its displayed report as CSV. Use [the capture guide](mentions-next.md#capture-a-trial).
+  - The system review can save its current report as CSV. Use [the capture guide](mentions-next.md#capture-a-trial),
+    `prepare --blind` for an independent worksheet and `status` to find pending labels and F/L/U cases.
   - Next, collect owner-labelled phase 2 reports on two or more machines. Fix and test false matches before the frozen
     held-out run. Follow [the measuring protocol](mentions.md#measuring-protocol-before-any-removal-owner).
   - Obtain a decision on the exact shapes and selection policy before enabling any new system removal.
@@ -154,7 +155,9 @@ The owner reported "0 registry findings" after every real uninstall.
 ## Release 1.0: polish and the rest
 - **12 Speed (M).** Built 2026-12-12 on branch `claude/speed-12` (docs/research-results.md section 12 has the numbers and what was left):
   - Done: the scheduled-tasks read on 4 workers and started before the other programs are read (`scan::prefetch`); `anchors_of` on threads; the Windows Installer registrations on 8 threads; `batch::prepare` reads the list once (the only request that handles many programs: no batch preview exists, so no multi-scan snapshot was built); the registry search on 8 threads.
-  - Left: the package read in `others()` (175 ms) is now the largest cost; (lab `nsis-machine-svc` and `msi-keep` PASS 2026-12-12); the timings again on a quiet machine; the cold-cache protocol (row 15) before 1.0.
+  - 2026-12-17. [Package ownership and shortcut capture](research-results.md#fresh-package-and-shortcut-reads)
+    use a shared worker queue, skip presentation fields during ownership checks and read links once at `begin`.
+    Recheck the list on quieter machines and follow the cold-cache protocol (row 15) before 1.0.
 - **13 Rejected ideas re-evaluated (M each, report only first):** done 2026-12-12 on `claude/reeval-13`, measured in docs/research-results.md section 13.
   - **Everything SDK.** Keep rejected: its measured value is the two features built below; the rest is another volume or user folders. Revisit with per-volume quarantine.
   - **Usage traces.** Done except BAM (the window cannot read it; docs/usage-traces.md). BAM stays rejected.
@@ -170,6 +173,7 @@ The owner reported "0 registry findings" after every real uninstall.
   items first (for example the package bundle and dependency shortcuts before 3a2). U0 to U4 are done (0.10.0). U5 (empty folder trees on another drive, deleted without a
   backup and recreated on restore) was **rejected by the owner** (2026-12-13): the `OtherVolume` block stays (`paths.rs`), an upgrade goes only through a per-volume quarantine.
   - 2026-12-17. Registry report export is available in the window. Leaving the review retires even a search waiting to start.
+    [Exact Run commands for absent MSI key files](msi.md#missing-msi-startup-target) can be shown without an install folder.
 - **15 Not checked yet** (Windows 10 deferred by the owner 2026-12-14 until a machine is available):
   - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
   - [cold-cache timings](research-results.md#first-and-repeat-preview-timings) after a normal reboot by the owner.
@@ -178,13 +182,9 @@ The owner reported "0 registry findings" after every real uninstall.
 - **3l Shared install logs (M), built as a report only (2026-12-12, docs/shared-logs.md).**
   - Export a trace as a signed-by-nobody JSON file; import treats it as untrusted: closed schema, size limits, exact match by name, publisher,
     scope, key and version, shown as the card "Из журнала друга"; never evidence, never a removal (S0a measurement, see the doc).
-- **3n Windows updates (M).**
-  - List: `Win32_QuickFixEngineering` plus the CBS packages through DISM API.
-  - Remove only what `wusa /uninstall` or DISM allows (LCUs usually cannot be removed: say so).
-  - Through the helper; lab only.
-- **3o Windows optional features (M).**
-  - DISM API through the helper; on/off; fully reversible, so no quarantine.
-  - The "requires restart" state shown.
+- **3n Windows updates and 3o optional features and capabilities.** [Inventory](windows-components.md) is built.
+  The owner deferred changes on 2026-12-12. The lab guest lacks a working servicing store. Resume only on a
+  suitable test VM or spare computer, as recorded in [the roadmap](roadmap.md).
 - **3p Portable mode (M).**
   - Built 2026-12-12 (docs/portable.md). The first sketch below was changed: with `uniinstaller.exe` next to a `portable` marker file only the window state (the WebView2 profile and the window place) lives beside the exe; operations, quarantine, backups and history stay on the machine (owner decision Q1; reasons in docs/portable.md D1).
   - Updater off.
@@ -194,9 +194,9 @@ The owner reported "0 registry findings" after every real uninstall.
   - A tray watcher: uninstall-key change notifications plus USN journal summaries.
   - It offers to keep a snapshot of new installs.
   - Rejected by the owner 2026-12-12: no resident process is wanted.
-- **3r Uninstall from the command line.**
-  - Allowed by the owner 2026-12-12.
-  - If yes: `uni uninstall <id> --plan <file>` needs the same plan binding as the GUI (show, then apply the shown plan only).
+- **3r Uninstall from the command line.** Built with the owner's approval on 2026-12-12.
+  See [the CLI guide](cli.md) for confirmation tokens, plan binding and exit codes. The manual
+  `--elevate` check is still with the owner.
 
 ## Order and why
 1. **Housekeeping first** (owner checks, CI step, docs split, harness into the repo): cheap, and every later item depends on it.
@@ -224,9 +224,9 @@ Items 3f, 3g, 3i and 3j are described in `docs/next-plan-built.md`.
 | housekeeping | Delete the `v0.4.0` tag on GitHub? | deleted at the owner's request |
 | 3f | Offer games' saves for removal, or report only? | report only, unchecked |
 | 3g | Stage 2 (top-level Windows 11 menu) needs a signed sparse package: do it with a per-machine signed install? | stage 1 only |
-| 3i | winget upgrades ("Обновить") in an uninstaller? | no |
+| 3i | winget upgrades ("Обновить") in an uninstaller? | Initially no. Revision 2, Q1 approved [single-program upgrades](package-managers.md). |
 | 3j | Allow removal after the report-only stage, once false positives are measured? | report only |
 | 13b | Allow removal of registry mentions after the measuring protocol (docs/mentions.md)? Also: the card runs by itself in every review (Q1), not in the preview (Q2), skips the user's registry in a window run as another administrator (Q8). | report only; by itself, review only, skip and say so |
 | 3q | A resident tray process at all? | no |
-| 3r | A write CLI? | no |
+| 3r | A write CLI? | approved 2026-12-12, implemented with plan binding |
 | 4 | Shortest allowed retention period | 7 days |

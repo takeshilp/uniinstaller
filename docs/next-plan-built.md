@@ -50,7 +50,7 @@ The items of releases 0.5, 0.6 and 0.7 as they were planned, all built (split fr
 - **Done 2026-12-09** (docs/restore-point.md): `SRSetRestorePointW` loaded by hand, BEGIN then END at once, outcomes created, skipped (told by the sequence number), off, unavailable, needsRights, failed, timedOut; the helper request `RestorePoint` with process-wide COM security, a bounded 10-minute wait, a 10-minute rate limit, checks before the snapshot; one point per batch; a sandbox fake; `Operation.restorePoint` (additive); the box with a remembered choice, the point phase, the failure dialog and the result strip; harness self-tests `rpsb` and `rprights`; the lab step is written but not run, and the owner's manual check is open.
 
 ### 3f Launcher games: Steam first (M)
-- **Done 2026-12-09 (Steam part, branch `claude/launcher-games`):** docs/launchers.md. The wait follows the library (acf in any current library, a settled folder), an emptied key is `Gone`, Steam's per-game places are exact paths exempt only from `OutsideAllowedZone` (scan, apply, restore), saves are reported only (`Plan.saves`), an elevated process never starts Steam. Lab scenarios `steam-handoff` and `steam-cold` are written and not yet run. The other launchers are rows 3f-2 to 3f-6 in docs/roadmap.md, backups on other drives is 3f-7.
+- **Done 2026-12-09 (Steam part, branch `claude/launcher-games`):** docs/launchers.md. The wait follows the library (acf in any current library, a settled folder), an emptied key is `Gone`, Steam's per-game places are exact paths exempt only from `OutsideAllowedZone` (scan, apply, restore), saves are reported only (`Plan.saves`), an elevated process never starts Steam. [`steam-handoff` and `steam-cold`](launchers.md) passed in 20261209-192755. The other launchers are rows 3f-2 to 3f-6 in docs/roadmap.md, backups on other drives is 3f-7.
 - **Detection.** `UninstallString` `steam://uninstall/<appid>` (and `"...steam.exe" steam://...`).
 - **Problem.** steam.exe hands off to the running Steam and exits, so our process-tree wait ends at once and the scan runs before the
   game is gone.
@@ -94,7 +94,7 @@ The items of releases 0.5, 0.6 and 0.7 as they were planned, all built (split fr
 - **Tests:** mapping from paths (unit); the capture UI in the harness.
 
 ### 3c Startup manager (L)
-- **Done 2026-12-10** (branch `claude/startup-manager`, docs/startup.md). Cut and left for later: signatures of the program files (`sig.rs`, moves to 5c), the toggle of packaged startup tasks (waits for the owner's Task Manager measurement), the GUI journal view (`uni startup --journal` stays), the row menu (Shift+F10) and the list export; the lab scenario `startup-toggle` is written but was not run (one run before the release).
+- **Done 2026-12-10** (branch `claude/startup-manager`, docs/startup.md). Signatures followed in [5c](signatures.md). Deferred work includes the toggle of packaged startup tasks (waits for the owner's Task Manager measurement), the GUI journal view (`uni startup --journal` stays), the row menu (Shift+F10) and the list export. [`startup-toggle`](startup.md#lab) passed in 20261210-141423.
 - **A new "Автозагрузка" tab** next to Программы and История. One list, grouped by kind:
   - HKCU/HKLM `Run`, `RunOnce` (32 and 64 bit);
   - Startup folders (user and common);
@@ -142,7 +142,7 @@ The items of releases 0.5, 0.6 and 0.7 as they were planned, all built (split fr
   profiles.
 
 ### 3g Explorer context menu (M)
-- **Done 2026-12-11, stage 1** (branch `claude/explorer-menu`, docs/explorer-menu.md): key set `exefile`, `lnkfile`, `Directory` (measured by the lab `menu-probe`), off marker `ExplorerMenu` in Tauri's product key, hand-off over a named pipe with peer checks, NSIS hooks, the switch in the settings popover. The lab `own-menu` is written, not run. Stage 2 below waits for signing.
+- **Done 2026-12-11, stage 1** (branch `claude/explorer-menu`, docs/explorer-menu.md): key set `exefile`, `lnkfile`, `Directory` (measured by the lab `menu-probe`), off marker `ExplorerMenu` in Tauri's product key, hand-off over a named pipe with peer checks, NSIS hooks, the switch in the settings popover. [`own-menu`](lab-scenarios-managers.md) passed in 20261211-221344 with the two WebView2 hand-off checks still open. Stage 2 below waits for signing.
 - "Удалить через Uniinstaller" on `.lnk`, `.exe` and folders.
 - **Stage 1.** `HKCU\Software\Classes\{lnkfile,exefile,Directory}\shell\Uniinstaller` with `command` → `uniinstaller.exe --open-path "%1"`.
   It shows under "Показать дополнительные параметры" on Windows 11.
@@ -181,7 +181,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 - **Lab:** NSIS and Inno test installers in quiet mode, plus an unknown type falling back to its UI. Add `batch-quiet`.
 
 ### 3i Package managers (M)
-- **Built 2026-12-12** as docs/package-managers.md describes (Q1 upgrades yes: the "Обновить" button). Left: run the lab (`managers-probe` first, then `scoop-app,choco-batch`), the owner's checks in docs/manual-checks.md. The text below is the original sketch.
+- **Built 2026-12-12** as docs/package-managers.md describes (Q1 upgrades yes: the "Обновить" button). [All three manager scenarios](package-managers.md) passed. The owner's [upgrade check](manual-checks.md) remains open. The text below is the original sketch.
 - **Scoop.** `~\scoop\apps\<name>\current` (and `SCOOP`, `SCOOP_GLOBAL`).
   - These apps have no uninstall entry: list them as their own source;
   - uninstall = `scoop uninstall <name>`, run hidden, with output captured into the operation report;
@@ -209,8 +209,8 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
 ### 3j Leftovers with no program (L, report only first) - built 2026-12-12, docs/orphans.md
 - Built as: tools menu "Остатки без программы" and `uni orphans [--json|--csv] [--days N]`; one reverse index over every text that names a root, ordered
   exclusions (link, protected, allow list, Windows, owned, installed, referenced, running, run records, recent), groups A (run record whose program is gone),
-  C (name looks like a listed program), D (empty), B2 and B (no reference). Report only, no removal button. B and B2 are a count until the owner's held-out
-  machine passes the ship condition (docs/orphans.md); the removal stage stays a later decision.
+  C (name looks like a listed program), D (empty), B2 and B (no reference). Report only, no removal button. B and B2 remain counts after
+  the [held-out M3 measurement](orphans.md) reached 29% against a 75% threshold. Removal stays a separate decision.
 - Original plan, kept for the record:
 - Folders in `Program Files`, `Program Files (x86)`, `ProgramData`, `%APPDATA%`, `%LOCALAPPDATA%` that no listed program anchors.
 - **Excluded:**

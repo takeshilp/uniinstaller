@@ -142,7 +142,7 @@ Re-measured with the product's anchor rules and parsed paths: docs/references.md
 | Everything SDK | a third-party service and binary as a dependency. Re-evaluated 2026-12-12: docs/research-results.md section 13, still rejected |
 | `winapp2.ini` rules | licence unclear (a mirror says it has no explicit licence, another source says CC-BY-SA 4.0); rules target caches, not evidence that a program owns something. Re-evaluated 2026-12-12: docs/research-results.md section 13, licence is CC BY-SA 4.0, still rejected |
 | cleaning UserAssist, MuiCache, BAM wholesale | usage history, not leftovers; removing it wipes traces and gains the user nothing. Revisited 2026-12-09: values naming a removed file of an uninstalled program are offered one by one, opt-in, never preselected (docs/usage-traces.md); BAM stays out (docs/research-results.md section 13: unreadable from the window) |
-| fuzzy name matching | more false positives. Re-evaluated 2026-12-12: docs/research-results.md section 13, the deterministic look-alike forms are built as a report, edit-distance matching stays rejected |
+| fuzzy name matching | Edit distance stays rejected. Of the [four deterministic rules](lookalike-names.md), two remain report only and two passed measurements for 0.11. |
 | vendor "leftover count" benchmarks | the two found contradict each other and come from a competing vendor's blog |
 
 ## 7. Plan, in order of value for risk
@@ -202,4 +202,4 @@ Built: docs/who-references.md; the signature check moved to an opt-in stage 5c, 
 Windows 10 for RedirectionGuard; its effect on restore and COM; the MSI table comparison beyond the three lab packages; whether the Inno record numbers hold for versions before 1048;
 cold-cache timings (all runs were warm); how many of the 41 programs' references survive the anchor rules; BCU's scanner bodies and its drive
 scanners; commercial tools' internals (nothing public found); Everything's own speed and its 1.5 pipe IPC (not installed here); BAM readability with an administrator token (not
-elevated, by rule); the precision of the look-alike rules on a second and third machine (`uni lookalikes --csv`, docs/lookalike-names.md).
+elevated, by rule).

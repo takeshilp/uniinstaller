@@ -9,7 +9,7 @@ score, anchor, evidence or hard block of the scan changes. Rows of `otherVendor`
 The exact-name rule (`<root>\<name>` and `<root>\<publisher>\<name>`) misses folders that belong to a program under another spelling. Measured on the owner's machine (read only,
 2026-12-12, 102 listed registry programs): 13 rows, all 13 judged true by the owner's agent (they hold the program's own cache, settings or logs); two hold data (Chrome's
 `User Data`, South of Midnight's `Saved\SaveSystem`). Real leftovers of removed programs are the same shape: that is why it is a report on the review.
-One machine is not enough to offer removal (orphans and "installed together" were measured on three), so removal waits for the protocol below.
+The first machine justified a report. Measurements on other machines and the owner’s decision below narrowed the removal offer to two rules.
 
 ## Who gets rows
 Registry programs only. Not a forced removal, not a Store or MSIX package (common names such as "Photos"), not a program whose publisher is Microsoft (`scan::is_microsoft`), not a
@@ -111,7 +111,8 @@ and fails if either calls them. With the switch off a real plan has no look-alik
 **What may be offered.** Only the rules `otherVendor` and `squashed` (the two that met 20 rows and 90%). `suffix` and `noPublisher` stay report only. The offered row is a new group
 `Group::Lookalike` with the evidence `EvidenceCode::Lookalike` (`detail` = the rule's JSON name), both appended last to their enums, **no `serde(other)`**, SCHEMA stays 2: an older build
 that opens such an operation lists it `Broken` (no real-system plan has one while the switch is off). The weight `W_LOOKALIKE = 15` is below `REVIEW_AT` (a `const` assert), so the
-row is always Weak (-35 more with `UserDataLikely`); `default_selected` excludes the group; `scan::heuristic` ignores the evidence, so it never lifts a far `TraceCreated`. In
+unblocked row is Weak (-35 more with `UserDataLikely`). It follows [the usual selection rules](safety.md).
+`scan::heuristic` ignores the evidence, so it never lifts a far `TraceCreated`. In
 `scan_pre`, after the other sections, `take_offered` moves the offered rows out of the report into candidates: a row inside another removable row is dropped (`nested` in the CSV),
 at most `OFFER_ROWS = 20` per plan (the rest `over-limit`; blocked rows count). Look-alike candidates never take part in `holds_found` or the nested drop of the other groups.
 
