@@ -910,6 +910,9 @@
       m(hk('Software\\Fabrikam\\Cloud Sync\\Plugins', 'hklm'), 'BlueNotes', 'data', 'other', F + '\\plugin.dll', { owner: 'Fabrikam Inc.' }),
       m(hk('Software\\Fabrikam\\Cloud Sync\\Plugins', 'hklm', 32), 'BlueNotes', 'data', 'other', F + '\\plugin32.dll', { owner: 'Fabrikam Inc.' }),
     ];
+    if (is('mentionsself')) {
+      for (const view of [64, 32]) found.push(m(hk('Software\\Contoso\\Blue Notes\\Settings', 'hklm', view), 'Machine' + view, 'data', 'program', F));
+    }
     const rep = (x) => ({ opId: 'op-1', planMs: 1795000000000, why: null, folder: F, spellings: [F], formsDropped: [], formsCut: false, found, skipped: { offered: 14, references: 3, targeted: 22, installer: 11, nested: 0 },
       notWalked: [], userSkipped: false, denied: 0, deniedKeys: [], vanished: 0, tooLong: 0, tooDeep: 0, dropped: 0, links: 4, keys: 612345, values: 2480110, ms: 8130, cut: null, error: null, ...(x || {}) });
     const make = () => {
@@ -2807,9 +2810,12 @@
       ok('keys Windows does not let us read are not mentioned: not in the head, not in the notes', !/проверено не всё/.test(txt('[data-group="mentions"]')) && !/Не проверено|Не удалось прочитать|SAM/.test(txt('#grp-mentions')));
       ok('no checkbox and no folder button anywhere in the card', !document.querySelector('#grp-mentions input') && !document.querySelector('#grp-mentions [data-act="folder"]'));
       ok('the card names no candidate group (data-group never matches a plan group)', [...document.querySelectorAll('#grp-mentions [data-group]')].every((e) => /^mentions-/.test(e.dataset.group)));
+      const twins = () => [...document.querySelectorAll('.mgroup[data-group="mentions-program"] .mrow')].filter((r) => r.textContent.includes('Contoso'));
+      ok('the same top path in two hives and two views gets three separate headers', twins().length === 3 && new Set(twins().map((r) => r.dataset.id)).size === 3 && twins().filter((r) => r.textContent.includes('HKLM')).length === 2);
       const row = document.querySelector('.mrow'); const was = row.getAttribute('aria-expanded');
       row.click(); await wait(100);
       ok('a row opens and closes by click (aria-expanded flips)', document.querySelector('.mrow').getAttribute('aria-expanded') !== was);
+      ok('opening the user row leaves both machine records collapsed', twins().length === 3 && twins().every((r) => r.getAttribute('aria-expanded') === String(r.textContent.includes('HKCU'))) && !/Machine(32|64)/.test(twins()[0]?.parentElement.textContent || ''));
       ok('the rows are in the roving list of the review', /\.mrow/.test(document.querySelector('#revlist').dataset.rove));
       await click('[data-act="mention-again"]'); await wait(200);
       ok('Search again asks once more with fresh, and shows busy again', callsOf('mentions_find').length === 2 && callsOf('mentions_find')[1].args.fresh === true && !!document.querySelector('.spinner.sm'));

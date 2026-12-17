@@ -1986,7 +1986,7 @@ function mentionsCard(plan) {
   const rowsOf = (g) => {
     const rows = new Map();
     for (const x of r.found.filter((y) => y.group === g)) {
-      const top = mentTop(x.key), k = `${x.key.view}|${top.toLowerCase()}`;
+      const top = mentTop(x.key), k = `${x.key.hive}|${x.key.view}|${top.toLowerCase()}`;
       if (!rows.has(k)) rows.set(k, { id: `r:${g}|${k}`, key: { hive: x.key.hive, view: x.key.view, path: top }, items: [] });
       rows.get(k).items.push(x);
     }

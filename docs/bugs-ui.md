@@ -99,3 +99,9 @@ Symptom: on a Store package card at the owner's window size (1534 wide) "Уда�
 
 ## Narrow window: buttons past the edge, text squeezed into a column, names cut to a few letters (found 2026-12-13)
 Symptom (shots of 30 screens at 900x620, the minimum, and 720x496, the minimum at 125 % text): the bottom bar of a result and of "Найти по окну" pushed its last button past the edge; a strip with a button squeezed its text into a column ("Часть / объектов"); the "Упоминания в реестре" header squeezed its description to two words a line; a list row with pills cut the name to "Audi…". Cause: these flex rows never wrapped, and their buttons, summaries and pills are `nowrap`. Fix (`styles.css`): `#bar` and `#bar .acts` wrap (buttons right-aligned); `.strip` wraps once its text would be under 240px (the button goes to its own line, right-aligned); `.group-toggle` wraps once the title block would be under 240px (summary and badge right-aligned); `.prow .nameline` wraps into a clipped second line, so pills that do not fit beside the whole name are hidden (the card still shows them). Verified: the same screens reshot at both sizes and at 1180x800 (one line as before); self-tests of 19 sets 412 PASS, 0 FAIL.
+
+## Registry mentions from two hives shared one heading (2026-12-17)
+
+- The report counted the same top path under HKCU and HKLM as one row in the same view. Opening the HKCU row also showed machine values.
+- The grouping and expansion key contained the group, view and path, omitting the hive. Both now include the hive.
+- `mentionsself` initially failed both new checks with one HKCU path and two machine views. It now renders three headings, and opening HKCU leaves both HKLM rows closed.
