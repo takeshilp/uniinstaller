@@ -3,6 +3,7 @@ on:
   push:
     tags: ['v*']
 permissions:
+  actions: read
   contents: write
 jobs:
   release:
@@ -23,7 +24,15 @@ jobs:
       - run: cargo install cargo-audit --locked
       - run: cargo audit
       - run: npm ci
-      - run: cargo test --workspace --locked
+      - name: Verify Windows CI for the tagged commit
+        id: ci
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I .github/scripts/windows_ci.py check
+      # A missing output or even a failure to start the verifier requires the full suite.
+      - if: steps.ci.outcome != 'success' || steps.ci.outputs.confirmed != 'true'
+        run: cargo test --workspace --locked --no-fail-fast
       # uni.exe ships next to the app (src-tauri/tauri.release.json); built before the bundler looks for it.
       - run: cargo build --release -p uni-cli --locked
       # The release page text comes from the repo (Russian, updated before each tag); the updater shows only the version.
