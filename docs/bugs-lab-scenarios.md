@@ -170,3 +170,9 @@ Symptom: the full run 20261213-000426 ended FAIL with "the helper started throug
 - Cause. The package was staged for new users and unregistered for the current user. The package-name lookup requires a registration. The short manifest key alone was also insufficient for a direct file lookup.
 - Fix. Use the checked [main resource index](provisioned.md#display-names-for-staged-packages) and a qualified resource key when the package lookup fails. Keep the existing fallback for unsupported or inaccessible resources.
 - Verified. An SDK-generated index reproduced both failures and returned the expected Cyrillic text with the qualified reference. Three Rust tests cover mapping, file identity, bounds, sharing and redirected directories. Run `20261217-123552` resolved the guest bundle name. Rule 41 now reports only the missing Windows-publisher example. Both matching families on the host were blocked in the read-only list and card check.
+
+## The staged-name test failed with an 8.3 temporary directory (2026-12-17)
+- Symptom. `index_must_be_a_bounded_single_file_in_the_exact_package_directory` rejected its valid input when Windows supplied an 8.3 alias for `TEMP` and `TMP`, as it can on a GitHub runner.
+- Cause. The fixture used the temporary directory directly as Program Files. Production uses a canonical known folder. The index guard correctly declined the short alias, which also made the negative junction test pass before it reached the junction.
+- Fix. Canonicalize the simulated Program Files root in both fixtures, leave the production guard unchanged and explicitly reject the original alias when it differs.
+- Verified. Two runs against one directory under its long name passed and both runs using its short alias failed. After the fix all three resource tests passed twice under each spelling.

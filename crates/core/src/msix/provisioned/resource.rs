@@ -114,20 +114,25 @@ mod tests {
     #[test]
     fn index_must_be_a_bounded_single_file_in_the_exact_package_directory() {
         let temp = tempfile::tempdir().unwrap();
-        let base = temp.path();
+        let base = paths::canonical(temp.path()).unwrap();
         let dir = base.join("WindowsApps").join(RUNTIME_FULL);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("resources.pri");
-        let open = || index_file(base, &dir, RUNTIME_FULL);
+        let open = || index_file(&base, &dir, RUNTIME_FULL);
         assert!(open().is_none());
         let file = File::create(&path).unwrap();
         file.set_len(MAX_PRI + 1).unwrap();
         drop(file);
         assert!(open().is_none());
         fs::write(&path, "stand-in").unwrap();
-        assert!(index_file(base, &dir, "invalid").is_none());
-        assert!(index_file(base, &base.join(RUNTIME_FULL), RUNTIME_FULL).is_none());
-        assert!(index_file(base, &dir, &RUNTIME_FULL.replace("_x64_", "_x86_")).is_none());
+        // Windows CI can pass an 8.3 TEMP. Production uses a canonical Program Files root and rejects aliases.
+        if paths::norm(temp.path()) != paths::norm(&base) {
+            let alias = temp.path().join("WindowsApps").join(RUNTIME_FULL);
+            assert!(index_file(temp.path(), &alias, RUNTIME_FULL).is_none());
+        }
+        assert!(index_file(&base, &dir, "invalid").is_none());
+        assert!(index_file(&base, &base.join(RUNTIME_FULL), RUNTIME_FULL).is_none());
+        assert!(index_file(&base, &dir, &RUNTIME_FULL.replace("_x64_", "_x86_")).is_none());
         let (held, checked) = open().unwrap();
         assert_eq!(checked, path);
         assert!(File::open(&path).is_ok(), "the shell can read while the index is held");
@@ -142,7 +147,7 @@ mod tests {
     fn index_cannot_follow_a_redirected_store_or_package_folder() {
         for store in [true, false] {
             let temp = tempfile::tempdir().unwrap();
-            let base = temp.path();
+            let base = paths::canonical(temp.path()).unwrap();
             let outside = base.join("elsewhere");
             let parent = base.join("WindowsApps");
             let dir = parent.join(RUNTIME_FULL);
@@ -153,7 +158,7 @@ mod tests {
                 fs::create_dir(&parent).unwrap();
             }
             paths::make_junction(if store { &parent } else { &dir }, &outside).unwrap();
-            assert!(index_file(base, &dir, RUNTIME_FULL).is_none());
+            assert!(index_file(&base, &dir, RUNTIME_FULL).is_none());
         }
     }
 }
