@@ -26,17 +26,61 @@ fn real_system_list_and_preview() {
     }
 }
 
+/// Hash the exact bytes that the dump path would write. No file names or individual row
+/// hashes go into the console log. BCrypt is the same provider as `trace::sha256_hex`.
+fn preview_digest(bytes: &[u8]) -> String {
+    use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut hash = [0u8; 32];
+    // SAFETY: both slices live through the synchronous call. The algorithm is a pseudo handle.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) }.unwrap();
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn write_preview_rows(out: Option<&std::path::Path>, lines: &[String], errors: usize) {
+    let text = lines.join("\n") + "\n";
+    if let Some(path) = out {
+        std::fs::write(path, text).unwrap();
+    } else {
+        assert!(!lines.is_empty(), "cannot compare an empty inventory");
+        assert_eq!(errors, 0, "cannot compare a partial run");
+        println!("{} bytes, SHA-256 {}", text.len(), preview_digest(text.as_bytes()));
+    }
+}
+
+#[test]
+fn preview_digest_matches_the_file_including_its_final_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("dump.txt");
+    let rows = ["abc".to_string()];
+    write_preview_rows(None, &rows, 0);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    write_preview_rows(Some(&file), &rows, 0);
+    let bytes = std::fs::read(file).unwrap();
+    assert_eq!(&bytes, b"abc\n");
+    assert_eq!(preview_digest(&bytes), "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb");
+}
+
+#[test]
+#[should_panic(expected = "cannot compare a partial run")]
+fn preview_digest_rejects_errors() {
+    write_preview_rows(None, &["failure".into()], 1);
+}
+
 /// Read-only: writes the dry run of every listed program to the file named by `UNI_PREVIEW_DUMP`, one line per candidate (tier, score,
 /// preselection, blocks) plus one for the install folder. Diff two dumps to see what a rule change does to real data:
-/// `UNI_PREVIEW_HIDDEN=1` adds the hidden entries.
+/// `UNI_PREVIEW_HIDDEN=1` adds the hidden entries. Set `UNI_PREVIEW_DIGEST=1` instead of
+/// `UNI_PREVIEW_DUMP` to compare SHA-256 and counts without writing a file.
 /// `UNI_PREVIEW_DUMP=<file> cargo test -p uni-core --test real_system real_system_preview_dump -- --ignored --nocapture`.
 #[test]
 #[ignore = "reads the real registry and file system"]
 fn real_system_preview_dump() {
-    let Some(out) = std::env::var_os("UNI_PREVIEW_DUMP") else {
-        println!("UNI_PREVIEW_DUMP is not set: skipped");
+    let out = std::env::var_os("UNI_PREVIEW_DUMP").map(PathBuf::from);
+    if let Some(digest) = std::env::var_os("UNI_PREVIEW_DIGEST") {
+        assert!(digest == "1" && out.is_none(), "use UNI_PREVIEW_DIGEST=1 on its own, without UNI_PREVIEW_DUMP");
+    } else if out.is_none() {
+        println!("UNI_PREVIEW_DUMP and UNI_PREVIEW_DIGEST are not set: skipped");
         return;
-    };
+    }
     // Test code only (docs/redirection-guard.md): `UNI_TEST_GUARD=audit` logs what RedirectionGuard would refuse (event 31), `enforce` turns it on. Run with
     // `--exact`, alone: the policy is irreversible for the process and inherited by its children.
     match std::env::var("UNI_TEST_GUARD").as_deref() {
@@ -55,8 +99,9 @@ fn real_system_preview_dump() {
     // `UNI_PREVIEW_REVIEW=1` adds, for every program with a launch, the plan of a review (`ops::review_probe`) as lines prefixed `R\t`; without it the output is
     // exactly what it was before the review dump existed (the prefix keeps the two apart in one file).
     let review = std::env::var_os("UNI_PREVIEW_REVIEW").is_some();
-    let dump = || -> Vec<String> {
+    let dump = || {
         let mut lines = Vec::new();
+        let mut errors = 0;
         for a in &apps {
             let mut runs = vec![("", ops::preview(&env, &a.id))];
             if review && ops::describe(&env, &a.id).is_ok_and(|d| d.launch.is_some()) {
@@ -65,7 +110,10 @@ fn real_system_preview_dump() {
             for (prefix, plan) in runs {
                 let id = format!("{prefix}{}", a.id);
                 match plan {
-                    Err(e) => lines.push(format!("{id}\tERROR\t{e}")),
+                    Err(e) => {
+                        errors += 1;
+                        lines.push(format!("{id}\tERROR\t{e}"));
+                    }
                     Ok(p) => {
                         lines.push(format!("{id}\tDIR\t{:?}", p.install_dir_status));
                         for c in &p.candidates {
@@ -93,17 +141,18 @@ fn real_system_preview_dump() {
                 }
             }
         }
-        lines
+        (lines, errors)
     };
-    let lines = dump();
-    std::fs::write(&out, lines.join("\n") + "\n").unwrap();
+    let (lines, errors) = dump();
+    write_preview_rows(out.as_deref(), &lines, errors);
     println!("{} programs, {} lines, {} ms", apps.len(), lines.len(), t.elapsed().as_millis());
     // `UNI_PREVIEW_OFFER=1`: a second pass with the look-alike offer on (`lookalike::measure_only`, read only), written beside the dump as `<file>.offer`
     // (docs/lookalike-names.md "Removal"). The first pass above is what the dump always was: with the switch off it is byte-identical to the build before.
     if std::env::var_os("UNI_PREVIEW_OFFER").is_some() {
         uni_core::lookalike::measure_only();
-        let lines = dump();
-        std::fs::write(std::path::PathBuf::from(&out).with_extension("offer"), lines.join("\n") + "\n").unwrap();
+        let (lines, errors) = dump();
+        let offer = out.as_ref().map(|path| path.with_extension("offer"));
+        write_preview_rows(offer.as_deref(), &lines, errors);
         println!("offer pass: {} lines", lines.len());
     }
 }

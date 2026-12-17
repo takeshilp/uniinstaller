@@ -27,6 +27,8 @@ cargo test --release -p uni-core --test real_system real_system_references -- --
 cargo test -p uni-core --test real_system real_system_who -- --ignored --nocapture   # who references this file (docs/who-references.md): counts and ms only, read-only
 npm run tauri dev                             # GUI; always through npm, plain `cargo run` gives a blank window
 cargo run -p uni-cli -- list                  # read-only CLI on the real machine; `list --hidden` adds the SystemComponent entries
+# compare counts and a digest of the same rows in memory, including read-only review probes (leave UNI_PREVIEW_DUMP unset)
+UNI_PREVIEW_DIGEST=1 UNI_PREVIEW_REVIEW=1 cargo test --locked --release -p uni-core --test real_system real_system_preview_dump -- --ignored --exact --nocapture
 # dry run of every program to a file (diff two dumps to see what a rule change does to real data; UNI_PREVIEW_HIDDEN=1 adds hidden entries):
 UNI_PREVIEW_DUMP=<absolute file> cargo test -p uni-core --test real_system real_system_preview_dump -- --ignored --nocapture
 # the same dump under RedirectionGuard (docs/redirection-guard.md): UNI_TEST_GUARD=audit logs event 31 for what it would refuse, enforce turns it on; run alone with --exact (irreversible for the process)
