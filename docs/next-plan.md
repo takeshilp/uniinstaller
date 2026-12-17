@@ -128,12 +128,13 @@ The owner reported "0 registry findings" after every real uninstall.
   - Unchecked, Traces group, same rules as docs/usage-traces.md (exact match only, never a Microsoft or shared AUMID).
   - Lab: extend `registry-trail` (it already leaves these traces) and turn its gaps into `owned`.
   - Status 2026-12-12: built on branch `claude/aumid-traces` (docs/usage-traces.md "By AUMID"): the IDs of Start Menu, desktop and pinned links are recorded at `begin` (the folder from `own_folder_raw`), the Start tile, FeatureUsage, UserAssist, notification and `AppUserModelId` traces are offered by recorded ID, and the tile and notification path trees by folder; Electron's ID is derived from the exe stem; reserved, shared and still-installed IDs are blocked; lab `registry-trail` (rule 40).
-- **13b Whole-registry search, report only (L; owner, 2026-12-09).**
-  - Walk HKCU and HKLM\SOFTWARE (both views; read only, no other users' hives) for value data and key names that contain the program's
-    folder or exe path (exact path prefix, normalized; also the 8.3 form). Budget the walk (measure first: key count and time on the owner's machine).
-  - Skip what the targeted sections already offer; report the rest on the card as "упоминания в реестре", no checkboxes.
-  - Removal is a later decision, after false positives are measured on real uninstalls (like 3j in docs/next-plan-built.md).
-  - Status 2026-12-12: built on branch `claude/registry-search` (docs/mentions.md): the walk, `uni mentions`, the review card; report only. The measuring protocol (docs/mentions.md "Measuring protocol") is the condition for any removal.
+- **13b Registry mentions, system report and seeded review.**
+  - The [stage list and next steps](mentions-next.md) cover S0 through S7. The system keeps its read-only card.
+    Integrated registry rows, PATH edits, backups and restoration are available in the seeded sandbox.
+  - Next, collect owner-labelled phase 2 reports on two or more machines. Fix and test false matches before the frozen
+    held-out run. Follow [the measuring protocol](mentions.md#measuring-protocol-before-any-removal-owner).
+  - Obtain a decision on the exact shapes and selection policy before enabling any new system removal.
+    Run the full lab before release. Seven affected scenarios passed on 2026-12-17.
 
 ## Release 0.9: all users
 - **3a2 Provisioned packages (L).** Coded on `claude/provisioned` (docs/provisioned.md); the text below is the original plan. As the roadmap row says:

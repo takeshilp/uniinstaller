@@ -44,3 +44,18 @@ The manual GUI walks in sandbox mode (split from `docs/manual-checks.md` on 2026
 - References card in the GUI (sandbox only, ПЕСОЧНИЦА pill): see "Manual walk" in `docs/references.md`.
 - "Кто ссылается на файл" in the GUI (sandbox only, ПЕСОЧНИЦА pill): see "Manual walk" in `docs/who-references.md`.
 - Running screen with a slow uninstaller and "Не ждать дальше".
+
+## Registry mentions
+
+Use a fresh seed for Sandbox Notes as described in [development](development.md). Start `npm run tauri dev`
+with `UNIINSTALLER_SANDBOX` still set. Stop if the title bar lacks the ПЕСОЧНИЦА pill.
+
+1. Open a preview. The broad search does not run. Return to Sandbox Notes and run its fixture uninstaller.
+2. In the review, find registry rows and usage traces in the ordinary groups. The separate "Упоминания в реестре"
+   card is absent. `Unrelated Vendor\Product` has an unticked `Path` value with a publisher warning.
+   `MentionsPath` shows the sandbox folder and the machine scope. If it is waiting, the folder is still present.
+3. Clear the selection and explicitly select only the untied `Path` value. Apply, then restore from the result.
+   The backup should contain that one value. A binary blob and the other vendor's entry must remain intact.
+4. For a list edit, partial scan, conflict or traced revert confirmation use `python -X utf8 tools/ui-harness/selftest.py mentrowsself`.
+   The seeded tests in `crates/core/tests/mention_lists.rs` exercise actual writes, including a change after the edit.
+   The [lab scenario](lab-scenarios.md#registry-mentions-rule-49-registry-trail-mentionprobe) compares both complete trees.

@@ -60,6 +60,11 @@ that held the operation. The permission rules for writes are unchanged.
 An untied vendor value needs an explicit row number. A real machine keeps the separate read-only `mentions` report
 and the existing rights rules. See `docs/mentions.md`.
 
+`uni mentions <op> --csv` keeps the same columns and adds metadata rows. `opId` and `planMs` identify the walk,
+`rows` counts its results, and `review` is 1 only when a second read finds the same unapplied system review after a native
+uninstall. A preview or seed always gets 0. Check the separate completion flags as well.
+[The offline worksheet](mentions-next.md) reads these fields without starting the application.
+
 **Rights rows.** A row needs rights when its target does (service, task, firewall rule, HKLM and policy registry) or when the scan marked the path row `needsRights`
 (this process could not open the path for deleting, outside the user's profile; docs/elevation.md, "Rows that need rights"): `select::needs_rights_row`. Without rights
 (`rights_missing`: not the sandbox, not elevated, a user-store operation) such a row is not in `--select default`, and an explicit choice of it is refused (exit 2).

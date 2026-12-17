@@ -7,7 +7,8 @@ later decision, after the measuring protocol below. Code: `crates/core/src/menti
 `mentions_cancel`), `ui/app.js` (`mentionsCard`), `crates/cli` (`uni mentions`).
 
 The seeded sandbox also exercises an integrated review. Only this test environment can add rows from the walk.
-See [Sandbox review](#sandbox-review-s3) for the scope, the safety checks and the test commands.
+See [Sandbox review](#sandbox-review-s3) for the scope and the test commands.
+[Next steps](mentions-next.md) lists the implemented stages, the offline worksheet and the remaining system checks.
 
 ## What is walked
 One read-only pass (`KEY_READ`, never a write) over these roots, from `Env.mention_roots`:
@@ -98,7 +99,7 @@ For plans without `mentionIds` the window keeps the separate report. For an inte
 
 The card sits after the references card in the review (not in the preview, not in the result or history). It starts by itself (Q1) once per review in
 `scanOp` (`startMentions`) and is collapsed; the header shows a spinner and the summary ("11 упоминаний в 7 разделах", "проверено не всё" when partial).
-Groups are collapsible, rows are the key up to its third component with entries listed (50 at most) and pills "Список", "Двоичные данные", "Имя раздела".
+Groups are collapsible. Rows are grouped by hive, view and the first three path components, with entries listed (50 at most) and pills "Список", "Двоичные данные", "Имя раздела".
 Notes under the groups (since S6 of the simplify review, in one closed "Подробнее" `details`; the header description is the tooltip of the header) say what was not shown: spellings searched, short forms dropped, offered elsewhere, installer records, not walked, vanished,
 dropped, links, the cut reason, "Не ищется: ..." and the key and time counts. "Проверить снова" walks again with `fresh`.
 Keys that could not be read (108 on the owner's machine, all Windows' own) are not mentioned in the window, neither in the notes nor as "проверено не всё" in the header
@@ -118,6 +119,8 @@ no-op for a key that is not running. The walk runs in the GUI process with its o
 `uni mentions <op-id>` reads a stored operation (its plan); `uni mentions --app <id>` previews the plan of a program that is still installed (a note says so,
 the result is only a rehearsal); `--json` prints the report, `--csv` one row per mention (columns: kind, group, where, view, key, value, owner, list, binary, text, offered, ticked;
 cells starting with `=`, `+`, `-`, `@` are guarded). A summary line goes to stderr.
+CSV metadata also identifies the operation and plan, reports row count, partial search flags and the result of the
+CLI's post-walk review check. The original columns stay in their original order. See [the worksheet guide](mentions-next.md).
 
 ### Eligibility measurements (mentions-remove S2)
 
@@ -274,8 +277,8 @@ than 20% of the units of a decision.
 1. Phase 1 (done, read only, pre-uninstall): the measurements above.
 2. Phase 2: on at least two machines, at least 10 real uninstalls of different installer kinds (NSIS, Inno, MSI, Squirrel/Electron, Steam), deliberately
    including suites and shared parents (an NVIDIA component, Visual Studio Build Tools, an Office-like suite product, a Steam game in a library, a runtime).
-   At the review, before "Удалить выбранное": `uni mentions <op-id> --csv > mentions-<program>.csv`; the owner labels every row (`docs/measure/orphans.ps1`
-   style). Every F, L and U becomes a rule fix and a test before phase 3.
+   At the review, before "Удалить выбранное", export `uni mentions <op-id> --csv`. The owner labels every row in the
+   [separate worksheet](mentions-next.md#capture-a-trial). Every F, L and U becomes a rule fix and a test before phase 3.
 3. Phase 3 (rules frozen): at least 5 more uninstalls on a held-out machine, labelled the same way, including one suite.
 4. Removal-stage condition (the owner decides): in group `program` the Wilson 95% lower bound of the O share among units is at least 0.90, units from at
    least 10 programs, 0 F and 0 L units on the held-out machine; `installer`, `other`, `list` and `binary` rows never removable; `windows` rows only through
@@ -287,11 +290,12 @@ than 20% of the units of a decision.
   user-root rule, places and shapes, name boundaries, the CSV columns and the formula guard, current-user root identity, game libraries, environment indirection and byte-preserving list edits.
 - `crates/core/tests/mention_rows.rs` covers the integrated review, identity changes, reinstall and Steam, forced removal,
   overlapping targets, interrupted writes, partial walks, old plans, tampered units and byte-for-byte recovery.
-- `crates/core/tests/mentions.rs` (18 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
+- `crates/core/tests/mentions.rs` (19 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
   mention of the suite; our own product is targeted and another one is shown; the walk writes nothing; the JSON round trip and a manifest without forms
   staying byte-identical; the CSV; spellings recorded at `begin` find a mixed spelling after the folder is gone; a short name now taken by another folder is
   dropped; a failing install-location gate records no forms; no walk for a package, without a folder or without a plan; what the scan offers after an
   uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded. Measurement fixtures cover owned, waiting, foreign and shared records in the table above.
+  The explicit selection check backs up just the untied value and compares the seed after restore.
 - `src-tauri/src/mention_slot.rs` (5 tests): same key shares, another key cancels, a cancelled waiter errors, `fresh`, a cancel of a key that is not running.
 - `real_system_mentions` (ignored, read only): read-only previews without integrated rows, eligible HKLM records with a known owner other than TrustedInstaller, no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
 - `crates/core/tests/mention_lists.rs` covers list edits, interruption, conflicts and restoration after later changes.

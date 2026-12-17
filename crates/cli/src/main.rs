@@ -19,6 +19,25 @@ fn read_op(env: &Env, id: &str) -> Result<uni_core::model::Operation, String> {
     Ok(op)
 }
 
+/// Classify a CSV after the walk. A rescan or apply during the walk invalidates it
+/// as a measurement. Reports themselves remain available in all these cases.
+// shortcut: the manifest shows state, not when the owner took the sample. Verify the trial log before any system decision.
+fn at_review(env: &Env, m: &uni_core::mentions::Mentions) -> bool {
+    if env.sandbox || std::env::var_os("UNIINSTALLER_LAB").is_some() || m.op_id.is_empty() || m.plan_ms == 0 {
+        return false;
+    }
+    read_op(env, &m.op_id).is_ok_and(|op| is_review(&op, m.plan_ms))
+}
+
+fn is_review(op: &uni_core::model::Operation, plan_ms: u64) -> bool {
+    use uni_core::model::{EntryState, OpStatus};
+    op.status == OpStatus::AwaitingReview && op.entry_after == Some(EntryState::Gone)
+        && op.items.is_empty() && op.verify.is_none() && op.forced.is_none() && op.backup_deleted.is_none()
+        && op.plan.as_ref().is_some_and(|p| p.created_ms == plan_ms && p.mention_ids.is_none()
+            && p.packages_unread.is_none() && p.managers_unread.is_none() && p.still_running.is_empty())
+        && op.native.as_ref().is_some_and(|n| !n.uninstaller_missing && !n.timed_out && !n.stopped_by_user && n.launch_error.is_none())
+}
+
 /// The commands that act (docs/cli.md): their own exit codes, their own errors.
 fn write_command(cmd: &str, rest: &[String]) -> i32 {
     use uni_cli::exit::{Fail, R, RIGHTS, fail};
@@ -308,7 +327,8 @@ fn run() -> Result<(), String> {
             if args.iter().any(|a| a == "--json") {
                 println!("{}", serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?);
             } else if args.iter().any(|a| a == "--csv") {
-                print!("{}", uni_core::mentions::csv(&m));
+                let review = u8::from(at_review(&env, &m));
+                println!("{}meta,,,,\"review\",{review},,,,,,", uni_core::mentions::csv(&m));
             } else {
                 for r in &m.found {
                     println!("{:?}\t{}\t{}\t{}", r.group, r.key.display(), r.value.as_deref().unwrap_or("(key name)"), r.text);
@@ -399,6 +419,34 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn measurements_require_a_current_unapplied_review() {
+        use uni_core::{native::RunOptions, ops, sandbox};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("sb");
+        let tag = format!("measure_{}", std::process::id());
+        let env = sandbox::seed(&root, &tag).unwrap();
+        let id = ops::begin(&env, "HKCU64:SandboxNotes", false).unwrap().id;
+        ops::run_native(&env, &id, &RunOptions { show_window: false, ..Default::default() }).unwrap();
+        let mut op = ops::scan_leftovers(&env, &id).unwrap();
+        let m = uni_core::mentions::for_op(&env, &op, &false.into());
+        assert!(!super::at_review(&env, &m), "the sandbox cannot become a trial");
+        sandbox::clean(&root, &tag).unwrap();
+        // Exercise the pure predicate with a copy shaped like a system plan. No writes follow.
+        assert!(!super::is_review(&op, m.plan_ms));
+        op.plan.as_mut().unwrap().mention_ids = None;
+        assert!(super::is_review(&op, m.plan_ms));
+        assert!(!super::is_review(&op, m.plan_ms + 1));
+        op.plan.as_mut().unwrap().managers_unread = Some("unread".into());
+        assert!(!super::is_review(&op, m.plan_ms));
+        op.plan.as_mut().unwrap().managers_unread = None;
+        op.native.as_mut().unwrap().uninstaller_missing = true;
+        assert!(!super::is_review(&op, m.plan_ms));
+        op.native.as_mut().unwrap().uninstaller_missing = false;
+        op.status = uni_core::model::OpStatus::Completed;
+        assert!(!super::is_review(&op, m.plan_ms));
+    }
+
     #[test]
     fn csv_quotes_and_guards_formulas() {
         let mut a: uni_core::model::InstalledApp = serde_json::from_value(serde_json::json!({

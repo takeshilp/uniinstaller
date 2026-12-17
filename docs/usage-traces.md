@@ -7,6 +7,13 @@ offered only when its own encoding decodes to the exact path of a file inside th
 Code: `crates/core/src/usage.rs` (`place_of`, `path_of`, `find`, `problem`, `rot13`), section K4 of `scan.rs`, `safety::registry_blocks` (the shape),
 `Group::Traces`. Tests: `crates/core/tests/usage.rs`, unit tests in `usage.rs`.
 
+## Additional sandbox traces
+
+After K4 the seeded sandbox can add six more trace shapes through [registry review](mentions.md#sandbox-review-s3).
+They cover GPU preferences, Jump List data, error reporting, NonPackaged consent, tray icon settings and UFH shortcuts.
+They use the checks in `mentions/places.rs`. A matching path in an unrelated record is insufficient. Real systems
+keep the existing targeted rules and the separate read-only report.
+
 ## Places read (`env.rs`: `app_compat`, `mui_cache`, `user_assist`)
 | place | key | value name | decoded |
 |---|---|---|---|

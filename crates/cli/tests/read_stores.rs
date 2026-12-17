@@ -40,6 +40,10 @@ fn the_read_only_commands_route_by_id_and_never_create_the_other_store() {
     let out = uni(&f, &["mentions", &op.id, "--csv"]);
     assert!(out.status.success());
     assert!(out.stdout.starts_with(b"kind,group,where,view,key,value,"));
+    let csv = String::from_utf8(out.stdout).unwrap();
+    assert!(csv.contains("meta,,,,\"opId\",\"op-42\""));
+    assert!(csv.contains("meta,,,,\"notRun\",1,"));
+    assert!(csv.ends_with("meta,,,,\"review\",0,,,,,,\n"));
     let all = json(&f, &["history"]);
     assert_eq!(all.as_array().unwrap().len(), 2);
     assert_eq!(all[0]["op"]["id"], user.id);

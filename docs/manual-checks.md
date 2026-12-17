@@ -68,12 +68,13 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   2. Decline the UAC prompt of that upgrade: the record ends `failed` with winget's exit code and the program keeps its version.
   3. Settings: untick "Читать данные winget при запуске", restart: no winget read starts, the card offers "Проверить winget" and the button reads it on demand.
   4. With Scoop or Chocolatey installed on your machine: the rows appear with their pills and the filter; open one and look at the dialog's command, do not run it unless the program is expendable.
-- Registry mentions (owner, docs/mentions.md; sandbox only, nothing here is run on the real registry with a removal): `uni sandbox-clean`, `uni sandbox-seed`, `npm run tauri dev` with `UNIINSTALLER_SANDBOX` set (the title bar shows ПЕСОЧНИЦА).
-  1. Sandbox Notes, "Запустить деинсталлятор": in the review the "Упоминания в реестре" card shows a spinner, then the seeded counts; the header total of the review is the same as `uni plan`'s unblocked total.
-  2. Open the card: the first group is open; open a row with the keyboard (arrows in the review, Enter); no checkbox and no folder button anywhere in the card; Ctrl+A inside it ticks nothing.
-  3. "Удалить выбранное" and "Все программы" while it still runs: the walk is cancelled (no spinner on return, no error).
-  4. `uni mentions <op-id> --csv` lists the same rows as the card.
-  5. On your own machine after a real uninstall (never an agent): leave the card open, then run the measuring protocol of docs/mentions.md.
+- Registry mentions on the system (owner only). Use your own review after a native uninstall. For the integrated test
+  plan use the [seeded sandbox walk](manual-checks-sandbox.md#registry-mentions).
+  1. Confirm the "Упоминания в реестре" card appears only in the review. The spinner gives way to a summary.
+     Expand with the keyboard. Ctrl+A inside this card leaves the selection unchanged. Each hive and view has its own row.
+  2. Use "Проверить снова". Leaving during the search cancels it. An old answer must never replace a new review.
+  3. Before any cleanup, compare `uni mentions <op-id> --csv` with the card. Denied-key counts remain in the CLI.
+     Follow the [measurement guide](mentions-next.md) to create the worksheet. Keep raw exports private.
 - Command line, `--elevate` (owner, docs/cli.md; sandbox only until step 3): the lab proves the elevated console, not the UAC route.
   1. Build `uni.exe` and `uniinstaller.exe` in release (an installed copy of the app also works), in a normal (non-elevated) console with a program you can lose: `uni prepare <id> --out p.json`.
   2. `uni uninstall <id> --seen p.json --quiet --elevate`: one UAC prompt appears (the same as the window's "Выдать права администратора"); declining it exits 6 and changes nothing.

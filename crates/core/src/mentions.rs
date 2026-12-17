@@ -1285,10 +1285,20 @@ pub fn csv(m: &Mentions) -> String {
         ("keys", m.keys),
         ("values", m.values),
         ("ms", m.ms),
+        ("rows", m.found.len() as u64),
+        ("planMs", m.plan_ms),
+        ("userSkipped", m.user_skipped as u64),
+        ("cut", m.cut.is_some() as u64),
+        ("deadline", (m.cut == Some(Cut::Deadline)) as u64),
+        ("notRun", m.why.is_some() as u64),
+        ("error", m.error.is_some() as u64),
+        ("formsCut", m.forms_cut as u64),
+        ("formsDropped", m.forms_dropped.len() as u64),
     ];
     for (k, v) in meta {
         out.push_str(&format!("meta,,,,{},{v},,,,,,\n", csv_cell(k)));
     }
+    out.push_str(&format!("meta,,,,\"opId\",{},,,,,,\n", csv_cell(&m.op_id)));
     out
 }
 
@@ -1407,6 +1417,10 @@ mod tests {
     #[test]
     fn csv_columns_and_formula_guard() {
         let m = Mentions {
+            op_id: "op-42".into(),
+            plan_ms: 100,
+            cut: Some(Cut::Deadline),
+            user_skipped: true,
             found: vec![Mention { key: RegPath::new(Hive::Hkcu, View::V64, r"Software\Vendor"), value: Some("=cmd".into()), at: MentionWhere::Data, group: MentionGroup::Program, owner: None, list: false, binary: false, text: "+x".into(), offered: "yes".into(), ticked: true }],
             ..Default::default()
         };
@@ -1419,5 +1433,8 @@ mod tests {
         assert!(lines.all(|l| l.split(',').count() == 12));
         assert!(row.contains("\"'=cmd\"") && row.contains("\"'+x\""), "the formula guard prefixes both cells: {row}");
         assert!(c.contains("meta,,,,\"keys\",0"));
+        for field in [r#""opId","op-42""#, r#""planMs",100"#, r#""rows",1"#, r#""cut",1"#, r#""deadline",1"#, r#""userSkipped",1"#, r#""notRun",0"#] {
+            assert!(c.contains(&format!("meta,,,,{field},,,,,,\n")), "{field}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 #![allow(clippy::disallowed_methods)] // tests may use the plain existence checks (docs/redirection-guard.md)
-//! Mentions in the registry (docs/mentions.md): report only. `sandbox::seed_mentions` puts one place per rule under the sandbox roots of the search;
-//! the search must sort each where the rules say, and write nothing.
+//! Registry mentions (docs/mentions.md). The report is read-only. A seeded review can
+//! offer independently verified records from the same fixtures.
 mod common;
 use common::{Fixture, snapshot};
 use std::sync::Arc;
@@ -298,6 +298,38 @@ fn after_an_uninstall_what_the_scan_offers_is_dropped_and_the_rest_is_shown() {
     let after = mentions::for_op(&f.env, &op, &no());
     let row = one(&after, "NewAfterReview");
     assert!(!row.ticked && row.offered.starts_with("no:"), "{row:?}");
+}
+
+#[test]
+fn explicit_selection_of_one_untied_value_leaves_all_other_seeded_records_untouched() {
+    let f = seeded();
+    let env = &f.env;
+    let id = ops::begin(env, NOTES, false).unwrap().id;
+    ops::run_native(env, &id, &opts()).unwrap();
+    let before = snapshot(&f).1;
+    let op = ops::scan_leftovers(env, &id).unwrap();
+    let plan = op.plan.as_ref().unwrap();
+    let vendor = env.software_roots[0].child(MENTIONS_VENDOR);
+    let product = vendor.child("Product");
+    let list = plan.candidates.iter().find(|c| matches!(&c.target, Target::RegRevert { name, .. } if name == "MentionsPath")).unwrap();
+    assert_eq!(mentions::list_entries(list), Some(vec![notes_dir(env).display().to_string()]));
+    assert!(!list.selected && list.blocks.iter().any(|b| b.code == BlockCode::AppStillInstalled));
+    let target = Target::RegValue { key: product.clone(), name: "Path".into() };
+    let row = plan.candidates.iter().find(|c| c.target == target).unwrap();
+    assert!(!row.selected && row.blocks.is_empty());
+    let report = mentions::for_op(env, &op, &no());
+    assert!(!report.found.iter().any(|r| r.value.as_deref() == Some("MentionsPath")));
+    let original = registry::read_value(&product, "Path").unwrap();
+    let applied = ops::apply_seen(env, &id, plan.created_ms, std::slice::from_ref(&row.id)).unwrap();
+    assert_eq!(applied.items.len(), 1);
+    let item = &applied.items[0];
+    assert_eq!((&item.target, item.status), (&target, ItemStatus::Removed));
+    assert_eq!(item.reg_backup, Some(Ident::Value { val: original }));
+    assert_eq!(registry::read_value(&product, "Path").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert!(registry::read_value(&vendor.child("Blob"), "Data").is_ok());
+    assert!(registry::read_value(&env.software_roots[0].child(r"Orphan Inc.\Settings"), "Dir").is_ok());
+    assert_eq!(ops::restore(env, &id).unwrap().items[0].restore, Some(RestoreStatus::Restored));
+    assert_eq!(snapshot(&f).1, before);
 }
 
 #[test]
