@@ -125,8 +125,29 @@ equal). Also not changed: `list_apps` (186-219 ms, 170-190 of them the packages)
 `list_programs` twice per preview (15 ms). No request previews many programs (the GUI previews one per request, `uni plan` takes one id), so a multi-scan snapshot has
 nothing to serve; `batch::prepare` was the only multi-program request and S5 is its snapshot.
 
-**Cold cache is still not measured** (all runs here are warm; the first pass in a fresh process equals the warm one). The owner's protocol, once before 1.0: after a reboot,
-before opening anything, `Measure-Command { uni list }`, then `uni plan <id>` for three programs twice (the first call of each is the cold one).
+### First and repeat preview timings
+
+The cold-cache measurement remains an owner check before 1.0. Prepare with `cargo build --locked --release -p uni-cli`
+**before** restarting. After a normal reboot, before opening other applications, run this once from the checkout.
+
+```powershell
+python -B docs/measure/timing.py
+```
+
+This follows the protocol from roadmap 15. It times `target\release\uni.exe list` once, then `uni plan <id>` for three
+desktop programs in the same order twice. It includes process startup and output collection. The default sample takes the
+first, middle and last desktop ids sorted case-insensitively. To keep the same three after an inventory change, record
+them privately beforehand and pass `--ids "id1" "id2" "id3"`. The script runs only on demand. It never schedules a
+task, restarts the computer, flushes caches or runs a removal.
+
+Keep the JSON locally. It includes UTC time, uptime in seconds, the binary's SHA-256, elapsed milliseconds, candidate
+counts and short fingerprints of the three ids. It omits program names, paths and plans. Fingerprints can be matched
+against known ids. Only compare matching samples and builds, or record the different builds for a controlled comparison.
+The script stops on an incomplete or mismatched preview, or if candidate ids, scores, tiers, selection or blocks differ
+between passes. Test with `python -B docs/measure/test_timing.py`.
+
+Uptime alone cannot prove a cold cache. A first pass during a running session is a warm functional check.
+For repeated whole-inventory timings use `real_system_preview_timing` and `real_system_review_timing` in `crates/core/tests/real_system.rs`.
 
 ## 13. Rejected ideas re-evaluated (2026-12-12, roadmap 13)
 Branch `claude/reeval-13`, from `claude/cli-uninstall`. Each rejected idea of docs/research.md section 6 was measured again on the owner's machine (read only, 135 listed programs); two of
