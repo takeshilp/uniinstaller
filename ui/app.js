@@ -194,17 +194,33 @@ const sysLines = (t, ident) => {
 // A usage trace (docs/usage-traces.md): the place of a value or key by its key, and the file path or application ID its name encodes (UserAssist names are
 // ROT13; a tile key is `W~<id>` or, for a path, the path split into nested keys).
 const rot13 = (s) => s.replace(/[a-z]/gi, (ch) => { const b = ch <= 'Z' ? 65 : 97; return String.fromCharCode(((ch.charCodeAt(0) - b + 13) % 26) + b); });
-const traceOf = (t) => {
+// Only a seeded sandbox supplies integrated registry rows. A plan with no matches still
+// has an empty mentionIds array and must never start the separate report walk.
+const integratedMentions = (plan) => Array.isArray(plan?.mentionIds);
+const sandboxPath = (k) => state.info?.sandbox && k?.hive === 'hkcu' && String(k.view) === '64'
+  ? /^Software\\uniinstaller-tests\\[a-z0-9_-]+\\(.+)$/i.exec(k.path)?.[1] || '' : '';
+const traceOf = (t, ident) => {
   if (t.type === 'regKey') {
-    const p = t.key.path;
+    const p = t.key.path, sub = sandboxPath(t.key);
     let m;
+    if ((m = /^Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\[^\\]+\\NonPackaged\\([^\\]+)$/i.exec(sub))) {
+      return { place: 'consent', path: m[1].replace(/#/g, '\\') };
+    }
+    if (/^Control Panel\\NotifyIconSettings\\[0-9]+$/i.test(sub)) return { place: 'tray', path: regText(regVal(ident?.node, 'ExecutablePath')).split('\0')[0] || lastPart(p) };
     if ((m = /\\start\\tileproperties\\w~(.+)$/i.exec(p))) return { place: 'tiles', path: m[1] };
     if ((m = /\\notifications\\settings\\(.+)$/i.exec(p))) return { place: 'notify', path: m[1] };
     if ((m = /\\classes\\appusermodelid\\([^\\]+)$/i.exec(p))) return { place: 'aumidClass', path: m[1] };
     return null;
   }
   if (t.type !== 'regValue') return null;
-  const p = t.key.path, n = t.name;
+  const p = t.key.path, n = t.name, sub = sandboxPath(t.key).toLowerCase();
+  if (sub === 'software\\microsoft\\directx\\usergpupreferences') return { place: 'gpu', path: n };
+  if (sub === 'software\\microsoft\\windows\\currentversion\\search\\jumplistdata') return { place: 'jumpList', path: n };
+  if (sub === 'software\\microsoft\\windows\\windows error reporting\\runtimeexceptionhelpermodules') return { place: 'errorModule', path: n };
+  if (sub === 'software\\microsoft\\windows\\currentversion\\ufh\\shc') {
+    const exe = regText(ident?.val).split('\0')[1] || n;
+    return { place: 'shortcut', path: exe, subject: exe };
+  }
   if (/\\muicache$/i.test(p)) return { place: 'muiCache', path: n.replace(/\.(friendlyappname|applicationcompany)$/i, '') };
   if (/\\userassist\\\{[^}]+\}\\count$/i.test(p)) return { place: 'userAssist', path: rot13(n) };
   if (/\\featureusage\\(appswitched|showjumpview|appbadgeupdated|applaunch)$/i.test(p)) return { place: 'featureUsage', path: n };
@@ -220,16 +236,64 @@ const fwLines = (c) => {
   const ports = [...(c.ident?.text || '').matchAll(/\|LPort(?:2_10)?=([^|]*)/gi)].map((m) => m[1]).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
   return { name: [app ? lastPart(app) : c.target.id, proto ? (S.fwProto[proto] || proto) : S.fwAnyProto, dir ? S.fwDir[dir.toLowerCase()] || dir : '', ports.length ? S.fwPorts(ports.map((p) => p.replace('-', '\u2013'))) : ''].filter(Boolean).join(', '), where: app || c.target.id };
 };
-const candName = (c) => c.target.type === 'firewallRule' ? fwLines(c).name : traceOf(c.target) ? lastPart(traceOf(c.target).path) : isSystem(c.target) ? sysLines(c.target, c.ident).name : c.target.type === 'path' ? lastPart(c.target.path) : c.target.type === 'regKey' ? (c.target.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(c.target.key.path)) : c.target.name || (/\\Classes\\\.[^\\]+$/i.test(c.target.key.path) ? S.regDefaultOf(lastPart(c.target.key.path)) : S.regDefault);
-const candWhere = (c) => c.target.type === 'firewallRule' ? fwLines(c).where : traceOf(c.target) ? S.usageWhere(S.usagePlace[traceOf(c.target).place], c.target.type === 'regKey' ? traceOf(c.target).path : c.target.name) : isSystem(c.target) ? sysLines(c.target, c.ident).where : c.target.type === 'path' ? c.target.path : c.target.type === 'regKey' ? regDisplay(c.target.key) : `${regDisplay(c.target.key)} → ${c.target.name || S.regDefault}`;
+// Match the complete entries of the retained list in order, never a substring or the
+// shortened display text. A trace revert must still ask for confirmation, even for Path.
+// shortcut: mirrors mentions::list_entries for presentation. Share a core display model
+// with the CLI if more kinds of list edits are added. The core re-derives the edit at apply.
+const envList = (c) => {
+  const t = c.target;
+  if (t.type !== 'regRevert' || c.group !== 'registry' || c.evidence?.some((e) => e.code === 'traceModified')) return null;
+  const scope = /^Env(User|Machine)$/i.exec(sandboxPath(t.key))?.[1];
+  const before = c.ident?.val, after = t.previous;
+  if (!scope || !Array.isArray(before?.data) || !Array.isArray(after?.data) || !t.name || t.name !== before.name || t.name !== after.name || ![1, 2].includes(before.kind) || before.kind !== after.kind) return null;
+  const old = regText(before).split('\0', 1)[0], next = regText(after).split('\0', 1)[0];
+  const a = before.data.slice(old.length * 2), b = after.data.slice(next.length * 2);
+  if (a.length !== b.length || a.some((x, i) => x !== b[i]) || (!old.includes(';') && t.name.toLowerCase() !== 'path')) return null;
+  const parts = old.split(';'), kept = !next && !parts.includes('') ? [] : next.split(';'), entries = [];
+  let i = 0;
+  for (const piece of parts) {
+    if (piece === kept[i]) i++;
+    else if (!piece.trim()) return null;
+    else entries.push(piece);
+  }
+  return i === kept.length && entries.length ? { scope: scope.toLowerCase(), entries } : null;
+};
+const rawName = (c) => {
+  const t = c.target, tr = traceOf(t, c.ident), edit = envList(c);
+  if (edit) return S.listChange(t.name, edit.entries, c.result);
+  if (tr) return lastPart(tr.path);
+  if (t.type === 'firewallRule') return fwLines(c).name;
+  if (isSystem(t)) return sysLines(t, c.ident).name;
+  if (t.type === 'path') return lastPart(t.path);
+  if (t.type === 'regKey') return t.key.path.match(/Classes\\(.+)\\shell$/i)?.[1] ?? lastPart(t.key.path);
+  return t.name || (/\\Classes\\\.[^\\]+$/i.test(t.key.path) ? S.regDefaultOf(lastPart(t.key.path)) : S.regDefault);
+};
+const rawWhere = (c) => {
+  const t = c.target, tr = traceOf(t, c.ident), edit = envList(c);
+  if (edit) return S.listScope[edit.scope];
+  if (tr) return S.usageWhere(S.usagePlace[tr.place], tr.subject || (t.type === 'regKey' ? tr.path : t.name));
+  if (t.type === 'firewallRule') return fwLines(c).where;
+  if (isSystem(t)) return sysLines(t, c.ident).where;
+  if (t.type === 'path') return t.path;
+  return t.type === 'regKey' ? regDisplay(t.key) : `${regDisplay(t.key)} → ${t.name || S.regDefault}`;
+};
+// The registry may supply invisible direction changes in a path or name. Mark them
+// before the usual HTML escaping, including the accessible name and confirmation.
+const candName = (c) => isRegistry(c) ? visRaw(rawName(c)) : rawName(c);
+const candWhere = (c) => isRegistry(c) ? visRaw(rawWhere(c)) : rawWhere(c);
+const regText = (v) => {
+  const d = v?.data || [];
+  let s = '';
+  for (let i = 0; i + 1 < d.length; i += 2) s += String.fromCharCode(d[i] | (d[i + 1] << 8));
+  return s;
+};
 // A registry value for people: text, list, number, else the first bytes in hex. Untrusted: callers pass the result through esc().
 const fmtVal = (v) => {
   if (!v) return S.valEmpty;
   const d = v.data || [];
-  const text = () => { let s = ''; for (let i = 0; i + 1 < d.length; i += 2) s += String.fromCharCode(d[i] | (d[i + 1] << 8)); return s; };
   let out;
-  if (v.kind === 1 || v.kind === 2) out = text().replace(/\0+$/, '');
-  else if (v.kind === 7) out = text().split('\0').filter(Boolean).join(' · ');
+  if (v.kind === 1 || v.kind === 2) out = regText(v).replace(/\0+$/, '');
+  else if (v.kind === 7) out = regText(v).split('\0').filter(Boolean).join(' · ');
   else if (v.kind === 4 && d.length === 4) out = String((d[0] | (d[1] << 8) | (d[2] << 16) | (d[3] << 24)) >>> 0);
   else out = d.slice(0, 24).map((b) => b.toString(16).padStart(2, '0')).join(' ') + (d.length > 24 ? ' …' : '');
   if (!out) return S.valEmpty;
@@ -238,7 +302,7 @@ const fmtVal = (v) => {
 // Evidence for a forced target is the user's word (folder and name), not a registry entry: its own wording where it differs.
 const evText = (code) => (state.op?.forced && S.evidenceForced[code]) || (state.op?.launch?.launcher && S.evidenceLauncher[code]) || S.evidence[code] || code;
 const isRegistry = (c) => ['regKey', 'regValue', 'regRevert'].includes(c.target.type);
-const isRevert = (c) => c.target.type === 'regRevert';
+const isRevert = (c) => c.target.type === 'regRevert' && !(state.plan?.mentionIds?.includes(c.id) && envList(c));
 // Rows only a process with administrator rights can change: services, tasks and registry records under HKLM (machine-wide). `t` is a target.
 // A path row is marked by the scan itself (`Candidate.needsRights`: this process could not open it for deleting, docs/elevation.md), see `candNeedsRights`.
 // shortcut: the rule for services, tasks and HKLM rows is mirrored here and in the CLI (`select.rs`); roadmap item 2 (interface overhaul) can move it into the core.
@@ -283,8 +347,15 @@ const uniqueHolders = (items) => { const seen = new Set(); return items.flatMap(
 const holderName = (h) => h.name || h.image;
 // core stores these English texts in manifests, so the UI translates them by exact text (unknown texts show as they are)
 // `Code: detail` and `blocked: Code: detail` (ops::first_block) show the block in Russian; the English detail stays in the report
-const blockedText = (d) => { const m = /^(?:blocked: )?([A-Z][A-Za-z]+): /.exec(d); const k = m && m[1][0].toLowerCase() + m[1].slice(1); return k && S.blockCode[k] ? S.blocked(S.blockCode[k]) : ''; };
-const detailText = (d) => (d && (pkgText(d) || S.statusDetail[d] || (d.startsWith('the firewall stored the rule differently and could not be deleted again') ? S.fwUndoFailed : '') || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
+const waitingDetail = 'AppStillInstalled: the referenced path still exists: ';
+const blockedText = (d) => {
+  if (d.startsWith(waitingDetail)) return S.blocked(S.mentionWaiting(visRaw(d.slice(waitingDetail.length))));
+  const m = /^(?:blocked: )?([A-Z][A-Za-z]+): /.exec(d);
+  const k = m && m[1][0].toLowerCase() + m[1].slice(1);
+  return k && S.blockCode[k] ? S.blocked(S.blockCode[k]) : '';
+};
+const listConflict = 'environment list changed or missing: ';
+const detailText = (d) => (d && (pkgText(d) || S.statusDetail[d] || (d.startsWith(listConflict) ? S.listConflict(visRaw(d.slice(listConflict.length))) : '') || (d.startsWith('the firewall stored the rule differently and could not be deleted again') ? S.fwUndoFailed : '') || blockedText(d) || (d.startsWith('launch: ') ? S.statusDetailLaunch + humanError(d.slice(8)) : humanError(d)))) || '';
 // A package message is a code: `PKG_X`, `PKG_X:arg` or `PKG_X: arg` (docs/store-apps.md); '' when the text is not one.
 const pkgText = (r) => {
   const m = /^((?:PKG|PROV)_[A-Z_0-9]+)(?::\s*([\s\S]*))?$/.exec(String(r));
@@ -447,13 +518,17 @@ const purgeStrip = (op) => {
 const itemGroup = (op, i) => {
   const c = op.plan?.candidates.find((x) => x.id === i.candidateId);
   if (c) return c.group;
-  if (i.target.type === 'regRevert') return 'revert';
+  if (i.target.type === 'regRevert') return envList({ target: i.target, ident: i.regBackup, group: 'registry' }) ? 'registry' : 'revert';
   if (isSystem(i.target)) return 'services';
   if (i.target.type === 'firewallRule') return 'firewall';
-  if (traceOf(i.target)) return 'traces';
+  if (traceOf(i.target, i.regBackup)) return 'traces';
+  // A rescan replaces the plan. Recognize Classes records the broad walk can own.
+  if (/^Classes\\(?:[^\\]+\\DefaultIcon|(?:TypeLib|Applications)\\[^\\]+|.+\\shell\\[^\\]+)$/i.test(sandboxPath(i.target.key))) return 'registry';
   if (['regKey', 'regValue'].includes(i.target.type) && /\\classes\\(?!local settings)/i.test(i.target.key.path)) return 'handlers';
   return i.target.type === 'path' ? (/\.lnk$/i.test(i.target.path) ? 'shortcuts' : 'programFiles') : 'registry';
 };
+
+const resultCandidate = (op, i) => ({ target: i.target, ident: i.regBackup, group: itemGroup(op, i), result: true });
 
 // ---------- views ----------
 const views = {};
@@ -1638,7 +1713,8 @@ function reviewGroupCard(g) {
   const nSel = toggleable.filter((c) => state.selected.has(c.id)).length;
   const allSafe = cands.filter((c) => c.blocks.length === 0).every((c) => c.tier === 'safe') && cands.some((c) => c.blocks.length === 0);
   const open = state.expanded.has(g);
-  const [title, desc] = S.groups[g];
+  const [title, defaultDesc] = S.groups[g];
+  const desc = (integratedMentions(state.plan) && S.mentionGroupDesc[g]) || defaultDesc;
   const size = cands.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
   const checked = toggleable.length && nSel === toggleable.length;
   const indet = nSel > 0 && nSel < toggleable.length;
@@ -1668,6 +1744,9 @@ function rowPill(c, tg) {
   return p ? ` ${pill(p)}` : '';
 }
 
+const mentionWait = (c, b) => b.code === 'appStillInstalled' && b.path && state.plan?.mentionIds?.includes(c.id);
+const blockLabel = (c, b) => mentionWait(c, b) ? S.mentionWaiting(visRaw(b.path)) : S.blockCode[b.code] || b.code;
+
 function childRow(c) {
   const tg = togetherOf(c);
   if (c.together && tg[0].id !== c.id) return ''; // the other parts of the record are in its one row
@@ -1677,15 +1756,17 @@ function childRow(c) {
   const lk = c.group === 'lookalike' ? c.evidence.find((e) => e.code === 'lookalike') : null;
   const why = lk ? [S.lookalikeRule[lk.detail] || S.lookalikeRule.unknown, ...(c.evidence.some((e) => e.code === 'userDataLikely') ? [S.lookalikeData] : [])].join(' · ')
     : c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
-  const blockWhy = c.blocks.map((b) => { const d = b.detail && (S.statusDetail[b.detail] || b.detail); return d && d !== S.blockCode[b.code] ? d : ''; }).filter(Boolean).join('; ');
-  const blocked = c.blocks.length ? S.blocked(c.blocks.map((b) => S.blockCode[b.code] || b.code).join('; ')) + (blockWhy ? ` — ${blockWhy}` : '') : '';
+  const mention = state.plan?.mentionIds?.includes(c.id);
+  const blockWhy = c.blocks.filter((b) => !mentionWait(c, b)).map((b) => { const d = b.detail && (S.statusDetail[b.detail] || b.detail); return d && d !== S.blockCode[b.code] ? d : ''; }).filter(Boolean).join('; ');
+  const blocked = c.blocks.length ? S.blocked(c.blocks.map((b) => blockLabel(c, b)).join('; ')) + (blockWhy ? ` — ${blockWhy}` : '') : '';
   const folder = c.target.type === 'path'
     ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" tabindex="-1" title="${S.showInFolder} (Enter)" aria-label="${S.showInFolder}">${ic('')}</button>` : '';
-  const was = c.target.type === 'regRevert' ? S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)) : '';
+  const was = isRevert(c) ? S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)) : '';
   const sys = isSystem(c.target) ? sysLines(c.target, c.ident).state : '';
   const bnote = c.group === 'browser' ? S.browserRowNote : c.group === 'policies' ? S.policiesRowNote : '';
   // shortcut: the reasons of a row (evidence, block, revert, service state) sit in its tooltip and a hidden description, not inline; upgrade: a per-row disclosure if a tooltip is too hidden for touch
-  const reasons = [blocked, was, sys, bnote, why].filter(Boolean);
+  const untied = mention && !c.selected && !c.blocks.length ? S.mentionUntied : '';
+  const reasons = [blocked, untied, was, sys, bnote, why].filter(Boolean);
   const rid = `rd-${String(c.id).replace(/[^\w-]/g, '_')}`;
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc([...reasons, tip].join('\n'))}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}" aria-describedby="${rid}"` : ''}>
     ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" aria-describedby="${rid}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.every(tickable) ? '' : 'disabled'}>`}
@@ -1874,11 +1955,12 @@ let mseq = 0;
 function mentionsGuard() {
   const m = state.mentions;
   if (!m || m.status !== 'busy') return;
-  if (state.view === 'review' && !state.preview && state.op?.id === m.opId && state.plan?.createdMs === m.planMs) return;
+  if (state.view === 'review' && !state.preview && !integratedMentions(state.plan) && state.op?.id === m.opId && state.plan?.createdMs === m.planMs) return;
   state.mentions = null;
   invoke('mentions_cancel', { opId: m.opId, planMs: m.planMs }).catch(() => { /* the walk ends by itself at its deadline */ });
 }
 function startMentions(op, fresh = false) {
+  if (integratedMentions(op.plan)) { state.mentions = null; return; }
   const planMs = op.plan.createdMs, seq = ++mseq;
   state.mentions = { opId: op.id, planMs, seq, status: 'busy', report: null };
   state.mopen = new Set(['g:program']);
@@ -1898,7 +1980,7 @@ const mentTop = (k) => {
 const mentPartial = (r) => !!(r.cut || r.dropped || r.error || r.userSkipped);
 function mentionsCard(plan) {
   const m = state.mentions;
-  if (state.preview || !m || m.opId !== state.op?.id || m.planMs !== plan.createdMs) return '';
+  if (state.preview || integratedMentions(plan) || !m || m.opId !== state.op?.id || m.planMs !== plan.createdMs) return '';
   const r = m.report;
   const open = state.expanded.has('mentions');
   const rowsOf = (g) => {
@@ -1979,6 +2061,11 @@ views.review = () => {
   const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
   const eyebrow = state.preview ? S.previewEyebrow : isPkgOp(op) ? S.pkgRemovedEyebrow(op.app.displayName) : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : op.launch?.launcher ? S.steamRemovedEyebrow(op.app.displayName) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
   const strips = [];
+  if (!state.preview && plan.mentionsCut) {
+    const why = S.registryCutReasons[plan.mentionsCut] || S.registryCutReasons.failed;
+    const again = plan.candidates.length ? '' : `<button class="btn secondary" data-act="scan-op" ${dis()}>${S.scanAgain}</button>`;
+    strips.push(`<div class="strip warn" role="status" title="${esc(why)}"><span>${esc(S.registryIncomplete)}<span class="sr"> ${esc(why)}</span></span>${again}</div>`);
+  }
   if (plan.stillRunning?.length) strips.push(strip('warn', S.stillRunning(plan.stillRunning.join(', '))));
   if (plan.installDirStatus.type === 'rejected') {
     const st = plan.installDirStatus;
@@ -2005,26 +2092,28 @@ views.review = () => {
       strips.push(strip('warn', S.traceNotUsed(when, S.distrust[tu.distrust] || tu.distrust)));
     }
   }
-  const selNow = selectedCands();
+  const sel = selectedCands();
+  const regN = sel.filter(isRegistry).length;
+  const selSize = sel.reduce((s, c) => s + c.size, 0);
+  const registryOnly = !state.preview && integratedMentions(plan) && plan.candidates.length > 0 && plan.candidates.every(isRegistry);
+  const amount = registryOnly ? S.registryRecords(regN) : fmtSize(selSize);
+  const summary = registryOnly ? S.registryFound(plan.candidates.length) : S.ofFound(fmtSize(total), sel.length);
   const bigLine = state.preview
     ? `<h1 class="big">${fmtSize(total)}<small>${S.leftovers}</small></h1>`
-    : `<h1 class="big">${fmtSize(selNow.reduce((n, c) => n + c.size, 0))}<small>${S.toRemove}</small></h1><p class="count" style="margin:4px 0 0">${esc(S.ofFound(fmtSize(total), selNow.length))}</p>`;
+    : `<h1 class="big">${esc(amount)}<small>${S.toRemove}</small></h1><p class="count" style="margin:4px 0 0">${esc(summary)}</p>`;
   const who = state.preview ? state.details?.app : op?.app; // the identity line: the program the preview or the removal is about
   const head = `<div class="head"><div>${who ? `<div class="ident">${appTile(who, 'sm')}<span>${esc(who.displayName)}</span></div>` : ''}<p class="eyebrow">${esc(eyebrow)}</p>
     ${bigLine}
 </div>
     <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
   const groups = GROUPS.map(reviewGroupCard).join('');
-  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .mrow">${(plan.candidates.length ? groups : `<div class="card"><h3>${S.noLeftovers}</h3>
+  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .mrow">${(plan.candidates.length ? groups : `<div class="card"><h3>${plan.mentionsCut ? S.noCheckedLeftovers : S.noLeftovers}</h3>
     <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + lookalikeCard(plan) + sharedCard() + savesCard(plan)}</div>`;
-  const sel = selectedCands();
-  const regN = sel.filter(isRegistry).length;
   const sysN = sel.filter((c) => isSystem(c.target)).length;
-  const selSize = sel.reduce((s, c) => s + c.size, 0);
   const bar = state.preview
     ? `<div></div><div class="acts"><button class="btn secondary" data-act="back-card">${S.back}</button>
        ${canRunFromPreview() ? `<button class="btn primary" data-act="preview-run" ${dis()}>${S.runUninstaller}</button>` : ''}</div>`
-    : `<div><div class="lbl">${S.selected}</div><div class="tot">${fmtSize(selSize)}${regN ? `<small>· ${S.registryRecords(regN)}</small>` : ''}${sysN ? `<small>· ${S.systemObjects(sysN)}</small>` : ''}</div></div>
+    : `<div><div class="lbl">${S.selected}</div><div class="tot">${esc(amount)}${regN && !registryOnly ? `<small>· ${S.registryRecords(regN)}</small>` : ''}${sysN ? `<small>· ${S.systemObjects(sysN)}</small>` : ''}</div></div>
        <div class="acts"><button class="btn secondary" data-act="scan-op" ${dis()}>${S.scanAgain}</button>
        <button class="btn primary" data-act="apply" ${dis()} ${sel.length ? '' : 'disabled'}>${ic('')} ${S.deleteSelected}</button></div>`;
   return { html: `<div class="col"><button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>${strips.join('')}${head}${body}</div>`, bar: plan.candidates.length || state.preview ? bar : '' };
@@ -2074,9 +2163,11 @@ views.result = () => {
   const pick = restSet.size >= 2, rsel = rselOf(op), intr = new Set(interrupted(op).map((i) => i.candidateId));
   // `lead` (the screen has checkboxes): a restorable row gets its checkbox, the others a gap of its width, so every card lines up
   const rowOf = (i, lead) => {
-    const p = intr.has(i.candidateId) ? S.restoreInterruptedPill : i.restore ? S.restoreStatus[i.restore] : i.noCopy && i.status === 'removed' ? S.noCopyPill : S.itemStatus[i.status];
-    const name = candName({ target: i.target, ident: i.regBackup });
-    const where = candWhere({ target: i.target, ident: i.regBackup });
+    const row = resultCandidate(op, i);
+    const status = i.status === 'reverted' && envList(row) ? 'removed' : i.status;
+    const p = intr.has(i.candidateId) ? S.restoreInterruptedPill : i.restore ? S.restoreStatus[i.restore] : i.noCopy && i.status === 'removed' ? S.noCopyPill : S.itemStatus[status];
+    const name = candName(row);
+    const where = candWhere(row);
     const note = pkgWaits(op, i) ? S.pkgReasons.PKG_DATA_WAITS : detailText(i.restoreDetail || i.detail);
     const box = !lead ? '' : restSet.has(i.candidateId)
       ? `<input type="checkbox" data-act="rtoggle" data-id="${esc(i.candidateId)}" aria-label="${esc(name)}" ${rsel.has(i.candidateId) ? 'checked' : ''}>` : '<span class="chkgap"></span>';
@@ -2405,7 +2496,7 @@ function modalHtml() {
   if (state.modal === 'risky') {
     const sel = selectedCands(), nc = sel.filter((c) => c.noCopy), bl = sel.filter(isBlocked);
     const data = nc.filter((c) => c.evidence.some((e) => e.code === 'userDataLikely')).length;
-    const why = (c) => `${candName(c)} — ${[...new Set(c.blocks.map((b) => S.blockCode[b.code] || b.code))].join('; ') || S.pillBlocked}`;
+    const why = (c) => `${candName(c)} — ${[...new Set(c.blocks.map((b) => blockLabel(c, b)))].join('; ') || S.pillBlocked}`;
     const body = `${nc.length ? `<p>${esc(S.riskyNoCopy(nc.length, fmtSize(nc.reduce((n, c) => n + c.size, 0))))}${data ? `<br>${esc(S.riskyData(data))}` : ''}</p>` : ''}
       ${bl.length ? `<p>${esc(S.riskyBlocked(bl.length))}</p><div class="cmd" id="riskylist">${bl.slice(0, 10).map((c) => esc(why(c))).join('<br>')}${bl.length > 10 ? `<br>${esc(S.riskyMore(bl.length - 10))}` : ''}</div>` : ''}`;
     return dialogHtml({ title: esc(S.riskyTitle), body, goAct: 'modal-risky-go', goLabel: S.riskyGo, danger: true });
@@ -2429,8 +2520,8 @@ function modalHtml() {
   if (state.modal === 'restore-links') {
     const { ids, needs, uses } = state.rlinks, op = state.op;
     const rec = (id) => op.items.find((i) => i.candidateId === id);
-    const nameOf = (id) => { const i = rec(id); return i ? candName({ target: i.target, ident: i.regBackup }) : id; };
-    const whereOf = (id) => { const i = rec(id); return i ? candWhere({ target: i.target, ident: i.regBackup }) : id; };
+    const nameOf = (id) => { const i = rec(id); return i ? candName(resultCandidate(state.op, i)) : id; };
+    const whereOf = (id) => { const i = rec(id); return i ? candWhere(resultCandidate(state.op, i)) : id; };
     const needIds = [...new Set(needs.map((l) => l.to))];
     const list = (rows) => `<div class="cmd">${rows.map(esc).join('<br>')}</div>`;
     const body = `${needIds.length ? `<div class="muted">${S.restoreNeedsText}</div>${list(needIds.map((id) => `${nameOf(id)} — ${whereOf(id)}`))}` : ''}

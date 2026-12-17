@@ -12,8 +12,18 @@ the `Chrome_RenderWidgetHostHWND` child with `PostMessage` (client coordinates o
 Real-system screenshots: list, card, confirmation modal (opened and cancelled) and preview only.
 Design checks of the UI: the headless-Edge harness in `tools/ui-harness/` (see "UI harness" below) with a mocked Tauri IPC renders any screen from `ui/` by name (`?shot=<name>&theme=dark|light`), in the redesign matrix (`sets.sh`: Светлая, Тёмная and Прозрачная at 1180x800 with device scale 1, 1.5 and 2, light and glass at 900x620, forced colors, light at 720x496; `MATRIX=small` runs scale 1 only). Three self-test shots (`focussb`, `keyssb`, `reskeyssb` for the result screen of per-item restore, with the mocks `rsel0 rsel1 rsel2 rlinks rmixed rintr rpurgeintr rbusy rhist`) press keys and print PASS/FAIL lines for focus, dialogs, the keyboard model, the menus, batch order and the themes; run them after any change of `render()`, `set()` or the keyboard block. The real Mica is not drawn by the harness (the mock paints a stand-in div under the transparent root, `BACKDROP=1`, `STANDIN=<colour>`) and not by `PrintWindow`: capture it with `CopyFromScreen` of the window rect while the window is topmost, and discard the image if anything else shows at its edges.
 
+An integrated sandbox review uses the existing registry and usage groups. A registry-only plan counts records where
+a mixed plan shows bytes. The warning for an incomplete search carries its reason in the tooltip and a hidden span.
+The manual override dialog names a file still on disk. A list edit shows only the affected entries and the variable's
+scope. See [registry mentions](mentions.md#sandbox-window-s5) for the distinction from a trace revert.
+
 ## UI harness
 `tools/ui-harness/` (dev only, never shipped, Python 3 and Microsoft Edge): renders the real `ui/` in headless Edge with a mocked Tauri IPC.
+`selftest.py` normally uses Edge. If Edge exits successfully with an empty DOM and a system-wide Chrome is installed,
+the script reports the switch and runs the DOM checks in headless Chrome with disposable profiles. It never retries a
+page that returned a result. A failed check, a browser failure or missing test output gives a nonzero exit code.
+Screenshots still use Edge. See [the empty DOM issue](bugs-ui.md).
+
 Output and scratch go to `target/ui-harness/`. Run from Git Bash in that folder:
 - `python shoot.py <name> [w h] [shots...]` -> `target/ui-harness/<name>-<shot>.png`; env `THEME=dark|light`, `EDGE_FLAGS=--force-high-contrast`.
 - `./sets.sh <tag> <shots...>` -> the redesign matrix (see Screenshots) in `target/ui-harness/shots/`; env `THEME=dark|light|glass`, `ALPHA=10..65` (glass transparency), `BACKDROP=1`, `STANDIN=<css colour>`, `DSF=<scale>`; `selftest.py` takes `THEME`, `SIZE=w,h`, `BACKDROP`, `EDGE_FLAGS` (per-test sizes are in `SIZES`).

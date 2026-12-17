@@ -257,6 +257,9 @@ export const S = {
   // fixed English texts of `Operation.status_detail`, `ItemRecord.detail`/`restore_detail` and `NativeRun.launch_error` (ops.rs, sysobj.rs),
   // keyed by the exact text; texts with an OS error or a name inside are not here and show as they are
   statusDetail: {
+    'put at the end of the list': 'Пути добавлены в конец списка. Последующие изменения сохранены.',
+    'invalid Environment list backup': 'Не удалось проверить копию переменной среды.',
+    'invalid Environment list target or backup': 'Не удалось проверить переменную среды или её копию.',
     'no uninstall command': 'у программы нет команды удаления',
     'identity could not be verified': 'не удалось убедиться, что это тот же объект',
     'the value no longer exists; the previous value was not written': 'значения больше нет; прежнее значение не записано',
@@ -342,6 +345,7 @@ export const S = {
   selected: 'Выбрано',
   toRemove: 'к удалению',
   ofFound: (total, n) => `из ${total} найденного · отмечено: ${N(n)}`,
+  registryFound: (n) => `Всего ${N(n)} ${plural(n, ['запись', 'записи', 'записей'])}`,
   registryRecords: (n) => `${N(n)} ${plural(n, ['запись реестра', 'записи реестра', 'записей реестра'])}`,
   scanAgain: 'Сканировать снова',
   back: 'Назад',
@@ -750,7 +754,29 @@ Object.assign(S, {
   refDropped: (n) => `Ещё ${N(n)} ${plural(n, ['запись не показана', 'записи не показаны', 'записей не показано'])}: их слишком много.`,
   refDroppedKeys: (n) => `Ещё ${N(n)} ${plural(n, ['раздел реестра не прочитан', 'раздела реестра не прочитаны', 'разделов реестра не прочитано'])}.`,
   refSecurityLog: 'Журнал событий Security не просматривается: его могут читать только администраторы.',
-  // Mentions in the registry (docs/mentions.md): report only.
+  // The integrated plan in a seeded sandbox (docs/mentions.md).
+  registryIncomplete: 'Поиск в реестре неполный.',
+  noCheckedLeftovers: 'В проверенных местах остатков не нашли.',
+  registryCutReasons: {
+    deadline: 'Закончилось время поиска. Запустите поиск остатков ещё раз.',
+    keys: 'Достигнут предел числа проверяемых разделов реестра.',
+    cancel: 'Поиск в реестре остановлен.',
+    user: 'Не удалось прочитать реестр текущего пользователя.',
+    failed: 'Не удалось завершить поиск. Запустите поиск остатков ещё раз.',
+    inventory: 'Не удалось проверить список других программ.',
+    depth: 'Вложенность некоторых разделов превышает предел поиска.',
+    rows: 'Достигнут предел числа найденных записей.',
+  },
+  listChange: (name, entries, result) => `${name}${result ? ' · ' : ' — убрать '}${entries.map((p) => `«${p}»`).join(', ')}`,
+  listScope: { user: 'Переменная среды пользователя', machine: 'Системная переменная среды' },
+  listConflict: (entries) => `Переменная изменилась или удалена. Не удалось вернуть «${entries}».`,
+  mentionWaiting: (path) => `Путь «${path}» ещё существует. Повторите поиск после удаления файла или папки.`,
+  mentionGroupDesc: {
+    registry: 'Записи программы и пути запуска. В списках переменных среды будут убраны только указанные пути.',
+    traces: 'Записи Windows о запусках и значках программы, её разрешениях, настройках графики и отчётах об ошибках.',
+  },
+  mentionUntied: 'Путь ведёт в папку программы, но связь с издателем не подтверждена. Проверьте запись перед выбором.',
+  // The separate read-only report for other plans.
   mentIcon: '\uE721',
   mentTitle: 'Упоминания в реестре',
   mentDesc: 'Только отчёт: записи реестра, где ещё встречается папка удалённой программы и которых нет в списках выше. Здесь ничего не выбирается и не удаляется.',
@@ -1099,6 +1125,10 @@ Object.assign(S.statusDetail, {
 S.groups.traces = ['Следы использования', 'Записи Windows о запусках и значках удалённой программы: кэш имён, помощник совместимости, счётчики запусков, статистика панели задач, значки меню «Пуск», настройки уведомлений. Удаляются только записи с точным путём к удалённому файлу или с кодом приложения, которым пользовалась эта программа.'];
 S.groupIcon.traces = '\uE81C';
 S.usagePlace = { layers: 'Параметры совместимости', compatStore: 'Помощник совместимости', muiCache: 'Кэш имён программ', userAssist: 'Счётчики запусков', featureUsage: 'Статистика панели задач', tiles: 'Значки меню «Пуск»', notify: 'Настройки уведомлений', aumidClass: 'Регистрация уведомлений' };
+Object.assign(S.usagePlace, {
+  gpu: 'Настройки графики', jumpList: 'Списки переходов', errorModule: 'Модуль отчётов об ошибках',
+  consent: 'Разрешения приложения', tray: 'Значок в области уведомлений', shortcut: 'История запуска ярлыков',
+});
 S.usageWhere = (place, name) => `${place} · ${name}`;
 S.groups.browser = ['Расширения браузеров', 'Расширения, которые программа поставила через реестр. Если удалить запись, браузер удалит расширение вместе с его данными.'];
 S.groupIcon.browser = '\uEA86';

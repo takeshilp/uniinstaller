@@ -34,6 +34,12 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - Fix: glyphs written as `\uE76B`, `\uE76C`, `\uE8E5` escapes (grep `ic('')` after editing icon code); `dropOk()` also needs `tab === 'programs'`; a stale reply calls `finderIdle()`. A finder reply that opens a card must not leave `view: 'finder'` with `finder: null` (render throws): set the state in the same tick as `openCard`.
 - Verified: 2026-12-09, harness `findersb` (31 checks) and the finder shots in dark, light, forced colors and 900 px.
 
+## A missing self-test result looked successful (2026-12-17)
+- Symptom. `selftest.py mentrowsself mentionsself` printed "NO SELFTEST OUTPUT" twice and exited with code 0.
+- Cause. Both Edge headless modes returned code 0, zero bytes on stdout and zero bytes on stderr. The harness just printed the missing result. The cause inside Edge is unknown.
+- Fix. On an empty successful Edge response only, try installed Chrome with a disposable profile. A nonzero browser status, a missing test result or a FAIL line fails the harness. A returned page is never retried.
+- Verified. Both registry self-tests printed PASS lines in Chrome. The ordinary `list` shot has no assertions and returned exit code 1 as expected. Edge still rendered all three screenshot themes.
+
 ## The headless Edge harness prints nothing from `--dump-dom` (2026-12-10)
 - Symptom: `python selftest.py <shot>` printed "NO SELFTEST OUTPUT" for every shot, old ones included; the page itself ran.
 - Cause: transient. `msedge --headless=new --dump-dom` returned an empty document on 2026-12-10, most likely while Edge 158 was updating; it worked again on 2026-12-11 (Edge 158.0.4370.61, every flag combination probed).

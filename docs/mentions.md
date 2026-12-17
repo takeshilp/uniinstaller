@@ -89,6 +89,8 @@ coordinator reads the root and depth-1 values). A key that vanishes during the w
 administrator's registry; they are skipped and the report says so (`userSkipped`). The sandbox is always allowed.
 
 ## GUI
+For plans without `mentionIds` the window keeps the separate report. For an integrated plan, see [Sandbox window](#sandbox-window-s5).
+
 The card sits after the references card in the review (not in the preview, not in the result or history). It starts by itself (Q1) once per review in
 `scanOp` (`startMentions`) and is collapsed; the header shows a spinner and the summary ("11 упоминаний в 7 разделах", "проверено не всё" when partial).
 Groups are collapsible, rows are the key up to its third component with entries listed (50 at most) and pills "Список", "Двоичные данные", "Имя раздела".
@@ -232,6 +234,19 @@ Ordinary whole non-reserved variables use the value rule. No environment-change 
 
 `cargo test -p uni-core --test mention_lists` exercises these rules. `cargo test -p uni-cli --test flow` checks a CLI
 review, selection and restore through the normal plan and history tokens.
+
+## Sandbox window (S5)
+
+The presence of the `mentionIds` array, even when empty, suppresses the report card and its separate search.
+The two existing groups contain the new rows. Registry-only reviews count records in the heading and bottom bar.
+An untied value starts unchecked. A waiting row identifies the path in its description and in the manual override dialog.
+A partial search displays one warning with the reason in the tooltip and accessible text. Even an empty partial review
+offers another scan. Denied-key counts remain in the CLI.
+
+A list edit shows the exact entries being removed and the user or machine scope. It bypasses the trace revert question
+only for a marked registry row with a valid list edit. A real trace revert named `Path` still asks. The result shows
+"Убрано" and can reconstruct the entry names from the backup after a rescan. Restore explains an append or conflict.
+`tools/ui-harness/selftest.py mentrowsself mentionsself` covers both paths with mock data.
 
 ## Measurements (owner's machine, 16 logical CPUs, read only, not elevated, 2026-12-12)
 Plan phase (one-thread probe): HKCU 8,950 keys 129 ms, the user's classes 9,234 keys 121 ms, HKLM\SOFTWARE 368,913 keys about 5.1 s; with the skip list and 4

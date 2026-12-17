@@ -9,7 +9,9 @@
   if (backdropOn) { const d = document.createElement('div'); d.id = 'micastandin'; d.style.cssText = 'position:fixed;inset:0;z-index:-3;background:' + (q0.get('standin') || '#CBCBCB'); document.addEventListener('DOMContentLoaded', () => document.body.prepend(d)); }
   window.__themeCalls = [];
   const shotName = new URLSearchParams(location.search).get('shot') || 'list';
-  const is = (...names) => names.includes(shotName) || (shotName.startsWith('mentions') && names.includes('reviewop'));
+  const mentRows = shotName.startsWith('mentrows');
+  const reviewShot = mentRows || shotName.startsWith('mentions');
+  const is = (...names) => names.includes(shotName) || (reviewShot && names.includes('reviewop'));
   const never = () => new Promise(() => {});
   const P = 'C:\\Users\\user\\AppData';
   const app = (i, name, pub, ver, kb, perUser, hidden) => ({ id: 'HKCU64:' + i, displayName: name, publisher: pub, displayVersion: ver, installDate: '20261012', estimatedSizeKb: kb, perUser, hidden: hidden || null, sources: [{ hive: 'hkcu', view: 64, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + i }], installLocation: 'C:\\Program Files\\' + name, displayIcon: null, uninstallString: '"C:\\Program Files\\' + name + '\\unins000.exe"', quietUninstallString: null, productCode: null });
@@ -315,7 +317,7 @@
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     window_theme: (a) => { window.__themeCalls.push(a.theme); return null; },
-    app_info: () => ({ version: '0.3.0', sandbox: /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
+    app_info: () => ({ version: '0.3.0', sandbox: mentRows || /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
     // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
     explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
     explorer_menu_set: (a) => { mn.calls.push({ name: 'explorer_menu_set', on: a.on }); if (mn.fail) return Promise.reject(mn.fail); mn.menu.state = a.on ? 'on' : 'off'; return JSON.parse(JSON.stringify(mn.menu)); },
@@ -925,6 +927,55 @@
     });
   }
   // MENTIONS-MOCK-END
+  // The integrated plan and its backups use exactly the registry paths of a seeded sandbox.
+  if (mentRows) {
+    const k = (p) => ({ ...key('Software\\uniinstaller-tests\\sample\\' + p), view: '64' });
+    const base = 'C:\\Sandbox\\Blue Notes', exe = base + '\\notes.exe', version = 'Software\\Microsoft\\Windows\\CurrentVersion\\';
+    const row = (id, group, target, ident) => c(id, group, target, 'review', 60, 0, true, [ev('refersToInstallDir', 60)], ident);
+    const value = (id, p, val, group = 'traces') => row(id, group, { type: 'regValue', key: k(p), name: val.name }, { type: 'value', val });
+    const tree = (id, p, values, group = 'traces') => row(id, group, { type: 'regKey', key: k(p) }, { type: 'key', node: { name: p.split('\\').pop(), keys: [], values } });
+    const list = (id, place, old, kept) => {
+      const val = (s) => ({ name: 'Path', kind: 2, data: [...u16(s), ...u16('hidden'), 33] });
+      return row(id, 'registry', { type: 'regRevert', key: k(place), name: 'Path', previous: val(kept) }, { type: 'value', val: val(old) });
+    };
+    const kept = 'C:\\Tools;;%SystemRoot%\\System32;' + 'C:\\Other\\'.repeat(9);
+    const candidates = [
+      list('path', 'EnvUser', kept + ';' + base + '\\bin', kept),
+      list('machine', 'EnvMachine', base + '\\tools', ''),
+      value('vendor', 'Software\\Contoso\\Blue Notes', sz(is('mentrowsself') ? 'Inst\u202eall<b>' : 'InstallDir', base), 'registry'),
+      { ...value('untied', 'Software\\NoteTools', sz('Editor', exe), 'registry'), selected: false },
+      { ...value('wait', 'Software\\Contoso', sz('Helper', base + '\\helper.exe'), 'registry'), tier: 'blocked', selected: false,
+        blocks: [{ code: 'appStillInstalled', path: base + '\\helper.exe', detail: 'the referenced path still exists: ' + base + '\\helper.exe' }] },
+      value('gpu', 'Software\\Microsoft\\DirectX\\UserGpuPreferences', sz(exe, 'GpuPreference=2;')),
+      value('jump', version + 'Search\\JumplistData', { name: exe, kind: 11, data: Array(8).fill(0) }),
+      value('error', 'Software\\Microsoft\\Windows\\Windows Error Reporting\\RuntimeExceptionHelperModules', dw(base + '\\guard.dll', 1)),
+      value('ufh', version + 'UFH\\SHC', { name: '42', kind: 7, data: u16('C:\\Desktop\\Notes.lnk\0' + exe + '\0') }),
+      tree('tray', 'Control Panel\\NotifyIconSettings\\712', [sz('ExecutablePath', exe)]),
+      tree('perm', version + 'CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged\\' + exe.replace(/\\/g, '#'), []),
+    ];
+    Object.assign(plan, { candidates, mentionIds: candidates.map((r) => r.id), trace: null, references: null, otherUsers: [], installDir: base });
+    if (is('mentrowscut', 'mentrowsself')) plan.mentionsCut = 'deadline';
+    const empty = { ...plan, candidates: [], mentionIds: [], mentionsCut: 'inventory' };
+    const trace = { ...candidates[0], id: 'real-revert', group: 'revert', evidence: [ev('traceModified', 60)] };
+    const test = window.__mentionRows = { reports: 0, scans: 0, empty, trace, candidates };
+    Object.assign(handlers, {
+      mentions_find: () => { test.reports++; return null; },
+      scan_leftovers: () => ({ ...op, plan: { ...(test.next || plan), createdMs: plan.createdMs + ++test.scans } }),
+      apply: (a) => {
+        window.__applyArgs = a;
+        op.items = candidates.filter((r) => a.ids.includes(r.id)).map((r, i) => ({ candidateId: r.id, target: r.target, regBackup: r.ident,
+          atMs: plan.createdMs + 50 + i, status: r.target.type === 'regRevert' ? 'reverted' : 'removed' }));
+        // A later search replaced the plan. Result grouping must still work from backups alone.
+        return { ...op, status: 'completed', plan: empty };
+      },
+      restore: (a) => {
+        window.__restoreArgs = a;
+        return { ...op, status: 'partiallyRestored', plan: empty, items: op.items.map((i) => i.candidateId === 'machine'
+          ? { ...i, restore: 'conflict', restoreDetail: 'environment list changed or missing: ' + base + '\\tools' }
+          : { ...i, restore: 'restored', restoreDetail: i.candidateId === 'path' ? 'put at the end of the list' : null }) };
+      },
+    });
+  }
   window.__op = op; window.__plan = plan;
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
@@ -939,8 +990,8 @@
   const type = async (sel, text) => { for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el) { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); await wait(120); return; } await wait(50); } };
   const emit = (name, payload) => listeners[name] && listeners[name]({ payload });
   const openB = () => click('[data-act="open"][data-id="HKCU64:b"]');
-  const expandAll = async () => { for (const g of ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'traces', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
-  const s = shotName.startsWith('mentions') ? 'reviewop' : shotName; // the mentions shots click through like reviewop (their own steps use shotName)
+  const expandAll = async () => { for (const g of mentRows ? ['registry', 'traces'] : ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'traces', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
+  const s = reviewShot ? 'reviewop' : shotName; // the mentions shots click through like reviewop (their own steps use shotName)
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {
     await wait(250);
@@ -2769,6 +2820,55 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // MENT-SHOTS-END
+    // mentrows, mentrowscut, mentrowsresult and mentrowsself all take the real review path.
+    if (shotName === 'mentrowsresult') { await click('[data-act="apply"]'); await wait(300); }
+    if (shotName === 'mentrowsself') {
+      const out = [], test = window.__mentionRows, el = (sel) => document.querySelector(sel);
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const box = (id, act = 'toggle') => el('input[data-act="' + act + '"][data-id="' + id + '"]');
+      const row = (id, act) => box(id, act)?.closest('.child');
+      const text = (id, act) => row(id, act)?.textContent || '';
+      const cut = () => [...document.querySelectorAll('#main .strip.warn')].find((x) => x.textContent.includes('Поиск в реестре неполный.'));
+      try {
+        await wait(300);
+        ok('one integrated review, no report request, no separate card', test.scans === 1 && !test.reports && !el('[data-group="mentions"]'));
+        ok('groups contain all rows', document.querySelectorAll('#grp-registry .child').length === 5 && document.querySelectorAll('#grp-traces .child').length === 6 && !el('[data-group="revert"]'));
+        ok('a registry-only review counts records in the heading and bottom bar', /9 записей реестра/.test(el('h1.big').textContent) && /9 записей реестра/.test(el('#bar .tot').textContent) && !/0 Б/.test(el('#bar .tot').textContent));
+        ok('only tied, available rows start checked', test.candidates.every((r) => box(r.id)?.checked === r.selected));
+        ok('long Path shows only the entry to remove and the user scope', text('path').includes('Path — убрать «C:\\Sandbox\\Blue Notes\\bin»') && /среды пользователя/.test(text('path')) && !/hidden|SystemRoot|Other|Tools/.test(text('path') + row('path').title));
+        ok('a single-entry machine Path is still a list edit', /Системная переменная/.test(text('machine')) && text('machine').includes('tools»'));
+        ok('a waiting path and an untied vendor have their own reasons', row('wait').title.includes('helper.exe') && !/still exists/.test(row('wait').title) && /не подтверждена/.test(row('untied').title));
+        ok('six trace labels, with the path decoded from its different forms', [['gpu', 'Настройки графики'], ['jump', 'Списки переходов'], ['error', 'Модуль отчётов об ошибках'], ['ufh', 'История запуска ярлыков'], ['tray', 'Значок в области уведомлений'], ['perm', 'Разрешения приложения']].every(([id, label]) => text(id).includes(label) && text(id).includes('C:\\Sandbox\\Blue Notes\\' + (id === 'error' ? 'guard.dll' : 'notes.exe'))));
+        ok('a cut has a short warning and a reason, no count of denied keys', cut()?.title.includes('время') && !/отказано|доступ/i.test(cut().textContent));
+        box('untied').focus(); box('untied').click(); await wait(150);
+        ok('the untied row can be selected explicitly without losing focus', box('untied').checked && document.activeElement === box('untied'));
+        ok('record count updates with selection', /10 записей реестра/.test(el('h1.big').textContent));
+        box('untied').click(); await wait(100);
+        ok('a registry label marks bidi and escapes markup', text('vendor').includes('U+202E') && text('vendor').includes('<b>') && !row('vendor').querySelector('b'));
+        box('wait').click(); await wait(100); await click('[data-act="apply"]');
+        ok('lifting a waiting row names the exact existing path and starts on Cancel', el('#riskylist')?.textContent.includes('C:\\Sandbox\\Blue Notes\\helper.exe') && document.activeElement?.id === 'mcancel' && !window.__applyArgs);
+        await click('[data-act="modal-cancel"]');
+        test.next = test.empty;
+        await click('[data-act="scan-op"]');
+        ok('empty incomplete plan still offers a retry without a report', cut()?.title.includes('список других программ') && !!el('[data-act="scan-op"]') && !el('[data-act="apply"]') && !test.reports);
+        test.next = { ...plan, mentionsCut: null, candidates: [test.trace], mentionIds: [] };
+        await click('[data-act="scan-op"]'); await click('[data-act="apply"]');
+        ok('an actual trace revert named Path still requires a separate dialog', !!el('[data-act="modal-revert-go"]') && !window.__applyArgs);
+        await click('[data-act="modal-cancel"]');
+        test.next = { ...plan, mentionsCut: null };
+        await click('[data-act="scan-op"]');
+        ok('a complete rescan clears the warning and never runs the report', !cut() && !test.reports && !el('[data-group="mentions"]'));
+        await click('[data-act="apply"]'); await wait(300);
+        const ids = test.candidates.filter((r) => r.selected).map((r) => r.id);
+        ok('list edits need no revert dialog and send only the checked ids', !el('.dialog') && window.__applyArgs?.ids.length === ids.length && ids.every((id) => window.__applyArgs.ids.includes(id)) && window.__applyArgs.unblock.length === 0);
+        ok('from backups alone the Path result stays in Registry and reads removed', row('path', 'rtoggle')?.closest('.card').querySelector('h3')?.textContent === 'Записи реестра' && /УБРАНО/.test(text('path', 'rtoggle')) && !/убрать|ВОЗВРАЩЕНО/.test(text('path', 'rtoggle')));
+        ok('the tray result keeps its executable and group', row('tray', 'rtoggle')?.closest('.card').querySelector('h3')?.textContent === 'Следы использования' && text('tray', 'rtoggle').includes('notes.exe'));
+        ok('restore is offered', !!el('[data-act="restore"]'));
+        await click('[data-act="restore"]'); await wait(250);
+        ok('restore sent the list backup timestamp and shows append and conflict details', window.__restoreArgs?.items.some((i) => i.id === 'path' && i.atMs === plan.createdMs + 50) && /в конец списка/.test(el('#main').textContent) && /Не удалось вернуть «C:\\Sandbox\\Blue Notes\\tools»/.test(el('#main').textContent) && !/environment list changed/.test(el('#main').textContent));
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+    }
     // MGR-SHOTS-BEGIN: package managers. Shots: mgrlist, mgrlistfilter, mgrcard, mgrcardglobal, mgrcardchoco, mgrcardwinget, mgrconfirm, mgrconfirmchoco, mgrconfirmchocoadmin, mgrupgrade,
     // mgrupgradedone, mgrout, mgrbatch, mgrhistory, mgrpop; self-test `mgrsb`.
     if (['mgrcard', 'mgrcardglobal', 'mgrcardchoco', 'mgrcardwinget', 'mgrconfirm', 'mgrconfirmchoco', 'mgrconfirmchocoadmin', 'mgrupgrade', 'mgrupgradedone', 'mgrout'].includes(s)) {

@@ -65,6 +65,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - `mentions.rs` and `main.rs` (`mentions_find`): the walk runs in the GUI process with its own token even when the scan ran in the helper (108 HKLM keys unreadable without rights on the measured machine); when that token is another administrator's the user roots are skipped and the report says so.
 - `main.rs` (`MentionSlot`): every review walks again; only the last report per operation and plan is kept for the session.
 - `main.rs` (`mentions_find`): a cancel that arrives before its find is a no-op; that walk runs until the next find for another key or the deadline and its answer is dropped by the page.
+- `app.js` (`envList`) repeats the core's list difference for presentation. Use a shared display model if another edit type is added.
 - `app.js` (`mentionsCard`): shown in the review only, not in the result and history views; no export in the GUI (the measuring protocol uses `uni mentions --csv`).
 
 ## Shared install logs (docs/shared-logs.md)
