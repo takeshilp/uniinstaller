@@ -108,7 +108,17 @@ fn in_mta<T>(f: impl FnOnce() -> T) -> T {
 
 /// Runs `f` on a new thread inside the multithreaded apartment. A panic of `f` becomes an error.
 pub fn on_mta<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T> {
-    std::thread::scope(|s| s.spawn(|| in_mta(f)).join().map_err(|_| Error("the package read thread panicked".into())))
+    on_mta_while(f, || ()).1
+}
+
+// Run independent work on the caller while WinRT uses its normal MTA thread. No COM object crosses the join.
+fn on_mta_while<T: Send, U>(f: impl FnOnce() -> T + Send, caller: impl FnOnce() -> U) -> (U, Result<T>) {
+    std::thread::scope(|s| {
+        let job = std::thread::Builder::new().spawn_scoped(s, || in_mta(f));
+        let other = caller();
+        let package = job.map_err(Error::from).and_then(|j| j.join().map_err(|_| Error("the package read thread panicked".into())));
+        (other, package)
+    })
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------------
@@ -676,26 +686,34 @@ fn finish(raws: Vec<Raw>) -> PackageRead {
 // shortcut: only the current user's packages are listed; a package installed only for other users is not (it cannot be removed by this user anyway). Upgrade: with other users' packages (roadmap item 11, profiles B).
 /// Every package of the current user the program list knows, validated, sorted by name, hidden kinds included (the caller filters).
 pub fn read(env: &Env) -> Result<PackageRead> {
-    read_for(env, Fields::List)
+    read_alongside(env, || ()).1
 }
 
-fn read_for(env: &Env, fields: Fields) -> Result<PackageRead> {
-    let rows = match stand_in(env)? {
-        Some(root) => {
-            let mut rows = read_stand_in(root)?;
+/// Read the registry list on the caller, even when the package source cannot be opened.
+pub(crate) fn read_alongside<T>(env: &Env, caller: impl FnOnce() -> T) -> (T, Result<PackageRead>) {
+    read_for(env, Fields::List, caller)
+}
+
+fn read_for<T>(env: &Env, fields: Fields, caller: impl FnOnce() -> T) -> (T, Result<PackageRead>) {
+    let (other, rows) = match stand_in(env) {
+        Err(e) => return (caller(), Err(e)),
+        Ok(Some(root)) => (caller(), read_stand_in(root).map(|mut rows| {
             if fields == Fields::Ownership {
                 rows.iter_mut().for_each(omit_display_fields);
             }
             rows
+        })),
+        Ok(None) => {
+            let (other, read) = on_mta_while(move || live::all(fields), caller);
+            (other, read.flatten())
         }
-        None => on_mta(move || live::all(fields))??,
     };
-    Ok(finish(rows))
+    (other, rows.map(finish))
 }
 
 /// A fresh, ownership-only read. All validation and sorting still go through `finish`.
 pub(crate) fn for_ownership(env: &Env) -> Result<Vec<InstalledApp>> {
-    Ok(read_for(env, Fields::Ownership)?.apps)
+    Ok(read_for(env, Fields::Ownership, || ()).1?.apps)
 }
 
 pub fn packages(env: &Env) -> Result<Vec<InstalledApp>> {
@@ -1206,6 +1224,32 @@ mod tests {
 
     const FAM: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe";
     const FULL: &str = "Microsoft.WindowsCalculator_11.2502.2.0_x64__8wekyb3d8bbwe";
+
+    #[test]
+    fn mta_work_overlaps_the_caller_and_keeps_its_result_on_failure() {
+        use std::sync::mpsc::channel;
+        use std::thread::current;
+        use std::time::Duration;
+
+        let (ready, wait) = channel();
+        let (resume, next) = channel();
+        let timeout = Duration::from_secs(10);
+        let (caller, worker) = on_mta_while(move || {
+            ready.send(()).unwrap();
+            next.recv_timeout(timeout).unwrap();
+            current().id()
+        }, || {
+            wait.recv_timeout(timeout).unwrap();
+            resume.send(()).unwrap();
+            current().id()
+        });
+        assert_eq!(caller, current().id());
+        assert_ne!(worker.unwrap(), caller);
+
+        let (caller, worker) = on_mta_while(|| panic!("fixture"), || 3);
+        assert_eq!(caller, 3);
+        assert!(worker.unwrap_err().0.contains("panicked"));
+    }
 
     #[test]
     fn identities_good_and_hostile() {

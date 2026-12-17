@@ -158,6 +158,7 @@ The owner reported "0 registry findings" after every real uninstall.
   - 2026-12-17. [Package ownership and shortcut capture](research-results.md#fresh-package-and-shortcut-reads)
     use a shared worker queue, skip presentation fields during ownership checks and read links once at `begin`.
     [Parallel COM reads](references.md#parallel-class-views) reached both warm targets in two runs.
+    [Registry and Store reads](store-apps.md#parallel-program-list) overlap. Two runs matched in all 44 list comparisons.
     Recheck on other machines and follow the cold-cache protocol (row 15) before 1.0.
 - **13 Rejected ideas re-evaluated (M each, report only first):** done 2026-12-12 on `claude/reeval-13`, measured in docs/research-results.md section 13.
   - **Everything SDK.** Keep rejected: its measured value is the two features built below; the rest is another volume or user folders. Revisit with per-volume quarantine.

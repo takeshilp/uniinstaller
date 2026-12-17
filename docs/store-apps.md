@@ -50,7 +50,7 @@ a new `HiddenReason` as `Broken`; do not open, rescan, restore or purge a packag
 ## Read side (`msix.rs`)
 - Identities are validated wherever a name becomes a path, a URI or an API argument: `valid_family` (`^[A-Za-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}$`, no
   `..`), `parse_full_name` (five `_` parts, `\d+(\.\d+){3}`, a known architecture, resource id `[A-Za-z0-9.~-]*`, at most 200 characters).
-- Every WinRT call runs on a worker thread of the multithreaded apartment (`on_mta`, `RoInitialize(RO_INIT_MULTITHREADED)`), never on the caller's
+- Every WinRT call runs on a worker thread of the multithreaded apartment (`on_mta_while`, `RoInitialize(RO_INIT_MULTITHREADED)`), never on the caller's
   STA (`ComGuard`, the scan thread).
 - One validator (`to_app`) serves the live reader and the stand-in: both produce a `Raw`. A package with an unusable identity is dropped and counted
   (`PackageRead.dropped`); paths with `..` or not absolute are dropped; text loses control characters; the App Installer URI is kept only up to
@@ -72,7 +72,7 @@ docs/development.md is past its size limit, so the package notes live here.
   (`sandbox::seed_packages`), so the GUI walk (`npm run tauri dev` with `UNIINSTALLER_SANDBOX`) has packages.
 - Tests of package code use `sandbox::seed_packages(&f.env)` on a `Fixture` (it is not part of `seed`, so tests that count what `seed` made never see
   packages). Real machine, read only: `cargo test --release -p uni-core --test real_system real_system_packages -- --ignored --nocapture`.
-- The lab needs the Windows SDK (`makeappx.exe`, `signtool.exe` under `Windows Kitsin\*d`) for the `msix-user` scenario (S6).
+- The lab needs the Windows SDK (`makeappx.exe`, `signtool.exe` under `Windows Kits\10\bin\*\x64`) for the `msix-user` scenario (S6).
 
 ## Ownership read
 
@@ -86,6 +86,27 @@ installation date. These determine presentation and the `NoAppEntry` hint. A pac
 still owns its folders. Identity validation, publisher and display names, all locations, status, signatures,
 the framework exclusion and the sparse-package test use the same code. The stand-in drops the same fields.
 The program list and package card keep their own field sets. See [measurements](research-results.md#fresh-package-and-shortcut-reads).
+
+## Parallel program list
+
+The caller reads the uninstall registry while the existing WinRT worker enumerates packages. Joining the
+worker before merging preserves source precedence, including ties. Provisioning, Scoop, Chocolatey and the
+final sort run in the same order as before. Fixtures still read their stand-in serially. Worker failure
+returns the desktop rows and a package error. No caller borrows another request's package list.
+
+Read-only comparison on 2026-12-17, release build on one machine. Two runs each compare 11 pairs per mode.
+Each pair alternates which implementation goes first for that mode. The full serialized results matched
+byte for byte in all 44 pairs. Timings below omit the first pair per mode in each run, include merging and
+sorting, and exclude process startup, serialization, icons and lazy sizes.
+
+| Mode | Rows | Serial medians (ms) | Parallel medians (ms) | Faster pairs |
+|---|---:|---:|---:|---:|
+| Visible | 156 | 183 / 188 | 173 / 171 | 18 of 20 |
+| Include hidden | 491 | 195 / 192 | 172 / 174 | 19 of 20 |
+
+Run `cargo test --locked --release -p uni-core --lib inventory::tests::real_inventory_source_timing -- --ignored --nocapture --exact`.
+Only timings and counts are printed. A concurrent install can invalidate a pair. For a separate process
+after reboot, use the [CLI protocol](research-results.md#first-and-repeat-preview-timings).
 
 ## Measurements (owner's machine, 2026-12-04, `real_system_packages`)
 - 141 packages of the current user listed (Main, Framework, Optional), 0 with an unusable identity (31 visible; hidden: 34 framework, 44 systemPackage,

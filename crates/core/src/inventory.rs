@@ -140,10 +140,13 @@ pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
 }
 
 /// A failed package read keeps the other rows visible. A second read could give a different answer.
-// shortcut: the package read follows the registry read. Measure parallel reads if list latency grows.
 pub fn list_with_status(env: &Env, include_hidden: bool) -> Result<AppList> {
-    let mut apps = list_programs(env, include_hidden)?;
-    let packages_error = match crate::msix::read(env) {
+    let (programs, packages) = crate::msix::read_alongside(env, || list_programs(env, include_hidden));
+    Ok(combine_sources(env, include_hidden, programs?, packages))
+}
+
+fn combine_sources(env: &Env, include_hidden: bool, mut apps: Vec<InstalledApp>, packages: Result<crate::msix::PackageRead>) -> AppList {
+    let packages_error = match packages {
         Ok(read) => {
             // A failed read must never turn every provisioned family into a "provisioned only" entry.
             let mut pk = read.apps;
@@ -159,7 +162,7 @@ pub fn list_with_status(env: &Env, include_hidden: bool) -> Result<AppList> {
     crate::manager::choco::attach(env, &mut apps, true);
     apps.retain(|a| include_hidden || a.hidden.is_none());
     apps.sort_by_key(|a| a.display_name.to_lowercase());
-    Ok(AppList { apps, packages_error })
+    AppList { apps, packages_error }
 }
 
 /// Merges the provisioned list (packages Windows installs for every new user, docs/provisioned.md) into a list of the current user's packages: a package
@@ -261,6 +264,33 @@ pub fn icon_path_of(value: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "reads the real program registry, managers and packages, without printing their contents"]
+    fn real_inventory_source_timing() {
+        let env = Env::system().unwrap();
+        for i in 0..22 {
+            let hidden = i % 2 == 1;
+            let timed = |parallel| {
+                let t = std::time::Instant::now();
+                let list = if parallel {
+                    list_with_status(&env, hidden).unwrap()
+                } else {
+                    let programs = list_programs(&env, hidden).unwrap();
+                    combine_sources(&env, hidden, programs, crate::msix::read(&env))
+                };
+                let elapsed = t.elapsed().as_micros();
+                assert!(list.packages_error.is_none() && !list.apps.is_empty());
+                (serde_json::to_vec(&list).unwrap(), list.apps.len(), elapsed)
+            };
+            let ((a, n, serial), (b, _, parallel)) = if i % 4 < 2 { (timed(false), timed(true)) } else {
+                let b = timed(true);
+                (timed(false), b)
+            };
+            assert!(a == b, "the two program lists differ at pair {i}");
+            println!("list pair={i} hidden={hidden} rows={n} serial_us={serial} parallel_us={parallel}");
+        }
+    }
 
     #[test]
     fn guid_and_icon_path() {
