@@ -21,7 +21,7 @@ stops that and keeps the app and the data of every existing user. The files Wind
   (`dropped`). Two provisioned versions of one family stay and block as `PROV_AMBIGUOUS`. Families compare case-insensitively everywhere.
 - Display facts of a provisioned-only family: a bounded text scan (2 MB) of the manifest; for a bundle the `Type="application"` package whose architecture matches the OS
   (then x86, then neutral) gives the main full name and folder; `DisplayName`, `PublisherDisplayName`, `Logo`, framework and resource flags; `ms-resource:` names through
-  `SHLoadIndirectString`, else the package name.
+  `SHLoadIndirectString`, else the package name. See [display names for staged packages](#display-names-for-staged-packages).
 - `inventory::list_apps` merges it (only when the package read succeeded): an installed family gets `PackageInfo.provisioned` (`ProvisionedInfo`: full name, manifest, the
   read-side block and warning codes); a family nobody here has becomes a hidden row `HiddenReason::ProvisionedOnly` with id `msix:<family>`; `find_app` falls back to it.
   `describe` of such a row has `launch_error: PROV_ONLY`; `begin` refuses it.
@@ -90,7 +90,35 @@ stops that and keeps the app and the data of every existing user. The files Wind
 
 ## Lab (rule 41)
 See `docs/lab-scenarios-managers.md`, scenario `msix-provisioned`: the lab's bundle and plain twin are provisioned with DISM; the checks and the measured run are there.
-Measured in Windows Sandbox: when no user has the package Windows deletes its staged files at once after a deprovision, so the undo is refused with the "no longer stores" text (`reprovision` needs the files); the loss gate is the only protection. The `ms-resource` name of a bundle nobody registered is not resolved (fallback: package name).
+Measured in Windows Sandbox: when no user has the package Windows deletes its staged files at once after a deprovision, so the undo is refused with the "no longer stores" text (`reprovision` needs the files); the loss gate is the only protection. The name of an unregistered bundle can now be read from its main resource index when available.
+
+## Display names for staged packages
+
+The [SHLoadIndirectString documentation](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-shloadindirectstring)
+requires a current-user registration for the package-name form. The file form can read a staged package's own string.
+`msix/provisioned/resource.rs` tries the registered form first. For a short key such as `ms-resource:AppName` the
+fallback supplies the main package's resource map and the `resources` subtree. A qualified reference must identify
+the same package. The key cannot supply a path. Unreadable or unsupported resources keep the package name.
+The stand-in sandbox never resolves a real resource.
+
+The file path is derived from the machine Program Files known folder and the validated main package identity.
+It must match the manifest directory. The store and package directories cannot be reparse points. The fixed
+`resources.pri` must be a nonempty local NTFS file up to 32 MiB with one link. Its handle must resolve to the
+expected path. Read sharing allows Windows to read the index while the handle prevents writing and renaming.
+The display string never determines the family, package identity, protection or undo decision.
+
+On 2026-12-17, a test index made with the Windows SDK returned a Russian string with the fully qualified file
+reference. An unregistered package name and the bare key against that file both failed. In Windows Sandbox
+`20261217-123552` the unregistered bundle showed `Lab Prov App`. The earlier run `20261217-122246` showed
+`UniinstallerLab.ProvApp`. The twin was unchanged.
+
+### Checking the Windows publisher block
+
+`cargo test -p uni-core --locked --test real_system real_system_provisioned_windows_block -- --ignored --nocapture --exact`
+checks the list and the card's read-only facts with `rights=false`. Run it on a machine with a provisioned Windows
+publisher family. The check requires a positive example and prints only counts. On 2026-12-17 it found 45 provisioned
+entries and verified `PKG_SYSTEM` on both matching families. The Windows Sandbox image had no such family,
+so rule 41 still reports `RISK` there. No real-system deprovision request was made.
 
 ## Owner's measuring script
 `docs/measure/provisioned.ps1` (read only, run elevated by the owner when convenient): prints `FindProvisionedPackages` full names beside the `Applications` key names,

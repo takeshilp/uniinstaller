@@ -984,6 +984,34 @@ fn real_system_expansion() {
     println!("task variables by name: {by_name:?}");
 }
 
+/// Cross-check the publisher block on a system where the Windows Sandbox image has no such family.
+/// Only the inventory and the card's read-only, unelevated facts are requested. Print counts, never names.
+#[test]
+#[ignore = "requires provisioned Windows-publisher families in the real registry"]
+fn real_system_provisioned_windows_block() {
+    use uni_core::msix::{self, provisioned};
+    let env = Env::system().unwrap();
+    let read = provisioned::read(&env).unwrap();
+    let list = uni_core::inventory::list_with_status(&env, true).unwrap();
+    assert!(list.packages_error.is_none(), "package inventory was unavailable");
+    let mut verified = 0;
+    for entry in read.entries.iter().filter(|e| e.family.ends_with("_cw5n1h2txyewy")) {
+        let expected = if read.is_ambiguous(&entry.family) { provisioned::PROV_AMBIGUOUS } else { msix::PKG_SYSTEM };
+        let row = list.apps.iter().filter_map(|a| a.package.as_ref()).find(|p| p.family_name.eq_ignore_ascii_case(&entry.family))
+            .and_then(|p| p.provisioned.as_ref()).expect("Windows family missing from the list");
+        assert_eq!(row.block.as_deref(), Some(expected));
+        let facts = ops::provision_facts(&env, &msix::app_id(&entry.family), false).unwrap();
+        assert!(facts.provisioned && !facts.rights && facts.users.is_none());
+        assert_eq!(facts.block.as_deref(), Some(expected));
+        if expected == msix::PKG_SYSTEM {
+            assert!(facts.full_name.eq_ignore_ascii_case(&entry.full_name) && row.full_name.eq_ignore_ascii_case(&entry.full_name));
+            verified += 1;
+        }
+    }
+    println!("{} provisioned entries, {verified} Windows-publisher packages blocked in the list and the card", read.entries.len());
+    assert!(verified > 0, "this image has no unambiguous Windows-publisher family to check");
+}
+
 /// Read-only (docs/store-apps.md): the current user's packages through the real package manager. Counts by kind, invalid identities (must be 0),
 /// the time of the package read against the 300 ms budget, logos on disk, running packaged processes and the data folder.
 #[test]

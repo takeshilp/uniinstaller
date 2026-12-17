@@ -37,3 +37,5 @@ Windows Sandbox run `20261217-122246` passed `msix-user` with three of three lef
 false deletions and successful restore. `msix-provisioned` reported the same two known risks as in December 12's
 [lab run](lab-scenarios-managers.md). The bundle name fell back to the package name and the guest had no
 provisioned Windows-publisher family for the system-package block.
+The [next run](provisioned.md#display-names-for-staged-packages) resolved the name. The missing system
+family remains a guest limitation.

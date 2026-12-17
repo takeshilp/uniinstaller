@@ -18,6 +18,8 @@ npm install                                   # only @tauri-apps/cli
 cargo test --workspace                        # fixtures only: temp dirs and HKCU\Software\uniinstaller-tests\<tag>
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p uni-core --test real_system -- --ignored --nocapture   # read-only, real machine
+# The publisher check needs at least one unambiguous Windows-publisher entry in the provisioned list.
+cargo test -p uni-core --locked --test real_system real_system_provisioned_windows_block -- --ignored --nocapture --exact
 cargo test -p uni-core --test real_system real_system_snapshot_cost -- --ignored --nocapture   # install-trace snapshot cost: objects, ms, memory
 cargo test -p uni-core --test real_system real_system_icons -- --ignored --nocapture   # icon of every program: icons, letters, ms
 cargo test -p uni-core --test real_system real_system_lock_holders -- --ignored --nocapture   # Restart Manager, read-only: who holds NTUSER.DAT (ms, holders, reasons); UNI_LOCK_PATHS=<a;b> adds files of your choice. Never closes anything

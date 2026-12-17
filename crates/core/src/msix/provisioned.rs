@@ -6,6 +6,8 @@ use super::*;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
+mod resource;
+
 const MAX_MANIFEST: u64 = 2 * 1024 * 1024;
 
 /// One entry of `AppxAllUserStore\Applications`: a main package or a bundle, as the registry names it.
@@ -207,22 +209,6 @@ pub struct ManifestFacts {
     pub framework: bool,
 }
 
-/// `SHLoadIndirectString("@{<full name>?<ms-resource>}")`: the name an `ms-resource:` value stands for. Never in a sandbox (the names there are made up).
-fn resolve_resource(full: &str, resource: &str) -> Option<String> {
-    use windows::Win32::UI::Shell::SHLoadIndirectString;
-    use windows::core::PCWSTR;
-    if !resource.starts_with("ms-resource:") || resource.contains(['}', '\0']) {
-        return None;
-    }
-    let src: Vec<u16> = format!("@{{{full}?{resource}}}").encode_utf16().chain(std::iter::once(0)).collect();
-    let mut out = vec![0u16; 512];
-    // SAFETY: `src` is NUL-terminated and outlives the call; `out` is the writable buffer whose length the call receives.
-    unsafe { SHLoadIndirectString(PCWSTR(src.as_ptr()), &mut out, None).ok()? };
-    let n = out.iter().position(|c| *c == 0).unwrap_or(out.len());
-    let s = clean(&String::from_utf16_lossy(&out[..n]), 200);
-    (!s.is_empty()).then_some(s)
-}
-
 // shortcut: display facts come from a bounded text scan of the manifest (2 MB) and `SHLoadIndirectString`, then the package name; upgrade: a real XML read if a manifest defeats the scan.
 // shortcut: the main package of a bundle is picked by the OS architecture, then x86, then neutral; upgrade: read what Windows staged for this machine.
 pub fn manifest_facts(env: &Env, p: &Provisioned) -> ManifestFacts {
@@ -255,8 +241,16 @@ pub fn manifest_facts(env: &Env, p: &Provisioned) -> ManifestFacts {
     let Some(m) = main_xml else { return f };
     f.framework = element(&m, "Framework").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     f.publisher_display = element(&m, "PublisherDisplayName").map(|s| clean(&s, 200)).filter(|s| !s.is_empty() && !s.starts_with("ms-resource:"));
-    f.display_name = element(&m, "DisplayName").map(|s| clean(&s, 200)).filter(|s| !s.is_empty()).and_then(|s| {
-        if s.starts_with("ms-resource:") { if env.sandbox { None } else { f.main_full_name.as_deref().and_then(|n| resolve_resource(n, &s)) } } else { Some(s) }
+    f.display_name = element(&m, "DisplayName").and_then(|raw| {
+        let s = clean(&raw, 200);
+        if s.starts_with("ms-resource:") {
+            if s != raw.trim() {
+                return None; // a truncated or control-stripped key could name a different resource
+            }
+            resource::resolve(env, f.main_full_name.as_deref()?, f.main_dir.as_deref(), &s)
+        } else {
+            (!s.is_empty()).then_some(s)
+        }
     });
     f.logo = f.main_dir.as_ref().zip(element(&m, "Logo")).and_then(|(d, l)| {
         let rel = l.replace('/', "\\");
