@@ -292,27 +292,6 @@ fn mark(mut op: Operation, protected: bool) -> Operation {
     op
 }
 
-/// Newest first: an operation by its creation time, a broken manifest by the number in its id.
-fn history_key(h: &HistoryEntry) -> u64 {
-    match h {
-        HistoryEntry::Ok { op } => op.created_ms,
-        HistoryEntry::Broken { id, .. } => id.get(3..).and_then(|n| n.parse().ok()).unwrap_or(0),
-        HistoryEntry::Upgrade { up } => up.started_ms,
-    }
-}
-
-fn marked_history(env: &Env, protected: bool) -> uni_core::Result<Vec<HistoryEntry>> {
-    Ok(ops::history(env)?
-        .into_iter()
-        .map(|mut h| {
-            if let HistoryEntry::Ok { op } = &mut h {
-                op.protected = protected;
-            }
-            h
-        })
-        .collect())
-}
-
 /// The install trace in progress: the installer the user picked and, once begun, the session (the "before" snapshot).
 #[derive(Default)]
 struct TraceState {
@@ -749,10 +728,7 @@ async fn export_plan(env: State<'_, Env>, id: String) -> Res<PathBuf> {
 
 /// An operation read from the store that holds it (reading needs no rights), and whether that store is the protected one.
 fn read_op(own: &Env, other: &Other, op_id: &str) -> Res<(Operation, bool)> {
-    match s(ops::route(own, other, op_id))? {
-        Route::Own => Ok((s(ops::load(own, op_id))?, own.protected)),
-        Route::Other | Route::Helper => Ok((s(ops::load(other.env.as_ref().ok_or("the other store is not available")?, op_id))?, other.protected)),
-    }
+    s(ops::load_routed(own, other, op_id))
 }
 
 /// The whole operation for the result screen (History sends only summaries).
@@ -1443,15 +1419,7 @@ async fn restore_links(env: State<'_, Env>, other: State<'_, Other>, op_id: Stri
 #[tauri::command]
 async fn history(env: State<'_, Env>, other: State<'_, Other>) -> Res<Vec<HistoryEntry>> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
-    blocking(move || {
-        let mut all = s(marked_history(&env, env.protected))?;
-        if let Some(e) = &other.env {
-            all.extend(s(marked_history(e, other.protected))?);
-        }
-        all.sort_by_key(|h| std::cmp::Reverse(history_key(h)));
-        Ok(all)
-    })
-    .await
+    blocking(move || s(ops::combined_history(&env, &other))).await
 }
 
 /// The raw command line for `explorer.exe`. Trust boundary: the path comes from the registry or the disk and goes into a raw command line
@@ -2408,14 +2376,6 @@ mod tests {
         let j = serde_json::to_string(&backup_view(&own, &other)).unwrap();
         assert!(j.contains("\"corrupt\":\"parse\"") && j.contains("\"seenMs\":4"), "{j}");
         let _ = (std::fs::remove_dir_all(r1), std::fs::remove_dir_all(r2));
-    }
-
-    /// A broken manifest sorts by the number in its id, a readable one by its creation time.
-    #[test]
-    fn history_sort_key() {
-        let broken = |id: &str| HistoryEntry::Broken { id: id.into(), path: PathBuf::new(), error: String::new() };
-        assert_eq!(history_key(&broken("op-1700")), 1700);
-        assert_eq!(history_key(&broken("x")), 0);
     }
 
     /// What reaches Explorer's raw command line: only a local path, with no quote and no control character, never ending in a backslash.

@@ -1,7 +1,7 @@
 //! The CLI. Read-only: list, show, plan, provisioned (packages Windows installs for new users), startup, sig (signatures), browser, orphans (folders no program refers to), lookalikes (folders named almost like a listed program), mentions (registry mentions of a removed program's folder), history, refs (who references a file or folder), plus sandbox-seed / sandbox-clean (sandbox only). Writing (roadmap 3r, docs/cli.md): prepare, uninstall, review, apply, restore, holders, close-retry.
 use std::path::PathBuf;
 use uni_core::env::{Env, SANDBOX_VAR};
-use uni_core::{inventory, sandbox};
+use uni_core::{inventory, ops, sandbox, store};
 
 fn sandbox_dir() -> Result<PathBuf, String> {
     let v = std::env::var_os(SANDBOX_VAR).ok_or(format!("{SANDBOX_VAR} is not set"))?;
@@ -10,6 +10,13 @@ fn sandbox_dir() -> Result<PathBuf, String> {
         return Err(format!("{SANDBOX_VAR} must be a local absolute path"));
     }
     Ok(p)
+}
+
+/// Read-only reports use the same id routing as the GUI, without starting a helper.
+fn read_op(env: &Env, id: &str) -> Result<uni_core::model::Operation, String> {
+    let (mut op, protected) = ops::load_routed(env, &store::other_reader(env), id).map_err(|e| e.0)?;
+    op.protected = protected;
+    Ok(op)
 }
 
 /// The commands that act (docs/cli.md): their own exit codes, their own errors.
@@ -295,7 +302,7 @@ fn run() -> Result<(), String> {
                     eprintln!("note: the program is still installed, so its own registrations are all listed");
                     uni_core::mentions::for_app(&env, id, &no).map_err(|e| e.0)?
                 }
-                (Some(id), _) if !id.starts_with("--") => uni_core::mentions::for_op(&env, &uni_core::ops::load(&env, id).map_err(|e| e.0)?, &no),
+                (Some(id), _) if !id.starts_with("--") => uni_core::mentions::for_op(&env, &read_op(&env, id)?, &no),
                 _ => return Err(usage.into()),
             };
             if args.iter().any(|a| a == "--json") {
@@ -339,8 +346,8 @@ fn run() -> Result<(), String> {
                 std::process::exit(write_command("history", &args[1..]));
             }
             let json = match args.get(1) {
-                Some(id) => serde_json::to_string_pretty(&uni_core::ops::load(&env, id).map_err(|e| e.0)?),
-                None => serde_json::to_string_pretty(&uni_core::ops::history(&env).map_err(|e| e.0)?),
+                Some(id) => serde_json::to_string_pretty(&read_op(&env, id)?),
+                None => serde_json::to_string_pretty(&ops::combined_history(&env, &store::other_reader(&env)).map_err(|e| e.0)?),
             };
             println!("{}", json.map_err(|e| e.to_string())?);
         }

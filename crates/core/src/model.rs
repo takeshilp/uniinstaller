@@ -1223,7 +1223,7 @@ pub struct Operation {
     /// included. Absent otherwise, so other manifests stay byte-identical and older builds ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_deleted: Option<u64>,
-    /// Set only by the GUI after loading: the operation lives in the protected store (docs/elevation.md). Never read from a manifest,
+    /// Set for display after loading: the operation lives in the protected store (docs/elevation.md). Never read from a manifest,
     /// absent when false, so manifests stay byte-identical and there is no schema bump.
     #[serde(default, skip_deserializing, skip_serializing_if = "is_false")]
     pub protected: bool,
@@ -1742,7 +1742,7 @@ pub struct OpSummary {
     pub forced: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_after_reboot: Option<u64>,
-    /// Set only by the GUI: the operation lives in the protected store.
+    /// Set for display in the combined history when the operation lives in the protected store.
     #[serde(default, skip_serializing_if = "is_false")]
     pub protected: bool,
     /// What the payloads still listed take (`ops::backup_bytes`).

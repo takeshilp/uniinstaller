@@ -344,6 +344,12 @@ pub struct Other {
     pub protected: bool,
 }
 
+/// A read-only second location for plain history and reports. Unlike `stores` this never
+/// attempts to create or open a writable protected store, even from an elevated process.
+pub fn other_reader(base: &Env) -> Other {
+    Other { env: reader(base).ok(), protected: true }
+}
+
 /// The own store and the other one. An elevated process on the real system works only on the protected store; if that cannot be opened it
 /// keeps the user store, where the core refuses every change, and reports why.
 pub fn stores(base: Env) -> (Env, Other, Option<String>) {
@@ -353,8 +359,8 @@ pub fn stores(base: Env) -> (Env, Other, Option<String>) {
             Err(e) => (base, Other { env: None, protected: false }, Some(e.0)),
         };
     }
-    let other = reader(&base).ok();
-    (base, Other { env: other, protected: true }, None)
+    let other = other_reader(&base);
+    (base, other, None)
 }
 
 fn open_system() -> Result<PathBuf> {

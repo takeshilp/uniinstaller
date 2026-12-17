@@ -174,3 +174,9 @@ Symptom: the GitHub release text of 0.9.0, 0.9.1 and 0.10.0 was one line (the ow
   the normal merge restore.
 - `an_interruption_followed_by_a_user_edit_keeps_the_only_backup_on_retry` reproduced the missing backup.
   It checks two retries, the unchanged live user edit and restoration of the removed entry.
+
+## Plain CLI reports missed operations stored with administrator rights (2026-12-17)
+- Symptom. `uni mentions <op> --json` returned OS error 3 for a protected-store operation. Plain `history` omitted it.
+- Cause. These paths used only the base environment's data directory. Commands with a token already routed by id.
+- Fix. Use the same read-only id lookup and merged history as the window. Resolve the other store with `store::reader` so reads never create it.
+- Verified. `cargo test -p uni-cli --test read_stores` exercises both stores, JSON and CSV, newest-first order, unchanged manifest bytes and a duplicate id refused by both commands.

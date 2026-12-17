@@ -164,6 +164,16 @@ pub fn route(own: &Env, other: &crate::store::Other, op_id: &str) -> Result<Rout
     }
 }
 
+/// Read an operation from either store. Even a route that needs a helper for changes
+/// is read locally. The store, never a field read from the manifest, tells us its origin.
+pub fn load_routed(own: &Env, other: &crate::store::Other, op_id: &str) -> Result<(Operation, bool)> {
+    let (env, protected) = match route(own, other, op_id)? {
+        Route::Own => (own, own.protected),
+        Route::Other | Route::Helper => (other.env.as_ref().ok_or_else(|| Error("the other store is not available".into()))?, other.protected),
+    };
+    Ok((load(env, op_id)?, protected))
+}
+
 // shortcut: manifests store registry backups in clear text; encrypt with DPAPI if settings keys with tokens become common.
 // shortcut: operations made without administrator rights live in the user-writable store, and an elevated process treats them as read-only, so
 // the admin-only items of an operation made by 0.3.x's elevated GUI (its backups sit in that store) can be restored only by copying from its
@@ -2560,9 +2570,48 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
     Ok(out.into_iter().map(|x| x.1).collect())
 }
 
+/// Newest first: an operation by its creation time, a broken manifest by the number in its id.
+fn history_key(h: &HistoryEntry) -> u64 {
+    match h {
+        HistoryEntry::Ok { op } => op.created_ms,
+        HistoryEntry::Broken { id, .. } => id.get(3..).and_then(|n| n.parse().ok()).unwrap_or(0),
+        HistoryEntry::Upgrade { up } => up.started_ms,
+    }
+}
+
+fn marked_history(env: &Env, protected: bool) -> Result<Vec<HistoryEntry>> {
+    Ok(history(env)?
+        .into_iter()
+        .map(|mut h| {
+            if let HistoryEntry::Ok { op } = &mut h {
+                op.protected = protected;
+            }
+            h
+        })
+        .collect())
+}
+
+/// The same read-only history for the window and the plain CLI, including broken records.
+pub fn combined_history(own: &Env, other: &crate::store::Other) -> Result<Vec<HistoryEntry>> {
+    let mut all = marked_history(own, own.protected)?;
+    if let Some(e) = &other.env {
+        all.extend(marked_history(e, other.protected)?);
+    }
+    all.sort_by_key(|h| std::cmp::Reverse(history_key(h)));
+    Ok(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A broken manifest sorts by the number in its id, a readable one by its creation time.
+    #[test]
+    fn history_sort_key() {
+        let broken = |id: &str| HistoryEntry::Broken { id: id.into(), path: PathBuf::new(), error: String::new() };
+        assert_eq!(history_key(&broken("op-1700")), 1700);
+        assert_eq!(history_key(&broken("x")), 0);
+    }
 
     fn route_store(tag: &str, n: u32) -> (Env, PathBuf) {
         let root = std::env::temp_dir().join(format!("uni-route-{}-{n}", std::process::id()));

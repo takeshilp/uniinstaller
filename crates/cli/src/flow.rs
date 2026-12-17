@@ -201,11 +201,8 @@ impl Ctx {
 
     /// The stored operation and whether its store is the protected one (read only, no helper needed).
     pub fn read_op(&self, op_id: &str) -> R<Operation> {
-        let (env, prot) = match ops::route(&self.own, &self.other, op_id)? {
-            Route::Own => (&self.own, self.own.protected),
-            Route::Other | Route::Helper => (self.other.env.as_ref().ok_or_else(|| fail(ERROR, "the other store is not available"))?, self.other.protected),
-        };
-        Ok(protected(ops::load(env, op_id)?, prot))
+        let (op, prot) = ops::load_routed(&self.own, &self.other, op_id)?;
+        Ok(protected(op, prot))
     }
 
     fn rights_missing(&self, op: &Operation) -> bool {
