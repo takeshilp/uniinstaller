@@ -31,6 +31,9 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   every mapped folder (`_results`). The guest installs silently, records an independent inventory (`lab/guest/inventory.ps1`: scoped file
   and registry roots, ids in the product's `target_key` form, size+mtime or type+hash fingerprints) before and after every step, drives
   `uni-lab` and shuts down. `lab/analyze.ps1` compares the snapshots with the scenario's golden manifest on the host.
+- Registry mentions (rule 49 in `docs/lab-scenarios.md`) use the shipped `uni mentions` on the guest operation and the guarded
+  `uni-lab mention-fixture` command on a separate seed. The host checks both JSON files with `lab/mention-rules.ps1`.
+  `cargo test -p uni-lab` also exercises the fixture and the host predicates without starting Windows Sandbox.
 - Manifest classes: `owned` (left behind by the app, the product may remove it), `userdoc` and `control` (must survive), `gap` (known,
   not handled). Verdicts: ERROR, FAIL, RISK, PASS; the rules are in `lab/analyze.ps1` and summarised in `docs/development.md`.
 - Snapshots: `s0` baseline, `s1` after installs, `st` (trace scenarios) right after the traced install, `s2` after the native uninstaller, `s3` after the scan,

@@ -1,5 +1,7 @@
 //! uni-lab: lab-only driver over `uni_core::ops`, run inside Windows Sandbox by `lab/guest/run.ps1`. Never shipped.
 //! Every command except `check` needs the fixture sandbox (`UNIINSTALLER_SANDBOX`) or a Windows Sandbox guest.
+mod mention_trail;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -19,7 +21,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | non-removable | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | location <exe> | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
+const USAGE: &str = "usage: uni-lab check | mention-fixture | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | non-removable | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | location <exe> | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -63,7 +65,7 @@ fn lab_env() -> Result<Env, String> {
 /// The commands that run the product's own flows with RedirectionGuard on, as the helper does (docs/redirection-guard.md): the guard is turned on right after the
 /// guard of the lab (`lab_env`), before the first path is read. The rest start programs of the guest (uninstallers, installers, tools: children inherit the guard) or
 /// are probes that turn it on themselves or never need it.
-const GUARDED: &[&str] = &["begin", "force", "scan", "apply", "holders", "close-retry", "restore", "restore-items", "purge", "remove-package", "reconcile", "reinstall", "startup", "deprovision", "reprovision", "prov-reconcile"];
+const GUARDED: &[&str] = &["mention-fixture", "begin", "force", "scan", "apply", "holders", "close-retry", "restore", "restore-items", "purge", "remove-package", "reconcile", "reinstall", "startup", "deprovision", "reprovision", "prov-reconcile"];
 #[cfg(test)]
 const UNGUARDED: &[&str] = &[
     "check", "list", "trace", "native", "batch", "show", "pkg-state", "non-removable", "provisioned", "prov-state", "sig", "sig-control", "sig-contain", "sig-worker", "sig-probe-worker", "sig-spawn-diag", "sig-container-remove",
@@ -929,6 +931,17 @@ fn run(args: &[String]) -> Result<i32, String> {
     }
     let core = |e: uni_core::Error| e.0;
     let out = match cmd {
+        // A separate seed inside the guest, after the last normal snapshot. No command
+        // changes the scope of registry review or enables it for a system environment.
+        "mention-fixture" => {
+            check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
+            let root = std::path::Path::new(r"C:\lab-mention-fixture");
+            if env.sandbox || paths::look(root) != paths::Look::Absent {
+                return Err("mention-fixture needs a fresh guest".into());
+            }
+            let fixture = uni_core::sandbox::seed(root, "lab_mentions").map_err(core)?;
+            pretty(&mention_trail::exercise(&fixture).map_err(core)?)
+        }
         "list" => pretty(&inventory::list_apps(&env, true).map_err(core)?), // a hidden target is found by name like any other
         "trace" => trace_install(&env, arg(1)?),
         "begin" => pretty(&ops::begin(&env, arg(1)?, true).map_err(core)?), // the lab acts as a user who ticked the hidden-component confirmation; the refusal is tested in tests/ops.rs

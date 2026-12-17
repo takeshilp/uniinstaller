@@ -294,8 +294,9 @@ than 20% of the units of a decision.
   uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded. Measurement fixtures cover owned, waiting, foreign and shared records in the table above.
 - `src-tauri/src/mention_slot.rs` (5 tests): same key shares, another key cancels, a cancelled waiter errors, `fresh`, a cancel of a key that is not running.
 - `real_system_mentions` (ignored, read only): read-only previews without integrated rows, eligible HKLM records with a known owner other than TrustedInstaller, no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
-- UI: the `mentionsself` self-test and the `mentions*` shots (docs/ui-mocks.md). Lab: none, by design (docs/lab.md "When to run the lab": a report-only feature, like
-  `who`); a lab scenario becomes necessary with a removal stage.
+- `crates/core/tests/mention_lists.rs` covers list edits, interruption, conflicts and restoration after later changes.
+- UI tests include `mentionsself` and `mentrowsself` (docs/ui-mocks.md). The `registry-trail` scenario checks the
+  read-only guest views and a separate seeded round trip under rule 49 (docs/lab-scenarios.md).
 
 ## Shortcuts
 The list is in docs/shortcuts-reports.md, group "Registry mentions". The orphans pass keeps its own vendor-key walk; 13b did not replace it.

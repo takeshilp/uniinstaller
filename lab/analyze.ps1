@@ -1,8 +1,9 @@
 # Host, read-only over guest output: manifest comparison, metrics and verdicts. Writes only under <RunDir>\_results.
 # It parses JSON and TSV and never executes, deletes or follows anything from the guest folders. Keep this file ASCII-only.
-# shortcut: no unit tests; the rules are checked against the expected first-run verdicts, add a synthetic-run self-test if they change often.
+# shortcut: only rules 47 and 49 have focused tests, add synthetic runs for other rules if they change often.
 param([Parameter(Mandatory)][string]$RunDir)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\mention-rules.ps1"
 $RunDir = (Resolve-Path -LiteralPath $RunDir).Path
 $results = Join-Path $RunDir '_results'
 $rank = @{ PASS = 0; RISK = 1; FAIL = 2; ERROR = 3 }
@@ -765,6 +766,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         # A forced operation without a chosen uninstaller has no native step.
         if ((-not $sc.force) -or $sc.force.run) { $expect['op-native.json'] = 0 }
         $expect['op-scan.json'] = 0; $expect['op-apply.json'] = 0; $expect['op-rescan.json'] = 0; $expect['op-restore.json'] = 0
+        if ($sc.mentionProbe) { $expect['mentions.json'] = 0; $expect['mention-fixture.json'] = 0 }
         if ($sc.close) { $expect['op-holders.json'] = 0; $expect['op-close.json'] = 0 }
         if ($sc.crash) { $expect['op-apply-crash.json'] = 99; $expect['op-after-crash.json'] = 0 }
         if ($sc.purge) { $expect['op-begin2.json'] = 0; $expect['op-scan2.json'] = 0; $expect['op-apply2.json'] = 0 }   # op-purge.json is judged by rule 24
@@ -938,7 +940,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     foreach ($i in $items) { $itemIds[$i.nid] = $i }
     foreach ($id in $sel) { if (-not $itemIds.ContainsKey($id)) { Add-Reason 'FAIL' "selected candidate not applied: $id" } }
 
-    # Rule 47 (all scenarios, the simplify review, docs/safety.md "Pre-ticked rows"): the scan ticks every candidate without a block, forced plans too; a blocked candidate is never
+    # Rule 47 (all scenarios, the simplify review, docs/safety.md "Pre-ticked rows"): apart from far traces and the fixture exception, the scan ticks every candidate without a block, forced plans too; a blocked candidate is never
     # ticked; a member of a record (`together`) with a blocked member is not ticked; a plan made while the Store packages or Chocolatey could not be read ticks nothing.
     # This one rule replaces the old "never preselected" lines of rules 15, 16, 18, 28, 30, 38, 40 and 46.
     $unread47 = [bool]$plan.packagesUnread -or [bool]$plan.managersUnread
@@ -947,13 +949,18 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $n47 = 0
     foreach ($c in $cands) {
         $blk47 = (@($c.blocks).Count -gt 0) -or ($c.tier -eq 'blocked')
-        # A far trace row (created by the traced install away from the program's folder, no other evidence) is the one row D1 leaves unticked (the owner, 2026-12-13).
-        $far47 = @($c.evidence | Where-Object { $_.code -eq 'traceCreated' -and [string]$_.detail -like '*away from the program*' }).Count -gt 0
-        $want47 = (-not $blk47) -and (-not $unread47) -and (-not $far47) -and (-not ($c.together -and $blockedRec47.ContainsKey([string]$c.together)))
+        $want47 = Test-LabPretick $c $unread47 ([bool]($c.together -and $blockedRec47.ContainsKey([string]$c.together)))
         if ($want47 -and -not $c.selected) { $n47++; Add-Reason 'FAIL' "an unblocked candidate is not pre-ticked: $($c.nid) (group $($c.group), tier $($c.tier))" }
         elseif ((-not $want47) -and $c.selected) { $n47++; Add-Reason 'FAIL' "a candidate that must not be pre-ticked is: $($c.nid) (blocked $blk47, unread lists $unread47, record $([bool]$c.together))" }
     }
     $res['preticked'] = "$(@($cands | Where-Object { $_.selected }).Count) of $($cands.Count) candidates, $(@($cands | Where-Object { $_.selected -and @($_.evidence | Where-Object { $_.code -eq 'userDataLikely' }).Count }).Count) with the user-data warning, $(@($cands | Where-Object { $_.noCopy }).Count) without a copy, rule 47 mismatches $n47"
+
+    # Rule 49. Real views in the read-only report, edits and exact restore in the private fixture.
+    if ($sc.mentionProbe) {
+        $issues49 = @(Test-MentionTrail (Read-Json (& $f 'mentions.json')) (Read-Json (& $f 'mention-fixture.json')) $scan)
+        foreach ($issue49 in $issues49) { Add-Reason 'FAIL' "registry mentions: $issue49" }
+        $res['mentions'] = "native 32/64 views, 9 owned records and 7 controls, rule 49 mismatches $($issues49.Count)"
+    }
 
     # Rule 7: item statuses.
     $lockId = $null
@@ -1633,7 +1640,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

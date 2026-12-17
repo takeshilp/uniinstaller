@@ -323,6 +323,15 @@ try {
                 ConvertTo-Json -Depth 6 | Set-Content "$out\other-users.json" -Encoding UTF8
         }
         if ((Lab 'op-scan.json' @('scan', $op)) -ne 0) { throw 'scan failed' }
+        if ($sc.mentionProbe) {
+            # The shipped CLI reads a protected operation in the guest. The inventory includes both
+            # views and must stay byte-identical across the scan and this report.
+            $report = Start-Process "$bin\uni.exe" -WindowStyle Hidden -PassThru -ArgumentList @('mentions', $op, '--json') `
+                -RedirectStandardOutput "$out\mentions.json" -RedirectStandardError "$out\mentions.json.err"
+            $done.exitCodes['mentions.json'] = Wait-Exit $report 2 'uni mentions'
+            if ($done.exitCodes['mentions.json'] -ne 0) { throw 'registry report failed' }
+            Step 'registry report'
+        }
         Save-Inventory $out 's3' $T; Step 's3'
         $locker = $null; $bystander = $null
         if ($sc.lock) {
@@ -438,6 +447,10 @@ try {
             $note = Join-Path (X '{LOCALAPPDATA}\Packages\{PKGFAMILY}') 'LocalState\notes.txt'
             [ordered]@{ noteReadable = (Test-Path -LiteralPath $note); note = $(if (Test-Path -LiteralPath $note) { (Get-Content -LiteralPath $note -Raw).Trim() } else { $null }) } |
                 ConvertTo-Json | Set-Content "$out\stage.json" -Encoding UTF8
+        }
+        if ($sc.mentionProbe) {
+            # The fixture runs after the final system inventory, in its own HKCU test branch.
+            if ((Lab 'mention-fixture.json' @('mention-fixture')) -ne 0) { throw 'registry fixture failed' }
         }
         if ($sc.otherUsers) { Save-OtherUsers 's5' }
         if ($sc.purge) {

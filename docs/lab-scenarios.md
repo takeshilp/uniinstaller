@@ -99,7 +99,7 @@ The shipped release `uni.exe` in the elevated guest (`lab/guest/cli.ps1`, `lab/b
 The per-machine NSIS app Lab Look (`lablook.exe`, publisher Lab Vendor, HKLM entry) plus the folders a user's machine holds: `Local\LabLook` (squashed), `Roaming\Lab Other\Lab Look` and `ProgramData\Lab Other\Lab Look` (otherVendor; the second is allowed because the program has an HKLM source), `Local\Lab Other\LabLook` (otherVendor with `Saved\SaveSystem`, so it carries the data warning), `Roaming\lab-look-desktop` (suffix, reported only), `Local\LabOtherCo\Lab Look` (blocked: the HKCU entry "Lab Other Co" is named like its parent) and `ProgramData\Lab Records\Lab Look\Data\Manifests\g.item` (blocked: install records). The uni-lab guest calls `lookalike::allow_in_guest()`; the policy `default+lookalike` selects the Weak look-alike rows; the analyzer (rule 46, report key `lookalike`) checks that each expected row is a candidate of the group `lookalike`, Weak, not preselected, with the rule in its evidence and `userDataLikely` exactly where the scenario says, that the suffix row is in `plan.lookalikes` and not a candidate, that the blocked rows carry `sharedWithOtherApp`, and that no look-alike row is in the default selection; apply, restore and the `keep.txt` sentinels are judged by the generic owned and control rules. Run 2026-12-12 20261212-230658: the analyzer first reported FAIL for six rows (an analyzer bug, docs/bugs-lab-scenarios.md: a single candidate unrolled to one object has no `.Count` in PowerShell 5.1); the guest's own `op-scan.json` already showed the right plan (4 Weak, 2 blocked, the suffix row reported); re-judged by `analyze.ps1` on the same run folder: **PASS**, 9 found, 0 missed, 0 false deletions, 7 removed (the four Weak look-alike rows and three registry or link rows), restore ok, every `keep.txt` sentinel and control intact, metric `lookalike`: 4 Weak rows, 6 look-alike candidates, 1 reported.
 
 ## Pre-ticked rows after the simplify review (rule 47, docs/safety.md)
-The scan now ticks every unblocked candidate (D1) except a far trace row (`traceCreated` "away from the program's folder", the owner's exception after `trace-machine` FAILed on
+The system scan ticks every unblocked candidate (D1) except a far trace row (`traceCreated` "away from the program's folder", the owner's exception after `trace-machine` FAILed on
 the 0.12 lab run 20261213-153908: `{PF86}\Other Updater` was ticked and removed), and a blocked one never. Rule 47 (all scenarios, `res['preticked']` shows the counts) FAILs when an unblocked candidate is not ticked, when a blocked one is,
 when a member of a record with a blocked member is, and when a plan made with unread Store or Chocolatey lists ticks anything. It replaces the "never preselected" lines of the older rules:
 - 15c keeps the FAIL for a ticked or Safe row that covers a control object, and for a Safe row that covers user data or a revert value; 15f is gone.
@@ -109,3 +109,29 @@ when a member of a record with a blocked member is, and when a plan made with un
 - Rule 42 (cli-flow): the expected exit codes are unchanged because Lab Quiet has no service, task, revert or no-copy row; the analyzer reports an ERROR if its plan ever gets one (the CLI default would end with 3 and `cli.ps1` expects 0).
 - Not provable in the guest: the no-copy delete (the guest has one NTFS drive), the helper's `unblock` lift and the window's dialogs; the core and pipe tests and the harness cover them.
 - Old runs (made before the change) fail rule 47 by design; check a new run, not an old one. Re-analysis of an old run: `powershell -File lab\analyze.ps1 -RunDir <copy of the run>` (it writes `_results` into the folder, so copy it first).
+
+## Registry mentions (rule 49, `registry-trail`, `mentionProbe`)
+
+- Between `s2` and `s3` the guest runs `uni mentions <op-id> --json`. The report must belong to this operation and plan.
+  The two `MappedFile` values under `HKLM\Software\Lab Vendor\TrailView` are controls in the inventory.
+  Only the 32-bit view names the missing program file. The report must predict a tick for that value alone.
+  A partial report, a stale plan, a different prediction or a real plan with `mentionIds` fails the rule.
+- After `s5` the guest creates a separate seed in `HKCU\Software\uniinstaller-tests\lab_mentions`.
+  `uni-lab mention-fixture` runs the mock uninstaller and applies the default selection restricted to `mentionIds`.
+  The nine expected changes are two vendor values (user and simulated 32-bit machine), DefaultIcon, an Explorer verb,
+  TypeLib, two PATH edits, JumplistData and NotifyIconSettings. The analyzer compares each identity and its backup,
+  checks immediate removal or the exact retained list (including bytes after NUL), and requires exact restoration.
+- Controls include the untouched sibling value, the 64-bit twin, another vendor, a foreign verb with a matching icon,
+  a shared TypeLib with a SysWOW64 registration, an indirect environment reference and an untied vendor.
+  Rule 47 allows an unticked, unblocked registry value only for that explicit untied fixture row. Every control must
+  remain unchanged even before restore. The whole seed must match after scanning and after restoration.
+- `cargo test -p uni-lab` exercises the real seed and the host predicates. The PowerShell test accepts the fixture
+  and rejects 24 independently changed reports. The native-view part of this test uses synthetic input.
+
+**Windows Sandbox, 2026-12-17.** Run `20261217-085220` passed `registry-trail`. The native report walked
+104,440 keys in 662 ms with no cut or dropped rows. Only the 32-bit test value matched. Rules 47 and 49 had zero
+mismatches. All 31 expected leftovers were found, 24 items removed, zero false deletions and restore OK.
+The eight known gap entries under notification settings and Start tiles stayed protected while files remained.
+Run `20261217-085348` passed `nsis-machine-svc`, `msi-keep`, `force-portable`, `steam-cold`, `crash-resume`
+and `cli-flow`. The CLI refused the stale token and restored its five items. The guest starts elevated, so the
+owner's split-token check still applies. These runs cover the affected scenarios only.
