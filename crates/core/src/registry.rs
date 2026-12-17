@@ -480,8 +480,32 @@ pub fn delete_value(p: &RegPath, name: &str) -> io::Result<()> {
 
 /// Overwrites a value in an existing key; never creates the key.
 pub fn write_value(p: &RegPath, val: &RegVal) -> io::Result<()> {
+    write_open(&open(p, KEY_SET_VALUE)?, val)
+}
+
+fn write_open(k: &RegKey, val: &RegVal) -> io::Result<()> {
     let Some(t) = to_regtype(val.kind) else { return Err(io::Error::other("unknown value type")) };
-    open(p, KEY_SET_VALUE)?.set_raw_value(&val.name, &RegValue { bytes: Cow::Borrowed(&val.data), vtype: t })
+    k.set_raw_value(&val.name, &RegValue { bytes: Cow::Borrowed(&val.data), vtype: t })
+}
+
+/// Compare on the write handle so an edit cannot be routed to a different key after the read.
+// shortcut: Windows has no compare-and-set registry value call. A concurrent edit between the last
+// query and set can still race. Revisit if a measured case needs a coordinated writer.
+pub(crate) fn edit_value(p: &RegPath, expected: &RegVal, new: &RegVal) -> io::Result<bool> {
+    if expected.name != new.name || expected.kind != new.kind {
+        return Ok(false);
+    }
+    let k = open(p, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
+    let live = match k.get_raw_value(&expected.name) {
+        Ok(v) => to_val(expected.name.clone(), v),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if live != *expected {
+        return Ok(false);
+    }
+    write_open(&k, new)?;
+    Ok(true)
 }
 
 /// Kind and data only (the name is the lookup key).

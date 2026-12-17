@@ -558,7 +558,8 @@ pub enum Target {
     Path { path: PathBuf, kind: PathKind },
     RegKey { key: RegPath },
     RegValue { key: RegPath, name: String },
-    /// Write `previous` back into an existing value that a traced install changed.
+    /// Write `previous` into an existing value. A trace uses the pre-install value. A sandbox
+    /// Environment list edit uses the retained entries, recomputed from live data at apply.
     RegRevert { key: RegPath, name: String, previous: RegVal },
     /// A Windows service, removed through the Service Control Manager.
     Service { name: String },

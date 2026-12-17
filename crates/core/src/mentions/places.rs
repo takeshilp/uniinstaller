@@ -9,7 +9,7 @@ use crate::{references, registry, scan};
 use std::path::Path;
 use winreg::enums::KEY_READ;
 
-mod environment;
+pub(super) mod environment;
 
 type Check<T> = Result<T, &'static str>;
 

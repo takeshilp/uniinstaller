@@ -188,7 +188,7 @@ fn collect(env: &Env, rules: &Rules, candidates: &[Candidate], found: Walked) ->
         }
         let Ok(c) = rules.inspect(&unit) else { continue };
         // This section adds new shapes only. Run, file types, trace reverts and the other targeted sections keep their own rules.
-        if safety::registry_blocks(env, &c.target).is_empty() || matches!(c.target, Target::RegRevert { .. })
+        if safety::registry_blocks(env, &c.target).is_empty()
             || matches!(&c.eval.ident, Ident::Key { node } if !valid_tree(node))
         {
             continue;
@@ -215,7 +215,6 @@ pub(crate) fn recheck(ctx: &scan::Ctx, op: &Operation, c: &Candidate, inventory_
         || !scan::confirmed_again(ctx, op)
         || c.id != ops::target_key(&c.target)
         || safety::registry_blocks(env, &c.target).is_empty()
-        || matches!(c.target, Target::RegRevert { .. })
     {
         return Err("unverified registry review");
     }
@@ -242,6 +241,22 @@ pub(crate) fn unchanged(t: &Target, backup: &Ident) -> bool {
             && registry::read_value(key, name).is_ok_and(|now| &now == val),
         _ => false,
     }
+}
+
+/// A list is an edit of one existing variable. It never uses the generic trace revert restore,
+/// which cannot merge an intervening user edit. A hand-lifted list has the same checks.
+pub(crate) fn restore_list(env: &Env, t: &Target, backup: &Ident) -> Option<(RestoreStatus, Option<String>)> {
+    let Target::RegRevert { key, name, previous } = t else { return None };
+    if !env.sandbox || !env.orphans.env_vars.iter().any(|k| k.same(key)) {
+        return None;
+    }
+    if let Ident::Value { val } = backup
+        && val.name == *name
+        && Unit::from_target(env, t).is_some_and(|u| allowed_key(env, &u, true))
+    {
+        return Some(super::places::environment::restore(key, val, previous));
+    }
+    Some((RestoreStatus::Failed, Some("invalid Environment list target or backup".into())))
 }
 
 /// A rescan may have replaced the plan. Recovery uses the journalled target and backup, never the current rows.

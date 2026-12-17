@@ -393,3 +393,33 @@ fn an_operation_of_only_no_copy_items_offers_no_restore() {
     ops::save(&f.env, &o).unwrap();
     assert_eq!(code(flow::restore(&mut f.ctx(false, &[]), &Opts { seen: Some(f.tok("none.json")), ..opts(&[&op]) })), REFUSED);
 }
+
+#[test]
+fn an_environment_edit_uses_the_plan_token_without_a_trace_revert_confirmation() {
+    let f = Fx::new();
+    let env = &f.env;
+    let key = &env.orphans.env_vars[0];
+    let own = uni_core::sandbox::notes_dir(env).join("bin").display().to_string();
+    let original = format!(r"A;{own};B");
+    let k = registry::create(key, KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "Path", &original, true).unwrap();
+    let before = registry::read_value(key, "Path").unwrap();
+    assert_eq!(uninstalled(&f, &[NOTES], |_| {}), DONE);
+    let id = f.only_op();
+    let mut ctx = f.ctx(false, &[]);
+    let token = f.tok("review.json");
+    assert_eq!(code(flow::review(&mut ctx, &Opts { out: Some(token.clone()), ..opts(&[&id]) })), DONE);
+    let plan = f.load(&id).plan.unwrap();
+    let (n, c) = plan.candidates.iter().enumerate().find(|(_, c)| matches!(&c.target, Target::RegRevert { key: k, name, .. } if k == key && name == "Path")).unwrap();
+    assert_eq!(uni_core::mentions::list_entries(c), Some(vec![own]));
+    let select = (n + 1).to_string();
+    let options = Opts { seen: Some(token), select: Some(select), ..opts(&[&id]) };
+    assert!(!options.confirm_reverts);
+    assert_eq!(code(flow::apply(&mut ctx, &options)), DONE);
+    assert_eq!(f.load(&id).items[0].status, ItemStatus::Reverted);
+    assert_eq!(registry::read_string(&k, "Path", false).as_deref(), Some("A;B"));
+    let history = f.tok("history.json");
+    assert_eq!(code(flow::history(&mut ctx, &Opts { out: Some(history.clone()), ..opts(&[&id]) })), DONE);
+    assert_eq!(code(flow::restore(&mut ctx, &Opts { seen: Some(history), ..opts(&[&id]) })), DONE);
+    assert_eq!(registry::read_value(key, "Path").unwrap(), before);
+}

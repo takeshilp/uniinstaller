@@ -209,6 +209,30 @@ marked eligible or waiting had readable owners other than TrustedInstaller. All 
 They averaged 1,433 ms with a maximum of 1,968 ms while workspace tests ran. This gives no measurement of a
 real uninstall or elevated write and supplies no labelled trials for the removal protocol.
 
+## Environment list edits in the sandbox (S4)
+
+Both Environment stand-ins support removal of direct entries in a semicolon-separated string. For example, an uninstalled
+program under `D:\Apps\Example` leaves `A;;D:\Apps\Example\bin;B`. The edit produces `A;;B`. Other pieces keep their
+spelling and order. The original string type and all bytes from the first UTF-16 NUL onward survive, including odd trailing bytes.
+A malformed string or an element with unbalanced quotes stops the edit. A reference via a variable defined in either Environment
+key stays in the list. Only direct owned paths are tested for references to other programs and file presence.
+
+The keys `Path`, `PATHEXT`, `ComSpec`, `windir`, `TEMP`, `TMP`, `OS`, `PSModulePath` and `DriverData` never lose the variable itself.
+`Path` uses the list operation even for a single entry. Removing the last piece leaves the variable present with empty text.
+Ordinary whole non-reserved variables use the value rule. No environment-change message is broadcast.
+
+- A list uses `Group::Registry` and `RegRevert`. Its `previous` is the proposed retained list. Apply independently regenerates the
+  edit and compares the entire target, including the proposed bytes. The write handle checks the live bytes once more.
+  `Reverted` tells verification that the variable is supposed to remain. Install-trace reverts keep their confirmation.
+- Restore writes the exact backup over the exact edited value. When a user has since changed the list, restore keeps the
+  current bytes and appends only the missing original pieces, once per case-insensitive spelling. It keeps any new entries.
+  A missing variable, a different type, invalid current text or an oversized result gives `Conflict` with the removed entries.
+- An interrupted edit followed by a third value keeps its backup on retry. The item reports `Changed` and can be restored.
+  The final query and write are separate Windows calls. Another process can still change the variable between them.
+
+`cargo test -p uni-core --test mention_lists` exercises these rules. `cargo test -p uni-cli --test flow` checks a CLI
+review, selection and restore through the normal plan and history tokens.
+
 ## Measurements (owner's machine, 16 logical CPUs, read only, not elevated, 2026-12-12)
 Plan phase (one-thread probe): HKCU 8,950 keys 129 ms, the user's classes 9,234 keys 121 ms, HKLM\SOFTWARE 368,913 keys about 5.1 s; with the skip list and 4
 threads 761-768 ms; with `Installer\UserData` walked again 177,118 keys and 1,187-1,189 ms. 108 HKLM keys are unreadable without rights, 0 in HKCU.

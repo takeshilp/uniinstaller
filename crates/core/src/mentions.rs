@@ -3,6 +3,7 @@
 //! is reported, grouped. The report never grants a write. In a sandbox, review also checks a closed set of records against live data.
 mod places;
 pub(crate) mod review;
+pub use places::environment::list_entries;
 
 use crate::env::{Env, RootKind};
 use crate::model::*;

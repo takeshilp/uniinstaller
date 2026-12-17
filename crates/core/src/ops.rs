@@ -1301,8 +1301,24 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     let mut moved: Vec<PathBuf> = Vec::new();
     finish_tombs(&mut op, &chosen, &mut moved);
     for c in chosen {
-        if op.items.iter().any(|i| i.candidate_id == c.id && is_final(i.status)) {
-            continue;
+        if let Some(i) = op.items.iter_mut().find(|i| i.candidate_id == c.id) {
+            if is_final(i.status) {
+                continue;
+            }
+            // An interrupted registry write may already have run. If a third value has since
+            // replaced it, a retry must not replace its only backup with a fresh refusal.
+            if env.sandbox && mention_ids.contains(&c.id)
+                && matches!(i.status, ItemStatus::InProgress | ItemStatus::Changed)
+                && let Some(backup) = &i.reg_backup
+                && (i.status == ItemStatus::Changed || i.target != c.target || !crate::mentions::review::unchanged(&i.target, backup))
+            {
+                if i.status == ItemStatus::InProgress {
+                    i.status = ItemStatus::Changed;
+                    i.detail = Some(CHANGED.into());
+                    i.at_ms = now_ms().max(i.at_ms + 1);
+                }
+                continue;
+            }
         }
         // A replaced record never keeps (or goes back to) an `at_ms` a restore could be bound to, even with the clock set back.
         let old_at = op.items.iter().find(|i| i.candidate_id == c.id).map(|i| i.at_ms);
@@ -1461,12 +1477,20 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             // compared handle if one shows up.
             Target::RegKey { key } => registry::delete_key(key),
             Target::RegValue { key, name } => registry::delete_value(key, name),
+            Target::RegRevert { key, previous, .. } if mention_ids.contains(&c.id) => match &ident {
+                Ident::Value { val } => registry::edit_value(key, val, previous).map(|same| changed = !same),
+                _ => Err(std::io::Error::other("no Environment value was judged")),
+            },
             Target::RegRevert { key, name, previous } => registry::write_value(key, &RegVal { name: name.clone(), ..previous.clone() }),
         };
         match result {
             Ok(()) if changed || gone == paths::Gone::Other => {
                 rec.status = ItemStatus::Changed;
                 rec.detail = Some(CHANGED.into());
+                if mention_ids.contains(&c.id) {
+                    rec.reg_backup = None;
+                    rec.unblocked_ms = None;
+                }
                 rec.quarantine = None; // nothing was moved
                 rec.no_copy = None; // nothing was deleted
             }
@@ -2079,6 +2103,9 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
         t => match &item.reg_backup {
             None => None,
             Some(backup) => {
+                if let Some(result) = crate::mentions::review::restore_list(env, t, backup) {
+                    return Some(result);
+                }
                 // a lifted key or value (`ItemRecord.unblocked_ms`) was removed past exactly these blocks; the backup is the user's own capture
                 if item.unblocked_ms.is_none() && !registry_blocks(env, t).is_empty() && !crate::mentions::review::restorable(env, t, backup) {
                     Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))))

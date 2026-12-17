@@ -1,6 +1,9 @@
-//! Model an edit in memory, retaining the exact bytes after the string.
+//! Select and restore individual Environment list entries. The string and its raw suffix
+//! (the first NUL and any trailing bytes) are kept separate throughout.
+// shortcut: sandbox edits send no WM_SETTINGCHANGE broadcast. Decide how to refresh running
+// programs only after the real-machine measurements and a separate release decision.
 use super::{Check, Judge, MAX_DATA, local};
-use crate::model::{RegPath, RegVal};
+use crate::model::{Candidate, EvidenceCode, Group, Hive, Ident, RegPath, RegVal, RestoreStatus, Target, View};
 use crate::{references, registry, scan};
 use winreg::enums::KEY_READ;
 
@@ -26,8 +29,7 @@ fn indirect(raw: &str, roots: &[RegPath]) -> Check<bool> {
     Ok(false)
 }
 
-/// None denotes a whole, non-reserved variable. A list always retains its type, even if emptied.
-fn edited(v: &RegVal, mut ours: impl FnMut(&str) -> Check<bool>) -> Check<Option<RegVal>> {
+fn split_text(v: &RegVal) -> Check<(String, &[u8])> {
     if v.name.is_empty() || !matches!(v.kind, 1 | 2) || v.data.len() > MAX_DATA {
         return Err("unsupported environment value");
     }
@@ -36,12 +38,24 @@ fn edited(v: &RegVal, mut ours: impl FnMut(&str) -> Check<bool>) -> Check<Option
     }
     let body: Vec<_> = v.data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).take_while(|u| *u != 0).collect();
     let raw = String::from_utf16(&body).map_err(|_| "invalid UTF-16")?;
+    if raw.split(';').any(|p| !p.matches('"').count().is_multiple_of(2)) {
+        return Err("unbalanced quotes");
+    }
+    Ok((raw, &v.data[body.len() * 2..]))
+}
+
+fn rebuilt(v: &RegVal, text: &str, suffix: &[u8]) -> RegVal {
+    let mut data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    data.extend_from_slice(suffix);
+    RegVal { name: v.name.clone(), kind: v.kind, data }
+}
+
+/// None denotes a whole, non-reserved variable. A list always retains its type, even if emptied.
+fn edited(v: &RegVal, mut ours: impl FnMut(&str) -> Check<bool>) -> Check<Option<RegVal>> {
+    let (raw, suffix) = split_text(v)?;
     let mut keep = Vec::new();
     let mut removed = false;
     for part in raw.split(';') {
-        if !part.matches('"').count().is_multiple_of(2) {
-            return Err("unbalanced quotes");
-        }
         if !part.trim().is_empty() && ours(part)? {
             removed = true;
         } else {
@@ -58,9 +72,98 @@ fn edited(v: &RegVal, mut ours: impl FnMut(&str) -> Check<bool>) -> Check<Option
         }
         return Ok(None);
     }
-    let mut data: Vec<u8> = keep.join(";").encode_utf16().flat_map(u16::to_le_bytes).collect();
-    data.extend_from_slice(&v.data[body.len() * 2..]);
-    Ok(Some(RegVal { data, ..v.clone() }))
+    Ok(Some(rebuilt(v, &keep.join(";"), suffix)))
+}
+
+/// Difference in original order. A valid edit may only omit complete, nonempty pieces.
+/// An empty result can mean one empty piece survived or all nonempty pieces were removed.
+fn removed(before: &RegVal, after: &RegVal) -> Option<Vec<String>> {
+    if before.name != after.name || before.kind != after.kind {
+        return None;
+    }
+    let (old, old_suffix) = split_text(before).ok()?;
+    let (new, new_suffix) = split_text(after).ok()?;
+    if old_suffix != new_suffix || (!old.contains(';') && !before.name.eq_ignore_ascii_case("path")) {
+        return None;
+    }
+    let mut kept = new.split(';').peekable();
+    if new.is_empty() && !old.split(';').any(str::is_empty) {
+        kept.next();
+    }
+    let mut entries = Vec::new();
+    for piece in old.split(';') {
+        if kept.next_if_eq(&piece).is_none() {
+            if piece.trim().is_empty() {
+                return None;
+            }
+            entries.push(piece.to_owned());
+        }
+    }
+    (kept.next().is_none() && !entries.is_empty()).then_some(entries)
+}
+
+/// Display and confirmation only. A trace revert always keeps its own confirmation, even
+/// when its name resembles an environment variable. Apply checks the actual live unit.
+pub fn list_entries(c: &Candidate) -> Option<Vec<String>> {
+    let (Target::RegRevert { key, name, previous }, Ident::Value { val }) = (&c.target, &c.ident) else { return None };
+    if c.group != Group::Registry || key.hive != Hive::Hkcu || key.view != View::V64
+        || *name != val.name || c.evidence.iter().any(|e| e.code == EvidenceCode::TraceModified)
+    {
+        return None;
+    }
+    let base = registry::sandbox_base(&key.path)?;
+    let place = key.path[base.len()..].to_ascii_lowercase();
+    if !matches!(place.as_str(), r"\envuser" | r"\envmachine") {
+        return None;
+    }
+    removed(val, previous)
+}
+
+/// Only restore the whole backup over our own exact edit. Otherwise keep today's order,
+/// spelling and suffix, appending each still-missing original entry at most once.
+pub(in crate::mentions) fn restore(key: &RegPath, before: &RegVal, after: &RegVal) -> (RestoreStatus, Option<String>) {
+    use RestoreStatus::*;
+    let Some(entries) = removed(before, after) else {
+        return (Failed, Some("invalid Environment list backup".into()));
+    };
+    let conflict = || (Conflict, Some(format!("environment list changed or missing: {}", entries.join(";"))));
+    let live = match registry::read_value(key, &before.name) {
+        Ok(v) if v.kind == before.kind => v,
+        Ok(_) => return conflict(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return conflict(),
+        Err(e) => return (Failed, Some(e.to_string())),
+    };
+    if &live == before {
+        return (Restored, None);
+    }
+    let (new, detail) = if &live == after {
+        (before.clone(), None)
+    } else {
+        let Ok((mut text, suffix)) = split_text(&live) else { return conflict() };
+        let mut have: std::collections::HashSet<_> = text.split(';').map(str::to_lowercase).collect();
+        for entry in &entries {
+            if have.insert(entry.to_lowercase()) {
+                if !text.is_empty() {
+                    text.push(';');
+                }
+                text.push_str(entry);
+            }
+        }
+        let new = rebuilt(&live, &text, suffix);
+        if new == live {
+            return (Restored, None);
+        }
+        if new.data.len() > MAX_DATA {
+            return conflict();
+        }
+        (new, Some("put at the end of the list".into()))
+    };
+    match registry::edit_value(key, &live, &new) {
+        Ok(true) => (Restored, detail),
+        Ok(false) => conflict(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => conflict(),
+        Err(e) => (Failed, Some(e.to_string())),
+    }
 }
 
 impl Judge<'_> {
@@ -94,6 +197,28 @@ mod tests {
         let mut data: Vec<_> = raw.encode_utf16().flat_map(u16::to_le_bytes).collect();
         data.extend([0, 0, 12, 0, 0, 0, 255]);
         RegVal { name: name.into(), data, kind: 2 }
+    }
+
+    #[test]
+    fn backup_difference_preserves_empty_entries_and_refuses_unrelated_edits() {
+        let v = |s| variable("Path", s);
+        for (old, left, entries) in [
+            ("A;B", "", vec!["A", "B"]),
+            (";A", "", vec!["A"]),
+            ("A;;B;", ";", vec!["A", "B"]),
+            ("A;B;C", "A;C", vec!["B"]),
+            ("A;A;B", "B", vec!["A", "A"]),
+        ] {
+            assert_eq!(removed(&v(old), &v(left)).unwrap(), entries);
+        }
+        for left in ["A;B", "A;;B", "B;;A", "A;Z"] {
+            assert!(removed(&v("A;;B"), &v(left)).is_none());
+        }
+        assert!(removed(&v("A;B"), &variable("Other", "B")).is_none());
+        assert!(removed(&v("A;B"), &RegVal { kind: 1, ..v("A") }).is_none());
+        let mut tail = v("B");
+        tail.data.pop();
+        assert!(removed(&v("A;B"), &tail).is_none());
     }
 
     #[test]

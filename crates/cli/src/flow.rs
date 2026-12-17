@@ -493,7 +493,9 @@ fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool) -> Vec<Str
     if select::is_system(&c.target) {
         notes.push("service/task: needs --confirm-system".into());
     }
-    if select::is_revert(&c.target) {
+    if let Some(entries) = uni_core::mentions::list_entries(c) {
+        notes.push(format!("remove list entries: {}", entries.join(";")));
+    } else if select::is_revert(c) {
         notes.push("revert: needs --confirm-reverts".into());
     }
     if c.no_copy {
@@ -532,6 +534,9 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
     }
     if let Some(w) = &plan.managers_unread {
         ctx.say(format!("note: Chocolatey could not be read ({w}); nothing is preselected"));
+    }
+    if let Some(reason) = &plan.mentions_cut {
+        ctx.say(format!("note: incomplete registry search ({reason})"));
     }
     for (i, c) in plan.candidates.iter().enumerate() {
         let notes = row_notes(i, c, missing, op.protected);
@@ -693,7 +698,7 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
     // services and tasks, and values put back, ask separately (the window's two dialogs)
     let (sys, rev, nc) = (
         plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_system(&c.target)),
-        plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_revert(&c.target)),
+        plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_revert(c)),
         plan.candidates.iter().filter(|c| ids.contains(&c.id) && c.no_copy).count(),
     );
     loop {

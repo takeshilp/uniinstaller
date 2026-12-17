@@ -164,3 +164,13 @@ Symptom: the GitHub release text of 0.9.0, 0.9.1 and 0.10.0 was one line (the ow
   an exact physical key address and reject linked trees.
 - `linked_sandbox_writes_stay_in_their_own_fixture` creates a link between two test keys, verifies that a read resolves,
   and checks that neither a value delete nor a create can change the second fixture.
+
+## Interrupted list edit followed by an external change (2026-12-17)
+
+- The retry of an interrupted sandbox Environment edit could discard the only backup after a user added an entry.
+- Recovery recognized the exact edited value. A third value missed that check. The retry then replaced the old record
+  with a refusal that had no backup.
+- Keep the original journal when the interrupted record is no longer the one reviewed. Mark it `Changed` and allow
+  the normal merge restore.
+- `an_interruption_followed_by_a_user_edit_keeps_the_only_backup_on_retry` reproduced the missing backup.
+  It checks two retries, the unchanged live user edit and restoration of the removed entry.

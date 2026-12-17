@@ -49,6 +49,12 @@ Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row that
 revert without `--confirm-reverts`, a row deleted without a copy (another local NTFS drive, `Candidate.noCopy`, docs/no-copy.md) without
 `--confirm-no-copy`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
+**Sandbox registry review.** For an integrated plan, `review` names any incomplete search and describes the individual
+Environment entries to remove. Such an edit is a registry row and keeps the normal `--seen` binding. It needs no
+`--confirm-reverts` flag. A traced change still needs that confirmation, including a value named `Path`.
+An untied vendor value needs an explicit row number. A real machine keeps the separate read-only `mentions` report
+and the existing rights rules. See `docs/mentions.md`.
+
 **Rights rows.** A row needs rights when its target does (service, task, firewall rule, HKLM and policy registry) or when the scan marked the path row `needsRights`
 (this process could not open the path for deleting, outside the user's profile; docs/elevation.md, "Rows that need rights"): `select::needs_rights_row`. Without rights
 (`rights_missing`: not the sandbox, not elevated, a user-store operation) such a row is not in `--select default`, and an explicit choice of it is refused (exit 2).

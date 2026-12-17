@@ -9,8 +9,8 @@ pub fn is_system(t: &Target) -> bool {
     matches!(t, Target::Service { .. } | Target::Task { .. })
 }
 
-pub fn is_revert(t: &Target) -> bool {
-    matches!(t, Target::RegRevert { .. })
+pub fn is_revert(c: &Candidate) -> bool {
+    matches!(c.target, Target::RegRevert { .. }) && uni_core::mentions::list_entries(c).is_none()
 }
 
 /// Rows only a process with administrator rights can change: services, tasks, firewall rules and registry records under HKLM or `Software\Policies`.
@@ -75,7 +75,7 @@ pub fn parse_rows(spec: &str, rows: usize) -> R<Vec<usize>> {
 fn guard(c: &Candidate, ok: &Confirms) -> Option<&'static str> {
     if is_system(&c.target) && !ok.system {
         Some("it is a service or a task; add --confirm-system")
-    } else if is_revert(&c.target) && !ok.reverts {
+    } else if is_revert(c) && !ok.reverts {
         Some("it puts back an old registry value; add --confirm-reverts")
     } else if c.no_copy && !ok.no_copy {
         Some("it is deleted without a copy and cannot be restored; add --confirm-no-copy")
@@ -174,7 +174,7 @@ pub fn apply_ids(plan: &Plan, select: Option<&str>, unblock: Option<&str>, right
         if is_system(&c.target) && !ok.system {
             return Err(refused(format!("row {row} is a service or a task: add --confirm-system to remove it")));
         }
-        if is_revert(&c.target) && !ok.reverts {
+        if is_revert(c) && !ok.reverts {
             return Err(refused(format!("row {row} puts back an old registry value: add --confirm-reverts to do it")));
         }
         if c.no_copy && !ok.no_copy {
@@ -268,6 +268,28 @@ mod tests {
             candidates: c, trace: None, other_users: vec![], references: None, packages_unread: None, saves: vec![], managers_unread: None, lookalikes: vec![],
             mention_ids: None, mentions_cut: None,
         }
+    }
+
+    #[test]
+    fn only_a_verified_list_edit_avoids_the_trace_confirmation() {
+        let make = |s: &str| RegVal { name: "Path".into(), kind: 2, data: s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let key = RegPath::new(Hive::Hkcu, View::V64, r"Software\uniinstaller-tests\cli\EnvUser");
+        let target = Target::RegRevert { key, name: "Path".into(), previous: make("B") };
+        let mut c = cand("r", target, true, false);
+        c.group = Group::Registry;
+        c.ident = Ident::Value { val: make(r"C:\Owned;B") };
+        let ok = Confirms { system: false, reverts: false, no_copy: false };
+        assert_eq!(default_rows(&plan(vec![c.clone()]), false, &ok), vec![0]);
+        c.group = Group::Revert;
+        assert!(is_revert(&c));
+        c.group = Group::Registry;
+        c.evidence.push(Evidence { code: EvidenceCode::TraceModified, points: 50, detail: "trace".into() });
+        assert!(is_revert(&c));
+        assert!(apply_ids(&plan(vec![c.clone()]), Some("1"), None, false, ELEV, &ok).unwrap_err().msg.contains("--confirm-reverts"));
+        c.evidence.clear();
+        let Target::RegRevert { key, .. } = &mut c.target else { unreachable!() };
+        key.path = r"Software\Vendor\EnvUser".into();
+        assert!(is_revert(&c));
     }
 
     #[test]
