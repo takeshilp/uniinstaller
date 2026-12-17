@@ -1193,7 +1193,7 @@ struct Input<'a> {
     package: bool,
 }
 
-fn read_user_roots(env: &Env) -> bool {
+pub(crate) fn read_user_roots(env: &Env) -> bool {
     env.sandbox || user_roots_allowed(crate::elevation::is_elevated(), crate::elevation::user_sid().ok().as_deref(), crate::open::shell_user_sid().as_deref())
 }
 

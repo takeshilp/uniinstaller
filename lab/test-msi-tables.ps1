@@ -69,3 +69,33 @@ $ordinary = @{ installed = @{ keyFile = 1; extraFile = 1; registry = 3 }; contro
 Assert-LabMsiCoverage 'msi-bare-x86' $ordinary
 Assert-LabMsiCoverage 'msi-located' $ordinary
 Write-Output 'MSI table comparison passed'
+
+function Test-RunReport([scriptblock]$Edit = {}, [string]$Refuse = '') {
+    $root = 'Software\Microsoft\Windows\CurrentVersion\Run'
+    $id = Norm-Id "value:hkcu64:$root|Tray"
+    $file = 'Z:\Sample\demo.exe'
+    $manifest = @{ paths = @(@{ path = $file; folder = $false }) }
+    $row = @{ key = @{ hive = 'hkcu'; view = '64'; path = $root }; kind = 'run'; value = 'Tray'; missing = $true; path = $file }
+    $plan = @{ installDirStatus = @{ type = 'notSet' }; references = @{ found = @($row) }; candidates = @(@{ id = 'key:hkcu64:software\sample' }) }
+    $snap = @{}
+    foreach ($stage in 's1','s2','s3','s4','s4r','s5') { $snap[$stage] = @{ $id = "v`tString|abc" } }
+    $snap.s1[(Norm-Id "path:$file")] = "f`tdata"
+    . $Edit
+    try { Assert-LabMsiRunReport $plan $manifest $snap 'Tray' }
+    catch {
+        if ($Refuse -and $_.Exception.Message.Contains($Refuse)) { return }
+        throw
+    }
+    if ($Refuse) { throw "missing refusal: $Refuse" }
+}
+Test-RunReport
+Test-RunReport { $plan.installDirStatus.type = 'rejected' } 'no install folder'
+Test-RunReport { $snap.s2[(Norm-Id "path:$file")] = "f`tdata" } 'did not disappear'
+Test-RunReport { $plan.references.found = @() } 'expected one Run reference'
+Test-RunReport { $row.missing = $false } 'expected one Run reference'
+Test-RunReport { $row.path = 'Z:\Sample\other.exe' } 'expected one Run reference'
+Test-RunReport { $row.key.hive = 'hklm' } 'another value'
+Test-RunReport { $plan.candidates += @{ id = $id; selected = $false } } 'offered for removal'
+Test-RunReport { $snap.s3.Remove($id) } 'changed in s3'
+Test-RunReport { $snap.s5[$id] = 'other' } 'changed in s5'
+Write-Output 'MSI startup report checks passed'

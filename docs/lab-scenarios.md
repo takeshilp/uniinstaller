@@ -63,6 +63,8 @@ What each Windows Sandbox lab scenario and analyzer rule proves, with the measur
   2 leftovers found of 2, 0 false deletions, restore ok, `msiEvidence` 1. `msi-bare-x86`: `Lab Msi Bare` under Program Files (x86) now offered at
   Review 50 and removed (4 found of 5, before 3; the gap is gone; the missed one is the tray Run value). Every other row and every Candidates and
   Applied items table equals the full run 20261126-205830, apart from the added `msiEvidence` line.
+- [MSI startup report](msi.md#missing-msi-startup-target) (`msiRunReport`, rule 51). In `msi-bare-x86` the missing
+  file is reported with the exact tray value. It must be absent from the candidate list and unchanged through restore.
 - [MSI table comparison](msi.md#msi-table-comparison) (`msiTables`, rule 50). The three rule 23 scenarios request
   `msi-tables.json`. `msi-keep` adds files to the permanent and shared components and a permanent HKLM value.
   All three positive controls must survive. Missing rows, a different product, unexpected key files, unverified

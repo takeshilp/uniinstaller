@@ -159,6 +159,17 @@ impl Existing {
     }
 }
 
+/// A traced installation can already account for a Run value even without an install folder.
+/// Reuse the physical key comparison so an alias cannot show it again as report-only.
+pub(crate) fn omit_offered_values(rows: &mut Vec<Reference>, candidates: &[Candidate]) {
+    if rows.is_empty() || candidates.is_empty() {
+        return;
+    }
+    let prefix = current_user_prefix();
+    let existing = Existing::from_plan(candidates, &prefix);
+    rows.retain(|r| !existing.overlaps(&phys_of(&r.key, &prefix), Some(&r.value)));
+}
+
 fn collect(env: &Env, rules: &Rules, candidates: &[Candidate], found: Walked) -> (Vec<Checked>, Option<String>) {
     let Walked { acc, cut } = found;
     let mut why = match cut {

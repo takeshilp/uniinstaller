@@ -82,17 +82,38 @@ Lexical, on parsed paths.
   the thread cannot start, the read runs on the scan thread. An early return between the spawn and the join (only `msi::Live::read` failing in a
   scan with a Windows Installer manifest) leaves the thread to finish on its own: it only reads and holds an `Env` clone.
 
+## MSI startup commands
+
+A post-uninstall [MSI scan without an installation folder](msi.md#missing-msi-startup-target) has a narrower
+report. `references::msi_runs` reads only `Env.run_roots` (HKCU and both HKLM views). An inaccessible root,
+an interrupted enumeration or HKCU under another administrator is listed as unchecked. There is no general
+registry walk, COM lookup or event-log check here.
+
+The first word must be a quoted executable followed by whitespace or the end of the command, or a single
+unquoted token. Match the first word literally and case-insensitively against the saved absolute EXE key
+paths. Never expand variables, resolve hosts, guess a prefix, match an argument or probe a path from the
+Run text. Check the saved path only after a match. It must pass the MSI zone checks, have no competing
+application anchor, live Installer block or SharedDLLs claim, and be verifiably absent below a plain local
+NTFS path. A link, missing volume, uncertain read or still present file gives no record.
+
+A trusted installation trace can already account for a Run value. The report excludes those candidates by
+physical key and case-insensitive value name before grouping, even if another value opens the same EXE.
+The card explains the limited scope and shows the value name and target. Arguments are discarded. The report
+shares the normal sort and caps. The sandbox tests in `tests/msi.rs` compare candidate lists, reload the report
+and verify the value across apply and restore. GUI fixtures are `msirun` and `msirunself`.
+
 ## Data model and downgrade
 `Plan.references: Option<References>` (`serde(default, skip_serializing_if = "Option::is_none")`): `References { found, unchecked, dropped,
 droppedKeys, error? }`, `Reference { kind, key, value, label, path, missing }`, `Unchecked { kind, key, denied, detail }`, `RefKind` as
-`firewall` / `handler` / `com` / `eventSource` / `other`. None, and absent from the JSON, when the scan had no confirmed folder and no picked file.
+`firewall` / `handler` / `com` / `eventSource` / `run` / `other`. With no reference target the field is omitted,
+except when the MSI startup check has a hit or an unchecked root.
 No schema bump: older builds ignore the field, and plans with a target now carry it. `RefKind::Other` (`serde(other)`) keeps operations loadable
 when a later build adds kinds. Records are sorted by kind, key, value and path.
 
 ## Invariants
-- The records are never candidates and nothing can reach one: the helper protocol (candidate ids only) and plan binding (`created_ms`) did not change,
-  and the only candidate under a reference root is a dangling handler `shell` key seeded by `scan.rs` K2 and judged by `references::shell_problem`
-  (docs/handlers.md).
+- Report records have no candidate IDs. The helper protocol and plan binding (`created_ms`) are unchanged.
+  With a confirmed folder, [handler shells](handlers.md) and [local firewall rules](firewall.md) have separate
+  candidate checks. The no-folder MSI report is appended after both sections.
 - `tests/references.rs::only_dangling_records_become_candidates`: every candidate under a reference root is a `Handlers` `RegKey` accepted by
   `safety::handler_base` and there are exactly the two seeded shells; ids built from the records (`<verb>\command` keys and values) are ignored by apply;
   the CLSID-32 and EventLog stand-ins are equal after the scan, the apply and the restore, and `classes[0]` after the scan and the restore. The firewall rules

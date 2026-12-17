@@ -10,7 +10,8 @@
   window.__themeCalls = [];
   const shotName = new URLSearchParams(location.search).get('shot') || 'list';
   const mentRows = shotName.startsWith('mentrows');
-  const reviewShot = mentRows || shotName.startsWith('mentions');
+  const msiRun = ['msirun', 'msirunself'].includes(shotName);
+  const reviewShot = mentRows || msiRun || shotName.startsWith('mentions');
   const is = (...names) => names.includes(shotName) || (reviewShot && names.includes('reviewop'));
   const never = () => new Promise(() => {});
   const P = 'C:\\Users\\user\\AppData';
@@ -892,7 +893,7 @@
   // ORPH-MOCK-END
   // MENTIONS-MOCK-BEGIN: "Mentions in the registry" (docs/mentions.md), the card of the review. Shots (all open the review like reviewop, then open the card): mentions, mentionsbusy,
   // mentionsnone, mentionspartial, mentionsfail, mentionsbidi, mentionsadmin, mentionsnotrun, mentionscsv, mentionscsverr; self-tests `mentionsself`, `mentionscancelself` and `mentionscsvself`.
-  if (shotName.startsWith('mentions')) {
+  if (msiRun || shotName.startsWith('mentions')) {
     const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
     const hk = (p, hive, view) => ({ hive: hive || 'hkcu', view: view || 64, path: p });
     const BSLM = String.fromCharCode(92), F = 'C:' + BSLM + 'Program Files' + BSLM + 'Blue Notes';
@@ -910,6 +911,14 @@
       m(hk('Software\\Fabrikam\\Cloud Sync\\Plugins', 'hklm'), 'BlueNotes', 'data', 'other', F + '\\plugin.dll', { owner: 'Fabrikam Inc.' }),
       m(hk('Software\\Fabrikam\\Cloud Sync\\Plugins', 'hklm', 32), 'BlueNotes', 'data', 'other', F + '\\plugin32.dll', { owner: 'Fabrikam Inc.' }),
     ];
+    if (msiRun) {
+      const value = is('msirunself') ? 'Tray\u202E.exe' : 'Blue Notes Tray';
+      const run = { kind: 'run', key: hk('Software\\Microsoft\\Windows\\CurrentVersion\\Run'), value, label: value, path: F + '\\bluenotes.exe', missing: true };
+      Object.assign(plan, { installDir: null, installDirStatus: { type: 'notSet' }, corroborated: false, otherUsers: [], trace: null,
+        references: { found: is('msirunself') ? [run, ...[32, 64].map((view) => ({ ...run, key: hk(run.key.path, 'hklm', view) }))] : [run],
+          unchecked: [], droppedKeys: 0, dropped: 0, error: null },
+        candidates: plan.candidates.filter((x) => x.group === 'data') });
+    }
     if (is('mentionsself')) {
       for (const view of [64, 32]) found.push(m(hk('Software\\Contoso\\Blue Notes\\Settings', 'hklm', view), 'Machine' + view, 'data', 'program', F));
     }
@@ -922,7 +931,7 @@
       if (is('mentionspartial')) return rep({ cut: 'deadline', denied: 108, deniedKeys: [hk('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication', 'hklm'), hk('SAM', 'hklm')], vanished: 2, spellings: [F, 'C:\\Program Files\\BLUENO~1'], formsDropped: ['C:\\PROGRA~1\\BLUENO~1'], notWalked: [hk('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\SideBySide', 'hklm')], keys: 1500000, ms: 20000 });
       if (is('mentionsbidi')) return rep({ found: [m(hk('Software\\Contoso\\Evil\u202Etxt.exe\\Key'), 'Val\u202Eue', 'data', 'program', F + '\\a\u202Eb.exe'), m(hk('Software\\Contoso\\=HYPERLINK("http://e")'), null, 'keyName', 'program', 'C:#Program Files#Blue Notes')] });
       if (is('mentionsadmin')) return rep({ userSkipped: true, found: found.filter((x) => x.key.hive === 'hklm') });
-      if (is('mentionsnotrun')) return rep({ why: 'noFolder', folder: null, spellings: [], found: [], links: 0, keys: 0, ms: 0 });
+      if (msiRun || is('mentionsnotrun')) return rep({ why: 'noFolder', folder: null, spellings: [], found: [], links: 0, keys: 0, ms: 0 });
       return rep({ denied: 108, deniedKeys: [hk('SAM', 'hklm')] });
     };
     const ment = window.__ment = { ticket: 0, hold: is('mentionsself'), resolvers: [], next: null, save: is('mentionscsverr') ? 'stale' : 'ok' };
@@ -2298,7 +2307,7 @@
     if (s === 'unblockdialog') { for (const id of ['ub1', 'rc1']) { const b = document.querySelector('input[data-act="toggle"][data-id="' + id + '"]'); b.click(); await wait(60); } await click('[data-act="apply"]'); }
     if (s === 'lookalikecands') { await wait(300); await click('[data-act="expand"][data-group="lookalike"]'); document.querySelector('#grp-lookalike').scrollIntoView({ block: 'center' }); await wait(100); }
     if (s === 'blocked') await click('[data-act="expand"][data-group="data"]');
-    if (['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewfwsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
+    if (!msiRun && ['reviewall', 'reviewallnarrow', 'reviewop', 'reviewallsb', 'reviewfwsb', 'reviewwarn', 'reviewbrowsersb'].includes(s)) { await wait(300); await expandAll(); }
     if (s === 'rights' || s === 'rightsop' || s === 'rightsopsb') { await wait(300); for (const g of ['registry', 'services', 'handlers']) await click('[data-act="expand"][data-group="' + g + '"]'); }
     if (s === 'applying') { await wait(300); await click('[data-act="apply"]'); }
     if (s === 'modalsb') { await wait(300); await click('[data-act="toggle-group"][data-group="services"]'); await click('[data-act="apply"]'); }
@@ -2803,6 +2812,31 @@
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // ORPH-SHOTS-END
     const controlsAtRight = () => Math.abs(document.querySelector('[data-act="win-close"]').getBoundingClientRect().right - document.documentElement.clientWidth) <= 1;
+    if (msiRun) {
+      const toggle = () => document.querySelector('[data-group="references"]');
+      const count = () => [document.querySelector('h1.big')?.textContent, document.querySelector('p.count')?.textContent, document.querySelectorAll('#revlist input:checked').length].join('|');
+      const data = () => document.querySelector('[data-act="toggle-group"][data-group="data"]');
+      if (is('msirunself') && data()?.checked) await click('[data-act="toggle-group"][data-group="data"]');
+      const before = count();
+      await click('[data-act="expand"][data-group="references"]');
+      toggle()?.scrollIntoView({ block: 'center' }); await wait(200);
+      if (is('msirunself')) {
+        const card = document.querySelector('#grp-references');
+        const text = card?.textContent || '';
+        const out = [];
+        const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+        ok('shows the Run entry, its missing target and the narrow scope', /Автозапуск/.test(text) && /bluenotes\.exe/.test(text) && /Файла нет/.test(text) && /Папка программы неизвестна/.test(text) && /MSI/.test(toggle()?.title));
+        ok('shows the startup scope without a hover', /для текущего пользователя/.test(text));
+        ok('distinguishes both machine views for the same file and value name', /для всех пользователей, 32 бит/.test(text) && /для всех пользователей, 64 бит/.test(text));
+        ok('groups three commands by the same absent file', /3 записи/.test(toggle()?.textContent) && /1 файл/.test(toggle()?.textContent));
+        ok('escapes direction changes in labels and tooltips', /U\+202E/.test(text) && !card.innerHTML.includes('\u202E'));
+        ok('does not imply an event log or a firewall scan', !/Security|брандмауэр/.test(text + toggle()?.title));
+        ok('no delete, select or navigation action in the report', !!card && !card.querySelector('input, button, [data-act], a'));
+        toggle()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })); await wait(180);
+        ok('expanding and Ctrl+A leave an unchecked group alone', !!card && data()?.checked === false && count() === before);
+        document.body.insertAdjacentHTML('beforeend', '<pre id="selftest">' + out.join('\n') + '</pre>');
+      }
+    }
     // MENT-SHOTS-BEGIN: the mentions card. Shots: mentions* open the review (reviewop path), then the card; `mentionsself` is the self-test.
     if (shotName.startsWith('mentions') && shotName !== 'mentionsself') {
       await wait(500); await click('[data-act="expand"][data-group="mentions"]'); await wait(300);

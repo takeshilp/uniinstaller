@@ -106,3 +106,28 @@ function Assert-LabMsiCoverage([string]$Name, $Counts) {
         if ($count -ne $expected[$metric]) { throw "MSI fixture $metric expected $($expected[$metric]), observed $count" }
     }
 }
+
+# The x86 fixture has exactly one registered key file and a runtime Run command for it.
+# Both coverage and non-removal matter. A miss in the candidate counts stays a miss.
+function Assert-LabMsiRunReport($Plan, $Manifest, $Snapshots, [string]$Name) {
+    $id = Norm-Id "value:hkcu64:software\microsoft\windows\currentversion\run|$Name"
+    if ($Plan.installDirStatus.type -ne 'notSet' -or $Plan.installDir -or @($Manifest.paths).Count -ne 1 -or $Manifest.paths[0].folder) {
+        throw 'expected one MSI key file and no install folder'
+    }
+    $exe = Norm-Id "path:$($Manifest.paths[0].path)"
+    if (-not $Snapshots.s1.ContainsKey($exe) -or $Snapshots.s2.ContainsKey($exe)) { throw 'MSI key file did not disappear' }
+    $found = @($Plan.references.found)
+    if ($found.Count -ne 1 -or $found[0].kind -ne 'run' -or $found[0].missing -ne $true -or (Norm-Id "path:$($found[0].path)") -cne $exe) {
+        throw 'expected one Run reference to the missing MSI key file'
+    }
+    $key = $found[0].key
+    $seen = Norm-Id "value:$($key.hive)$($key.view):$($key.path)|$($found[0].value)"
+    if ($seen -cne $id) { throw 'MSI Run report names another value' }
+    foreach ($candidate in $Plan.candidates) {
+        if ((Norm-Id $candidate.id) -ceq $id) { throw 'reported Run value offered for removal' }
+    }
+    if (-not ([string]$Snapshots.s1[$id]).StartsWith("v`t")) { throw 'Run value absent before native uninstall' }
+    foreach ($stage in 's2','s3','s4','s4r','s5') {
+        if ($Snapshots[$stage][$id] -cne $Snapshots.s1[$id]) { throw "Run value missing or changed in $stage" }
+    }
+}

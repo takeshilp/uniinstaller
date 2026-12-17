@@ -1197,6 +1197,14 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         try { Assert-LabMsiCoverage $Name $mt } catch { Add-Reason 'ERROR' $_.Exception.Message }
     }
 
+    # Rule 51. A missing MSI executable with no install folder can explain a Run value only in the report.
+    if ($sc.msiRunReport) {
+        try {
+            Assert-LabMsiRunReport $plan $op.msi $snap $sc.msiRunReport
+            $res['msiRun'] = 'one exact startup reference shown, no candidate, unchanged through restore'
+        } catch { Add-Reason 'FAIL' $_.Exception.Message }
+    }
+
     # Rule 38 (inno scenarios, docs/inno.md): the begin step read the program's Inno Setup log. The manifest exists and holds the expected paths and none of the excluded
     # ones (a shared file, a file with an ExistedBeforeInstall record), no machine path for a log the user can write; the offered candidates carry the innoLog evidence
     # with the expected total score and are pre-ticked (D1); a vendor folder that holds another logged folder is not a candidate. (Control objects: rule 1 and the owned/control lists.)
@@ -1651,7 +1659,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'msiRun', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

@@ -976,6 +976,7 @@ impl Who {
                     RefKind::Handler => WhoSource::Handler,
                     RefKind::Com => WhoSource::Com,
                     RefKind::EventSource => WhoSource::EventSource,
+                    RefKind::Run => WhoSource::Run,
                     RefKind::Other => continue,
                 };
                 let place = if x.value.is_empty() { x.key.display() } else { format!("{} \u{2192} {}", x.key.display(), x.value) };
@@ -987,6 +988,7 @@ impl Who {
                     RefKind::Handler => WhoSource::Handler,
                     RefKind::Com => WhoSource::Com,
                     RefKind::EventSource => WhoSource::EventSource,
+                    RefKind::Run => WhoSource::Run,
                     RefKind::Other => continue,
                 };
                 let why = if u.denied { WhyUnchecked::Denied } else { WhyUnchecked::Error };

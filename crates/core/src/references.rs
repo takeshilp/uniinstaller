@@ -180,6 +180,97 @@ pub fn find_no_disk(env: &Env, target: &Path, folder: bool) -> References {
     find_with(env, target, folder, &|_: &Path| Err(io::Error::other("not looked at")))
 }
 
+/// Only a literal first executable. The regular program parser can legitimately guess an unquoted
+/// prefix or return a host's argument. Neither is evidence for an MSI with no folder.
+fn run_exe(cmd: &str) -> Option<&str> {
+    if cmd.len() > MAX_TEXT || cmd.contains(['\0', '\u{fffd}']) {
+        return None;
+    }
+    let s = cmd.trim_start_matches([' ', '\t']);
+    let exe = if let Some(q) = s.strip_prefix('"') {
+        let (first, rest) = q.split_once('"')?;
+        if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        first
+    } else {
+        s.split([' ', '\t']).next()?
+    };
+    (!exe.contains('%') && exe.to_ascii_lowercase().ends_with(".exe")).then_some(exe)
+}
+
+/// Walk the saved, zone-checked path from the volume down. Stop before any link, including a
+/// junction whose target disappeared. An offline drive or an unreadable component proves nothing.
+fn missing_key_file(p: &Path) -> bool {
+    let mut parts = p.ancestors().collect::<Vec<_>>().into_iter().rev();
+    let Some(root) = parts.next() else { return false };
+    if !crate::paths::local_ntfs_at(root) || !crate::paths::is_real_dir(root) || !crate::paths::is_canonical(root) {
+        return false;
+    }
+    for part in parts {
+        match crate::paths::is_reparse(part) {
+            Ok(false) => {}
+            Ok(true) => return false,
+            Err(e) => return e.kind() == io::ErrorKind::NotFound,
+        }
+    }
+    false
+}
+
+/// A fallback for a post-uninstall MSI scan with no folder. Never turn a Run value into a path
+/// to probe: look up the literal spelling first, then check only the key file saved at begin.
+// shortcut: only direct, literal Run commands for absent MSI EXE key files on local NTFS. Extend
+// to other places or spellings only after a measured miss with independently verified ownership.
+pub(crate) fn msi_runs(env: &Env, m: &MsiManifest, candidates: &[Candidate], eligible: impl Fn(&Path) -> bool) -> Option<References> {
+    let mut targets = BTreeMap::new();
+    for x in m.paths.iter().filter(|x| !x.folder) {
+        let Some(s) = x.path.to_str() else { continue };
+        if s.to_ascii_lowercase().ends_with(".exe") && crate::msi::key_path_strict(s).is_some() {
+            targets.insert(s.to_lowercase(), (x.path.as_path(), None));
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    let user = crate::mentions::read_user_roots(env);
+    let kind = RefKind::Run;
+    let (mut found, mut unchecked, mut dropped) = (Vec::new(), Vec::new(), 0);
+    for root in &env.run_roots {
+        let mut read = || -> io::Result<()> {
+            if root.hive == Hive::Hkcu && !user {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let key = match registry::open(root, KEY_READ) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                k => k?,
+            };
+            for v in key.enum_values() {
+                let (name, value) = v?;
+                if name.is_empty() || value.bytes.len() > MAX_TEXT * 2 + 2 || !value.bytes.len().is_multiple_of(2) {
+                    continue;
+                }
+                let Some(cmd) = registry::raw_text(&value) else { continue };
+                let Some(exe) = run_exe(&cmd) else { continue };
+                let Some((path, missing)) = targets.get_mut(&exe.to_lowercase()) else { continue };
+                if !*missing.get_or_insert_with(|| eligible(path) && missing_key_file(path)) {
+                    continue;
+                }
+                if found.len() < HARD_CAP {
+                    found.push(Reference { kind, key: root.clone(), label: clean(&name), value: name, path: path.to_path_buf(), missing: true });
+                } else {
+                    dropped += 1;
+                }
+            }
+            Ok(())
+        };
+        if let Err(e) = read() {
+            unchecked.push(Unchecked { kind, key: root.clone(), denied: e.kind() == io::ErrorKind::PermissionDenied, detail: e.to_string() });
+        }
+    }
+    crate::mentions::review::omit_offered_values(&mut found, candidates);
+    (!found.is_empty() || !unchecked.is_empty()).then(|| finish_report(found, unchecked, dropped, 0))
+}
+
 /// Verbs a menu entry can run without a plain `command` line: a COM handler or a submenu.
 const COM_VERB_VALUES: [&str; 4] = ["SubCommands", "ExtendedSubCommandsKey", "ExplorerCommandHandler", "DelegateExecute"];
 
@@ -798,20 +889,23 @@ impl<'a> Finder<'a> {
         }
     }
 
-    fn finish(mut self) -> References {
-        self.found.sort_by_cached_key(|r| (r.kind, r.key.display().to_lowercase(), r.value.to_lowercase(), norm(&r.path)));
-        let mut per: BTreeMap<RefKind, usize> = BTreeMap::new();
-        let mut dropped = self.dropped;
-        self.found.retain(|r| {
-            let n = per.entry(r.kind).or_default();
-            *n += 1;
-            dropped += usize::from(*n > MAX_PER_KIND);
-            *n <= MAX_PER_KIND
-        });
-        self.unchecked.sort_by_cached_key(|u| (u.kind, u.key.display().to_lowercase()));
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        References { found: self.found, unchecked: self.unchecked, dropped: count(dropped), dropped_keys: count(self.dropped_keys), error: None }
+    fn finish(self) -> References {
+        finish_report(self.found, self.unchecked, self.dropped, self.dropped_keys)
     }
+}
+
+fn finish_report(mut found: Vec<Reference>, mut unchecked: Vec<Unchecked>, mut dropped: usize, dropped_keys: usize) -> References {
+    found.sort_by_cached_key(|r| (r.kind, r.key.display().to_lowercase(), r.value.to_lowercase(), norm(&r.path)));
+    let mut per: BTreeMap<RefKind, usize> = BTreeMap::new();
+    found.retain(|r| {
+        let n = per.entry(r.kind).or_default();
+        *n += 1;
+        dropped += usize::from(*n > MAX_PER_KIND);
+        *n <= MAX_PER_KIND
+    });
+    unchecked.sort_by_cached_key(|u| (u.kind, u.key.display().to_lowercase()));
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    References { found, unchecked, dropped: count(dropped), dropped_keys: count(dropped_keys), error: None }
 }
 
 #[cfg(test)]
@@ -831,6 +925,32 @@ mod tests {
 
     fn prog(cmd: &str, files: &[&str]) -> Option<String> {
         program_of(cmd, &fs(files)).map(|p| p.to_string_lossy().to_string())
+    }
+
+    #[test]
+    fn run_requires_a_literal_first_exe() {
+        for cmd in [r"C:\a.exe", "  C:\\a.exe\t/x", r#""C:\a.exe" -x"#] {
+            assert_eq!(run_exe(cmd), Some(r"C:\a.exe"));
+        }
+        for cmd in [r"C:\a b\a.exe", r#""C:\a b\a.exe"x"#, r#""C:\a.exe"#, r"%TEMP%\a.exe", "C:\\a.exe\0ignored", r"a.cmd", r""] {
+            assert_eq!(run_exe(cmd), None, "{cmd}");
+        }
+        assert_eq!(run_exe(&format!(r"C:\a.exe {}", "x".repeat(MAX_TEXT))), None);
+    }
+
+    #[test]
+    fn missing_key_file_needs_plain_parents() {
+        let d = tempfile::tempdir().unwrap();
+        let base = crate::paths::canonical(d.path()).unwrap();
+        let target = base.join("real");
+        let link = base.join("redirect");
+        std::fs::create_dir(&target).unwrap();
+        crate::paths::make_junction(&link, &target).unwrap();
+        assert!(missing_key_file(&target.join("absent.exe")));
+        assert!(!missing_key_file(&link.join("absent.exe")));
+        std::fs::remove_dir(&target).unwrap();
+        assert!(!missing_key_file(&link.join("absent.exe")));
+        std::fs::remove_dir(&link).unwrap();
     }
 
     #[test]

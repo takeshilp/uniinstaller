@@ -143,3 +143,13 @@ Symptom: the full run 20261213-000426 ended FAIL with "the helper started throug
 - Cause. The row reader let the output of COM `Execute` and `Close` reach the PowerShell pipeline. The array used for the single-row check also counted method output.
 - Fix. Cast both method calls to `[void]`, check the code itself and log the table counts. Read the input package before installation so a bad query fails early.
 - Verified. Run `20261217-100040` read exactly one product code, 4 components, 7 files and 4 registry addresses. The code matched the independently captured manifest. Rule 50 and `msi-keep` passed.
+
+## MSI with no installation folder left an unexplained startup value (2026-12-17)
+- Symptom. `msi-bare-x86` kept `LabMsiBareTray`. The review did not show that the command pointed at an absent EXE.
+- Cause. This value was created after installation, outside the package tables. The ordinary Run scan requires
+  a folder or a picked file. The MSI supplied only a component key path.
+- Fix. Report an exact direct command for the absent, unclaimed key file after candidate construction.
+  Exclude a value already covered by an installation trace. Keep the candidate count and all removal rules.
+- Verified. Run `20261217-103851` showed the exact user value once, with four other candidates. The value
+  had the same type and contents in all six snapshots. `tests/msi.rs` also reproduces and checks the
+  duplicate trace case, including a second value that must still appear. See [rule 51](msi.md#missing-msi-startup-target).

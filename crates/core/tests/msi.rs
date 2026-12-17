@@ -245,6 +245,110 @@ fn leftovers_from_the_manifest() {
     }
 }
 
+#[test]
+fn missing_key_file_explains_run_without_adding_a_candidate() {
+    let f = Fixture::new();
+    let m = msi_app(&f);
+    let exe = m.pf.join(r"Msi Vendor\Msi Bare\app.exe");
+    let run = &f.env.run_roots[0];
+    let direct = format!("\"{}\" /tray /private-argument", exe.display().to_string().to_uppercase());
+    let op = begin(&f);
+    uninstall(&f, &m, &op);
+    let scan = || ops::scan_leftovers(&f.env, &op.id).unwrap();
+    let before = scan();
+    assert!(matches!(plan(&before).install_dir_status, DirStatus::NotSet {}));
+    assert!(plan(&before).references.is_none());
+    set(run, "Tray", &direct);
+    set(run, "Argument", &format!("other.exe {direct}"));
+    set(run, "Sibling", &format!("\"{}\" /tray", exe.with_file_name("other.exe").display()));
+    set(run, "Unquoted", &exe.to_string_lossy());
+    set(run, "Unclosed", &format!("\"{}", exe.display()));
+    set(run, "Suffix", &format!("\"{}\".bak", exe.display()));
+    set(run, "NonExe", &format!("\"{}\"", m.pd.join(r"Msi Keep Data\keep.dat").display()));
+    let reviewed = scan();
+    let report = plan(&reviewed).references.as_ref().unwrap();
+    assert_eq!(report.found, vec![Reference { kind: RefKind::Run, key: run.clone(), value: "Tray".into(), label: "Tray".into(), path: exe, missing: true }]);
+    assert!(report.unchecked.is_empty());
+    assert_eq!(plan(&before).candidates, plan(&reviewed).candidates);
+    assert_eq!(plan(&ops::load(&f.env, &op.id).unwrap()).references.as_ref(), Some(report));
+    assert!(!serde_json::to_string(report).unwrap().contains("private-argument"));
+    let ids: Vec<_> = plan(&reviewed).candidates.iter().filter(|c| c.blocks.is_empty()).map(|c| c.id.clone()).collect();
+    assert!(!ids.is_empty());
+    let current = || registry::read_string(&registry::open(run, KEY_ALL_ACCESS).unwrap(), "Tray", false).unwrap();
+    ops::apply_seen(&f.env, &op.id, plan(&reviewed).created_ms, &ids).unwrap();
+    assert_eq!(current(), direct);
+    ops::restore(&f.env, &op.id).unwrap();
+    assert_eq!(current(), direct);
+}
+
+#[test]
+fn traced_run_value_keeps_its_own_candidate_without_a_second_report() {
+    let f = Fixture::new();
+    let m = msi_app(&f);
+    let exe = m.pf.join(r"Msi Vendor\Msi Bare\app.exe");
+    let run = &f.env.run_roots[0];
+    set(run, "Tray", &format!("\"{}\"", exe.display()));
+    let op = begin(&f);
+    uninstall(&f, &m, &op);
+    let target = Target::RegValue { key: run.clone(), name: "TRAY".into() };
+    let change = TraceChange {
+        id: ops::target_key(&target), target: target.clone(), change: Change::Created, noise: false, before: None, previous: None,
+        after: Some(uni_core::trace::value_print(&registry::read_value(run, "Tray").unwrap()).unwrap()),
+    };
+    let journal = TraceJournal {
+        schema: TRACE_SCHEMA, id: "tr-100".into(), created_ms: 100, finished_ms: 101, installer: op.launch.clone(),
+        native: None, link: TraceLink::Linked { app: Box::new(op.app.clone()) },
+        objects: 1, before_ms: 0, after_ms: 0, unreadable: vec![], changes: vec![change],
+    };
+    let result = uni_core::scan::scan(&f.env, &op.app, Some(&op.launch), &[], false, Some(&journal), None, op.msi.as_ref()).unwrap();
+    let row = result.candidates.iter().find(|c| c.target == target).unwrap();
+    assert!(row.evidence.iter().any(|e| e.code == EvidenceCode::TraceCreated));
+    assert!(result.references.is_none(), "a trace candidate must not also be described as report-only");
+    set(run, "OtherTray", &format!("\"{}\" /other", exe.display()));
+    let again = uni_core::scan::scan(&f.env, &op.app, Some(&op.launch), &[], false, Some(&journal), None, op.msi.as_ref()).unwrap();
+    let refs = again.references.unwrap();
+    assert_eq!(refs.found.len(), 1);
+    assert_eq!(refs.found[0].value, "OtherTray");
+}
+
+#[test]
+fn run_fallback_needs_a_disappeared_unclaimed_exe_and_the_matching_product() {
+    let f = Fixture::new();
+    let m = msi_app(&f);
+    let exe = m.pf.join(r"Msi Vendor\Msi Bare\app.exe");
+    let run = &f.env.run_roots[0];
+    set(run, "Tray", &format!("\"{}\"", exe.display()));
+    let op = begin(&f);
+    uninstall(&f, &m, &op);
+    let scan = |launch: &Launch, others: &[InstalledApp], preview| {
+        uni_core::scan::scan(&f.env, &op.app, Some(launch), others, preview, None, None, op.msi.as_ref()).unwrap().references
+    };
+    let report = || scan(&op.launch, &[], false);
+    assert!(report().is_some());
+    assert!(scan(&op.launch, &[], true).is_none());
+    let mut neighbour = op.app.clone();
+    neighbour.id = "other".into();
+    neighbour.install_location = Some(exe.parent().unwrap().to_path_buf());
+    assert!(scan(&op.launch, &[neighbour], false).is_none());
+    let mut other_launch = op.launch.clone();
+    other_launch.msi_product = Some("{11111111-1111-1111-1111-111111111111}".into());
+    assert!(scan(&other_launch, &[], false).is_none());
+    put(&exe, b"still here");
+    assert!(report().is_none());
+    fs::remove_file(&exe).unwrap();
+    let client = comp(&f, MACHINE, "C1");
+    for id in [PS, QS, ZERO] {
+        set(&client, id, &exe.to_string_lossy());
+        assert!(report().is_none(), "{id}");
+        del_value(&client, id);
+    }
+    let shared = &f.env.shared_dlls[0];
+    set(shared, &exe.to_string_lossy(), "1");
+    assert!(report().is_none());
+    del_value(shared, &exe.to_string_lossy());
+    assert!(report().is_some());
+}
+
 /// The two folder skips, each on its own: a folder named like the publisher, and one that holds a candidate of another section (here the
 /// icon file of section B). Offered as folders, either would swallow the precise candidates inside.
 #[test]

@@ -850,6 +850,8 @@ pub enum RefKind {
     Handler,
     Com,
     EventSource,
+    /// Exact startup command for a missing Windows Installer key file, with no install folder.
+    Run,
     /// A kind a later build adds (stage 5b, stage 6): read as this so the operation still loads; never produced here.
     #[serde(other)]
     Other,
@@ -861,7 +863,7 @@ pub enum RefKind {
 pub struct Reference {
     pub kind: RefKind,
     /// The key that holds it: the firewall's rule store, `<key>\shell\<verb>\command`, `CLSID\<class>\InprocServer32` or `LocalServer32`,
-    /// `EventLog\<log>\<source>`.
+    /// `EventLog\<log>\<source>` or a `Run` key.
     pub key: RegPath,
     /// The value in `key`: the rule id or the message-file value; empty = the default value.
     pub value: String,

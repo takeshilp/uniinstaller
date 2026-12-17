@@ -1789,6 +1789,24 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         candidates.push(make(Raw { group: Group::Lookalike, target: Target::Path { path: l.path, kind: PathKind::Dir }, evidence: vec![ev(EvidenceCode::Lookalike, W_LOOKALIKE, rule)] }));
     }
 
+    // No directory anchor: a captured key file can explain a Run value, but cannot make a registry
+    // target. Append the report only after the last candidate (including K2/K3) has been decided.
+    let references = references.or_else(|| {
+        if dry_run || forced.is_some() || leftovers_only || is_package(app) || !matches!(anchor.status, DirStatus::NotSet {}) {
+            return None;
+        }
+        let (m, live) = (msi?, ctx.msi?);
+        if !launch?.msi_product.as_ref()?.eq_ignore_ascii_case(&m.product) {
+            return None;
+        }
+        crate::references::msi_runs(env, m, &candidates, |p| {
+            msi_place_ok(env, p)
+                && live.block(p, false).is_none()
+                && anchors.covering(p, None).is_none()
+                && !anchors.derived_dirs.iter().chain(&anchors.data_dirs).any(|d| same_or_inside(p, d))
+        })
+    });
+
     Ok(Plan {
         schema: SCHEMA,
         created_ms: now_ms(),

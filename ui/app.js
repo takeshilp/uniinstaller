@@ -1904,18 +1904,19 @@ async function sharedExportGo() {
 
 // References into the program's folder (docs/references.md): a report only, so no checkbox and no folder button anywhere in the card.
 // shortcut: not shown in the result and history views; records are grouped per kind and file here only (the core keeps one record per registry entry).
-const REF_KINDS = ['firewall', 'handler', 'com', 'eventSource'];
+const REF_KINDS = ['firewall', 'handler', 'com', 'eventSource', 'run'];
 // the Group Policy and MDM stores of firewall rules (and the sandbox's stand-ins): reported, never removed
 const FW_POLICY = /\\Policies\\Microsoft\\WindowsFirewall\\|\\FirewallPolicy\\Mdm\\|Firewall(Policy|Mdm)Rules$/i;
 function referencesCard(plan) {
   const r = plan.references;
   if (!r || !(r.found.length || r.unchecked.length || r.droppedKeys || r.error)) return '';
   const open = state.expanded.has('references');
+  const runOnly = (r.found.length || r.unchecked.length) && r.found.every((x) => x.kind === 'run') && r.unchecked.every((x) => x.kind === 'run');
   const fileKey = (x) => String(x.path).toLowerCase();
   const files = new Set(r.found.map(fileKey)).size;
   const gone = new Set(r.found.filter((x) => x.missing).map(fileKey)).size;
   const partial = r.unchecked.length > 0 || r.droppedKeys > 0 || !!r.error;
-  const head = `<div class="group-head nocheck"><h3 class="group-title"><button title="${esc(S.refsDesc)}" class="group-toggle" data-act="expand" data-group="references" aria-expanded="${open}"${open ? ' aria-controls="grp-references"' : ''} aria-labelledby="gt-references">
+  const head = `<div class="group-head nocheck"><h3 class="group-title"><button title="${esc(runOnly ? S.refsRunScope : S.refsDesc)}" class="group-toggle" data-act="expand" data-group="references" aria-expanded="${open}"${open ? ' aria-controls="grp-references"' : ''} aria-labelledby="gt-references">
     <span class="tile warn">${ic(S.refsIcon)}</span>
     <span class="grow"><span class="gname" id="gt-references">${esc(S.refsTitle)}</span></span>
     <span class="sizeval">${esc(S.refsSummary(r.found.length, files, gone, partial))}</span>
@@ -1930,12 +1931,12 @@ function referencesCard(plan) {
   }
   const groups = [...rows.values()].sort((a, b) => (REF_KINDS.indexOf(a.kind) - REF_KINDS.indexOf(b.kind)) || (b.missing - a.missing));
   const row = (g) => {
-    const labels = g.items.map((x) => x.label);
+    const labels = g.items.map((x) => x.kind === 'run' ? S.refRunLabel(x.label, x.key.hive === 'hklm', x.key.view) : x.label);
     const tip = g.items.slice(0, 20).map((x) => `${x.label} — ${regDisplay(x.key)}${x.value ? ` → ${x.value}` : ''}`).join('\n')
       + (g.items.length > 20 ? `\n${S.refMore(g.items.length - 20)}` : '');
     const what = `${S.refKind[g.kind] || g.kind}: ${S.refCount(g.items.length)} · ${labels.slice(0, 3).join(', ')}${labels.length > 3 ? ` ${S.refMore(labels.length - 3)}` : ''}`;
-    return `<div class="child" title="${esc(tip)}"><span class="grow"><div class="t">${esc(lastPart(g.path))}</div><div class="s">${esc(g.path)}</div>
-      <div class="s">${esc(what)}</div>${g.missing ? `<div class="s">${esc(S.refMissing)}</div>` : ''}</span></div>`;
+    return `<div class="child" title="${vis(tip)}"><span class="grow"><div class="t">${vis(lastPart(g.path))}</div><div class="s">${visWbr(g.path)}</div>
+      <div class="s">${vis(what)}</div>${g.missing ? `<div class="s">${esc(S.refMissing)}</div>` : ''}</span></div>`;
   };
   const notes = [
     ...(plan.candidates.some((c) => c.group === 'handlers') ? [S.refHandlersOffered] : []),
@@ -1945,9 +1946,10 @@ function referencesCard(plan) {
     ...r.unchecked.map((u) => S.refUnchecked(regDisplay(u.key), u.denied ? S.refNoAccess : u.detail)),
     ...(r.dropped ? [S.refDropped(r.dropped)] : []),
     ...(r.droppedKeys ? [S.refDroppedKeys(r.droppedKeys)] : []),
-    S.refSecurityLog,
+    ...(runOnly ? [] : [S.refSecurityLog]),
   ];
-  return `<div class="card">${head}<div class="children" id="grp-references">${groups.map(row).join('')}${notesMore(notes)}</div></div>`;
+  const scope = runOnly ? `<div class="child"><div class="s">${esc(S.refsRunScope)}</div></div>` : '';
+  return `<div class="card">${head}<div class="children" id="grp-references">${scope}${groups.map(row).join('')}${notesMore(notes)}</div></div>`;
 }
 
 // Mentions in the registry (docs/mentions.md): a report only, so no checkbox and no folder button anywhere in the card. Started once per review (`startMentions`) and

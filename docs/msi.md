@@ -191,6 +191,26 @@ directory properties, formatted keys, transforms, patches, features, per-user pa
 measure the cost of reading a real package cache. Repeat with a representative installer in an isolated guest if a missed
 leftover is known to be authored outside the current evidence.
 
+### Missing MSI startup target
+
+In `msi-bare-x86` the user Run value `LabMsiBareTray` launches the package's one EXE with `/tray`.
+The uninstall removes that EXE. The program did not specify an installation folder, so the ordinary
+folder-based scan (section D) has no target. The launcher's name and the component's parent directory
+are insufficient to claim ownership of a registry value.
+
+After a native MSI run, with `DirStatus::NotSet`, the same product code as the capture, and no existing
+reference target, the scan can now add a `run` entry to [the report](references.md#msi-startup-commands).
+It runs **after** candidate construction. It cannot change a folder status, score, checkbox or apply request.
+A rejected folder, preview, package, forced target or leftovers-only operation never takes this path.
+
+Rule 51 (`msiRunReport`) requires the exact value and the vanished EXE in the report and rejects even
+an unticked candidate for that value. Snapshots `s1` through `s5`, including `s4r`, must agree on type
+and contents. The existing measure of removable leftovers counts candidates only.
+
+Guest run `20261217-103851` passed all three MSI scenarios. The x86 review showed four removable
+leftovers and exactly one startup reference. All six snapshots kept the same value. The three
+surviving table controls in `msi-keep` stayed intact, and every scenario passed restore.
+
 ## Shortcuts
 Each is a `// shortcut:` comment unless marked "doc only".
 1. Only products msiexec removes are captured; Burn bundles and setup.exe wrappers that remove MSI packages are not (`ops.rs`).
@@ -210,6 +230,7 @@ Each is a `// shortcut:` comment unless marked "doc only".
     2026-11-19, 9 to 11 s in a debug build).
 15. Doc only: per-user registrations, run-from-source entries and SharedDLLs references are covered by fixtures only, not by a real
     installer.
+16. For a missing install directory, only direct Run commands naming a captured EXE are reported. Extend on a documented miss.
 
 ## Rejected
 - Reading `C:\Windows\Installer\*.msi`. The [input package comparison](#msi-table-comparison) found no extra owned survivors in three fixtures.

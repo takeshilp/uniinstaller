@@ -507,6 +507,7 @@ fn read_refs(env: &Env) -> Part {
             RefKind::Firewall => Src::Firewall,
             RefKind::Handler => Src::FileType,
             RefKind::EventSource => Src::EventSource,
+            RefKind::Run => Src::Run,
             RefKind::Com | RefKind::Other => Src::Com,
         };
         (src, c.place, c.text)
