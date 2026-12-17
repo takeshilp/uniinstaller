@@ -105,3 +105,9 @@ Symptom (shots of 30 screens at 900x620, the minimum, and 720x496, the minimum a
 - The report counted the same top path under HKCU and HKLM as one row in the same view. Opening the HKCU row also showed machine values.
 - The grouping and expansion key contained the group, view and path, omitting the hive. Both now include the hive.
 - `mentionsself` initially failed both new checks with one HKCU path and two machine views. It now renders three headings, and opening HKCU leaves both HKLM rows closed.
+
+## A review arrow wrapped to the left on its own (2026-12-17)
+- Symptom. At 720×496 the arrow for a two-item usage group appeared alone beneath the tile, far from the status on the right. The registry report also failed at some widths.
+- Cause. The badge and arrow were separate children in the wrapping header. Sometimes only the last item ran out of space.
+- Fix. `groupStatus` keeps both in one right-aligned flex item. The summary and group name still wrap independently.
+- Verified. `mentrowsself` and `mentionsself` check the registry, usage and report headers from 460 through 780 px in 8 px steps. Both tests reproduced the failure. Checked light and dark at 720×496, glass and high contrast at 900×620.

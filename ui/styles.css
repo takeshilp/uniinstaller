@@ -357,7 +357,9 @@ input[type=checkbox]:disabled { opacity: .4; }
 .group-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; width: 100%; padding: 0; text-align: left; border-radius: var(--r-sm); }
 /* a long summary ("11 упоминаний в 7 разделах") goes to the next line, right-aligned, instead of squeezing the title into a column */
 .group-toggle > .grow { flex: 1 1 240px; }
-.group-toggle > .sizeval, .group-toggle > .sizeval + .badge { margin-left: auto; }
+.group-toggle > .sizeval, .group-toggle > .group-status { margin-left: auto; }
+/* The status and arrow move to the next line together. */
+.group-status { display: inline-flex; flex: none; align-items: center; gap: 16px; }
 .group-toggle .grow > span { display: block; }
 .group-toggle .gname { font-weight: 600; }
 .group-head.nocheck .group-title { margin-left: 36px; }

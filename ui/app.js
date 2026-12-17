@@ -1709,6 +1709,11 @@ views.outcome = () => {
   };
 };
 
+function groupStatus(open, text, safe = false) {
+  return `<span class="group-status"><span class="badge ${safe ? 'safe' : 'call'}">${esc(text)}</span>
+    <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></span>`;
+}
+
 function reviewGroupCard(g) {
   const cands = groupOf(g);
   if (!cands.length) return '';
@@ -1728,8 +1733,7 @@ function reviewGroupCard(g) {
     <span class="tile ${allSafe ? '' : 'warn'}">${ic(S.groupIcon[g])}</span>
     <span class="grow"><span class="gname" id="gt-${g}">${esc(title)}</span></span>
     <span class="sizeval">${size ? fmtSize(size) : esc(S.objects(cands.length))}</span>
-    <span class="badge ${allSafe ? 'safe' : 'call'}">${allSafe ? S.badgeSafe : S.badgeCall}</span>
-    <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
+    ${groupStatus(open, allSafe ? S.badgeSafe : S.badgeCall, allSafe)}</button></h3></div>`;
   let kids = '';
   if (open) {
     const sorted = [...cands.filter((c) => c.tier !== 'weak'), ...cands.filter((c) => c.tier === 'weak')];
@@ -1788,8 +1792,7 @@ function otherUsersCard(plan) {
     <span class="tile warn">${ic(S.otherUsersIcon)}</span>
     <span class="grow"><span class="gname" id="gt-otherUsers">${esc(S.otherUsersTitle)}</span></span>
     <span class="sizeval">${esc(S.otherUsersSummary(ps.length, n))}</span>
-    <span class="badge call">${S.otherUsersBadge}</span>
-    <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></button></h3></div>`;
+    ${groupStatus(open, S.otherUsersBadge)}</button></h3></div>`;
   const profile = (p) => {
     const notes = [];
     if (p.folders !== 'read') notes.push((S.profileFolders[p.folders] || p.folders) + (p.detail ? ` (${p.detail})` : ''));
@@ -1916,8 +1919,7 @@ function referencesCard(plan) {
     <span class="tile warn">${ic(S.refsIcon)}</span>
     <span class="grow"><span class="gname" id="gt-references">${esc(S.refsTitle)}</span></span>
     <span class="sizeval">${esc(S.refsSummary(r.found.length, files, gone, partial))}</span>
-    <span class="badge call">${S.refsBadge}</span>
-    <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></button></h3></div>`;
+    ${groupStatus(open, S.refsBadge)}</button></h3></div>`;
   if (!open) return `<div class="card">${head}</div>`;
   // One row per kind and file: a program can register a hundred ProgIDs for one exe.
   const rows = new Map();
@@ -2002,8 +2004,7 @@ function mentionsCard(plan) {
     <span class="tile warn">${ic(S.mentIcon)}</span>
     <span class="grow"><span class="gname" id="gt-mentions">${esc(S.mentTitle)}</span></span>
     <span class="sizeval" role="status">${m.status === 'busy' ? '<span class="spinner sm" aria-hidden="true"></span> ' : ''}${esc(summary)}</span>
-    <span class="badge call">${S.mentBadge}</span>
-    <span class="ic chev" aria-hidden="true">${open ? '' : ''}</span></button></h3></div>`;
+    ${groupStatus(open, S.mentBadge)}</button></h3></div>`;
   if (!open) return `<div class="card">${head}</div>`;
   const note = (t) => `<div class="child"><span class="grow"><div class="s">${esc(t)}</div></span></div>`;
   if (m.status !== 'done') {

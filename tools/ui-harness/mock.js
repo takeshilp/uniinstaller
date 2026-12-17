@@ -2792,6 +2792,21 @@
       if (shotName === 'mentions') { for (const g of ['installer', 'windows', 'other']) await click('[data-act="mention-group"][data-id="g:' + g + '"]'); await click('.mrow'); await wait(200); }
       document.querySelector('[data-group="mentions"]')?.scrollIntoView({ block: 'start' }); await wait(150);
     }
+    // Exercise the line break itself, including the few pixels where only the chevron would wrap.
+    const statusFits = (group) => {
+      const button = document.querySelector('.group-toggle[data-group="' + group + '"]');
+      const badge = button.querySelector('.badge'), arrow = button.querySelector('.chev');
+      const old = button.style.width;
+      try {
+        for (let w = 460; w <= 780; w += 8) {
+          button.style.width = w + 'px';
+          const a = arrow.getBoundingClientRect(), b = badge.getBoundingClientRect();
+          if (!a.width || !b.width || Math.abs(a.right - button.getBoundingClientRect().right) > 1 ||
+              Math.abs((a.top + a.bottom) - (b.top + b.bottom)) > 2 || button.scrollWidth > button.clientWidth) return false;
+        }
+        return true;
+      } finally { button.style.width = old; }
+    };
     if (shotName === 'mentionsself') try {
       const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
       const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('#main').slice(0, 400)));
@@ -2807,6 +2822,7 @@
       toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })); await wait(150);
       ok('Ctrl+A in the card ticks nothing', [txt('h1.big'), txt('p.count')].join('|') === before);
       ment.resolvers.shift()(); await wait(300);
+      ok('a long report summary keeps the arrow with its status at every width', statusFits('mentions'));
       ok('the answer fills the card: a summary, groups, and the first group open', /упоминан/.test(txt('[data-group="mentions"]')) && !!document.querySelector('.mgroup[data-group="mentions-program"] .mrow') && !document.querySelector('.mgroup[data-group="mentions-other"] .mrow'));
       ok('the notes of the card are one closed "Подробнее", the summary, the rows and "Search again" stay outside it', document.querySelectorAll('#grp-mentions details.cardnotes').length === 1 && !document.querySelector('#grp-mentions details.cardnotes').open && /Подробнее/.test(txt('#grp-mentions details.cardnotes summary')) && !!document.querySelector('#grp-mentions details.cardnotes .s') && !document.querySelector('#grp-mentions details.cardnotes [data-act]') && !!document.querySelector('[data-act="mention-again"]') && !!document.querySelector('.mrow'));
       ok('keys Windows does not let us read are not mentioned: not in the head, not in the notes', !/проверено не всё/.test(txt('[data-group="mentions"]')) && !/Не проверено|Не удалось прочитать|SAM/.test(txt('#grp-mentions')));
@@ -2840,6 +2856,7 @@
       try {
         await wait(300);
         ok('one integrated review, no report request, no separate card', test.scans === 1 && !test.reports && !el('[data-group="mentions"]'));
+        ok('registry and trace arrows stay beside their badges at every width', statusFits('registry') && statusFits('traces'));
         ok('groups contain all rows', document.querySelectorAll('#grp-registry .child').length === 5 && document.querySelectorAll('#grp-traces .child').length === 6 && !el('[data-group="revert"]'));
         ok('a registry-only review counts records in the heading and bottom bar', /9 записей реестра/.test(el('h1.big').textContent) && /9 записей реестра/.test(el('#bar .tot').textContent) && !/0 Б/.test(el('#bar .tot').textContent));
         ok('only tied, available rows start checked', test.candidates.every((r) => box(r.id)?.checked === r.selected));
