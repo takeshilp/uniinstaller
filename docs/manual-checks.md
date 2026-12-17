@@ -73,8 +73,10 @@ Checks only a person can do on the real machine (an agent never elevates here). 
   1. Confirm the "Упоминания в реестре" card appears only in the review. The spinner gives way to a summary.
      Expand with the keyboard. Ctrl+A inside this card leaves the selection unchanged. Each hive and view has its own row.
   2. Use "Проверить снова". Leaving during the search cancels it. An old answer must never replace a new review.
-  3. Before any cleanup, compare `uni mentions <op-id> --csv` with the card. Denied-key counts remain in the CLI.
-     Follow the [measurement guide](mentions-next.md) to create the worksheet. Keep raw exports private.
+  3. Before any cleanup, press "Сохранить CSV…" and cancel the folder picker. Check that the summary and selection stay put.
+     Repeat, choose a private local folder and check the new file via the notification. A second save must preserve the first file.
+     Compare the row count with the summary. Denied-key counts remain in the file. The CLI runs a separate search.
+     Follow the [measurement guide](mentions-next.md) with one export per trial. Keep raw exports private.
 - Command line, `--elevate` (owner, docs/cli.md; sandbox only until step 3): the lab proves the elevated console, not the UAC route.
   1. Build `uni.exe` and `uniinstaller.exe` in release (an installed copy of the app also works), in a normal (non-elevated) console with a program you can lose: `uni prepare <id> --out p.json`.
   2. `uni uninstall <id> --seen p.json --quiet --elevate`: one UAC prompt appears (the same as the window's "Выдать права администратора"); declining it exits 6 and changes nothing.

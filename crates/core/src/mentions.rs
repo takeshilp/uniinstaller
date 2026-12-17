@@ -1,8 +1,10 @@
 //! Mentions in the registry (docs/mentions.md, roadmap 13b): after a program is removed, a read-only walk of HKCU, the user's classes and HKLM\SOFTWARE
 //! for value data, value names and key names that name the program's folder. What the scan's own sections offer or judge is dropped (counted); the rest
 //! is reported, grouped. The report never grants a write. In a sandbox, review also checks a closed set of records against live data.
+mod export;
 mod places;
 pub(crate) mod review;
+pub use export::{ReviewReport, checked_csv};
 pub use places::environment::list_entries;
 
 use crate::env::{Env, RootKind};
@@ -404,10 +406,13 @@ fn is_link(parent: HKEY, name: &str, k: &Key, info: &Info) -> bool {
 }
 
 /// The names of the subkeys, as far as they can be listed.
-fn child_names(h: HKEY, info: &Info) -> Vec<String> {
+fn child_names(h: HKEY, info: &Info, cancel: &AtomicBool) -> Vec<String> {
     let mut out = Vec::with_capacity(info.subkeys as usize);
     let mut buf = vec![0u16; info.max_sub as usize + 2];
     for i in 0..info.subkeys {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let mut n = buf.len() as u32;
         // SAFETY: the buffer is passed with its length in characters.
         let r = unsafe { RegEnumKeyExW(h, i, Some(PWSTR(buf.as_mut_ptr())), &mut n, None, None, None, None) };
@@ -423,11 +428,14 @@ fn child_names(h: HKEY, info: &Info) -> Vec<String> {
 
 /// Calls `f(name, type, data)` for every value; `data` is None for one over `MAX_DATA` (its name and type are still known). Returns the count of
 /// those, or the error code that stopped the listing.
-fn each_value(h: HKEY, info: &Info, mut f: impl FnMut(&str, u32, Option<&[u8]>)) -> (u32, Option<u32>) {
+fn each_value(h: HKEY, info: &Info, cancel: &AtomicBool, mut f: impl FnMut(&str, u32, Option<&[u8]>)) -> (u32, Option<u32>) {
     let mut too_long = 0;
     let mut name = vec![0u16; info.max_name as usize + 2];
     let mut data = vec![0u8; (info.max_data as usize).clamp(2, MAX_DATA)];
     for i in 0..info.values {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let (mut n, mut cb, mut t) = (name.len() as u32, data.len() as u32, 0u32);
         // SAFETY: the buffers are passed with their lengths.
         let r = unsafe { RegEnumValueW(h, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, Some(&mut t), Some(data.as_mut_ptr()), Some(&mut cb)) };
@@ -738,29 +746,24 @@ struct Walk<'a> {
 
 const CUT_DEADLINE: u8 = 1;
 const CUT_KEYS: u8 = 2;
-const CUT_CANCEL: u8 = 3;
 
 impl Walk<'_> {
     fn stopped(&self) -> bool {
-        self.cut.load(Ordering::Relaxed) != 0
+        self.cut.load(Ordering::Relaxed) != 0 || self.cancel.load(Ordering::Relaxed)
     }
 
     fn set_cut(&self, c: u8) {
         let _ = self.cut.compare_exchange(0, c, Ordering::SeqCst, Ordering::SeqCst);
     }
 
-    /// Counted once per key; the deadline and the cancel flag are looked at every 256 keys.
+    /// Counted once per key; sample the clock every 256 keys. Even a short walk must observe cancellation.
     fn tick(&self, acc: &mut Acc) -> bool {
         acc.keys += 1;
         let n = self.keys.fetch_add(1, Ordering::Relaxed) + 1;
         if n > self.limits.max_keys {
             self.set_cut(CUT_KEYS);
-        } else if n.is_multiple_of(256) {
-            if self.cancel.load(Ordering::SeqCst) {
-                self.set_cut(CUT_CANCEL);
-            } else if self.start.elapsed() > self.limits.deadline {
-                self.set_cut(CUT_DEADLINE);
-            }
+        } else if n.is_multiple_of(256) && self.start.elapsed() > self.limits.deadline {
+            self.set_cut(CUT_DEADLINE);
         }
         !self.stopped()
     }
@@ -842,7 +845,7 @@ impl Walk<'_> {
         }
         let mut count = 0;
         let v32 = || matches!(root.kind, RootKind::MachineSoftware | RootKind::UserClasses) && logical(root.kind, rel).0 == View::V32;
-        let (too_long, err) = each_value(h, info, |vname, vtype, data| {
+        let (too_long, err) = each_value(h, info, self.cancel, |vname, vtype, data| {
             count += 1;
             let name_hit = vname.contains(':') && self.ctx.matches(vname);
             let decoded = data.and_then(|d| decode_value(vtype, d, &v32, &self.ctx.windows_dir));
@@ -894,7 +897,7 @@ impl Walk<'_> {
             acc.too_deep += 1;
             return;
         }
-        for name in child_names(k.0, &info) {
+        for name in child_names(k.0, &info, self.cancel) {
             if self.stopped() {
                 return;
             }
@@ -923,6 +926,9 @@ fn walk(env: &Env, ctx: &Ctx, limits: &Limits, cancel: &AtomicBool, user_roots: 
     // the coordinator: each root's own values, the depth-1 keys and their values, and the work list of depth-2 keys
     let mut items: Vec<Item> = vec![];
     for r in &env.mention_roots {
+        if w.stopped() {
+            break;
+        }
         if !user_roots && matches!(r.kind, RootKind::User | RootKind::UserClasses) {
             continue;
         }
@@ -952,10 +958,12 @@ fn walk(env: &Env, ctx: &Ctx, limits: &Limits, cancel: &AtomicBool, user_roots: 
             acc.root_failed = true;
             continue;
         };
-        w.tick(&mut acc);
+        if !w.tick(&mut acc) {
+            break;
+        }
         w.read_key(&mut acc, &rc, h, "", None, &info);
         if r.recurse {
-            for n1 in child_names(h, &info) {
+            for n1 in child_names(h, &info, cancel) {
                 if w.stopped() {
                     break;
                 }
@@ -972,14 +980,19 @@ fn walk(env: &Env, ctx: &Ctx, limits: &Limits, cancel: &AtomicBool, user_roots: 
                         continue;
                     }
                 };
-                w.tick(&mut acc);
+                if !w.tick(&mut acc) {
+                    break;
+                }
                 let Ok(i1) = info_of(k1.0) else { continue };
                 if is_link(h, &n1, &k1, &i1) {
                     acc.links += 1;
                     continue;
                 }
                 w.read_key(&mut acc, &rc, k1.0, &n1, Some(&n1), &i1);
-                for n2 in child_names(k1.0, &i1) {
+                for n2 in child_names(k1.0, &i1, cancel) {
+                    if w.stopped() {
+                        break;
+                    }
                     let rel = format!("{n1}\\{n2}");
                     if let Some(p) = w.skipped_here(&rc, &rel) {
                         if !p.is_empty() {
@@ -1023,9 +1036,9 @@ fn walk(env: &Env, ctx: &Ctx, limits: &Limits, cancel: &AtomicBool, user_roots: 
         }
     });
     let cut = match w.cut.load(Ordering::SeqCst) {
+        _ if cancel.load(Ordering::SeqCst) => Some(Cut::Cancel),
         CUT_DEADLINE => Some(Cut::Deadline),
         CUT_KEYS => Some(Cut::Keys),
-        CUT_CANCEL => Some(Cut::Cancel),
         _ => None,
     };
     Walked { acc: merged.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner), cut }
@@ -1041,9 +1054,12 @@ fn run(env: &Env, ctx: &Ctx, measure: Option<&places::Rules>, limits: &Limits, c
     let Walked { acc, cut } = walk(env, ctx, limits, cancel, user_roots);
     let mut rows = Vec::new();
     let mut hits = acc.hits.into_iter();
-    for count in acc.batches {
+    'batches: for count in acc.batches {
         let start = rows.len();
         for h in hits.by_ref().take(count) {
+            if cancel.load(Ordering::Relaxed) {
+                break 'batches;
+            }
             match ctx.judge(&h) {
                 Verdict::Drop(f) => f(&mut m.skipped),
                 Verdict::Show(group, owner) if rows.len() - start < limits.rows_per_worker => rows.push((h, group, owner)),
@@ -1057,9 +1073,10 @@ fn run(env: &Env, ctx: &Ctx, measure: Option<&places::Rules>, limits: &Limits, c
         rows.truncate(limits.rows_total);
     }
     for (h, group, owner) in rows {
-        let (offered, ticked) = if cancel.load(Ordering::Relaxed) {
-            ("no: cancelled".into(), false)
-        } else if let Some(rules) = measure {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let (offered, ticked) = if let Some(rules) = measure {
             rules.predict(&h)
         } else {
             ("no: no verified context".into(), false)
@@ -1082,7 +1099,8 @@ fn run(env: &Env, ctx: &Ctx, measure: Option<&places::Rules>, limits: &Limits, c
     m.not_walked = acc.not_walked;
     m.not_walked.sort_by_key(|p| p.display().to_lowercase());
     m.not_walked.dedup();
-    m.cut = cut;
+    // A request can also arrive after the workers finish, while the report is being classified.
+    m.cut = if cancel.load(Ordering::SeqCst) { Some(Cut::Cancel) } else { cut };
     m.ms = t.elapsed().as_millis() as u64;
     m
 }

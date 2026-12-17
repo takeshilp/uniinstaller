@@ -891,7 +891,7 @@
   }
   // ORPH-MOCK-END
   // MENTIONS-MOCK-BEGIN: "Mentions in the registry" (docs/mentions.md), the card of the review. Shots (all open the review like reviewop, then open the card): mentions, mentionsbusy,
-  // mentionsnone, mentionspartial, mentionsfail, mentionsbidi, mentionsadmin, mentionsnotrun; self-test `mentionsself`.
+  // mentionsnone, mentionspartial, mentionsfail, mentionsbidi, mentionsadmin, mentionsnotrun, mentionscsv, mentionscsverr; self-tests `mentionsself`, `mentionscancelself` and `mentionscsvself`.
   if (shotName.startsWith('mentions')) {
     const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
     const hk = (p, hive, view) => ({ hive: hive || 'hkcu', view: view || 64, path: p });
@@ -913,9 +913,11 @@
     if (is('mentionsself')) {
       for (const view of [64, 32]) found.push(m(hk('Software\\Contoso\\Blue Notes\\Settings', 'hklm', view), 'Machine' + view, 'data', 'program', F));
     }
-    const rep = (x) => ({ opId: 'op-1', planMs: 1795000000000, why: null, folder: F, spellings: [F], formsDropped: [], formsCut: false, found, skipped: { offered: 14, references: 3, targeted: 22, installer: 11, nested: 0 },
+    let reportId = 0;
+    const rep = (x) => ({ reportId: ++reportId, opId: 'op-1', planMs: 1795000000000, why: null, folder: F, spellings: [F], formsDropped: [], formsCut: false, found, skipped: { offered: 14, references: 3, targeted: 22, installer: 11, nested: 0 },
       notWalked: [], userSkipped: false, denied: 0, deniedKeys: [], vanished: 0, tooLong: 0, tooDeep: 0, dropped: 0, links: 4, keys: 612345, values: 2480110, ms: 8130, cut: null, error: null, ...(x || {}) });
     const make = () => {
+      if (ment.next) return rep(ment.next);
       if (is('mentionsnone')) return rep({ found: [] });
       if (is('mentionspartial')) return rep({ cut: 'deadline', denied: 108, deniedKeys: [hk('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication', 'hklm'), hk('SAM', 'hklm')], vanished: 2, spellings: [F, 'C:\\Program Files\\BLUENO~1'], formsDropped: ['C:\\PROGRA~1\\BLUENO~1'], notWalked: [hk('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\SideBySide', 'hklm')], keys: 1500000, ms: 20000 });
       if (is('mentionsbidi')) return rep({ found: [m(hk('Software\\Contoso\\Evil\u202Etxt.exe\\Key'), 'Val\u202Eue', 'data', 'program', F + '\\a\u202Eb.exe'), m(hk('Software\\Contoso\\=HYPERLINK("http://e")'), null, 'keyName', 'program', 'C:#Program Files#Blue Notes')] });
@@ -923,10 +925,23 @@
       if (is('mentionsnotrun')) return rep({ why: 'noFolder', folder: null, spellings: [], found: [], links: 0, keys: 0, ms: 0 });
       return rep({ denied: 108, deniedKeys: [hk('SAM', 'hklm')] });
     };
-    const ment = window.__ment = { hold: is('mentionsself'), resolvers: [], fails: 0 };
+    const ment = window.__ment = { ticket: 0, hold: is('mentionsself'), resolvers: [], next: null, save: is('mentionscsverr') ? 'stale' : 'ok' };
     Object.assign(handlers, {
+      mentions_reserve: (a) => {
+        log('mentions_reserve', a);
+        const ticket = ++ment.ticket;
+        if (is('mentionscancelself')) return new Promise((resolve) => { ment.release = () => resolve(ticket); });
+        return ticket;
+      },
       mentions_find: (a) => { log('mentions_find', a); if (is('mentionsbusy')) return never(); if (is('mentionsfail')) return Promise.reject('walk failed: Access is denied. (os error 5)'); if (ment.hold) return new Promise((r) => ment.resolvers.push(() => r(make()))); return make(); },
       mentions_cancel: (a) => { log('mentions_cancel', a); return null; },
+      mentions_export: (a) => {
+        log('mentions_export', a);
+        if (ment.save === 'hold') return new Promise((resolve) => { ment.finish = resolve; });
+        if (ment.save === 'stale') return Promise.reject('registry report changed');
+        if (ment.save === 'denied') return Promise.reject('cannot save the registry report: Access is denied. (os error 5)');
+        return 'D:\\Отчёты\\mentions-op-1-1795000100000-' + a.reportId + '.csv';
+      },
     });
   }
   // MENTIONS-MOCK-END
@@ -964,6 +979,7 @@
     const trace = { ...candidates[0], id: 'real-revert', group: 'revert', evidence: [ev('traceModified', 60)] };
     const test = window.__mentionRows = { reports: 0, scans: 0, empty, trace, candidates };
     Object.assign(handlers, {
+      mentions_reserve: () => { test.reports++; return 1; },
       mentions_find: () => { test.reports++; return null; },
       scan_leftovers: () => ({ ...op, plan: { ...(test.next || plan), createdMs: plan.createdMs + ++test.scans } }),
       apply: (a) => {
@@ -2786,11 +2802,16 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // ORPH-SHOTS-END
+    const controlsAtRight = () => Math.abs(document.querySelector('[data-act="win-close"]').getBoundingClientRect().right - document.documentElement.clientWidth) <= 1;
     // MENT-SHOTS-BEGIN: the mentions card. Shots: mentions* open the review (reviewop path), then the card; `mentionsself` is the self-test.
     if (shotName.startsWith('mentions') && shotName !== 'mentionsself') {
       await wait(500); await click('[data-act="expand"][data-group="mentions"]'); await wait(300);
       if (shotName === 'mentions') { for (const g of ['installer', 'windows', 'other']) await click('[data-act="mention-group"][data-id="g:' + g + '"]'); await click('.mrow'); await wait(200); }
       document.querySelector('[data-group="mentions"]')?.scrollIntoView({ block: 'start' }); await wait(150);
+      if (is('mentionscsv', 'mentionscsverr')) {
+        if (is('mentionscsverr')) await click('[data-act="mention-export"]');
+        document.querySelector('.ment-actions')?.scrollIntoView({ block: 'center' }); await wait(150);
+      }
     }
     // Exercise the line break itself, including the few pixels where only the chevron would wrap.
     const statusFits = (group) => {
@@ -2813,7 +2834,8 @@
       const callsOf = (n) => (window.__calls || []).filter((c) => c.name === n);
       const ment = window.__ment;
       await wait(500);
-      ok('one search per review: asked once, with the op and the plan', callsOf('mentions_find').length === 1 && callsOf('mentions_find')[0].args.opId === 'op-1' && callsOf('mentions_find')[0].args.planMs === 1795000000000 && callsOf('mentions_find')[0].args.fresh === false);
+      ok('one search per review: asked once, with the op and the plan', callsOf('mentions_find').length === 1 && callsOf('mentions_find')[0].args.opId === 'op-1' && callsOf('mentions_find')[0].args.planMs === 1795000000000 && callsOf('mentions_reserve').length === 1 && callsOf('mentions_reserve')[0].args.fresh === false && callsOf('mentions_find')[0].args.ticket === 1);
+      ok('a running search cannot be saved', !document.querySelector('[data-act="mention-export"]'));
       ok('busy: a spinner and the busy text in the header, nothing cancelled', !!document.querySelector('.spinner.sm') && /Ищем/.test(txt('[data-group="mentions"]')) && callsOf('mentions_cancel').length === 0);
       const before = [txt('h1.big'), txt('p.count')].join('|');
       await click('[data-act="expand"][data-group="mentions"]'); await wait(200);
@@ -2836,13 +2858,70 @@
       ok('opening the user row leaves both machine records collapsed', twins().length === 3 && twins().every((r) => r.getAttribute('aria-expanded') === String(r.textContent.includes('HKCU'))) && !/Machine(32|64)/.test(twins()[0]?.parentElement.textContent || ''));
       ok('the rows are in the roving list of the review', /\.mrow/.test(document.querySelector('#revlist').dataset.rove));
       await click('[data-act="mention-again"]'); await wait(200);
-      ok('Search again asks once more with fresh, and shows busy again', callsOf('mentions_find').length === 2 && callsOf('mentions_find')[1].args.fresh === true && !!document.querySelector('.spinner.sm'));
+      ok('Search again asks once more with fresh, and shows busy again', callsOf('mentions_find').length === 2 && callsOf('mentions_reserve').length === 2 && callsOf('mentions_reserve')[1].args.fresh === true && callsOf('mentions_find')[1].args.ticket === 2 && !!document.querySelector('.spinner.sm'));
       document.querySelector('[data-act="home"]')?.click(); await wait(300);
-      ok('leaving the review while it runs cancels once for this op and plan', callsOf('mentions_cancel').length === 1 && callsOf('mentions_cancel')[0].args.opId === 'op-1' && callsOf('mentions_cancel')[0].args.planMs === 1795000000000);
+      ok('leaving the review while it runs cancels once for this op and plan', callsOf('mentions_cancel').length === 1 && callsOf('mentions_cancel')[0].args.opId === 'op-1' && callsOf('mentions_cancel')[0].args.planMs === 1795000000000 && callsOf('mentions_cancel')[0].args.ticket === 2);
       ment.resolvers.shift()(); await wait(300);
       ok('a late answer after leaving shows nothing and breaks nothing', !document.querySelector('#grp-mentions') && !document.querySelector('[data-group="mentions"]') && !/ошибк/i.test(txt('#main')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (shotName === 'mentionscancelself') {
+      const out = [], ment = window.__ment;
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const calls = (name) => window.__calls.filter((c) => c.name === name);
+      try {
+        ok('only reserve was dispatched', calls('mentions_reserve').length === 1 && !calls('mentions_find').length && !!document.querySelector('.spinner.sm'));
+        document.querySelector('[data-act="home"]').click(); await wait(180);
+        ok('leaving before dispatch shows no old card and sends no unbound cancel', !document.querySelector('#grp-mentions') && !calls('mentions_cancel').length);
+        ment.release(); await wait(180);
+        const cancelled = calls('mentions_cancel');
+        ok('a late ticket is retired once with its own operation and plan', cancelled.length === 1 && cancelled[0].args.ticket === 1 &&
+          cancelled[0].args.opId === 'op-1' && cancelled[0].args.planMs === 1795000000000);
+        ok('a late ticket never launches a walk or changes the page', !calls('mentions_find').length && !document.querySelector('[data-group="mentions"]') && !document.querySelector('.spinner.sm'));
+      } catch (e) { out.push('FAIL ' + e.message); }
+      const result = document.createElement('pre'); result.id = 'selftest'; result.textContent = out.join('\n'); document.body.append(result);
+    }
+    if (shotName === 'mentionscsvself') {
+      const out = [], ment = window.__ment;
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const save = () => document.querySelector('[data-act="mention-export"]');
+      const again = () => document.querySelector('[data-act="mention-again"]');
+      const error = () => document.querySelector('#grp-mentions [role="alert"]')?.textContent || '';
+      const saves = () => window.__calls.filter((c) => c.name === 'mentions_export');
+      const selection = () => [...document.querySelectorAll('input[data-act="toggle"]:checked')].map((e) => e.dataset.id).join(',');
+      try {
+        const ids = selection();
+        ok('window controls stay at the right edge without a mode pill', !document.querySelector('#modepill').textContent && controlsAtRight());
+        ok('privacy note and Save button outside the details', save()?.getAttribute('aria-describedby') === 'ment-save-note' && /личную папку/.test(document.querySelector('#ment-save-note').textContent) && !save().closest('details'));
+        ment.save = 'hold'; save().focus(); save().click(); await wait(120);
+        const a = saves()[0]?.args;
+        ok('only operation, plan, exact search and dialog title go to Rust', a?.opId === 'op-1' && a.planMs === 1795000000000 && a.reportId === 1 && a.title.includes('папку') && Object.keys(a).length === 4);
+        save().click(); await wait(100);
+        ok('one pending picker disables repeat requests and refresh', saves().length === 1 && save().getAttribute('aria-busy') === 'true' && again().disabled);
+        ment.finish(null); await wait(150);
+        ok('cancelling keeps focus, selection and the report without a toast', document.activeElement === save() && !again().disabled && !error() && !document.querySelector('#toast .t') && ids === selection());
+        ment.save = 'stale'; save().click(); await wait(120);
+        ok('a changed search explains how to retry', error().includes('Проверить снова') && !error().includes('registry report'));
+        ment.save = 'denied'; save().click(); await wait(120);
+        ok('write failure is local to the card', error().includes('Не удалось сохранить CSV') && !error().includes('Access is denied') && !again().disabled && ids === selection());
+        ment.save = 'ok'; save().click(); await wait(120);
+        const toast = document.querySelector('#toast [data-act="folder"]');
+        ok('success names the file, clears the error and does not search again', toast?.dataset.path === 'D:\\Отчёты\\mentions-op-1-1795000100000-1.csv' && !error() && window.__calls.filter((c) => c.name === 'mentions_find').length === 1 && ids === selection());
+        ment.next = { found: [] }; again().click(); await wait(200);
+        ok('a complete zero-hit report can still be saved', !!save() && !document.querySelector('.mrow'));
+        document.querySelector('.group-toggle[data-group="mentions"]').scrollIntoView({ block: 'start' }); await wait(100);
+        ok('the review scrolls without moving the title bar or sidebar', document.querySelector('#main').scrollTop > 0 && !window.scrollY &&
+          document.querySelector('#titlebar').getBoundingClientRect().top === 0 && document.querySelector('#sidebar').getBoundingClientRect().top === 0);
+        save().click(); await wait(120);
+        ok('a fresh search uses its own report id', saves().at(-1).args.reportId === 2);
+        ment.next = { cut: 'deadline', dropped: 3 }; again().click(); await wait(200);
+        ok('partial export is identified', !!save() && document.querySelector('#ment-save-note').textContent.includes('только найденные'));
+        ment.save = 'hold'; save().click(); await wait(100);
+        document.querySelector('[data-act="home"]').click(); await wait(180); ment.finish('D:\\late.csv'); await wait(150);
+        ok('leaving while saving drops the late response', !document.querySelector('#grp-mentions') && !document.querySelector('#toast').textContent.includes('late.csv'));
+      } catch (e) { out.push('FAIL ' + e.message); }
+      const result = document.createElement('pre'); result.id = 'selftest'; result.textContent = out.join('\n'); document.body.append(result);
+    }
     // MENT-SHOTS-END
     // mentrows, mentrowscut, mentrowsresult and mentrowsself all take the real review path.
     if (shotName === 'mentrowsresult') { await click('[data-act="apply"]'); await wait(300); }
@@ -2855,6 +2934,7 @@
       const cut = () => [...document.querySelectorAll('#main .strip.warn')].find((x) => x.textContent.includes('Поиск в реестре неполный.'));
       try {
         await wait(300);
+        ok('window controls stay at the right edge in the sandbox', !!document.querySelector('#modepill').textContent && controlsAtRight());
         ok('one integrated review, no report request, no separate card', test.scans === 1 && !test.reports && !el('[data-group="mentions"]'));
         ok('registry and trace arrows stay beside their badges at every width', statusFits('registry') && statusFits('traces'));
         ok('groups contain all rows', document.querySelectorAll('#grp-registry .child').length === 5 && document.querySelectorAll('#grp-traces .child').length === 6 && !el('[data-group="revert"]'));

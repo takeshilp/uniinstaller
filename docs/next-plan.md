@@ -131,6 +131,7 @@ The owner reported "0 registry findings" after every real uninstall.
 - **13b Registry mentions, system report and seeded review.**
   - The [stage list and next steps](mentions-next.md) cover S0 through S7. The system keeps its read-only card.
     Integrated registry rows, PATH edits, backups and restoration are available in the seeded sandbox.
+  - The system review can now save its displayed report as CSV. Use [the capture guide](mentions-next.md#capture-a-trial).
   - Next, collect owner-labelled phase 2 reports on two or more machines. Fix and test false matches before the frozen
     held-out run. Follow [the measuring protocol](mentions.md#measuring-protocol-before-any-removal-owner).
   - Obtain a decision on the exact shapes and selection policy before enabling any new system removal.
@@ -168,6 +169,7 @@ The owner reported "0 registry findings" after every real uninstall.
 - **14 Known shortcuts (ongoing).** Triage docs/shortcuts.md by user impact; each upgrade is an S or M item. Do the ones that block other
   items first (for example the package bundle and dependency shortcuts before 3a2). U0 to U4 are done (0.10.0). U5 (empty folder trees on another drive, deleted without a
   backup and recreated on restore) was **rejected by the owner** (2026-12-13): the `OtherVolume` block stays (`paths.rs`), an upgrade goes only through a per-volume quarantine.
+  - 2026-12-17. Registry report export is available in the window. Leaving the review retires even a search waiting to start.
 - **15 Not checked yet** (Windows 10 deferred by the owner 2026-12-14 until a machine is available):
   - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
   - cold-cache timings;

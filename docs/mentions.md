@@ -3,8 +3,8 @@
 On a real machine, after an uninstall the review shows a card "Упоминания в реестре": every place in the registry that still names the removed program's folder and that no
 other section of the review already offers or reads. It is **report only**: the card has no checkbox, no folder button and no removal path. Removal is a
 later decision, after the measuring protocol below. Code: `crates/core/src/mentions.rs` (the walk and the report), `crates/core/src/env.rs`
-(`MentionRoot`, `RootKind`), `crates/core/src/sandbox.rs` (`seed_mentions`), `src-tauri/src/mention_slot.rs` and `main.rs` (`mentions_find`,
-`mentions_cancel`), `ui/app.js` (`mentionsCard`), `crates/cli` (`uni mentions`).
+(`MentionRoot`, `RootKind`), `crates/core/src/sandbox.rs` (`seed_mentions`), `src-tauri/src/mention_slot.rs` and `main.rs` (`mentions_reserve`,
+`mentions_find`, `mentions_cancel`, `mentions_export`), `ui/app.js` (`mentionsCard`), `crates/cli` (`uni mentions`).
 
 The seeded sandbox also exercises an integrated review. Only this test environment can add rows from the walk.
 See [Sandbox review](#sandbox-review-s3) for the scope and the test commands.
@@ -102,6 +102,7 @@ The card sits after the references card in the review (not in the preview, not i
 Groups are collapsible. Rows are grouped by hive, view and the first three path components, with entries listed (50 at most) and pills "Список", "Двоичные данные", "Имя раздела".
 Notes under the groups (since S6 of the simplify review, in one closed "Подробнее" `details`; the header description is the tooltip of the header) say what was not shown: spellings searched, short forms dropped, offered elsewhere, installer records, not walked, vanished,
 dropped, links, the cut reason, "Не ищется: ..." and the key and time counts. "Проверить снова" walks again with `fresh`.
+"Сохранить CSV…" saves the current search, including retained rows beyond the display cap. See [capture a trial](mentions-next.md#capture-a-trial).
 Keys that could not be read (108 on the owner's machine, all Windows' own) are not mentioned in the window, neither in the notes nor as "проверено не всё" in the header
 (the owner, 2026-12-16); `uni mentions`, `--json` and `--csv` still report them. A walk that was cut still says so.
 
@@ -110,17 +111,24 @@ start of `render()` (`mentionsGuard`): leaving the review while the walk runs ca
 it was asked for.
 
 ### The Tauri contract
-`mentions_find(opId, planMs, fresh)` reads the operation, refuses a plan other than the one shown (`PLAN_CHANGED`), then takes the keyed single-flight slot
-(`mention_slot::Slot`, key `(opId, planMs)`): the same key waits for the running walk and shares its report, another key cancels the running walk and waits,
-a waiter of a cancelled walk gets "cancelled", `fresh` forgets the kept report. Only a non-cancelled report is kept. `mentions_cancel(opId, planMs)` is a
-no-op for a key that is not running. The walk runs in the GUI process with its own token, never in the helper.
+`mentions_reserve(opId, planMs, fresh)` issues a ticket for the current review. `fresh` forgets the cached report of this plan.
+If the page leaves while waiting for the ticket it retires it without starting a worker. `mentions_cancel(opId, planMs, ticket)`
+retires only the current request, including a queued one. A later request supersedes a pending one.
+`mentions_find(opId, planMs, ticket)` reads the operation and checks the plan timestamp. The slot shares a running walk
+of the same key and cancels a walk of another key. Only one runs at a time, in the GUI process with its own token.
+A worker checks its ticket after waiting. Publishing a result and cancelling take the same lock. A cancelled walk is never cached.
+
+The page receives a `reportId` with the report. `mentions_export(opId, planMs, reportId, title)` checks that exact cached report
+before and after a native folder picker. The core reopens the manifest and checks the store, plan and operation state.
+The page supplies neither CSV content nor a destination path. A new search of the same plan gets a new id.
+`mentions/export.rs` uses the same CSV and review check as the CLI. This adds nothing to stored operations or CLI JSON.
 
 ## CLI
 `uni mentions <op-id>` reads a stored operation (its plan); `uni mentions --app <id>` previews the plan of a program that is still installed (a note says so,
 the result is only a rehearsal); `--json` prints the report, `--csv` one row per mention (columns: kind, group, where, view, key, value, owner, list, binary, text, offered, ticked;
 cells starting with `=`, `+`, `-`, `@` are guarded). A summary line goes to stderr.
 CSV metadata also identifies the operation and plan, reports row count, partial search flags and the result of the
-CLI's post-walk review check. The original columns stay in their original order. See [the worksheet guide](mentions-next.md).
+shared post-walk review check. The original columns stay in their original order. See [the worksheet guide](mentions-next.md).
 
 ### Eligibility measurements (mentions-remove S2)
 
@@ -279,7 +287,7 @@ than 20% of the units of a decision.
 1. Phase 1 (done, read only, pre-uninstall): the measurements above.
 2. Phase 2: on at least two machines, at least 10 real uninstalls of different installer kinds (NSIS, Inno, MSI, Squirrel/Electron, Steam), deliberately
    including suites and shared parents (an NVIDIA component, Visual Studio Build Tools, an Office-like suite product, a Steam game in a library, a runtime).
-   At the review, before "Удалить выбранное", export `uni mentions <op-id> --csv`. The owner labels every row in the
+   At the review, before "Удалить выбранное", use "Сохранить CSV…" or `uni mentions <op-id> --csv`. The owner labels every row in the
    [separate worksheet](mentions-next.md#capture-a-trial). Every F, L and U becomes a rule fix and a test before phase 3.
 3. Phase 3 (rules frozen): at least 5 more uninstalls on a held-out machine, labelled the same way, including one suite.
 4. Removal-stage condition (the owner decides): in group `program` the Wilson 95% lower bound of the O share among units is at least 0.90, units from at
@@ -292,16 +300,17 @@ than 20% of the units of a decision.
   user-root rule, places and shapes, name boundaries, the CSV columns and the formula guard, current-user root identity, game libraries, environment indirection and byte-preserving list edits.
 - `crates/core/tests/mention_rows.rs` covers the integrated review, identity changes, reinstall and Steam, forced removal,
   overlapping targets, interrupted writes, partial walks, old plans, tampered units and byte-for-byte recovery.
-- `crates/core/tests/mentions.rs` (19 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
+- `crates/core/tests/mentions.rs` (21 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
   mention of the suite; our own product is targeted and another one is shown; the walk writes nothing; the JSON round trip and a manifest without forms
   staying byte-identical; the CSV; spellings recorded at `begin` find a mixed spelling after the folder is gone; a short name now taken by another folder is
   dropped; a failing install-location gate records no forms; no walk for a package, without a folder or without a plan; what the scan offers after an
   uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded. Measurement fixtures cover owned, waiting, foreign and shared records in the table above.
   The explicit selection check backs up just the untied value and compares the seed after restore.
-- `src-tauri/src/mention_slot.rs` (5 tests): same key shares, another key cancels, a cancelled waiter errors, `fresh`, a cancel of a key that is not running.
+  The window export test checks 55 values, formula guards, the original snapshot and stale plans. Short walks observe early cancellation.
+- `src-tauri/src/mention_slot.rs` covers sharing, cancellation before dispatch and at publication, stale tickets, `fresh` and replacement during the picker.
 - `real_system_mentions` (ignored, read only): read-only previews without integrated rows, eligible HKLM records with a known owner other than TrustedInstaller, no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
 - `crates/core/tests/mention_lists.rs` covers list edits, interruption, conflicts and restoration after later changes.
-- UI tests include `mentionsself` and `mentrowsself` (docs/ui-mocks.md). The `registry-trail` scenario checks the
+- UI tests include `mentionsself`, `mentionscancelself`, `mentionscsvself` and `mentrowsself` (docs/ui-mocks.md). The `registry-trail` scenario checks the
   read-only guest views and a separate seeded round trip under rule 49 (docs/lab-scenarios.md).
 
 ## Shortcuts

@@ -111,3 +111,15 @@ Symptom (shots of 30 screens at 900x620, the minimum, and 720x496, the minimum a
 - Cause. The badge and arrow were separate children in the wrapping header. Sometimes only the last item ran out of space.
 - Fix. `groupStatus` keeps both in one right-aligned flex item. The summary and group name still wrap independently.
 - Verified. `mentrowsself` and `mentionsself` check the registry, usage and report headers from 460 through 780 px in 8 px steps. Both tests reproduced the failure. Checked light and dark at 720×496, glass and high contrast at 900×620.
+
+## Scrolling to a lower report moved the entire window (2026-12-17)
+- Symptom. Scrolling a registry summary into view in a 1180×800 window moved the title bar and sidebar 345 px up.
+- Cause. Absolutely positioned screen-reader descriptions inside the scrolling content had no local containing block. They extended the document to 1758 px for a 705 px viewport.
+- Fix. Position `#main` relative to itself so the descriptions scroll with the content.
+- Verified. `mentionscsvself` reproduced the extra scroll. Now the main pane scrolls and the window, title bar and sidebar remain at zero. Checked light, dark, glass and high contrast.
+
+## Window controls moved to the left without a mode indicator (2026-12-17)
+- Symptom. In a normal session the minimize, maximize and close buttons appeared next to the sidebar.
+- Cause. Hiding an empty mode indicator left a single item in a flex row with `space-between`.
+- Fix. Give the window control group an automatic left margin.
+- Verified. The right-edge check failed in the normal review before the change. `mentionscsvself` and `mentrowsself` cover the ordinary and sandbox windows at full and narrow widths.

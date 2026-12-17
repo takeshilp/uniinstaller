@@ -17,31 +17,48 @@ remain prerequisites for system removal. The integrated sandbox review demonstra
 | S6 | The measurement worksheet, scope and outstanding decisions are recorded here. | `python -B docs/measure/test_mentions.py` |
 | S7 | The native guest report distinguishes the machine views. A separate seed exercises nine changes and seven controls. | [Rule 49 and Windows Sandbox runs](lab-scenarios.md#registry-mentions-rule-49-registry-trail-mentionprobe) |
 
-The desktop card and CLI are read-only sources for the following steps. A predicted tick, a saved report or an edited
+The review card can save its current report as a CSV. The desktop card and CLI are read-only sources for the following steps. A predicted tick, a saved report or an edited
 worksheet cannot enable a system write. The seven lab scenarios and the pre-uninstall measurements supply no owner labels.
 
 ## Capture a trial
 
 The owner runs real uninstalls. An agent can check an exported worksheet offline. Keep exports and worksheets in
 a private folder outside the repository. They can contain account names, paths and registry data. Use the same build
-for the application and CLI. The example uses PowerShell, Python 3.9 or later and a fresh destination filename.
+for the application and CLI. The example uses PowerShell and Python 3.9 or later.
 
 1. For phase 2 collect at least ten real uninstalls across at least two computers. Include NSIS, Inno, MSI,
    Squirrel/Electron and Steam, suites and shared parents. Keep a separate computer for phase 3.
-2. While the review is open, **before applying any cleanup**, find its operation id with `uni history`.
-   Use the new CLI, whose export includes the plan timestamp and review status. Replace the example id, machine,
-   program, installer and rules aliases. Use one stable alias per program across computers and versions.
-   Use a build identifier such as the source commit for `--rules`. Add `--suite` for a suite member.
+2. While the review is open, **before applying any cleanup**, expand "Упоминания в реестре". Wait for the search
+   to finish, press **Сохранить CSV…** and choose a private local folder. The notification names the new file.
+   The name contains the operation id, save time in milliseconds and report number within the process.
+   Copy that file's path into `$sample`. Replace the example machine, program, installer and rules aliases.
+   Use one stable alias per program across computers and versions. Use a build identifier such as the source
+   commit for `--rules`. Add `--suite` for a suite member.
+
+```powershell
+$sample = 'D:\Private\mentions\mentions-op-123456789-1795000100000-1.csv'
+python -B docs/measure/mentions.py prepare $sample --phase 2 --machine pc1 --program product1 --installer msi --rules build1 --suite
+```
+
+   The window saves the displayed search in UTF-8 with a byte order mark. The CSV includes all retained rows,
+   even beyond the 50 displayed in a section, and the denied-key count. An empty search is valid. A partial
+   report is useful for diagnosis but fails the worksheet checks for a cut or dropped rows. A skipped search
+   has no export. If the operation, plan or search has changed, reopen the current review or use "Проверить снова".
+   The writer creates a new file without replacing an earlier one. A crash can leave a `.tmp` file. Use only a
+   completed `.csv` for a trial.
+
+   Alternatively, find the operation id with `uni history` and use the CLI from this build while still in review.
+   It performs a **new** search. Use only one export per operation. Set `$sample` to a fresh name, then run
+   the same `prepare` command after the export succeeds.
 
 ```powershell
 $sample = 'D:\Private\mentions\trial01.csv'
 if (Test-Path -LiteralPath $sample) { throw 'Choose a new trial name' }
 uni mentions op-123456789 --csv > $sample
 if ($LASTEXITCODE) { throw 'The export failed' }
-python -B docs/measure/mentions.py prepare $sample --phase 2 --machine pc1 --program product1 --installer msi --rules build1 --suite
 ```
 
-3. The tool creates `trial01.labels.csv` alongside the raw export. Open the worksheet as comma-delimited text.
+3. The tool creates a matching `.labels.csv` alongside the raw export. Open the worksheet as comma-delimited text.
    Preserve the two lines identifying the trial and the column names on line three. Fill only the first column
    from line four down. Keep the order and all captured cells unchanged. Use UTF-8 or UTF-16 with a byte order mark.
    A complete report with no hits still records a trial. It contributes no units.
@@ -68,7 +85,7 @@ computer. Never tune on these examples and reuse them as a held-out test.
 
 ## Interpret the results
 
-- The CLI checks the manifest again after the walk. The operation must still be awaiting review with the same plan,
+- The window and CLI check the manifest again before export. The operation must still be awaiting review with the same plan,
   the entry recorded as gone, a recorded native run and no applied items. A preview, seeded sandbox, lab session,
   forced pick, missing uninstaller, incomplete inventory or stale plan cannot qualify. The script also checks for
   missing rows, a cut, missing user roots, errors, incomplete spellings or a skipped walk.

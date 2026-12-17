@@ -18,6 +18,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_window_state::StateFlags;
 use uni_core::env::Env;
 use uni_core::model::*;
+use uni_core::mentions::ReviewReport;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, HelperState, Reply, Request};
 use uni_core::ops::Route;
@@ -379,7 +380,7 @@ struct OrphanState {
 
 /// The registry search of the review (docs/mentions.md): one walk at a time, keyed by (operation, plan time); see `mention_slot`.
 #[derive(Clone, Default)]
-struct MentionSlot(Arc<mention_slot::Slot<uni_core::mentions::Mentions>>);
+struct MentionSlot(Arc<mention_slot::Slot<ReviewReport>>);
 
 /// The last answer of `lock_holders`: the operation id and the holders shown for it. A close needs the PIDs the modal showed to equal it.
 struct HolderSlot(Mutex<Option<(String, Vec<ItemHolders>)>>);
@@ -1594,26 +1595,30 @@ async fn orphans_export(env: State<'_, Env>, slot: State<'_, OrphanSlot>) -> Res
     blocking(move || s(ops::export_orphans(&env, &report))).await
 }
 
+/// The page obtains this ticket before invoking the async search, so an early cancel
+/// can retire even a request that has not yet reached the blocking worker.
+#[tauri::command]
+fn mentions_reserve(slot: State<MentionSlot>, op_id: String, plan_ms: u64, fresh: bool) -> u64 {
+    slot.0.reserve(&(op_id, plan_ms), fresh)
+}
+
 /// Searches the registry for what still names the removed program's folder (`mentions::for_op`, read only). In this process, never through the helper, with
 /// this process's own rights. The call is bound to the plan the page shows (`plan_ms`, as `apply` is); a cancelled walk is an error the view ignores.
-// shortcut: a cancel that arrives before its find is a no-op, so that walk runs until the next find for another key or the deadline and its answer is
-// dropped by the page; upgrade: one command that carries both if it ever matters.
 #[tauri::command]
-async fn mentions_find(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, MentionSlot>, op_id: String, plan_ms: u64, fresh: bool) -> Res<uni_core::mentions::Mentions> {
+async fn mentions_find(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, MentionSlot>, op_id: String, plan_ms: u64, ticket: u64) -> Res<ReviewReport> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
     let slot = slot.0.clone();
     blocking(move || {
-        let (op, _) = read_op(&env, &other, &op_id)?;
+        let (op, protected) = read_op(&env, &other, &op_id)?;
         if op.plan.as_ref().map(|p| p.created_ms) != Some(plan_ms) {
             return Err(ops::PLAN_CHANGED.to_string());
         }
         let key = (op_id, plan_ms);
-        match slot.begin(&key, fresh)? {
-            mention_slot::Turn::Cached(r) => Ok(r),
+        match slot.begin(&key, ticket)? {
+            mention_slot::Turn::Cached(r) => s(r.check(&op, protected)).map(|()| r),
             mention_slot::Turn::Run => {
-                let r = uni_core::mentions::for_op(&env, &op, &slot.cancel);
-                let complete = r.cut != Some(uni_core::mentions::Cut::Cancel);
-                slot.end(&key, complete.then(|| r.clone()));
+                let r = ReviewReport::find(&env, &op, protected, &slot.cancel);
+                let complete = slot.end(&key, (!r.cancelled()).then(|| r.clone()));
                 if complete { Ok(r) } else { Err("cancelled".to_string()) }
             }
         }
@@ -1621,10 +1626,31 @@ async fn mentions_find(env: State<'_, Env>, other: State<'_, Other>, slot: State
     .await
 }
 
-/// Stops the running walk when it is the one for this operation and plan.
+/// The webview sends only the displayed identifiers and the localized picker title.
 #[tauri::command]
-fn mentions_cancel(slot: State<MentionSlot>, op_id: String, plan_ms: u64) {
-    slot.0.cancel_key(&(op_id, plan_ms));
+#[allow(clippy::too_many_arguments)]
+async fn mentions_export(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, MentionSlot>, op_id: String, plan_ms: u64, report_id: u64, title: String) -> Res<Option<PathBuf>> {
+    let (env, other, slot) = (env.inner().clone(), other.inner().clone(), slot.0.clone());
+    blocking(move || {
+        let picked = slot.pick_for(&(op_id, plan_ms), |r| r.report_id == report_id, || {
+            let mut d = app.dialog().file().set_title(title);
+            if let Some(w) = app.get_webview_window("main") {
+                d = d.set_parent(&w);
+            }
+            if env.sandbox && let Some(root) = env.data_dir.parent() {
+                d = d.set_directory(root);
+            }
+            d.blocking_pick_folder().and_then(|f| f.into_path().ok())
+        })?;
+        let Some((report, dir)) = picked else { return Ok(None) };
+        s(report.save(&env, &other, &dir)).map(Some)
+    }).await
+}
+
+/// Retires a pending or running request for this exact review.
+#[tauri::command]
+fn mentions_cancel(slot: State<MentionSlot>, op_id: String, plan_ms: u64, ticket: u64) {
+    slot.0.cancel_key(&(op_id, plan_ms), ticket);
 }
 
 /// begin_forced, then the uninstaller the user chose (if any); progress goes out as `native-progress` events.
@@ -2194,7 +2220,9 @@ fn main() {
             orphans_find,
             orphans_cancel,
             orphans_export,
+            mentions_reserve,
             mentions_find,
+            mentions_export,
             mentions_cancel,
             trace_begin,
             trace_install,

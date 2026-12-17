@@ -168,6 +168,74 @@ fn json_round_trip_and_the_manifest_stays_byte_identical_without_forms() {
 }
 
 #[test]
+fn the_window_exports_the_displayed_report_and_only_for_its_current_plan() {
+    use uni_core::store;
+    let f = seeded();
+    let env = &f.env;
+    let other = store::other_reader(env);
+    let mut op = ops::begin(env, NOTES, false).unwrap();
+    let selected_dir = uni_core::paths::canonical(f.second_dir()).unwrap();
+    let count = || std::fs::read_dir(&selected_dir).unwrap().count();
+    let find = |op: &Operation| mentions::ReviewReport::find(env, op, false, &no());
+    let skipped = find(&op);
+    assert!(skipped.save(env, &other, &selected_dir).is_err());
+    assert_eq!(count(), 0);
+
+    // Reproduce a system-style report card with the old, non-integrated plan in a seed.
+    op.plan = Some(ops::preview(env, NOTES).unwrap());
+    op.status = OpStatus::AwaitingReview;
+    ops::save(env, &op).unwrap();
+    let many = env.software_roots[0].child(r"Sandbox Soft\MoreThanOnePage");
+    let file = notes_dir(env).join("ещё, один.dll").display().to_string();
+    for n in 0..55 {
+        put_str(&many, &format!("=row{n}"), &file);
+    }
+    let shown = find(&op);
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["reportId"], shown.report_id);
+    assert_eq!(json["opId"], op.id);
+    assert!(json.get("source").is_none());
+    let original: Mentions = serde_json::from_value(json).unwrap();
+    assert_eq!(at(&original, "MoreThanOnePage").len(), 55);
+    let changed = env.software_roots[0].child(r"Sandbox Soft\AfterTheSearch");
+    put_str(&changed, "Path", &notes_dir(env).join("новый.dll").display().to_string());
+    let next = find(&op);
+    assert_ne!(shown.report_id, next.report_id);
+    let before = snapshot(&f);
+    let output = shown.save(env, &other, &selected_dir).unwrap();
+    assert_eq!(output.parent().unwrap(), selected_dir);
+    assert!(output.file_name().unwrap().to_string_lossy().starts_with(&format!("mentions-{}-", op.id)));
+    let csv = std::fs::read_to_string(output).unwrap();
+    assert_eq!(csv, format!("\u{feff}{}", mentions::checked_csv(env, &other, &original)));
+    assert!(csv.ends_with("meta,,,,\"review\",0,,,,,,\n"));
+    assert!(!csv.contains("AfterTheSearch"));
+    assert_eq!(csv.matches("MoreThanOnePage").count(), 55, "export even the rows hidden by the 50-entry display cap");
+    assert_eq!(csv.matches("\"'=row").count(), 55);
+    assert!(csv.contains("ещё, один.dll"));
+    let new_csv = std::fs::read_to_string(next.save(env, &other, &selected_dir).unwrap()).unwrap();
+    assert!(new_csv.contains("AfterTheSearch") && new_csv.contains("новый.dll"));
+    assert!(before == snapshot(&f), "the export cannot change the manifest or registry");
+    assert_eq!(count(), 2);
+
+    assert!(shown.save(env, &other, std::path::Path::new("relative")).is_err());
+    assert!(shown.check(&op, true).is_err(), "a change of store invalidates a report");
+    let mut edited = op.clone();
+    edited.status = OpStatus::Completed;
+    ops::save(env, &edited).unwrap();
+    assert_eq!(shown.save(env, &other, &selected_dir).unwrap_err().0, ops::PLAN_CHANGED);
+    op.plan.as_mut().unwrap().created_ms += 1;
+    ops::save(env, &op).unwrap();
+    assert_eq!(shown.save(env, &other, &selected_dir).unwrap_err().0, ops::PLAN_CHANGED);
+    let cancelled = mentions::ReviewReport::find(env, &op, false, &AtomicBool::new(true));
+    assert!(cancelled.cancelled());
+    assert!(cancelled.save(env, &other, &selected_dir).is_err());
+    op.plan.as_mut().unwrap().mention_ids = Some(vec![]);
+    ops::save(env, &op).unwrap();
+    assert!(find(&op).save(env, &other, &selected_dir).is_err(), "integrated plans have no separate report");
+    assert_eq!(count(), 2);
+}
+
+#[test]
 fn csv_has_a_row_per_mention() {
     let f = seeded();
     let m = for_app(&f, NOTES);
@@ -486,6 +554,22 @@ fn caps_and_cut() {
     let m = search(&f, &Limits { rows_total: 2, ..Limits::default() }, &no());
     assert_eq!(m.found.len(), 2);
     assert!(m.dropped > 0);
+}
+
+#[test]
+fn a_short_search_observes_cancellation_before_and_during_the_walk() {
+    let f = seeded();
+    let cancel = Arc::new(AtomicBool::new(true));
+    let before = search(&f, &Limits::default(), &cancel);
+    assert_eq!((before.cut, before.keys, before.values), (Some(Cut::Cancel), 0, 0));
+
+    cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    let flag = cancel.clone();
+    let hook = Arc::new(move || flag.store(true, std::sync::atomic::Ordering::SeqCst));
+    let during = search(&f, &Limits { before_walk: Some(hook), ..Limits::default() }, &cancel);
+    assert!(during.keys > 0 && during.keys < 256);
+    assert_eq!(during.cut, Some(Cut::Cancel));
+    assert!(!during.complete());
 }
 
 #[test]

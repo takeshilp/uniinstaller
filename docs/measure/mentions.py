@@ -30,7 +30,7 @@ def read_csv(path):
 
 def export(path):
     table = read_csv(path)
-    require(table and table[0] == FIELDS, "expected uni mentions --csv with the current header")
+    require(table and table[0] == FIELDS, "expected a registry report with the current CSV header")
     meta, rows = {}, []
     for line, cells in enumerate(table[1:], 2):
         require(len(cells) == len(FIELDS), f"wrong column count on line {line}")
@@ -47,7 +47,7 @@ def export(path):
                 and all(row[b] in ("true", "false") for b in ("list", "binary", "ticked")),
                 f"bad registry row on line {line}")
         rows.append(cells)
-    require(meta.get("review") == "1", "expected a real, current pre-apply review from the updated CLI")
+    require(meta.get("review") == "1", "expected a real, current pre-apply review from the updated window or CLI")
     require(re.fullmatch(r"op-[0-9]{1,20}", meta.get("opId", "")), "invalid operation id")
     for field in ("planMs", "rows", "keys", "ms", "denied", "tooLong", "formsDropped", *PARTIAL):
         require(re.fullmatch(r"[0-9]{1,20}", meta.get(field, "")), f"missing or invalid {field}")
@@ -58,7 +58,7 @@ def export(path):
 
 
 def display(cell):
-    # A CSV supplied from another machine is untrusted even if the CLI originally escaped it.
+    # A CSV supplied from another machine is untrusted even if the application originally escaped it.
     clean = "".join(c for c in cell if unicodedata.category(c) not in ("Cc", "Cf"))
     return "'" + clean if clean.lstrip().startswith(("=", "+", "-", "@")) else clean
 
@@ -201,7 +201,7 @@ def check(directory):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="action", required=True)
-    prep = sub.add_parser("prepare", help="create a .labels.csv beside the untouched CLI export")
+    prep = sub.add_parser("prepare", help="create a .labels.csv beside the untouched window or CLI export")
     prep.add_argument("source", type=Path)
     prep.add_argument("--phase", required=True, choices=["2", "3"])
     for field in ("machine", "program", "rules"):

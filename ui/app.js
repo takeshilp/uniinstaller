@@ -1953,28 +1953,48 @@ function referencesCard(plan) {
 // Mentions in the registry (docs/mentions.md): a report only, so no checkbox and no folder button anywhere in the card. Started once per review (`startMentions`) and
 // cancelled from one place (`mentionsGuard`, the first thing `render` does). Its data-group names are `mentions` and `mentions-<group>`, never a candidate group
 // (Ctrl+A in a card ticks `groupOf(data-group)`).
-// shortcut: shown in the review only, not in the result and history views; no export here (the measuring protocol uses `uni mentions --csv`).
+// shortcut: reports are available only in the review. Add history if a saved snapshot is ever stored with an operation.
 const MENT_GROUPS = ['program', 'installer', 'windows', 'other'];
 const MENT_ENTRIES_MAX = 50;
 let mseq = 0;
+const inMentionReview = (m) => !!m && state.view === 'review' && !state.preview && !integratedMentions(state.plan) &&
+  state.op?.id === m.opId && state.plan?.createdMs === m.planMs && state.mentions?.seq === m.seq;
+function cancelMentions({ opId, planMs, ticket }) {
+  // Before the ticket arrives there is no worker. The awaiting caller will retire the ticket.
+  if (ticket) invoke('mentions_cancel', { opId, planMs, ticket }).catch(() => { /* also bounded by the walk deadline */ });
+}
 function mentionsGuard() {
   const m = state.mentions;
-  if (!m || m.status !== 'busy') return;
-  if (state.view === 'review' && !state.preview && !integratedMentions(state.plan) && state.op?.id === m.opId && state.plan?.createdMs === m.planMs) return;
+  if (!m || m.status !== 'busy' || inMentionReview(m)) return;
   state.mentions = null;
-  invoke('mentions_cancel', { opId: m.opId, planMs: m.planMs }).catch(() => { /* the walk ends by itself at its deadline */ });
+  cancelMentions(m);
 }
-function startMentions(op, fresh = false) {
+async function startMentions(op, fresh = false) {
   if (integratedMentions(op.plan)) { state.mentions = null; return; }
   const planMs = op.plan.createdMs, seq = ++mseq;
-  state.mentions = { opId: op.id, planMs, seq, status: 'busy', report: null };
+  const m = state.mentions = { opId: op.id, planMs, seq, status: 'busy', report: null };
   state.mopen = new Set(['g:program']);
   render();
-  // an answer counts only for the review it was asked for
-  const here = () => state.mentions?.seq === seq && state.view === 'review' && !state.preview && state.op?.id === op.id && state.plan?.createdMs === planMs;
-  invoke('mentions_find', { opId: op.id, planMs, fresh })
-    .then((report) => { if (here()) set({ mentions: { ...state.mentions, status: 'done', report } }); })
-    .catch(() => { if (here()) set({ mentions: { ...state.mentions, status: 'failed' } }); });
+  try {
+    m.ticket = await invoke('mentions_reserve', { opId: op.id, planMs, fresh });
+    if (!inMentionReview(m)) { cancelMentions(m); return; }
+    const report = await invoke('mentions_find', { opId: op.id, planMs, ticket: m.ticket });
+    if (inMentionReview(m)) set({ mentions: { ...m, status: 'done', report } });
+  } catch {
+    if (inMentionReview(m)) set({ mentions: { ...m, status: 'failed' } });
+  }
+}
+const canSaveMentions = (m) => m.status === 'done' && !m.report.why && m.report.cut !== 'cancel' && m.report.reportId > 0;
+async function saveMentions() {
+  const m = state.mentions;
+  if (!inMentionReview(m) || !canSaveMentions(m) || state.busy || m.saving) return;
+  set({ mentions: { ...m, saving: true, saveError: null } });
+  try {
+    const path = await invoke('mentions_export', { opId: m.opId, planMs: m.planMs, reportId: m.report.reportId, title: S.mentSaveFolder });
+    if (inMentionReview(m)) set({ mentions: { ...m, saving: false, saveError: null }, ...(path ? { toast: { text: S.mentSaved(visRaw(path)), path } } : {}) });
+  } catch (e) {
+    if (inMentionReview(m)) set({ mentions: { ...m, saving: false, saveError: errText(e) } });
+  }
 }
 // the key path up to its third component (the sandbox's own base key is not counted)
 const mentTop = (k) => {
@@ -2054,8 +2074,13 @@ function mentionsCard(plan) {
     ...(r.userSkipped ? [S.mentUserSkipped] : []),
     ...(r.why ? [] : [S.mentNotSearched, S.mentStats(r.keys, r.ms)]),
   ];
-  const again = r.why ? '' : `<div class="child"><button class="btn secondary" data-act="mention-again" ${dis()}>${S.mentAgain}</button></div>`;
-  return `<div class="card">${head}<div class="children" id="grp-mentions">${groups}${notesMore(notes)}${again}</div></div>`;
+  const save = canSaveMentions(m);
+  const actions = r.why ? '' : `<div class="child ment-actions">
+    <button class="btn secondary" data-act="mention-again" ${m.saving ? 'disabled' : dis()}>${S.mentAgain}</button>
+    ${save ? `<button class="btn secondary" data-act="mention-export" aria-describedby="ment-save-note" ${m.saving ? 'aria-disabled="true" aria-busy="true"' : dis()}>${m.saving ? S.mentSaving : S.mentSave}</button>
+    <div class="s" id="ment-save-note">${mentPartial(r) ? S.mentSavePartial + ' ' : ''}${S.mentSaveNote}</div>` : ''}
+    ${m.saveError ? `<div class="s" role="alert">${esc(S.mentSaveError(m.saveError))}</div>` : ''}</div>`;
+  return `<div class="card">${head}<div class="children" id="grp-mentions">${groups}${notesMore(notes)}${actions}</div></div>`;
 }
 
 // The uninstaller of the program that was previewed can be started from the preview (its card is loaded, the command is usable).
@@ -3758,6 +3783,7 @@ const actions = {
   'mention-group': (el) => { const id = el.dataset.id; if (state.mopen.has(id)) state.mopen.delete(id); else state.mopen.add(id); render(); },
   'mention-row': (el) => { const id = el.dataset.id; if (state.mopen.has(id)) state.mopen.delete(id); else state.mopen.add(id); render(); },
   'mention-again': () => startMentions(state.op, true),
+  'mention-export': () => saveMentions(),
   toggle: (el) => {
     const c = (state.plan?.candidates || []).find((x) => x.id === el.dataset.id);
     for (const x of c ? togetherOf(c) : [{ id: el.dataset.id }]) { if (el.checked) state.selected.add(x.id); else state.selected.delete(x.id); }

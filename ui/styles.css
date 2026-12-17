@@ -118,9 +118,9 @@ button { font: inherit; color: inherit; cursor: default; border: 0; background: 
 }
 
 /* title bar (the workspace column): the mode pill, free space to drag, the appearance palette, a divider and the window buttons */
-#titlebar { grid-column: 2; grid-row: 1; height: var(--titlebar-h); display: flex; align-items: center; justify-content: space-between; padding-left: 16px; user-select: none; }
+#titlebar { grid-column: 2; grid-row: 1; height: var(--titlebar-h); display: flex; align-items: center; padding-left: 16px; user-select: none; }
 #modepill:empty { display: none; }
-.chrome { display: flex; align-items: center; height: 100%; }
+.chrome { margin-left: auto; display: flex; align-items: center; height: 100%; }
 .cbtn { width: 46px; height: var(--titlebar-h); display: grid; place-items: center; color: var(--muted); font-size: 10px; }
 .cbtn:hover { background: var(--hover); color: var(--text); }
 .cbtn.close:hover { background: var(--close-hover); color: #fff; }
@@ -133,7 +133,8 @@ h1[tabindex="-1"]:focus-visible, h2[tabindex="-1"]:focus-visible { outline: none
 #modal, #dropzone { display: contents; }
 
 /* layout */
-#main { grid-column: 2; grid-row: 3; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 12px 28px 96px; }
+/* Contain absolute screen-reader descriptions in the scroller so they cannot make the whole window scroll. */
+#main { position: relative; grid-column: 2; grid-row: 3; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 12px 28px 96px; }
 /* the programs workspace does not scroll as a whole: its list and its panel do */
 #main.fixed { overflow: hidden; display: flex; flex-direction: column; padding: 12px 28px 24px; scrollbar-gutter: auto; }
 .col { max-width: 1100px; margin: 0; }
@@ -374,6 +375,9 @@ input[type=checkbox]:disabled { opacity: .4; }
 /* result: a restorable row has a checkbox, the others keep its place; the group head of a result is a plain title with its tick */
 /* mentions in the registry (docs/mentions.md): a report, one button per key opens its entries */
 .spinner.sm { display: inline-block; width: 14px; height: 14px; border-width: 2px; vertical-align: -2px; }
+.ment-actions { flex-wrap: wrap; gap: 8px; }
+.ment-actions .s { flex-basis: 100%; }
+.ment-actions [role=alert] { color: var(--danger); }
 .mgroup { padding-top: 4px; }
 .mgtoggle { padding: 8px 0; }
 .mrowbox { border-top: 1px solid var(--stroke); }

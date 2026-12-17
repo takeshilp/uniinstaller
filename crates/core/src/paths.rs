@@ -640,6 +640,36 @@ fn rename_into(f: &File, dir: &File, name: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+/// Publish a newly generated report only after the bytes are on disk. Pin the selected directory
+/// and use the same file handle for the location check, write, rename and any cleanup on error.
+pub(crate) fn write_new_report(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use windows::Win32::Foundation::GENERIC_WRITE;
+
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Err(io::ErrorKind::InvalidInput.into()) };
+    let dir = fs::OpenOptions::new().access_mode(READ_ATTRIBUTES | TRAVERSE).share_mode(3)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(parent)?;
+    if info(&dir)?.dwFileAttributes & REPARSE_ATTR != 0 || norm(&final_path(&dir)?) != norm(parent) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let tmp = path.with_extension("tmp");
+    let mut f = fs::OpenOptions::new().create_new(true).write(true).share_mode(0)
+        .access_mode(GENERIC_WRITE.0 | READ_ATTRIBUTES | DELETE).open(&tmp)?;
+    let mut publish = || {
+        if norm(&final_path(&f)?) != norm(&tmp) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        rename_into(&f, &dir, name)
+    };
+    let result = publish();
+    if result.is_err() {
+        delete_on_close(&f);
+    }
+    result
+}
+
 /// Moves `src` to `dst` (the quarantine) only if `src` is still the object the revalidation accepted as `id`: Ok(false) when another object is there
 /// now, and then nothing was moved. The object is moved by its handle, so a folder swapped into the path cannot redirect the move.
 pub fn move_checked(src: &Path, id: FileId, dst: &Path) -> io::Result<bool> {
@@ -1246,6 +1276,29 @@ mod tests {
 
     fn entries(d: &Path) -> usize {
         fs::read_dir(d).unwrap().count()
+    }
+
+    #[test]
+    fn report_publication_never_replaces_files_or_follows_a_swapped_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path()).unwrap();
+        let dir = root.join("reports");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("test.csv");
+        let work = path.with_extension("tmp");
+        fs::write(&work, b"existing").unwrap();
+        assert_eq!(write_new_report(&path, b"test").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&work).unwrap(), b"existing");
+        fs::remove_file(&work).unwrap();
+        write_new_report(&path, b"complete").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(write_new_report(&path, b"replacement").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(look_link(&work), Look::Absent);
+        let link = root.join("link");
+        make_junction(&link, &dir).unwrap();
+        assert!(write_new_report(&link.join("elsewhere.csv"), b"no").is_err());
+        assert_eq!(entries(&dir), 1);
     }
 
     #[test]

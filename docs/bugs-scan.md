@@ -220,3 +220,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause. A confirmed folder counted as evidence for ownership of a different vendor's key. Bulk selection only considered blocks.
 - Fix. Withhold `InstallDirCorroborated` from an untied row. The missing target scores 45 (Review). Mark the row for manual selection in the window and CLI. Bulk selection can clear it but cannot add it, even on an earlier plan.
 - Verified. `mention_rows`, `only_a_manual_registry_mention_has_a_publisher_note`, `mentrowsself` and Rule 49 cover the score, explanation, selection and unchanged control.
+
+## A cancelled registry search could finish and reach the cache (2026-12-17)
+- Symptom. A seeded search started with cancellation set still read 98 keys and 99 values, then appeared complete. Leaving review immediately could also start an unwanted search.
+- Cause. The walk sampled cancellation only every 256 keys. The window could send cancel before the worker registered or as its result reached the cache.
+- Fix. Check cancellation while enumerating keys and values and before returning the classified report. Reserve a ticket before dispatch, retire it on exit, and publish under the same lock as cancellation.
+- Verified. `a_short_search_observes_cancellation_before_and_during_the_walk` and the window export test reproduced the missed flag. `mention_slot` and `mentionscancelself` cover late tickets, queued requests, publication and reopening the same plan.
