@@ -100,6 +100,8 @@ fn the_rate_limit_gives_the_point_again() {
 #[test]
 fn a_hung_point_times_out_and_blocks_a_second_snapshot() {
     let f = Fixture::new();
+    let hold = fs::File::create(f.root.join("restore-point-hold")).unwrap();
+    hold.lock().unwrap();
     mode(&f, "hang");
     let t = Instant::now();
     let p = make(&f, &[NOTES]).unwrap();
@@ -113,7 +115,8 @@ fn a_hung_point_times_out_and_blocks_a_second_snapshot() {
     assert_eq!(make(&f, &[SUITE]).unwrap().outcome, PointOutcome::TimedOut);
     assert!(t.elapsed() < Duration::from_millis(150));
     assert!(made(&f).is_empty());
-    // once the first thread has ended, requests work again
+    // Let the first worker end. The next request must create one point.
+    drop(hold);
     std::thread::sleep(Duration::from_millis(900));
     assert_eq!(make(&f, &[SUITE]).unwrap().outcome, PointOutcome::Created);
     assert_eq!(made(&f).len(), 1);

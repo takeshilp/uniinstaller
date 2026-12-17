@@ -44,6 +44,8 @@ right after its `begin` (`Operation.restorePoint`, display only: nothing acts on
   GUI in `PointSlot` for the local route.
 - **Sandbox fake.** In sandbox mode (the GUI and the sandbox helper) `fake` reads `<sandbox root>\restore-point-mode` (`created`, `skipped`, `off`, `unavailable`,
   `needsRights`, `failed:<code>`, `hang`) and appends the points to `<sandbox root>\restore-points.json`. Never touches Windows.
+  The `hang` fixture can keep the worker in flight after its normal delay by holding an exclusive lock on
+  `<sandbox root>\restore-point-hold` until the second request returns. The test drops the lock before checking recovery.
 - **Not offered:** package-only removals (System Restore does not reinstall a package), forced removal by path.
 - **Choice remembered** in `localStorage` key `uni-restore-point` (`'1'`), saved when the user runs an uninstall; default off. It has no safety meaning, so it is not
   in the backups `settings.json`.

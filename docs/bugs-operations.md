@@ -180,3 +180,9 @@ Symptom: the GitHub release text of 0.9.0, 0.9.1 and 0.10.0 was one line (the ow
 - Cause. These paths used only the base environment's data directory. Commands with a token already routed by id.
 - Fix. Use the same read-only id lookup and merged history as the window. Resolve the other store with `store::reader` so reads never create it.
 - Verified. `cargo test -p uni-cli --test read_stores` exercises both stores, JSON and CSV, newest-first order, unchanged manifest bytes and a duplicate id refused by both commands.
+
+## The restore-point timeout test sometimes observed a completed worker (2026-12-17)
+- Symptom. `a_hung_point_times_out_and_blocks_a_second_snapshot` sometimes received `Created` instead of `TimedOut` on the second request in a workspace run.
+- Cause. With a 200 ms caller timeout, the fake worker ended after 700 ms. The caller also ran `ops::begin` in between. The second request could arrive after the worker had already left its slot. A controlled delay reproduced this at 845 ms, while a request at 242 ms was blocked.
+- Fix. The test holds an exclusive file lock in its own fixture. After the usual delay the sandbox worker waits for that lock before leaving. The test releases the lock after checking the second request. The real backend and both response-time assertions are unchanged.
+- Verified. With temporary timing instrumentation the second requests at 243 ms, 844 ms and 1,734 ms all returned `TimedOut` within the 150 ms bound. After release the next request created exactly one fake point. With instrumentation removed, all seven tests in `--test restore_point` passed in five consecutive debug runs and a release build. The test uses no real restore point.

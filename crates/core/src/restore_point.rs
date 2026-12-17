@@ -319,6 +319,10 @@ fn fake(env: &Env, desc: &str, asked: u64, wait: Duration) -> Result<RestorePoin
         "needsRights" => p.outcome = PointOutcome::NeedsRights,
         "hang" => {
             std::thread::sleep(wait + Duration::from_millis(500));
+            // An optional fixture lock keeps the worker in flight through the caller's second request, even on a busy machine.
+            if let Ok(hold) = std::fs::File::open(root.join("restore-point-hold")) {
+                hold.lock_shared()?;
+            }
             return Err(Error("the fake hung".into()));
         }
         m => match m.strip_prefix("failed:").and_then(|c| c.parse::<u32>().ok()) {
