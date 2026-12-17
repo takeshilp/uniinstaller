@@ -33,13 +33,17 @@
       <Component Directory="KeepDir">
         <File Id="KeepFile" Source="$(var.PayloadDir)\readme.txt" Name="keep.dat" KeyPath="yes" />
       </Component>
-      <Component Directory="PermDir" Permanent="yes">
+      <!-- Multiple unversioned files need a stable component GUID (WIX0367). -->
+      <Component Directory="PermDir" Guid="{6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F21}" Permanent="yes">
         <File Id="PermFile" Source="$(var.PayloadDir)\readme.txt" Name="perm.dat" KeyPath="yes" />
+        <File Id="PermanentExtra" Source="$(var.PayloadDir)\readme.txt" Name="permanent-sidecar.dat" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Lab Vendor\Lab Permanent Data" Name="Folder" Type="string" Value="[PermDir]" />
       </Component>
       <?endif?>
       <?if $(var.Shared) = 1 ?>
       <Component Directory="SharedDir" Guid="{6C1A0B52-3D4E-4F60-9A71-0B2C3D4E5F20}">
         <File Id="SharedFile" Source="$(var.PayloadDir)\readme.txt" Name="shared.dat" KeyPath="yes" />
+        <File Id="SharedExtra" Source="$(var.PayloadDir)\readme.txt" Name="shared-sidecar.dat" />
       </Component>
       <?endif?>
     </Feature>

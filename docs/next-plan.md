@@ -172,8 +172,9 @@ The owner reported "0 registry findings" after every real uninstall.
   - 2026-12-17. Registry report export is available in the window. Leaving the review retires even a search waiting to start.
 - **15 Not checked yet** (Windows 10 deferred by the owner 2026-12-14 until a machine is available):
   - Windows 10 (a friend's machine or a VM; Windows Sandbox is Windows 11 here);
-  - cold-cache timings;
-  - what MSI tables add over key paths.
+  - [cold-cache timings](research-results.md#first-and-repeat-preview-timings) after a normal reboot by the owner.
+  - [MSI tables vs key paths](msi.md#msi-table-comparison) measured 2026-12-17 in three guest scenarios. Of 15 additional
+    targets only three controls survived. Keep using the manifest. Revisit with a missed target known to be authored by an installer.
 - **3l Shared install logs (M), built as a report only (2026-12-12, docs/shared-logs.md).**
   - Export a trace as a signed-by-nobody JSON file; import treats it as untrusted: closed schema, size limits, exact match by name, publisher,
     scope, key and version, shown as the card "Из журнала друга"; never evidence, never a removal (S0a measurement, see the doc).

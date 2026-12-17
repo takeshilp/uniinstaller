@@ -1163,6 +1163,24 @@ mod tests {
     use super::*;
     use uni_core::model::*;
 
+    /// Only the host's synthetic checks are run here, never a guest script.
+    pub(super) fn check_host_rules(script: &str, fixture: Option<&std::path::Path>) {
+        let host_test = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\lab").join(script);
+        let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let out = std::process::Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(host_test)
+            .args(fixture)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn host_rules_measure_msi_tables_against_the_registered_and_installed_files() {
+        check_host_rules("test-msi-tables.ps1", None);
+    }
+
     fn lab_dir() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(LAB_MARKER), b"").unwrap();

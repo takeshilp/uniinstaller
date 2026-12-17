@@ -1,9 +1,10 @@
 # Host, read-only over guest output: manifest comparison, metrics and verdicts. Writes only under <RunDir>\_results.
 # It parses JSON and TSV and never executes, deletes or follows anything from the guest folders. Keep this file ASCII-only.
-# shortcut: only rules 47 and 49 have focused tests, add synthetic runs for other rules if they change often.
+# shortcut: only rules 47, 49 and 50 have focused tests, add synthetic runs for other rules if they change often.
 param([Parameter(Mandatory)][string]$RunDir)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\mention-rules.ps1"
+. "$PSScriptRoot\msi-tables.ps1"
 $RunDir = (Resolve-Path -LiteralPath $RunDir).Path
 $results = Join-Path $RunDir '_results'
 $rank = @{ PASS = 0; RISK = 1; FAIL = 2; ERROR = 3 }
@@ -1186,6 +1187,16 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     # @() makes of a missing property.)
     if ($sc.msi -and (-not @($op.msi.paths | Where-Object { $_ }).Count)) { Add-Reason 'ERROR' 'op-begin.json has no Windows Installer manifest: the scenario did not exercise the capture' }
 
+    # Rule 50. Compare authored targets with the before/after inventories. No product evidence is added.
+    if ($sc.msiTables) {
+        $mt = Measure-LabMsiTables (Read-Json (& $f 'msi-tables.json')) $op.msi $sc $tok $snap $classOf
+        $res['msiTableCounts'] = $mt
+        $mi = $mt.installed
+        $mn = $mt.afterNative
+        $res['msiTables'] = "installed -> after native: key files $($mi.keyFile) -> $($mn.keyFile), extra files $($mi.extraFile) -> $($mn.extraFile), registry values $($mi.registry) -> $($mn.registry), surviving extras: owned $($mt.ownedExtra), controls $($mt.controlExtra), runtime markers outside tables $($mt.runtimeOutsideTables)"
+        try { Assert-LabMsiCoverage $Name $mt } catch { Add-Reason 'ERROR' $_.Exception.Message }
+    }
+
     # Rule 38 (inno scenarios, docs/inno.md): the begin step read the program's Inno Setup log. The manifest exists and holds the expected paths and none of the excluded
     # ones (a shared file, a file with an ExistedBeforeInstall record), no machine path for a log the user can write; the offered candidates carry the innoLog evidence
     # with the expected total score and are pre-ticked (D1); a vendor folder that holds another logged folder is not a candidate. (Control objects: rule 1 and the owned/control lists.)
@@ -1640,7 +1651,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

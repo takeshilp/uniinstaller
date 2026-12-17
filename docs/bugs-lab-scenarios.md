@@ -131,3 +131,15 @@ Symptom: the full run 20261213-000426 ended FAIL with "the helper started throug
 - Symptom: the full run 20261216-002825 gave ERROR for msix-provisioned: `Illegal characters in path.`, and every state after p0 was missing.
 - Cause: the edit that added the NonRemovable drift check wrote a real line break into the path string (`"$out` + newline + `onremovable.json"`): the `\n` of `$out\nonremovable.json` was read as an escape by the tool that wrote the file. A string may span lines in PowerShell, so the parser check reports 0 errors.
 - Fix: the path is on one line again. A parse check does not prove a lab script; a changed guest script needs its own scenario run.
+
+## WiX rejected the permanent component with a second unversioned file (2026-12-17)
+- Symptom. Building `labmsi-keep.msi` stopped at WIX0367 before Windows Sandbox launched.
+- Cause. The component used an automatic GUID. Its key file and new companion file were both unversioned.
+- Fix. Assign a unique fixed component GUID to `PermDir`. Keep its file key path, the permanent flag and the shared component's own GUID.
+- Verified. WiX built the four packages and the guest installed `labmsi-keep.msi` in run `20261217-095522`.
+
+## The guest rejected a valid MSI product code (2026-12-17)
+- Symptom. Both lab installations succeeded in `20261217-095522`. The guest reported a missing product identity although the installer log showed the target's ProductCode.
+- Cause. The row reader let the output of COM `Execute` and `Close` reach the PowerShell pipeline. The array used for the single-row check also counted method output.
+- Fix. Cast both method calls to `[void]`, check the code itself and log the table counts. Read the input package before installation so a bad query fails early.
+- Verified. Run `20261217-100040` read exactly one product code, 4 components, 7 files and 4 registry addresses. The code matched the independently captured manifest. Rule 50 and `msi-keep` passed.

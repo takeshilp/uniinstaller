@@ -16,5 +16,6 @@ analyzer (and the WOW64 test plumbing); the index and the other areas are in `do
 - Lab, detection: sandbox detection uses `wsb list` plus the `WindowsSandbox`, `WindowsSandboxClient` and `WindowsSandboxRemoteSession` processes; switch to `wsb start`/`connect` with known ids if it proves unreliable.
 - Lab, build: WiX 5 comes from nuget.org on the first build; vendor a pinned copy if the lab must build offline.
 - Lab, manager downloads (`lab/build.ps1`, one `// shortcut:`): Scoop's release zip and the Chocolatey nupkg are pinned by URL and SHA-256 as of the 2026-12-12 downloads; when a URL disappears or a scenario moves to a newer release, update the URL and hash pair together and rerun managers-probe.
-- `lab/test-mention-rules.ps1` covers the tick predicate and rule 49. Other analyzer rules still use scenario verdicts. Add synthetic runs if those rules change often.
+- `lab/test-mention-rules.ps1` covers the tick predicate and rule 49. `lab/test-msi-tables.ps1` covers rule 50. Other analyzer rules still use scenario verdicts. Add synthetic runs if those rules change often.
 - Registry mentions use the real guest views for reporting and a seeded HKCU tree for changes. Add real guest round trips after the system review decision in `docs/mentions.md`.
+- `lab/msi-tables.ps1` recognises the directories and literal machine registry values of `labmsi.wxs` only. Add other component types, transforms or patches in isolated scenarios when a real missed target needs them.

@@ -63,6 +63,11 @@ What each Windows Sandbox lab scenario and analyzer rule proves, with the measur
   2 leftovers found of 2, 0 false deletions, restore ok, `msiEvidence` 1. `msi-bare-x86`: `Lab Msi Bare` under Program Files (x86) now offered at
   Review 50 and removed (4 found of 5, before 3; the gap is gone; the missed one is the tray Run value). Every other row and every Candidates and
   Applied items table equals the full run 20261126-205830, apart from the added `msiEvidence` line.
+- [MSI table comparison](msi.md#msi-table-comparison) (`msiTables`, rule 50). The three rule 23 scenarios request
+  `msi-tables.json`. `msi-keep` adds files to the permanent and shared components and a permanent HKLM value.
+  All three positive controls must survive. Missing rows, a different product, unexpected key files, unverified
+  inventory or a missing control invalidate the measurement. The test counts the surviving owned extras separately.
+  Earlier runs without the scenario flag retain their original checks.
 - Purge (`force-portable`, scenario key `purge`, rule 24, docs/backups.md): after the restore (`s5`), `run.ps1` begins a second forced operation of the same path (after a restore `force::check` accepts it again: a
   per-user drop has no uninstaller and no Uninstall entry), scans, applies (`q2-list.txt`: the payloads moved into the protected store, `s6`), runs `uni-lab purge <op>` (the `ops::purge` the helper dispatches, on the guest's
   real protected store; the pipe itself is covered by `tests/helper.rs`) and writes `purge.json` (`qExists`) and `s7`. Rule 24: ERROR when `purge.json`, `q2-list.txt`, `s6` or `s7` is missing or the second apply moved

@@ -164,15 +164,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("fixture.json");
         std::fs::write(&path, serde_json::to_vec(&report()).unwrap()).unwrap();
-        let host_test = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\lab\test-mention-rules.ps1");
-        let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let out = std::process::Command::new(powershell)
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(host_test)
-            .arg(path)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        crate::tests::check_host_rules("test-mention-rules.ps1", Some(&path));
     }
 
     #[test]

@@ -155,6 +155,11 @@ try {
     if ($sc.before_install) { foreach ($act in $sc.before_install) { Invoke-Action $act; Step "before_install $($act | ConvertTo-Json -Compress)" } }
     if ($sc.taskFolders) { . "$lab\guest\taskfolders.ps1"; Invoke-TaskFolderProbe }   # before s0: the folder it makes is gone again (docs/services.md item 8)
     $t0 = Get-Date   # the start of the scenario: the RedirectionGuard events (docs/redirection-guard.md) are read from here
+    if ($sc.msiTables) {
+        . "$lab\guest\msi-tables.ps1"
+        Save-LabMsiTables $sc.install[0]
+        Step 'read the target MSI tables'
+    }
     Save-Inventory $out 's0' $T; Step 's0'
     $n = 0
     foreach ($inst in $sc.install) {

@@ -88,6 +88,7 @@ leftover, including files outside the install folder that no name rule finds.
   full list needs the cached package's `File`, `Registry` and `Component` tables
   ([MsiOpenDatabase](https://learn.microsoft.com/windows/win32/api/msiquery/nf-msiquery-msiopendatabasew)). Start with key paths; measure how much
   the tables add before reading them. Never touch the cached package.
+  [Measured in three lab packages](msi.md#msi-table-comparison) on 2026-12-17. All three surviving extra targets were controls.
 - **Inno Setup `unins000.dat`.** Format read from the source
   ([Setup.UninstallLog.pas](https://github.com/jrsoftware/issrc/blob/main/Projects/Src/Setup.UninstallLog.pas)): a packed header (`ID` is a 64-byte
   field "Inno Setup Uninstall Log (b)" or "... (b) 64-bit", then `AppId`, `AppName`, `Version` at most 1055, `NumRecs`, `EndOffset`, flags, CRC32),
@@ -198,7 +199,7 @@ Use case: an antivirus reported a file; the user pastes its path and sees what i
 Built: docs/who-references.md; the signature check moved to an opt-in stage 5c, which the owner postponed (2026-12-02: not now).
 
 ## Not checked
-Windows 10 for RedirectionGuard; its effect on restore and COM; how much MSI tables add over key paths; whether the Inno record numbers hold for versions before 1048;
+Windows 10 for RedirectionGuard; its effect on restore and COM; the MSI table comparison beyond the three lab packages; whether the Inno record numbers hold for versions before 1048;
 cold-cache timings (all runs were warm); how many of the 41 programs' references survive the anchor rules; BCU's scanner bodies and its drive
 scanners; commercial tools' internals (nothing public found); Everything's own speed and its 1.5 pipe IPC (not installed here); BAM readability with an administrator token (not
 elevated, by rule); the precision of the look-alike rules on a second and third machine (`uni lookalikes --csv`, docs/lookalike-names.md).

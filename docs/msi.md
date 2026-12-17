@@ -150,6 +150,47 @@ scenarios) and the full run 20261127-021852, 17 PASS.
 - `msi-located` and `force-msi-bare`: unchanged.
 Not exercised in the lab: per-user MSI packages, run-from-source entries, SharedDLLs references and Burn bundles.
 
+## MSI table comparison
+
+Roadmap 15, lab rule 50. The question is whether the additional files and registry values described by a package
+still exist after its native uninstaller, and who owns them. This is a measurement in Windows Sandbox.
+The scan, scoring and operation format are unchanged. The product never opens a package for this check.
+
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File lab/lab.ps1 -Scenario msi-keep,msi-bare-x86,msi-located`.
+Before installation the guest reads the target's **input** MSI in `C:\labbin` via
+[Installer.OpenDatabase](https://learn.microsoft.com/en-us/windows/win32/msi/installer-opendatabase) in read-only mode.
+It never looks up a cached package or opens the twin's MSI for measurement. `msi-tables.json` contains the product code,
+[component](https://learn.microsoft.com/en-us/windows/win32/msi/component-table) ids, directory ids, key files and flags,
+[file](https://learn.microsoft.com/en-us/windows/win32/msi/file-table) names and
+[registry](https://learn.microsoft.com/en-us/windows/win32/msi/registry-table) addresses. It omits registry data.
+
+The host uses only the captured strings. For the four known WiX directories it derives inventory ids using guest folder
+tokens, the target name, component bitness and the long part of a [file name](https://learn.microsoft.com/en-us/windows/win32/msi/filename).
+The component key files must match the complete `op-begin.json` file manifest. Every authored target must be new since `s0`
+and present at `s1`. The host counts survivors at `s2`, immediately after native removal and **before** cleanup.
+The scenario's ownership rules separate controls from the target's own rows. Independent application files and values
+created by `after_install` must survive at `s2` and be absent from these three tables. The ordinary rules still check
+the controls, removal and restore. See `msiTableCounts` in the scenario result JSON and `msiTables` in the report.
+
+Measured 2026-12-17 in Windows Sandbox, runs `20261217-100040` and `20261217-100554`.
+Each pair is the number installed and the number still present after native removal.
+
+| Target | Key files | Extra files | Registry values | Surviving extras owned / controls | Runtime markers outside the tables |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `msi-keep` with a shared component and a permanent component | 4 / 2 | 3 / 2 | 4 / 1 | 0 / 3 | 2 |
+| `msi-bare-x86` without InstallLocation | 1 / 0 | 1 / 0 | 3 / 0 | 0 / 0 | 5 |
+| `msi-located` with InstallLocation | 1 / 0 | 1 / 0 | 3 / 0 | 0 / 0 | 5 |
+
+All three scenarios passed, with zero false deletions and successful restore. Of 15 extra targets the only survivors
+were the two companion files and a permanent registry value, all controls. The 12 runtime markers were outside
+the tables. The ordinary scan found 11, including the two files in `msi-keep`. The missing x86 per-user tray value
+was created at runtime. Reading the package would not have supplied that value. Keep the product on key paths.
+
+The packages exercise file key paths and fixed machine registry addresses only. The comparison cannot resolve arbitrary
+directory properties, formatted keys, transforms, patches, features, per-user packages or registry key paths. It does not
+measure the cost of reading a real package cache. Repeat with a representative installer in an isolated guest if a missed
+leftover is known to be authored outside the current evidence.
+
 ## Shortcuts
 Each is a `// shortcut:` comment unless marked "doc only".
 1. Only products msiexec removes are captured; Burn bundles and setup.exe wrappers that remove MSI packages are not (`ops.rs`).
@@ -162,8 +203,7 @@ Each is a `// shortcut:` comment unless marked "doc only".
 8. Every scan and apply of an MSI operation reads all registrations (`msi.rs`, together with forced removal, docs/force.md).
 9. `W_MSI` and `W_MSI_FOLDER` are not calibrated (`scan.rs`).
 10. MSI apps with an empty InstallLocation get program-file leftovers only through component folders (`scan.rs`).
-11. Doc only: key paths only; the cached package's `File`, `Registry` and `Component` tables are not read. A clean uninstall removed what
-    they list; add them when lab leftovers fall outside every component folder.
+11. The product uses key paths only. Revisit package tables when they could explain a missed owned target outside a component folder.
 12. Doc only: registry key paths are not used (msiexec removes its values, vendor keys are found by name).
 13. Doc only: the rule runs only for operations with a manifest; widen it once the registration read is cached.
 14. Doc only: one read costs 0.5 to 0.7 s in release on this machine (docs/force.md measured 1.8 s for the forced-removal check on
@@ -172,8 +212,7 @@ Each is a `// shortcut:` comment unless marked "doc only".
     installer.
 
 ## Rejected
-- The cached package's tables (`MsiOpenDatabase` on `C:\Windows\Installer\*.msi`): they list what msiexec installed, which a clean
-  uninstall removed; the runtime files no table lists sit in the component folders. Not measured.
+- Reading `C:\Windows\Installer\*.msi`. The [input package comparison](#msi-table-comparison) found no extra owned survivors in three fixtures.
 - Evidence in previews: about 1.8 s per card in release, and previews would change.
 - +100 like a trace near the folder: a surviving component folder holds files msiexec did not install (runtime data, settings, plugins).
 - A plain additive weight: name-matched folders would become Safe.
