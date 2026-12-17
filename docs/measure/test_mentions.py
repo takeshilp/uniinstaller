@@ -1,5 +1,7 @@
 """Synthetic data only. Run with python -B docs/measure/test_mentions.py."""
 import csv
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -69,6 +71,83 @@ class Worksheets(unittest.TestCase):
         label(self.path, "o")
         self.assertEqual(m.read_trial(self.path)[2][0][1], "O")
         self.assertTrue(m.check(self.folder)[1])
+
+    def test_blind_sheet_hides_predictions_but_scores_the_original_rows(self):
+        first, second = row(), row(group="other")
+        first[5] = "\u202e=SUM(2,2)"
+        second[-2:] = ["blocked", "false"]
+        sample(self.path, [first, second], encoding="utf-16")
+        before = self.path.read_bytes()
+        self.assertEqual(prep(self.path, blind=True), 2)
+        sheet = m.read_csv(m.worksheet(self.path))
+        self.assertEqual(sheet[2][:2], ["label", "row"])
+        self.assertFalse({"group", "offered", "ticked"}.intersection(sheet[2]))
+        self.assertNotIn("blocked", sheet[4])
+        self.assertIn("'=SUM(2,2)", sheet[3])
+        self.assertEqual([x[1] for x in sheet[3:]], ["1", "2"])
+        label(self.path, "OH")
+        trial = m.read_trial(self.path)
+        self.assertEqual(trial[2], [(dict(zip(m.FIELDS, first)), "O"), (dict(zip(m.FIELDS, second)), "H")])
+        self.assertEqual(m.unit_counts([trial])[0], {"O": 1})
+        self.assertEqual(before, self.path.read_bytes())
+        with self.assertRaises(FileExistsError):
+            prep(self.path, blind=True)
+
+    def test_blind_keeps_identical_visible_rows_in_order_and_binds_the_raw_file(self):
+        sample(self.path, [row(), row(group="other")])
+        prep(self.path, blind=True)
+        label(self.path, "OF")
+        dest = m.worksheet(self.path)
+        saved = m.read_csv(dest)
+        write(dest, [*saved[:3], saved[4], saved[3]])
+        with self.assertRaisesRegex(ValueError, "reordered"):
+            m.read_trial(self.path)
+        write(dest, saved)
+        sample(self.path, [row(group="other"), row()])
+        with self.assertRaisesRegex(ValueError, "export changed"):
+            m.check(self.folder)
+        with self.assertRaisesRegex(ValueError, "export changed"):
+            m.progress(self.folder)
+
+    def test_progress_lists_only_sheet_locations_and_never_relaxes_check(self):
+        sample(self.path, [row()] * 7)
+        prep(self.path, blind=True)
+        label(self.path, "OF  UL ")
+        raw, sheet = self.path.read_bytes(), m.worksheet(self.path).read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            self.assertEqual(m.main(["status", str(self.folder)]), 1)
+        message = text.getvalue()
+        self.assertIn("4/7", message)
+        self.assertIn("pending 6-7,10", message)
+        for token in ("F 5", "U 8", "L 9"):
+            self.assertIn(token, message)
+        for token in ("HKCU", "Vendor", "Тест", str(self.folder)):
+            self.assertNotIn(token, message)
+        self.assertEqual(raw, self.path.read_bytes())
+        self.assertEqual(sheet, m.worksheet(self.path).read_bytes())
+        with self.assertRaises(ValueError):
+            m.check(self.folder)
+        label(self.path, "OF?OULO")
+        with self.assertRaises(ValueError):
+            m.progress(self.folder)
+        label(self.path, "OFOOULO")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(m.main(["status", str(self.folder)]), 0)
+        self.assertTrue(m.check(self.folder)[1], "complete labels are not a pass")
+
+    def test_progress_accepts_existing_worksheets_and_blind_zero_hits(self):
+        sample(self.path, [row()])
+        prep(self.path)
+        label(self.path, "W")
+        other = self.folder / "empty.csv"
+        sample(other, [], number=2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(m.main(["prepare", str(other), "--blind", "--phase", "2", "--machine", "pc1",
+                                     "--program", "empty", "--rules", "r1", "--installer", "msi"]), 0)
+        lines, pending = m.progress(self.folder)
+        self.assertFalse(pending)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any("0/0" in x for x in lines))
 
     def test_preview_history_truncation_and_missing_counters(self):
         for bad in [{"review": 0}, {"planMs": 0}, {"opId": ""}, {"rows": 2}, {"keys": 0},

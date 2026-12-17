@@ -37,7 +37,7 @@ for the application and CLI. The example uses PowerShell and Python 3.9 or later
 
 ```powershell
 $sample = 'D:\Private\mentions\mentions-op-123456789-1795000100000-1.csv'
-python -B docs/measure/mentions.py prepare $sample --phase 2 --machine pc1 --program product1 --installer msi --rules build1 --suite
+python -B docs/measure/mentions.py prepare $sample --blind --phase 2 --machine pc1 --program product1 --installer msi --rules build1 --suite
 ```
 
    The window saves the displayed search in UTF-8 with a byte order mark. The CSV includes all retained rows,
@@ -58,13 +58,22 @@ uni mentions op-123456789 --csv > $sample
 if ($LASTEXITCODE) { throw 'The export failed' }
 ```
 
-3. The tool creates a matching `.labels.csv` alongside the raw export. Open the worksheet as comma-delimited text.
-   Preserve the two lines identifying the trial and the column names on line three. Fill only the first column
-   from line four down. Keep the order and all captured cells unchanged. Use UTF-8 or UTF-16 with a byte order mark.
-   A complete report with no hits still records a trial. It contributes no units.
-4. Use a dedicated folder of raw exports and worksheets. Check every pair together.
+3. The tool creates a matching `.labels.csv` beside the original. The recommended `--blind` mode leaves
+   the predicted group, offer and selection out of the worksheet. A row number distinguishes otherwise identical
+   records. The header includes a SHA-256 digest of the original file, including the predictions and counters.
+   Keep the original unchanged. A worksheet prepared without `--blind` keeps the old layout and remains readable.
+4. Open the worksheet as comma-delimited text. Preserve the two lines identifying the trial and the column names
+   on line three. Fill only the first column from line four down. Keep the row order and all captured cells unchanged.
+   Use UTF-8 or UTF-16 with a byte order mark. A complete report with no hits still records a trial and contributes
+   no units.
+5. Keep each export and its worksheet together in a dedicated folder. Use `status` while labelling. It validates
+   pairs, accepts unfinished labels and prints worksheet line numbers (including the three header lines) to revisit.
+   A range like `6-8` means the three rows in the spreadsheet, not the numbers inside the `row` column.
+   No registry key, value text or prediction is printed. Exit 1 means labels are missing, 2 means invalid input,
+   and 0 means every label is present. Use `check` for the separate measurement criteria.
 
 ```powershell
+python -B docs/measure/mentions.py status D:\Private\mentions
 python -B docs/measure/mentions.py check D:\Private\mentions
 ```
 
@@ -90,7 +99,8 @@ computer. Never tune on these examples and reuse them as a held-out test.
   forced pick, missing uninstaller, incomplete inventory or stale plan cannot qualify. The script also checks for
   missing rows, a cut, missing user roots, errors, incomplete spellings or a skipped walk.
 - The script checks worksheet integrity against the raw data, requires unique operation ids, and rejects mixing
-  phase 3 versions or using a phase 2 computer again in phase 3. It cannot authenticate aliases, edits to both files,
+  phase 3 versions or using a phase 2 computer again in phase 3. A blind worksheet also detects changes to
+  the original export, including fields hidden from the reviewer. It cannot authenticate aliases, edits to both files,
   capture time or the owner's judgement. Exclude laboratory, historical and simulated data even if the labels look valid.
 - The decision uses the `program` group on the frozen rules. A unit combines the program, hive, view and the first
   three registry path components, case-insensitively. Several rows give one unit. Only all-O units count as O.
@@ -102,7 +112,7 @@ computer. Never tune on these examples and reuse them as a held-out test.
   the same rules as the held-out test leaves an open issue.
   Inspect denied keys, large skipped values and dropped path spellings separately in the raw exports. Confirm installer diversity,
   shared parents and fixes for every calibration issue manually.
-- Exit 2 means invalid or incomplete inputs. Exit 1 means a quantitative condition is open. Exit 0 means the
+- For `check`, exit 2 means invalid or incomplete inputs. Exit 1 means a quantitative condition is open. Exit 0 means the
   automated checks passed. All outcomes leave the product unchanged.
 
 ## Before changing system behavior

@@ -288,7 +288,8 @@ than 20% of the units of a decision.
 2. Phase 2: on at least two machines, at least 10 real uninstalls of different installer kinds (NSIS, Inno, MSI, Squirrel/Electron, Steam), deliberately
    including suites and shared parents (an NVIDIA component, Visual Studio Build Tools, an Office-like suite product, a Steam game in a library, a runtime).
    At the review, before "Удалить выбранное", use "Сохранить CSV…" or `uni mentions <op-id> --csv`. The owner labels every row in the
-   [separate worksheet](mentions-next.md#capture-a-trial). Every F, L and U becomes a rule fix and a test before phase 3.
+   [separate worksheet](mentions-next.md#capture-a-trial). Use `prepare --blind` to withhold the predictions and `status` to locate
+   missing labels and F/L/U cases. Every F, L and U becomes a rule fix and a test before phase 3.
 3. Phase 3 (rules frozen): at least 5 more uninstalls on a held-out machine, labelled the same way, including one suite.
 4. Removal-stage condition (the owner decides): in group `program` the Wilson 95% lower bound of the O share among units is at least 0.90, units from at
    least 10 programs, 0 F and 0 L units on the held-out machine; `installer`, `other`, `list` and `binary` rows never removable; `windows` rows only through

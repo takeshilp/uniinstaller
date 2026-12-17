@@ -1,6 +1,7 @@
 """Local-only worksheets and counts for docs/mentions.md. No registry or product calls."""
 import argparse
 import csv
+import hashlib
 import io
 import math
 import re
@@ -12,6 +13,7 @@ from pathlib import Path
 
 FIELDS = "kind group where view key value owner list binary text offered ticked".split()
 TRIAL = "phase machine program installer suite rules opId planMs".split()
+BLIND_FIELDS = "where view key value owner list binary text".split()
 INSTALLERS = ("nsis", "inno", "msi", "electron", "steam", "other")
 LABELS = "OSWHULF"
 PARTIAL = ("cut", "deadline", "notRun", "error", "dropped", "userSkipped", "tooDeep", "formsCut")
@@ -23,13 +25,17 @@ def require(ok, message):
 
 
 def read_csv(path):
-    data = path.read_bytes()
+    return decode_csv(path.read_bytes())
+
+
+def decode_csv(data):
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
     return list(csv.reader(io.StringIO(data.decode(encoding), newline=""), strict=True))
 
 
 def export(path):
-    table = read_csv(path)
+    data = path.read_bytes()
+    table = decode_csv(data)
     require(table and table[0] == FIELDS, "expected a registry report with the current CSV header")
     meta, rows = {}, []
     for line, cells in enumerate(table[1:], 2):
@@ -54,7 +60,7 @@ def export(path):
     require(int(meta["rows"]) == len(rows) and int(meta["planMs"]) and int(meta["keys"]), "incomplete export")
     for field in PARTIAL:
         require(int(meta[field]) == 0, f"partial or failed walk ({field})")
-    return meta, rows
+    return meta, rows, "sha256-" + hashlib.sha256(data).hexdigest()
 
 
 def display(cell):
@@ -79,30 +85,47 @@ def trial_info(values, meta):
     return info
 
 
-def prepare(source, phase, machine, program, installer, suite, rules):
+def sheet_cells(row, index, blind):
+    if not blind:
+        return list(map(display, row))
+    values = dict(zip(FIELDS, row))
+    return [str(index), *(display(values[f]) for f in BLIND_FIELDS)]
+
+
+def prepare(source, phase, machine, program, installer, suite, rules, blind=False):
     require(source.suffix.lower() == ".csv" and not source.name.lower().endswith(".labels.csv"), "expected a raw .csv file")
-    meta, rows = export(source)
+    meta, rows, digest = export(source)
     values = [phase, machine, program, installer, "yes" if suite else "no", rules, meta["opId"], meta["planMs"]]
     trial_info(values, meta)
     with worksheet(source).open("x", encoding="utf-8-sig", newline="") as out:
         writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-        writer.writerows([TRIAL, values, ["label", *FIELDS]])
-        for row in rows:
-            writer.writerow(["", *map(display, row)])
+        if blind:
+            writer.writerows([[*TRIAL, "sourceHash"], [*values, digest], ["label", "row", *BLIND_FIELDS]])
+        else:
+            writer.writerows([TRIAL, values, ["label", *FIELDS]])
+        for i, row in enumerate(rows, 1):
+            writer.writerow(["", *sheet_cells(row, i, blind)])
     return len(rows)
 
 
-def read_trial(source):
-    meta, rows = export(source)
+def read_trial(source, *, allow_pending=False):
+    meta, rows, digest = export(source)
     sheet = read_csv(worksheet(source))
-    require(len(sheet) == len(rows) + 3 and sheet[0] == TRIAL and sheet[2] == ["label", *FIELDS],
-            "worksheet headers or row count changed")
-    info = trial_info(sheet[1], meta)
+    require(len(sheet) == len(rows) + 3, "worksheet headers or row count changed")
+    blind = sheet[0] == [*TRIAL, "sourceHash"]
+    if blind:
+        require(sheet[2] == ["label", "row", *BLIND_FIELDS], "worksheet headers changed")
+        require(sheet[1][-1:] == [digest], "original export changed or wrong worksheet")
+        info = trial_info(sheet[1][:-1], meta)
+    else:
+        require(sheet[0] == TRIAL and sheet[2] == ["label", *FIELDS], "worksheet headers changed")
+        info = trial_info(sheet[1], meta)
     labelled = []
     for line, (cells, raw) in enumerate(zip(sheet[3:], rows), 4):
-        require(cells[1:] == list(map(display, raw)), f"edited or reordered data on line {line}")
+        require(cells[1:] == sheet_cells(raw, line - 3, blind), f"edited or reordered data on line {line}")
         label = cells[0].strip().upper()
-        require(len(label) == 1 and label in LABELS, f"expected one of {LABELS} on line {line}")
+        if label or not allow_pending:
+            require(len(label) == 1 and label in LABELS, f"expected one of {LABELS} on line {line}")
         labelled.append((dict(zip(FIELDS, raw)), label))
     return info, meta, labelled
 
@@ -184,18 +207,50 @@ def assess(trials):
     return lines, missed
 
 
-def check(directory):
+def read_pairs(directory, *, allow_pending=False):
     require(directory.is_dir(), "expected a directory with exports and worksheets")
     files = [p for p in directory.iterdir() if p.suffix.lower() == ".csv"]
     sources = sorted(p for p in files if not p.name.lower().endswith(".labels.csv"))
     require(set(files) == set(sources) | {worksheet(p) for p in sources}, "missing export or worksheet")
+    require(sources, "no trials")
     trials = []
     for path in sources:
         try:
-            trials.append(read_trial(path))
+            trials.append(read_trial(path, allow_pending=allow_pending))
         except (ValueError, csv.Error) as e:
-            raise ValueError(f"{path.name}: {e}") from e
-    return assess(trials)
+            raise ValueError(f"{display(path.name)}: {e}") from e
+    return trials
+
+
+def check(directory):
+    return assess(read_pairs(directory))
+
+
+def line_ranges(lines):
+    ranges = []
+    for n in lines:
+        if ranges and n == ranges[-1][1] + 1:
+            ranges[-1][1] = n
+        else:
+            ranges.append([n, n])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+
+
+def progress(directory):
+    # Only aliases and worksheet line numbers. No addresses, contents or predictions in the output.
+    messages, pending = [], False
+    for info, _, rows in read_pairs(directory, allow_pending=True):
+        lines = defaultdict(list)
+        for n, (_, label) in enumerate(rows, 4):
+            lines[label].append(n)
+        count = len(rows) - len(lines[""])
+        pending |= count != len(rows)
+        parts = [f"phase {info['phase']} {info['machine']} {info['program']} {info['opId']} {count}/{len(rows)}"]
+        for code in ("", "F", "L", "U"):
+            if lines[code]:
+                parts.append(f"{code or 'pending'} {line_ranges(lines[code])}")
+        messages.append(" | ".join(parts))
+    return messages, pending
 
 
 def main(argv=None):
@@ -208,13 +263,21 @@ def main(argv=None):
         prep.add_argument("--" + field, required=True, help="stable alias using letters, digits, dot, underscore or dash")
     prep.add_argument("--installer", choices=INSTALLERS, required=True)
     prep.add_argument("--suite", action="store_true")
+    prep.add_argument("--blind", action="store_true", help="omit predicted groups and decisions, bind the original export")
+    sub.add_parser("status", help="show pending and F/L/U worksheet line numbers").add_argument("directory", type=Path)
     sub.add_parser("check", help="count every export and its labels").add_argument("directory", type=Path)
     args = vars(cli.parse_args(argv))
     try:
-        if args.pop("action") == "prepare":
+        action = args.pop("action")
+        if action == "prepare":
             n = prepare(**args)
             print(f"{worksheet(args['source'])}: label {n} rows using {LABELS}.")
             return 0
+        if action == "status":
+            lines, pending = progress(**args)
+            print(*lines, sep="\n")
+            print("Worksheet line numbers only. Run check for the measurement criteria.")
+            return int(pending)
         lines, missed = check(**args)
         print(*lines, sep="\n")
         for reason in missed:
