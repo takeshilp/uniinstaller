@@ -116,6 +116,7 @@ pub fn on_mta<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T> {
 // ----------------------------------------------------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct Raw {
     pub full_name: String,
     pub family: String,
@@ -357,6 +358,23 @@ fn read_stand_in(root: &crate::model::RegPath) -> Result<Vec<Raw>> {
 // The live reader.
 // ----------------------------------------------------------------------------------------------------------------------------------------
 
+/// Ownership needs the same packages, identities, locations and publishers as the list.
+/// Its result stays inside `ops::others`. It must never supply a row of the user-visible list:
+/// with no app entries read, `NoAppEntry` is unknown (the Framework test is unchanged).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fields {
+    Ownership,
+    List,
+    Card,
+}
+
+fn omit_display_fields(r: &mut Raw) {
+    r.entries_known = false;
+    r.app_ids.clear();
+    r.logo.clear();
+    r.install_date.clear();
+}
+
 mod live {
     use super::*;
     use windows::ApplicationModel::{Package, PackageSignatureKind};
@@ -434,7 +452,9 @@ mod live {
 
     /// One package as Windows reports it. A failing property is empty (None); a failing identity makes the full name empty, and the validator
     /// drops the package.
-    pub fn raw_of(p: &Package, detail: bool) -> Raw {
+    fn raw_of(p: &Package, fields: Fields) -> Raw {
+        let detail = fields == Fields::Card;
+        let display = fields != Fields::Ownership;
         let id = p.Id().ok();
         let idt = |f: fn(&windows::ApplicationModel::PackageId) -> windows::core::Result<HSTRING>| id.as_ref().map(|i| text(f(i))).unwrap_or_default();
         let version = id
@@ -467,7 +487,7 @@ mod live {
         // The app list is read only where its answer matters: a package that is hidden for another reason needs no `noAppEntry` test, and
         // its entries are read when its own card is opened (`detail`). Measured: the entries of every package cost about 450 ms of 1.7 s.
         let other_reason = framework || optional || stub || !external_path.is_empty() || sig == Some(PackageSignature::System);
-        let (entries_known, app_ids) = match (detail || !other_reason).then(|| p.GetAppListEntries()) {
+        let (entries_known, app_ids) = match (detail || (display && !other_reason)).then(|| p.GetAppListEntries()) {
             Some(Ok(v)) => (
                 true,
                 v.into_iter().filter_map(|e| e.AppUserModelId().ok()).map(|a| a.to_string()).filter_map(|a| a.split_once('!').map(|x| x.1.to_string())).collect(),
@@ -504,36 +524,126 @@ mod live {
             installed_path: text(p.InstalledPath()),
             mutable_path: text(p.MutablePath()),
             external_path,
-            logo: p.Logo().ok().and_then(|u| u.AbsoluteUri().ok()).map(|h| file_uri_path(&h.to_string())).unwrap_or_default(),
+            logo: if display {
+                p.Logo().ok().and_then(|u| u.AbsoluteUri().ok()).map(|h| file_uri_path(&h.to_string())).unwrap_or_default()
+            } else {
+                String::new()
+            },
             app_ids,
             depends_on,
             status: status_names(p),
-            install_date: p.InstalledDate().ok().map(|d| local_date(d.UniversalTime)).unwrap_or_default(),
+            install_date: if display { p.InstalledDate().ok().map(|d| local_date(d.UniversalTime)).unwrap_or_default() } else { String::new() },
             other_users: None,
             installer_uri,
             entries_known,
         }
     }
 
-    pub fn all() -> Result<Vec<Raw>> {
+    /// Each worker takes the next input and its unique output slot together. The iterator
+    /// lock is released before any property read. Keep enumeration order even for equal names.
+    fn read_ordered<P: Sync>(list: &[P], read: impl Fn(&P) -> Raw + Sync) -> Result<Vec<Raw>> {
+        let mut out = vec![Raw::default(); list.len()];
+        let work = std::sync::Mutex::new(list.iter().zip(out.iter_mut()));
+        let failed = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..THREADS.min(list.len())).map(|_| s.spawn(|| in_mta(|| loop {
+                let job = work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
+                let Some((package, slot)) = job else { break };
+                *slot = read(package);
+            }))).collect();
+            // Join every worker, including after a panic. A partial list cannot protect shared targets.
+            workers.into_iter().map(|w| w.join()).filter(|r| r.is_err()).count()
+        });
+        if failed != 0 {
+            return Err(Error("a package read thread failed".into()));
+        }
+        Ok(out)
+    }
+
+    pub(super) fn all(fields: Fields) -> Result<Vec<Raw>> {
         let m = manager()?;
         let list: Vec<Package> = m.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main | PackageTypes::Framework | PackageTypes::Optional)?.into_iter().collect();
         // shortcut: the property reads of one package are independent calls to the deployment service, so the list is read by up to `THREADS` worker threads (each in the MTA); upgrade: none needed unless the measurement in docs/store-apps.md regresses.
-        let chunk = list.len().div_ceil(THREADS).max(1);
-        let parts: Vec<Vec<Raw>> = std::thread::scope(|s| {
-            let hs: Vec<_> = list.chunks(chunk).map(|c| s.spawn(move || in_mta(|| c.iter().map(|p| raw_of(p, false)).collect::<Vec<_>>()))).collect();
-            hs.into_iter().filter_map(|h| h.join().ok()).collect()
-        });
-        if parts.iter().map(Vec::len).sum::<usize>() != list.len() {
-            return Err(Error("a package read thread failed".into()));
+        read_ordered(&list, |p| raw_of(p, fields))
+    }
+
+    #[test]
+    fn workers_return_each_row_in_input_order_or_fail_the_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for n in [0, 1, THREADS - 1, THREADS, THREADS * 5 + 3] {
+            let ids: Vec<_> = (0..n).collect();
+            let counts: Vec<_> = ids.iter().map(|_| AtomicUsize::new(0)).collect();
+            let rows = read_ordered(&ids, |&i| {
+                counts[i].fetch_add(1, Ordering::SeqCst);
+                Raw { name: i.to_string(), display_name: "identical".into(), ..Raw::default() }
+            }).unwrap();
+            assert_eq!(rows.len(), n);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row.name, i.to_string());
+                assert_eq!(counts[i].load(Ordering::SeqCst), 1);
+            }
         }
-        Ok(parts.into_iter().flatten().collect())
+        assert!(read_ordered(&[0, 1, 2], |&i| {
+            assert_ne!(i, 1);
+            Raw::default()
+        }).is_err());
+    }
+
+    /// Compare complete records of the same Windows enumeration, alternating which schedule runs first.
+    #[test]
+    #[ignore = "reads the real package manager"]
+    fn real_package_schedules() {
+        compare_properties(false);
+    }
+
+    #[test]
+    #[ignore = "reads the real package manager"]
+    fn real_ownership_fields() {
+        compare_properties(true);
+    }
+
+    #[cfg(test)]
+    fn compare_properties(ownership: bool) {
+        on_mta(move || {
+            let list: Vec<Package> = manager().unwrap().FindPackagesByUserSecurityIdWithPackageTypes(
+                &HSTRING::new(), PackageTypes::Main | PackageTypes::Framework | PackageTypes::Optional,
+            ).unwrap().into_iter().collect();
+            assert!(!list.is_empty());
+            let fixed = || std::thread::scope(|s| {
+                let handles: Vec<_> = list.chunks(list.len().div_ceil(THREADS)).map(|c| {
+                    s.spawn(move || in_mta(|| c.iter().map(|p| raw_of(p, Fields::List)).collect::<Vec<_>>()))
+                }).collect();
+                handles.into_iter().flat_map(|h| h.join().unwrap()).collect::<Vec<_>>()
+            });
+            let queued = || read_ordered(&list, |p| raw_of(p, Fields::List)).unwrap();
+            let owners = || read_ordered(&list, |p| raw_of(p, Fields::Ownership)).unwrap();
+            type Read<'a> = &'a dyn Fn() -> Vec<Raw>;
+            let (left, right): (Read, Read) = if ownership { (&queued, &owners) } else { (&fixed, &queued) };
+            let timed = |f: Read| {
+                let t = std::time::Instant::now();
+                let rows = f();
+                (rows, t.elapsed().as_micros())
+            };
+            for i in 0..11 {
+                let ((mut a, before), (b, after)) = if i % 2 == 0 { (timed(left), timed(right)) } else {
+                    let b = timed(right);
+                    (timed(left), b)
+                };
+                assert_eq!(a.len(), list.len());
+                if ownership {
+                    a.iter_mut().for_each(omit_display_fields);
+                    println!("round {i}, {} packages, list {before} us, ownership {after} us", a.len());
+                } else {
+                    println!("round {i}, {} packages, fixed {before} us, queued {after} us", a.len());
+                }
+                assert!(a == b, "a package field or order differed");
+            }
+        }).unwrap();
     }
 
     pub fn family(f: &str) -> Result<Vec<Raw>> {
         let m = manager()?;
         let list = m.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(f))?;
-        Ok(list.into_iter().map(|p| raw_of(&p, true)).collect())
+        Ok(list.into_iter().map(|p| raw_of(&p, Fields::Card)).collect())
     }
 
     pub fn registered(f: &str) -> Result<Vec<String>> {
@@ -566,10 +676,26 @@ fn finish(raws: Vec<Raw>) -> PackageRead {
 // shortcut: only the current user's packages are listed; a package installed only for other users is not (it cannot be removed by this user anyway). Upgrade: with other users' packages (roadmap item 11, profiles B).
 /// Every package of the current user the program list knows, validated, sorted by name, hidden kinds included (the caller filters).
 pub fn read(env: &Env) -> Result<PackageRead> {
-    Ok(match stand_in(env)? {
-        Some(root) => finish(read_stand_in(root)?),
-        None => finish(on_mta(live::all)??),
-    })
+    read_for(env, Fields::List)
+}
+
+fn read_for(env: &Env, fields: Fields) -> Result<PackageRead> {
+    let rows = match stand_in(env)? {
+        Some(root) => {
+            let mut rows = read_stand_in(root)?;
+            if fields == Fields::Ownership {
+                rows.iter_mut().for_each(omit_display_fields);
+            }
+            rows
+        }
+        None => on_mta(move || live::all(fields))??,
+    };
+    Ok(finish(rows))
+}
+
+/// A fresh, ownership-only read. All validation and sorting still go through `finish`.
+pub(crate) fn for_ownership(env: &Env) -> Result<Vec<InstalledApp>> {
+    Ok(read_for(env, Fields::Ownership)?.apps)
 }
 
 pub fn packages(env: &Env) -> Result<Vec<InstalledApp>> {
@@ -1207,6 +1333,41 @@ mod tests {
         assert_eq!(a.display_name, "AB");
         let long = "x".repeat(MAX_INSTALLER_URI + 1);
         assert!(to_app(&Raw { installer_uri: long, ..good.clone() }).unwrap().package.unwrap().installer_uri.is_none());
+    }
+
+    #[test]
+    fn skipping_display_fields_preserves_validation_frameworks_and_ownership() {
+        let sample = Raw {
+            full_name: FULL.into(), family: FAM.into(), name: "Microsoft.WindowsCalculator".into(), version: "11.2502.2.0".into(),
+            arch: "x64".into(), display_name: "Example".into(), publisher: "CN=Vendor".into(),
+            publisher_name: "Vendor Inc.".into(), signature: Some(PackageSignature::Store),
+            installed_path: r"C:\Program Files\WindowsApps\example".into(), logo: r"C:\demo.png".into(),
+            entries_known: true, app_ids: vec!["Demo".into()], install_date: "20261217".into(), ..Raw::default()
+        };
+        let inputs = vec![
+            sample.clone(), Raw { framework: true, ..sample.clone() },
+            Raw { framework: true, signature: Some(PackageSignature::System), ..sample.clone() },
+            Raw { external_path: r"C:\Program Files\Example".into(), ..sample.clone() },
+            Raw { app_ids: vec![], ..sample.clone() }, Raw { optional: true, ..sample.clone() }, Raw { stub: true, ..sample.clone() },
+            Raw { resource: true, ..sample.clone() }, Raw { bundle: true, ..sample.clone() }, Raw { version: "wrong".into(), ..sample },
+        ];
+        let mut projected = inputs.clone();
+        projected.iter_mut().for_each(omit_display_fields);
+        let mut full = finish(inputs);
+        let owners = finish(projected);
+        assert_eq!((full.apps.len(), full.dropped), (7, 1));
+        assert_eq!((owners.apps.len(), owners.dropped), (7, 1));
+        // Compare the entire validated objects except the presentation fields themselves.
+        for a in &mut full.apps {
+            a.install_date = None;
+            let info = a.package.as_mut().unwrap();
+            info.app_ids.clear();
+            info.logo = None;
+            if a.hidden == Some(HiddenReason::NoAppEntry) {
+                a.hidden = None;
+            }
+        }
+        assert_eq!(serde_json::to_value(&full.apps).unwrap(), serde_json::to_value(&owners.apps).unwrap());
     }
 
     #[test]

@@ -362,6 +362,11 @@ fn pinned_link_id_is_recorded() {
     let pin = pins(&f.env).join("Notes.lnk");
     uni_core::shortcuts::create(&pin, &gone_exe(&f.env)).unwrap();
     uni_core::shortcuts::set_aumid(&pin, "SandboxSoft.NotesPinned").unwrap();
+    // A failed load before the pin must not move it into the saved shortcut paths.
+    let bad = f.env.folders.desktops[0].join("unreadable.lnk");
+    fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    fs::write(&bad, b"not a shell link").unwrap();
+    assert!(uni_core::shortcuts::link_facts(&bad).is_none());
     let op = ops::begin(&f.env, NOTES, false).unwrap();
     assert!(op.aumids.iter().any(|a| a.id == "SandboxSoft.NotesPinned"), "{:?}", op.aumids);
     assert!(!op.links.iter().any(|l| l.contains("User Pinned")), "a pin feeds the IDs only: {:?}", op.links);

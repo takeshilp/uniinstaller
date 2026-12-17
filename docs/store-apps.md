@@ -72,6 +72,19 @@ docs/development.md is past its size limit, so the package notes live here.
   packages). Real machine, read only: `cargo test --release -p uni-core --test real_system real_system_packages -- --ignored --nocapture`.
 - The lab needs the Windows SDK (`makeappx.exe`, `signtool.exe` under `Windows Kitsin\*d`) for the `msix-user` scenario (S6).
 
+## Ownership read
+
+As of 2026-12-17 the list and the set of other programs each enumerate the current user's packages afresh.
+Up to eight workers in the MTA claim one package and its output slot at a time. Property reads take place
+outside the lock. The input order survives, including when display names compare equal. A failed worker
+fails the read, so `ops::others` still marks incomplete plans and clears preselection.
+
+`Fields::Ownership` is private to the ownership checks. It omits `GetAppListEntries`, the logo and
+installation date. These determine presentation and the `NoAppEntry` hint. A package with no app entry
+still owns its folders. Identity validation, publisher and display names, all locations, status, signatures,
+the framework exclusion and the sparse-package test use the same code. The stand-in drops the same fields.
+The program list and package card keep their own field sets. See [measurements](research-results.md#fresh-package-and-shortcut-reads).
+
 ## Measurements (owner's machine, 2026-12-04, `real_system_packages`)
 - 141 packages of the current user listed (Main, Framework, Optional), 0 with an unusable identity (31 visible; hidden: 34 framework, 44 systemPackage,
   25 noAppEntry, 6 sparse, 1 stub; signatures: 81 Store, 44 System, 16 Developer; 1 with a status problem). `Folders.packages_data` is inside the profile.

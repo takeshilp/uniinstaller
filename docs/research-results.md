@@ -118,12 +118,66 @@ second pair): to be taken again on a quiet machine, which is also the only way t
 **Task workers 2, 4, 8** (three builds, preview medians in two rounds, same quiet stretch): 476 and 451 ms, 453 and 454 ms, 462 and 457 ms: no difference beyond the noise,
 4 kept (half the load on the Task Scheduler service, the plan's choice).
 
-**What is now the biggest cost: the package read in `others()`** (175 ms warm alone; the prefetch threads compete with its 8 workers, so it takes longer in a
+**The largest cost on December 12 was the package read in `others()`** (175 ms warm alone; the prefetch threads compete with its 8 workers, so it takes longer in a
 preview): 35-40% of a 450-520 ms preview. Not changed: a cache across requests breaks the snapshot rule (a package installed or removed in between would be missed,
 and a missing anchor fails open; owner question 2, answer: no), a lighter reader of the few fields `others` uses must match `msix::read` exactly (two readers to keep
 equal). Also not changed: `list_apps` (186-219 ms, 170-190 of them the packages), `evaluate` (shared with apply, reads live by design), `describe` + `others` reading
 `list_programs` twice per preview (15 ms). No request previews many programs (the GUI previews one per request, `uni plan` takes one id), so a multi-scan snapshot has
 nothing to serve; `batch::prepare` was the only multi-program request and S5 is its snapshot.
+
+### Fresh package and shortcut reads
+
+On 2026-12-17 the release tests compared the same Windows objects with alternating read order. The first
+pair warms both paths and is excluded from the medians. Each cell below represents ten further pairs.
+No new cache survives a request.
+
+| Read | Series 1, ms | Series 2, ms | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Properties of 146 packages, fixed partitions → queue | 143.7 → 121.6 | 154.3 → 117.1 | 17/20 |
+| Same queue, list fields → ownership fields | 118.1 → 22.4 | 96.8 → 20.0 | 20/20 |
+| Pre-uninstall shortcuts, two loads → one | 144.4 → 72.4 | 151.0 → 77.7 | 20/20 |
+
+The first two rows time properties after enumeration. They exclude finding the packages and starting the
+request. The full `real_system_packages` check listed all 146 with zero invalid identities and both warning
+differences empty. The package reads took 239–425 ms in the initial runs with the queue
+and 168 / 166 / 188 ms in the final run. All three of the latter met the 300 ms budget, though earlier
+times varied. The shortcut check covered 149 ordinary links and 3 pins. All loaded targets
+agreed. The test folder yielded the same 28 shortcut paths and 5 application IDs.
+
+To repeat, use `cargo test --locked --release -p uni-core --lib <name> -- --ignored --nocapture --exact` with
+`msix::live::real_package_schedules`, `msix::live::real_ownership_fields` or `usage::tests::real_shortcut_loads`.
+Each comparison fails on a difference in the retained data or order. The [package notes](store-apps.md#ownership-read)
+list the omitted presentation fields. [Shortcut capture](usage-traces.md) still checks live claimants at apply.
+
+**Whole requests.** Baseline `18d3f33` (A), queue alone (B), and queue plus ownership and shortcut
+changes (C). The order was A/B/B/A, then C/A/C. No concurrent lab or build.
+These use the existing `real_system_preview_timing` and `real_system_review_timing` tests, with 156 listed
+programs and 120 review probes, including 45 MSI programs. Each cell shows median / p90 in milliseconds.
+
+| Version | Preview | Review | MSI review |
+| --- | ---: | ---: | ---: |
+| Baseline 1 | 527 / 814 | 811 / 1200 | 698 / 999 |
+| Queue 1 | 602 / 1068 | 749 / 1122 | 690 / 869 |
+| Queue 2 | 590 / 1119 | 707 / 1047 | 688 / 744 |
+| Baseline 2 | 585 / 876 | 862 / 1511 | 676 / 1304 |
+| Ownership and shortcuts 1 | 549 / 740 | 696 / 1206 | 679 / 1167 |
+| Baseline 3 | 600 / 1256 | 728 / 1143 | 669 / 816 |
+| Ownership and shortcuts 2 | 520 / 709 | 602 / 847 | 590 / 709 |
+
+Both C runs met the 550 ms preview goal. The 120 review probes were faster at the median than the
+baseline between them. The 600 ms review goal remains open. The slower C run had a higher review p90
+than that baseline and the MSI subset varied. Keep whole-request measurements separate from the
+alternating pairs for the individual reads.
+
+No request failed. The queue alone did not improve preview times. The independent folder walk counted 105,978
+entries in 85 folders in each run, but its digest changed even between repeats of the same version. The plan
+comparison is separate. `real_system_preview_dump` with `UNI_PREVIEW_REVIEW=1` gave byte-identical output
+for the baseline, the queue alone and the combined changes (5,747 lines, 123 previews, 120 probes, no errors).
+The raw files contain private paths and are never committed. For subsequent comparisons set
+`UNI_PREVIEW_DIGEST=1` in place of `UNI_PREVIEW_DUMP` and keep `UNI_PREVIEW_REVIEW=1`. The test hashes
+the same UTF-8 bytes including the last newline in memory. The 719,816-byte result matched the baseline SHA-256. An empty inventory or any plan error fails this
+mode. Use the private raw dump only to investigate differences. This comparison checks the fields in the
+dump (including candidate identities, scores, blocks and selections), not every byte in the operation store.
 
 ### First and repeat preview timings
 

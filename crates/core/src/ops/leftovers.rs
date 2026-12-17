@@ -183,17 +183,7 @@ pub fn begin_leftovers(env: &Env, app_id: &str, hidden_ok: bool, shown: &Path) -
     let c = captures(env, &d.app, &launch);
     let now = now_ms();
     // the run is set before the first save: there is no moment in which the operation waits for an uninstaller that will never run
-    let mut op = create_with(env, d.app, launch, None, c.msi, |op| op.native = Some(NativeRun { started_ms: now, ended_ms: now, uninstaller_missing: true, ..Default::default() }))?;
-    let ext_ids = c.ext_ids.unwrap_or_default();
-    if c.links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || !c.aumids.is_empty() || c.inno.is_some() || c.path_forms.is_some() {
-        op.links = c.links.unwrap_or_default();
-        op.ext_ids = ext_ids;
-        op.aumids = c.aumids;
-        op.path_forms = c.path_forms;
-        op.inno = c.inno;
-        save(env, &op)?;
-    }
-    Ok(op)
+    c.create(env, d.app, launch, Some(NativeRun { started_ms: now, ended_ms: now, uninstaller_missing: true, ..Default::default() }))
 }
 
 #[cfg(test)]

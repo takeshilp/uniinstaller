@@ -345,6 +345,15 @@ fn others_include_packages() {
     let after = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
     assert!(has_block(notes_settings(&after), BlockCode::SharedWithOtherApp), "{:?}", notes_settings(&after).blocks);
     assert!(after.packages_unread.is_none());
+    // Display-only app entry discovery must not decide ownership. A hidden app with no
+    // app list entry is still a claimant, immediately after a previously visible one.
+    let twin = "Sandbox.NotesTwin_1.0.0.0_x64__sbxtest3d8bbw";
+    registry::delete_key(&sandbox::package_key(&f.env, twin)).unwrap();
+    sandbox::put_package(&f.env, twin, "Sandbox Notes", "store", &[("PublisherName", "Sandbox Soft")], &[]).unwrap();
+    let no_entry = msix::packages(&f.env).unwrap().into_iter().find(|a| a.package.as_ref().unwrap().full_name == twin).unwrap();
+    assert_eq!(no_entry.hidden, Some(HiddenReason::NoAppEntry));
+    let hidden = ops::preview(&f.env, "HKCU64:SandboxNotes").unwrap();
+    assert!(has_block(notes_settings(&hidden), BlockCode::SharedWithOtherApp));
     // A framework is no other app.
     sandbox::put_package(&f.env, "Sandbox.FrameTwin_1.0.0.0_x64__sbxtest3d8bbw", "Sandbox Notes", "store", &[("PublisherName", "Sandbox Soft")], &[("Kinds", &["framework"])]).unwrap();
     registry::delete_key(&sandbox::package_key(&f.env, "Sandbox.NotesTwin_1.0.0.0_x64__sbxtest3d8bbw")).unwrap();

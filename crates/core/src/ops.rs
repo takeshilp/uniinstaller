@@ -301,12 +301,11 @@ pub(crate) fn describe_with(env: &Env, app_id: &str, programs: Option<&[Installe
 /// own settings). A package read that fails does not stop the scan: the registry list is returned with the error, which the plan records
 /// (`Plan.packages_unread`) and which preselects nothing.
 pub(crate) fn others(env: &Env, app: &InstalledApp) -> Result<(Vec<InstalledApp>, Unread)> {
-    // shortcut: every scan reads the whole package list again (about 175 ms warm, release; more while the prefetch threads run beside it, docs/research-results.md section 12;
-    // 293 previews took 137 s instead of 85 s); nothing is cached across scans, and it is now the largest single cost of a preview (35-40%); upgrade: cache the read for
-    // the length of a batch or an apply, or read only the fields this function and `anchors_of` use.
+    // shortcut: every scan reads the packages again. Only app entries, logos and installation dates
+    // are omitted for ownership. Keep the read live and remeasure before omitting any more fields.
     let mut v: Vec<InstalledApp> = list_programs(env, true)?.into_iter().filter(|a| a.id != app.id && !a.sources.iter().any(|s| app.sources.iter().any(|x| x.same(s)))).collect();
     let own = crate::scan::own_folder(env, app);
-    let unread = match crate::msix::packages(env) {
+    let unread = match crate::msix::for_ownership(env) {
         Ok(pk) => {
             v.extend(pk.into_iter().filter(|p| {
                 let pi = p.package.as_ref();
@@ -514,28 +513,32 @@ pub fn begin(env: &Env, app_id: &str, hidden_ok: bool) -> Result<Operation> {
     if is_self(&d.app) {
         return Err(Error(SELF.into()));
     }
-    let c = captures(env, &d.app, &launch);
-    let mut op = create(env, d.app, launch, None, c.msi)?;
-    let ext_ids = c.ext_ids.unwrap_or_default();
-    if c.links.as_ref().is_some_and(|v| !v.is_empty()) || !ext_ids.is_empty() || !c.aumids.is_empty() || c.inno.is_some() || c.path_forms.is_some() {
-        op.links = c.links.unwrap_or_default();
-        op.ext_ids = ext_ids;
-        op.aumids = c.aumids;
-        op.path_forms = c.path_forms;
-        op.inno = c.inno;
-        save(env, &op)?;
-    }
-    Ok(op)
+    captures(env, &d.app, &launch).create(env, d.app, launch, None)
 }
 
 /// What `begin` records about a program before its uninstaller runs (all reads, nothing written).
 struct Captures {
     msi: Option<MsiManifest>,
-    links: Option<Vec<String>>,
+    links: Vec<String>,
     aumids: Vec<LinkAumid>,
     path_forms: Option<PathForms>,
     ext_ids: Option<Vec<ExtId>>,
     inno: Option<InnoManifest>,
+}
+
+impl Captures {
+    /// Persist the complete pre-uninstall evidence with the initial operation. A reader must
+    /// never observe only the MSI part of a capture between two saves.
+    fn create(self, env: &Env, app: InstalledApp, launch: Launch, native: Option<NativeRun>) -> Result<Operation> {
+        create_with(env, app, launch, None, self.msi, |op| {
+            op.native = native;
+            op.links = self.links;
+            op.ext_ids = self.ext_ids.unwrap_or_default();
+            op.aumids = self.aumids;
+            op.path_forms = self.path_forms;
+            op.inno = self.inno;
+        })
+    }
 }
 
 fn captures(env: &Env, app: &InstalledApp, launch: &Launch) -> Captures {
@@ -549,14 +552,7 @@ fn captures(env: &Env, app: &InstalledApp, launch: &Launch) -> Captures {
     // InstallLocation, else the uninstaller's and icon's folder), as for `ext_ids`.
     // shortcut: only the Start Menu and desktop shortcuts into a confirmed folder, at most 50, no COM failure ever stops `begin`; upgrade: more link places when measured.
     let own = crate::scan::own_folder_raw(env, app).filter(|raw| crate::scan::dir_problem(env, raw, &Default::default()).is_none());
-    let links = own.as_deref().map(|dir| {
-        let mut v: Vec<String> = crate::scan::links_into(env, dir).into_iter().filter_map(|(l, _)| l.to_str().map(str::to_string)).collect();
-        v.sort();
-        v.dedup();
-        v.truncate(50);
-        v
-    });
-    let aumids = own.as_deref().map(|dir| crate::usage::capture_aumids(env, dir)).unwrap_or_default();
+    let (links, aumids) = own.as_deref().map(|dir| crate::usage::capture_links(env, dir)).unwrap_or_default();
     // The spellings of the folder (its 8.3 names), recorded while it exists for the registry search (docs/mentions.md): `own` has passed `dir_problem`, so it is the
     // canonical long path, and a folder that is a drive root or a Program Files root never gets here.
     let path_forms = own.as_deref().and_then(crate::mentions::forms_of);
@@ -581,7 +577,7 @@ pub fn review_probe(env: &Env, app_id: &str) -> Result<Plan> {
     let (others, unread) = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);
     let ext_ids = c.ext_ids.unwrap_or_default();
-    let mut plan = crate::scan::scan_pre(env, &d.app, Some(&launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, c.msi.as_ref(), c.inno.as_ref(), &c.links.unwrap_or_default(), &ext_ids, &c.aumids, pre, false)?;
+    let mut plan = crate::scan::scan_pre(env, &d.app, Some(&launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, c.msi.as_ref(), c.inno.as_ref(), &c.links, &ext_ids, &c.aumids, pre, false)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     Ok(plan)

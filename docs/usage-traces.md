@@ -34,7 +34,7 @@ Apply is the ordinary registry value delete with a backup (`Ident::Value`); rest
 ## Shortcut paths at begin (`Operation.links`)
 UserAssist often names a shortcut, not the exe (`{Programs known folder}\Vendor\App.lnk`), and the Programs folder is not the program's folder. So `ops::begin`
 records the Start Menu and desktop shortcuts that point into the program's own folder (`scan::own_folder_raw`: the `InstallLocation`, else the uninstaller's
-folder when the icon sits beside it; `scan::links_into`, the same read as scan section C; the folder must pass `dir_problem`, as for `ext_ids`; at most 50, sorted, no duplicates; a failed read records none and never fails `begin`; package and forced operations record none)
+folder when the icon sits beside it; `usage::capture_links`, the same folder depths and target test as scan section C; the folder must pass `dir_problem`, as for `ext_ids`; at most 50, sorted, no duplicates; a failed read records none and never fails `begin`; package and forced operations record none)
 into `Operation.links`. A UserAssist value whose decoded path equals one of them (`norm`, case-insensitive) and whose shortcut is gone now is a trace, with
 the same rules as above (`usage::find` in the scan, `usage::problem` again at apply through `Anchors.links`, which carries the list; a preview has none).
 A shortcut that is back blocks `AppStillInstalled`. MuiCache, the Compatibility Assistant store and Layers are not matched this way (they hold exe paths).
@@ -53,7 +53,7 @@ decoded for display only).
 
 ## By AUMID (roadmap 13a)
 Windows also keeps things by a program's application ID (AUMID, `System.AppUserModel.ID`), not by its path: Termius and Antigravity left usage traces only that way.
-Code: `usage.rs` (`capture_aumids`, `aumid_of`, `aumid_problem`, `key_place_of`, `key_problem`, `find_keys`, `live_links`), `shortcuts.rs` (`link_facts`, `explicit_aumid`,
+Code: `usage.rs` (`capture_links`, `capture_aumids`, `aumid_of`, `aumid_problem`, `key_place_of`, `key_problem`, `find_keys`, `live_links`), `shortcuts.rs` (`link_facts`, `explicit_aumid`,
 `set_aumid`), `Operation.aumids` (`LinkAumid { id, exe }`). Tests: `crates/core/tests/usage.rs`, the units of `usage.rs` and `shortcuts.rs`, lab scenario `registry-trail` (rule 40).
 
 **Capture at `begin`.** The IDs come from the same folder as `Operation.links` (`own_folder_raw` with the `dir_problem` gate, so a program with an empty `InstallLocation`
@@ -62,6 +62,13 @@ Start Menu (depth 4), the desktops (1) and the taskbar pins `<Roaming>\Microsoft
 `{ id, exe: target }` unless the ID is path-shaped (a backslash, or `X:`) or a browser app's (`_crx_`, `.profile.`). Electron's runtime ID `electron.app.<exe stem>` is added for an exe
 that sits beside `resources\app.asar` (generic stems `app client launcher main update electron setup uninstall` are skipped; `app.asar` is only looked for, never parsed). Dedup on
 (id, exe), at most 20, sorted; a failed read records nothing; package and forced operations record none. Pins feed the IDs only: `Operation.links` keeps the Start Menu and desktops.
+
+Since 2026-12-17 the two lists share a single read at `begin`. The boundary before the pins counts successfully
+loaded shortcuts, so a failed load cannot put a pin among the paths. The cap of 50 paths and the cap of 20 IDs
+are applied independently after filtering and sorting. Neither the scan nor apply can reuse that snapshot as
+a current list of claimants. Both ordinary operations and leftovers-only operations store the full capture
+in their first save. The read-only comparison is `usage::tests::real_shortcut_loads`, with the
+[measured results](research-results.md#fresh-package-and-shortcut-reads) in section 12.
 
 **Places** (HKCU, `env.rs`: `tile_props`, `feature_usage`, `notify_settings`, `aumid_classes`).
 | place | shape | what is offered |

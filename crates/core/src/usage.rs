@@ -305,21 +305,44 @@ pub struct LiveLink {
     pub id: Option<String>,
 }
 
-/// The folders shortcuts are read from: the Start Menu (depth 4), the desktops (1) and the taskbar pins `<Roaming>\Microsoft\Internet Explorer\Quick
-/// Launch\User Pinned` (3). Pins carry IDs no other link carries (measured: Steam, Chrome apps).
-fn link_files(env: &Env) -> Vec<PathBuf> {
-    let mut v = crate::shortcuts::list_links(&env.folders.start_menu, 4);
-    v.extend(crate::shortcuts::list_links(&env.folders.desktops, 1));
+/// One load per shortcut. Only the Start Menu (depth 4) and desktops (1) may contribute
+/// paths. Pins (depth 3) come after the boundary and contribute IDs only. Count successful
+/// loads, since an unreadable shortcut before the boundary must never promote a pin.
+fn read_links(env: &Env) -> (Vec<LiveLink>, usize) {
+    let _com = crate::shortcuts::ComGuard::new();
+    let load = |lnk: PathBuf| crate::shortcuts::link_facts(&lnk).map(|(target, id)| LiveLink { lnk, target, id });
+    let mut files = crate::shortcuts::list_links(&env.folders.start_menu, 4);
+    files.extend(crate::shortcuts::list_links(&env.folders.desktops, 1));
+    let mut links: Vec<_> = files.into_iter().filter_map(load).collect();
+    let ordinary = links.len();
     if let Some(r) = env.folders.named.get("RoamingAppData") {
-        v.extend(crate::shortcuts::list_links(&[r.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned")], 3));
+        let pins = crate::shortcuts::list_links(&[r.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned")], 3);
+        links.extend(pins.into_iter().filter_map(load));
     }
-    v
+    (links, ordinary)
 }
 
 /// Every link of the machine with its facts, each loaded once (one COM apartment for the loop).
 pub fn live_links(env: &Env) -> Vec<LiveLink> {
-    let _com = crate::shortcuts::ComGuard::new();
-    link_files(env).into_iter().filter_map(|lnk| crate::shortcuts::link_facts(&lnk).map(|(target, id)| LiveLink { lnk, target, id })).collect()
+    read_links(env).0
+}
+
+/// A single pre-uninstall snapshot supplies the two independent lists. A scan and apply
+/// still read the live links again when checking whether an ID is shared.
+pub(crate) fn capture_links(env: &Env, dir: &Path) -> (Vec<String>, Vec<LinkAumid>) {
+    let (links, ordinary) = read_links(env);
+    let mut paths = Vec::new();
+    let ids = collect_ids(links.into_iter().enumerate().filter_map(|(i, link)| {
+        let target = link.target.filter(|t| crate::scan::target_in(t, dir))?;
+        if i < ordinary && let Some(s) = link.lnk.to_str() {
+            paths.push(s.to_string());
+        }
+        Some((target, link.id))
+    }));
+    paths.sort();
+    paths.dedup();
+    paths.truncate(50);
+    (paths, ids)
 }
 
 /// The application IDs the shortcuts and pins into `dir` carry (called by `begin` before the uninstaller runs; `dir` is the confirmed folder as the
@@ -328,6 +351,10 @@ pub fn live_links(env: &Env) -> Vec<LiveLink> {
 // shortcut: Electron's runtime ID is derived from the exe stem, generic stems are skipped, the productName in app.asar is not read; upgrade: a bounded asar-header reader when a measured app differs (it is an untrusted-file parser, so it gets its own critic).
 // shortcut: an ID set only at run time (SetCurrentProcessExplicitAppUserModelID) without a shortcut or pin is not recorded; upgrade: read the window AUMIDs of the program's processes at begin (finder::window_aumid).
 pub fn capture_aumids(env: &Env, dir: &Path) -> Vec<LinkAumid> {
+    capture_links(env, dir).1
+}
+
+fn collect_ids(links: impl Iterator<Item = (PathBuf, Option<String>)>) -> Vec<LinkAumid> {
     let mut out: Vec<LinkAumid> = Vec::new();
     let mut add = |id: String, exe: &Path| {
         let exe = exe.to_string_lossy().to_string();
@@ -335,9 +362,8 @@ pub fn capture_aumids(env: &Env, dir: &Path) -> Vec<LinkAumid> {
             out.push(LinkAumid { id, exe });
         }
     };
-    for l in live_links(env) {
-        let Some(target) = l.target.filter(|t| crate::scan::target_in(t, dir)) else { continue };
-        if let Some(id) = l.id.filter(|id| !path_shaped(id) && !pwa(&id.to_ascii_lowercase())) {
+    for (target, id) in links {
+        if let Some(id) = id.filter(|id| !path_shaped(id) && !pwa(&id.to_ascii_lowercase())) {
             add(id, &target);
         }
         let stem = target.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -529,6 +555,43 @@ pub fn find_keys(env: &Env, dir: &Path, aumids: &[LinkAumid]) -> Vec<(RegPath, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Same paths, IDs and order on real links, without starting an operation or printing their names.
+    #[test]
+    #[ignore = "reads the current Start Menu, desktop shortcuts and taskbar pins"]
+    fn real_shortcut_loads() {
+        let env = Env::system().unwrap();
+        let dir = env.folders.program_files.first().unwrap().as_path();
+        let separate = || {
+            let mut paths: Vec<_> = crate::scan::links_into(&env, dir).into_iter().filter_map(|(p, _)| p.to_str().map(str::to_string)).collect();
+            paths.sort();
+            paths.dedup();
+            paths.truncate(50);
+            let ids = collect_ids(live_links(&env).into_iter().filter_map(|l| Some((l.target.filter(|t| crate::scan::target_in(t, dir))?, l.id))));
+            (paths, ids)
+        };
+        let together = || capture_links(&env, dir);
+        let timed = |f: &dyn Fn() -> (Vec<String>, Vec<LinkAumid>)| {
+            let t = std::time::Instant::now();
+            let rows = f();
+            (rows, t.elapsed().as_micros())
+        };
+        let (links, ordinary) = read_links(&env);
+        let _com = crate::shortcuts::ComGuard::new();
+        for l in &links[..ordinary] {
+            assert!(crate::shortcuts::resolve(&l.lnk) == l.target, "target mismatch");
+        }
+        println!("{ordinary} shortcuts and {} pins", links.len() - ordinary);
+        drop(_com);
+        for i in 0..11 {
+            let ((a, before), (b, after)) = if i % 2 == 0 { (timed(&separate), timed(&together)) } else {
+                let b = timed(&together);
+                (timed(&separate), b)
+            };
+            assert!(a == b, "a shortcut path, ID or order changed");
+            println!("round {i}, {} paths and {} IDs, separate {before} us, together {after} us", a.0.len(), a.1.len());
+        }
+    }
 
     #[test]
     fn rot13_table() {
