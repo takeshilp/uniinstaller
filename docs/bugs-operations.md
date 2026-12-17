@@ -146,3 +146,21 @@ Symptom: the GitHub release text of 0.9.0, 0.9.1 and 0.10.0 was one line (the ow
 - Fix: `registry::stay_in_hive` checks the handle that is written (its `NtQueryKey` name is in the hive asked for: containment, `_Classes` included; fail closed); `create` opens and checks the deepest existing ancestor first; `restore_into` checks every key it creates; `delete_key` refuses a key that is or holds a link (`holds_link`, every key opened with `REG_OPTION_OPEN_LINK`). The check is not "the name equals the expected one": `HKCU\Software\Classes` is `\REGISTRY\USER\<SID>_Classes`, `CurrentControlSet` is `ControlSet001`, and view 32 of `Classes\CLSID` is under `WOW6432Node` while view 32 of `TypeLib` and `App Paths` is not (13 keys measured on the owner's machine).
 - Verified: `registry::tests::containment_table` (own hive, `_Classes`, another SID, a SID that has ours as a prefix, machine, `ControlSet001`), `writes_stay_in_their_hive` and `delete_key_refuses_links` fail with the guard removed and pass with it; `create_checks_its_ancestor_and_leaves_nothing_behind`; read-only `real_system_registry_hives` over every registry place `Env` holds plus both Classes roots in both views: 115 pass, 14 not on the machine, 0 refused. A real link out of the hive needs rights a test does not have (the kernel refuses an HKCU link into HKLM, and another user's hive is not writable), so the wiring is tested through `open_as`, which names the hive the handle must stay in.
 - Pitfall for tests: a link key is removed with `NtDeleteKey` on a handle opened with `REG_OPTION_OPEN_LINK` (`RegDeleteKeyExW` leaves it); a test that fails before removing its link leaves a test key that `delete_key` now refuses to remove.
+
+## A lifted parent and its separately reviewed value (2026-12-17)
+
+- The seeded review could remove the selected value, then report that the selected parent key had changed.
+- The general ordering processes values before keys. The first removal changed the identity captured for the parent.
+- Apply processes values from the integrated walk after keys. A successfully removed parent carries the complete backup.
+  The child then settles as already absent.
+- `blocked_parent_does_not_hide_an_owned_value_and_a_lift_captures_it_once` failed with `Changed` before the fix.
+  It verifies one backup and exact key restoration afterwards.
+
+## Sandbox registry links within the user's hive (2026-12-17)
+
+- The hive guard alone allowed a handle reached through a link in one test fixture to name a key in a different fixture.
+  Both names belong to the same user.
+- `registry::stay_at` checks the actual write handle against the HKCU test branch. Integrated reviews also require
+  an exact physical key address and reject linked trees.
+- `linked_sandbox_writes_stay_in_their_own_fixture` creates a link between two test keys, verifies that a read resolves,
+  and checks that neither a value delete nor a create can change the second fixture.

@@ -1,7 +1,8 @@
 //! Mentions in the registry (docs/mentions.md, roadmap 13b): after a program is removed, a read-only walk of HKCU, the user's classes and HKLM\SOFTWARE
 //! for value data, value names and key names that name the program's folder. What the scan's own sections offer or judge is dropped (counted); the rest
-//! is reported, grouped. Report only: nothing here is a candidate, selected, removed or restored, and the walk writes nothing.
+//! is reported, grouped. The report never grants a write. In a sandbox, review also checks a closed set of records against live data.
 mod places;
+pub(crate) mod review;
 
 use crate::env::{Env, RootKind};
 use crate::model::*;
@@ -20,7 +21,7 @@ use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::Registry::*;
 use windows::core::{PCWSTR, PWSTR};
 
-// shortcut: report only: nothing here is selectable or removable; removal waits for the measuring protocol of docs/mentions.md and the owner's word.
+// shortcut: the real machine remains report only. Enabling review there requires the measuring protocol in docs/mentions.md and the owner's decision.
 // shortcut: roots are HKCU, the user's classes, HKLM\SOFTWARE and two single SYSTEM keys (the machine environment and AppCertDlls); not the rest of HKLM\SYSTEM
 // (services, firewall rules and event sources have their own sections), not other users' hives, not HKU\.DEFAULT; registry links are never followed;
 // upgrade: add a root to `Env.mention_roots` when a measured case needs it.
@@ -515,18 +516,15 @@ impl Ctx {
         Self::with_anchors(env, s).0
     }
 
-    fn with_anchors(env: &Env, s: &Subject) -> (Ctx, Option<crate::safety::Anchors>) {
-        let mut inventory = None;
+    fn for_walk(env: &Env, forms: &[String], folder: bool) -> Ctx {
         let needle = |t: &str| Needle { text: squash(t), bare: false };
         let mut seen = HashSet::new();
-        let needles: Vec<Needle> = s.forms.iter().map(|f| needle(f)).filter(|n| seen.insert(n.text.clone())).collect();
-        let origs = s.forms.iter().map(|f| f.to_lowercase()).collect();
-        let user_prefix = current_user_prefix();
-        let ph = |p: &RegPath| phys_of(p, &user_prefix);
-        let mut c = Ctx {
+        let needles: Vec<Needle> = forms.iter().map(|f| needle(f)).filter(|n| seen.insert(n.text.clone())).collect();
+        let origs = forms.iter().map(|f| f.to_lowercase()).collect();
+        Ctx {
             needles,
             origs,
-            folder: s.is_folder,
+            folder,
             windows_dir: env.folders.windows_dir.clone(),
             offered_keys: vec![],
             offered_values: HashSet::new(),
@@ -535,12 +533,28 @@ impl Ctx {
             targeted_tree: vec![],
             installer_exact: vec![],
             installer_data: None,
-            own_product: s.msi.map(|m| m.product.to_uppercase()),
+            own_product: None,
             nested: vec![],
             own_names: HashSet::new(),
             other_names: HashMap::new(),
             other_products: HashMap::new(),
-        };
+        }
+    }
+
+    fn set_names(&mut self, app: &InstalledApp, forced: Option<&Forced>) {
+        self.own_names.extend(crate::scan::vendor_names(app));
+        if let Some(f) = forced {
+            self.own_names.extend(f.search_names.iter().map(|n| n.to_lowercase()));
+        }
+    }
+
+    fn with_anchors(env: &Env, s: &Subject) -> (Ctx, Option<crate::safety::Anchors>) {
+        let mut inventory = None;
+        let needle = |t: &str| Needle { text: squash(t), bare: false };
+        let user_prefix = current_user_prefix();
+        let ph = |p: &RegPath| phys_of(p, &user_prefix);
+        let mut c = Self::for_walk(env, s.forms, s.is_folder);
+        c.own_product = s.msi.map(|m| m.product.to_uppercase());
         if let Some(plan) = s.plan {
             let fw = ph(&env.firewall_rules);
             for cand in &plan.candidates {
@@ -566,10 +580,7 @@ impl Ctx {
         c.installer_data = Some(ph(&env.installer_data));
         // the other programs: nested folders, vendor names, product codes
         if let (Some(app), true) = (s.app, s.is_folder) {
-            c.own_names.extend(crate::scan::vendor_names(app));
-            if let Some(f) = s.forced {
-                c.own_names.extend(f.search_names.iter().map(|n| n.to_lowercase()));
-            }
+            c.set_names(app, s.forced);
             if let Ok((others, unread)) = crate::ops::others(env, app) {
                 let anchors = crate::scan::anchors_of(env, &others);
                 c.nested = anchors.dirs.iter().chain(&anchors.derived_dirs).filter(|o| crate::paths::is_inside(o, s.path)).map(|o| needle(&o.to_string_lossy())).collect();
@@ -677,6 +688,8 @@ struct Item {
 
 #[derive(Default)]
 struct Acc {
+    /// A root itself could not be opened or identified, independent of unreadable individual subkeys.
+    root_failed: bool,
     hits: Vec<Hit>,
     batches: Vec<usize>,
     raw_bytes: usize,
@@ -694,6 +707,7 @@ struct Acc {
 
 impl Acc {
     fn merge(&mut self, o: Acc) {
+        self.root_failed |= o.root_failed;
         self.batches.push(o.hits.len());
         self.hits.extend(o.hits);
         self.denied += o.denied;
@@ -910,20 +924,28 @@ fn walk(env: &Env, ctx: &Ctx, limits: &Limits, cancel: &AtomicBool, user_roots: 
             Ok(k) => k,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
+                acc.root_failed = true;
                 acc.denied += 1;
                 acc.denied_keys.push(r.key.clone());
                 continue;
             }
         };
         // a handle of our own (the winreg key closes at the end of this turn)
-        let Ok(own) = open_follow(HKEY(k.raw_handle() as *mut _), "") else { continue };
+        let Ok(own) = open_follow(HKEY(k.raw_handle() as *mut _), "") else {
+            acc.root_failed = true;
+            continue;
+        };
         let h = own.0;
         let Some(phys) = nt_name(h) else {
+            acc.root_failed = true;
             acc.denied += 1;
             continue;
         };
         let rc = RootCtx { kind: r.kind, key: r.key.clone(), phys, skip: r.skip.clone(), patterns: skip_patterns(r.kind) };
-        let Ok(info) = info_of(h) else { continue };
+        let Ok(info) = info_of(h) else {
+            acc.root_failed = true;
+            continue;
+        };
         w.tick(&mut acc);
         w.read_key(&mut acc, &rc, h, "", None, &info);
         if r.recurse {
@@ -1147,6 +1169,10 @@ struct Input<'a> {
     package: bool,
 }
 
+fn read_user_roots(env: &Env) -> bool {
+    env.sandbox || user_roots_allowed(crate::elevation::is_elevated(), crate::elevation::user_sid().ok().as_deref(), crate::open::shell_user_sid().as_deref())
+}
+
 fn search(env: &Env, i: Input, limits: &Limits, cancel: &AtomicBool) -> Mentions {
     let mut m = Mentions { op_id: i.op_id.to_string(), plan_ms: i.plan.map_or(0, |p| p.created_ms), ..Default::default() };
     if i.package {
@@ -1176,7 +1202,7 @@ fn search(env: &Env, i: Input, limits: &Limits, cancel: &AtomicBool) -> Mentions
     m.spellings = forms.clone();
     m.forms_dropped = dropped;
     m.forms_cut = cut;
-    let user_roots = env.sandbox || user_roots_allowed(crate::elevation::is_elevated(), crate::elevation::user_sid().ok().as_deref(), crate::open::shell_user_sid().as_deref());
+    let user_roots = read_user_roots(env);
     m.user_skipped = !user_roots;
     let (ctx, anchors) = Ctx::with_anchors(env, &Subject { path, is_folder, forms: &forms, plan: Some(plan), app: Some(i.app), forced: i.forced, msi: i.msi });
     let rules = anchors.as_ref().filter(|_| user_roots).map(|a| places::Rules::new(env, &i, path, a, &ctx));

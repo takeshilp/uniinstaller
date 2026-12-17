@@ -103,6 +103,30 @@ fn stay_in_hive(hive: Hive, k: &RegKey) -> io::Result<()> {
     if contained(hive, &name, &user_root) { Ok(()) } else { Err(denied()) }
 }
 
+/// Test keys live alongside real HKCU keys. Even a link into the same hive must not take a write into
+/// a different fixture or onto the real system. Check the actual write handle, including during restore.
+fn stay_at(hive: Hive, path: &str, k: &RegKey) -> io::Result<()> {
+    stay_in_hive(hive, k)?;
+    if hive == Hive::Hkcu && let Some(base) = sandbox_base(path) {
+        let deny = || io::Error::new(io::ErrorKind::PermissionDenied, "the key lies outside its sandbox");
+        let root = format!(r"{}\{}", user_root_name().ok_or_else(deny)?, base.to_lowercase());
+        let name = nt_name(HKEY(k.raw_handle() as *mut _)).ok_or_else(deny)?;
+        if name != root && !name.strip_prefix(&root).is_some_and(|s| s.starts_with('\\')) {
+            return Err(deny());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn sandbox_base(path: &str) -> Option<&str> {
+    let n = crate::env::TEST_KEY_PREFIX.len();
+    if !path.get(..n)?.eq_ignore_ascii_case(crate::env::TEST_KEY_PREFIX) {
+        return None;
+    }
+    let tag = path[n..].strip_prefix('\\')?.split('\\').next()?;
+    crate::env::valid_tag(tag).then(|| &path[..n + 1 + tag.len()])
+}
+
 /// Read only: opens `p` for reading and applies the check a write open applies (`stay_in_hive`). `NotFound` for a key that is not there.
 pub fn check_hive(p: &RegPath) -> io::Result<()> {
     stay_in_hive(p.hive, &open(p, KEY_READ)?)
@@ -118,7 +142,7 @@ fn open_as(p: &RegPath, access: u32, hive: Hive) -> io::Result<RegKey> {
     let k = hive_key(p.hive).open_subkey_with_flags(&p.path, access | view_flag(p.view))?;
     // the hive root itself (an empty path) cannot be a link, and the predefined handle has no name to check
     if access & !KEY_READ != 0 && !p.path.is_empty() {
-        stay_in_hive(hive, &k)?;
+        stay_at(hive, &p.path, &k)?;
     }
     Ok(k)
 }
@@ -152,12 +176,12 @@ pub fn create(p: &RegPath, access: u32) -> io::Result<RegKey> {
             base
         } else {
             base_w = above(done - 1).open_subkey_with_flags(parts[done - 1], KEY_READ | KEY_CREATE_SUB_KEY | flag)?;
-            stay_in_hive(p.hive, &base_w)?;
+            stay_at(p.hive, &parts[..done].join("\\"), &base_w)?;
             &base_w
         };
         base.create_subkey_with_flags(parts[done..].join("\\"), access | flag)?.0
     };
-    stay_in_hive(p.hive, &k)?;
+    stay_at(p.hive, &p.path, &k)?;
     Ok(k)
 }
 
@@ -343,10 +367,10 @@ pub fn capture(p: &RegPath) -> io::Result<RegNode> {
 /// Merge semantics: recreate keys, set a value only if it is absent.
 pub fn restore_node(p: &RegPath, node: &RegNode) -> io::Result<()> {
     let k = create(p, KEY_ALL_ACCESS)?;
-    restore_into(p.hive, &k, node)
+    restore_into(p, &k, node)
 }
 
-fn restore_into(hive: Hive, k: &RegKey, node: &RegNode) -> io::Result<()> {
+fn restore_into(p: &RegPath, k: &RegKey, node: &RegNode) -> io::Result<()> {
     for v in &node.values {
         let Some(t) = to_regtype(v.kind) else { return Err(io::Error::other("unknown value type in backup")) };
         match k.get_raw_value(&v.name) {
@@ -359,8 +383,8 @@ fn restore_into(hive: Hive, k: &RegKey, node: &RegNode) -> io::Result<()> {
     }
     for sub in &node.keys {
         let (child, _) = k.create_subkey_with_flags(&sub.name, KEY_ALL_ACCESS)?;
-        stay_in_hive(hive, &child)?;
-        restore_into(hive, &child, sub)?;
+        stay_at(p.hive, &p.path, &child)?;
+        restore_into(p, &child, sub)?;
     }
     Ok(())
 }
@@ -393,6 +417,40 @@ fn holds_link(parent: HKEY, name: &str) -> bool {
         }
         let _ = RegCloseKey(h);
         found
+    }
+}
+
+/// Only used for a sandbox's stand-ins (ordinary HKCU paths without any WOW64 redirection).
+/// A key that might need to be recreated is checked at its first existing ancestor.
+pub(crate) fn sandbox_record(key: &RegPath, tree: bool, restoring: bool) -> bool {
+    if key.hive != Hive::Hkcu || sandbox_base(&key.path).is_none() {
+        return false;
+    }
+    let Some(root) = user_root_name() else { return false };
+    let mut at = key.clone();
+    loop {
+        match open(&at, KEY_READ) {
+            Ok(k) => {
+                let name = nt_name(HKEY(k.raw_handle() as *mut _));
+                if name != Some(format!(r"{}\{}", root, at.path.to_lowercase())) {
+                    return false;
+                }
+                if !tree || at != *key {
+                    return true;
+                }
+                let Some((parent, leaf)) = key.path.rsplit_once('\\') else { return false };
+                return open(&RegPath::new(key.hive, key.view, parent), KEY_READ)
+                    .is_ok_and(|p| !holds_link(HKEY(p.raw_handle() as *mut _), leaf));
+            }
+            Err(e) if restoring && e.kind() == io::ErrorKind::NotFound => {
+                let Some(pos) = at.path.rfind('\\') else { return false };
+                at.path.truncate(pos);
+                if sandbox_base(&at.path).is_none() {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
     }
 }
 
@@ -573,6 +631,27 @@ mod tests {
         assert!(target.open_subkey("new").is_ok());
         drop_link(&k, "lnk");
         cleanup(&p);
+    }
+
+    #[test]
+    fn linked_sandbox_writes_stay_in_their_own_fixture() {
+        let a = test_key(&format!("reg_guard_a_{}", std::process::id()));
+        let b = test_key(&format!("reg_guard_b_{}", std::process::id()));
+        let parent = create(&a, KEY_ALL_ACCESS).unwrap();
+        let other = create(&b, KEY_ALL_ACCESS).unwrap();
+        set_string(&other, "keep", "me", false).unwrap();
+        make_link(&parent, "link", &name_of(&other));
+        let via = a.child("link");
+        assert!(read_value(&via, "keep").is_ok());
+        assert!(!sandbox_record(&via, false, false));
+        assert!(!sandbox_record(&a, true, true));
+        assert!(delete_value(&via, "keep").is_err());
+        assert!(create(&via.child("new"), KEY_ALL_ACCESS).is_err());
+        assert!(read_value(&b, "keep").is_ok());
+        assert!(!exists(&b.child("new")));
+        drop_link(&parent, "link");
+        cleanup(&a);
+        cleanup(&b);
     }
 
     #[test]

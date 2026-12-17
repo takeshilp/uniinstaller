@@ -87,6 +87,7 @@ fn build_plan(env: &Env, op: &Operation, refs: &[BrowserRef], old: Option<&Plan>
         saves: vec![],
         managers_unread: None,
         lookalikes: vec![],
+        mention_ids: None, mentions_cut: None,
     };
     note_unread(&mut plan, unread);
     if let Some(o) = old {

@@ -1,4 +1,4 @@
-//! Eligibility measurements. Only live, unabridged registry data may decide a row.
+//! Shared eligibility rules. Only live, unabridged registry data may decide a row.
 //! A prediction is never a grant to write, even for an installed-program preview.
 use super::{Ctx, Hit, Input, MAX_DATA, key_name_text};
 use crate::env::{Env, RootKind};
@@ -29,7 +29,7 @@ enum Place {
     Shortcut,
 }
 
-struct Unit {
+pub(super) struct Unit {
     place: Place,
     key: RegPath,
     name: Option<String>,
@@ -117,6 +117,65 @@ fn place_of(env: &Env, key: &RegPath, value: Option<&str>) -> Option<Unit> {
     }
 }
 
+/// The exact object read by the eligibility checks, also used for identity and backup.
+pub(crate) struct Checked {
+    pub target: Target,
+    pub group: Group,
+    pub tied: bool,
+    pub eval: scan::Eval,
+}
+
+impl Unit {
+    pub(super) fn from_hit(env: &Env, hit: &Hit) -> Check<Self> {
+        let u = place_of(env, &hit.key, hit.value.as_deref()).ok_or("outside table")?;
+        if hit.binary || clean_changed(&hit.key.path, hit.value.as_deref()) {
+            return Err("binary or abbreviated identity");
+        }
+        Ok(u)
+    }
+
+    /// The walk may start at a descendant, but a stored target must name the exact unit.
+    pub(super) fn from_target(env: &Env, t: &Target) -> Option<Self> {
+        let (key, name) = match t {
+            Target::RegKey { key } => (key, None),
+            Target::RegValue { key, name } | Target::RegRevert { key, name, .. } => (key, Some(name.as_str())),
+            _ => return None,
+        };
+        if clean_changed(&key.path, name) {
+            return None;
+        }
+        let u = match name {
+            Some(_) => place_of(env, key, name),
+            // These whole keys are discovered through a specific value.
+            None => place_of(env, key, None)
+                .or_else(|| place_of(env, key, Some("")).filter(|u| u.place == Place::Icon))
+                .or_else(|| place_of(env, key, Some("ExecutablePath")).filter(|u| u.place == Place::Tray)),
+        }?;
+        let valid = match t {
+            Target::RegKey { .. } => u.name.is_none(),
+            Target::RegValue { .. } => u.name.is_some() || (u.place == Place::Icon && name == Some("")),
+            Target::RegRevert { .. } => u.place == Place::Environment,
+            _ => false,
+        };
+        (u.key == *key && valid).then_some(u)
+    }
+
+    fn group(&self) -> Group {
+        match self.place {
+            Place::Gpu | Place::JumpList | Place::ErrorModule | Place::Consent | Place::Tray | Place::Shortcut => Group::Traces,
+            _ => Group::Registry,
+        }
+    }
+
+    pub(super) fn key(&self) -> &RegPath {
+        &self.key
+    }
+
+    pub(super) fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
 pub(super) struct Rules<'a> {
     ctx: scan::Ctx<'a>,
     search: &'a Ctx,
@@ -137,28 +196,42 @@ impl<'a> Rules<'a> {
             theirs: Default::default(),
         };
         // --app measures the registration as if the program entry had gone. File checks still run.
-        let installed = !input.op_id.is_empty()
-            && input.forced.is_none()
-            && input.launch.is_none_or(|launch| {
-                !matches!(crate::launcher::game_state(launch), None | Some(crate::launcher::GameState::Gone))
-                    || crate::inventory::entry_state(input.app, launch, None, &env.folders.windows_dir) == EntryState::Present
-            });
+        let installed = !input.op_id.is_empty() && installed(&ctx, input.forced.is_some());
         Self { ctx, search, installed }
     }
 
+    pub(super) fn review(ctx: &'a scan::Ctx<'a>, search: &'a Ctx, forced: bool) -> Self {
+        let fresh = scan::Ctx { data_volume: ctx.data_volume.clone(), theirs: Default::default(), ..*ctx };
+        Self { ctx: fresh, search, installed: installed(ctx, forced) }
+    }
+
+    pub(super) fn inspect(&self, u: &Unit) -> Check<Checked> {
+        let mut judge = Judge { rules: self, waiting: vec![], probes: 0 };
+        let (target, ident, tied) = judge.check(u)?;
+        let eval = scan::Eval { blocks: judge.waiting, ident, size: 0, user_data: false };
+        Ok(Checked { target, group: u.group(), tied, eval })
+    }
+
     pub(super) fn predict(&self, hit: &Hit) -> (String, bool) {
-        let mut check = Judge { rules: self, waiting: false, probes: 0 };
-        match check.check(hit) {
+        match Unit::from_hit(self.ctx.env, hit).and_then(|u| self.inspect(&u)) {
             Err(why) => (format!("no: {why}"), false),
-            Ok(_) if check.waiting => ("waits".into(), false),
-            Ok(tied) => ("yes".into(), tied),
+            Ok(c) if !c.eval.blocks.is_empty() => ("waits".into(), false),
+            Ok(c) => ("yes".into(), c.tied),
         }
     }
 }
 
+// shortcut: an MSI entry orphaned with exit 1605 still counts as installed here. Revisit after measuring such entries.
+fn installed(ctx: &scan::Ctx, forced: bool) -> bool {
+    !forced && ctx.launch.is_none_or(|launch| {
+        !matches!(crate::launcher::game_state(launch), None | Some(crate::launcher::GameState::Gone))
+            || crate::inventory::entry_state(ctx.app, launch, None, &ctx.env.folders.windows_dir) == EntryState::Present
+    })
+}
+
 struct Judge<'a> {
     rules: &'a Rules<'a>,
-    waiting: bool,
+    waiting: Vec<Block>,
     probes: usize,
 }
 
@@ -217,12 +290,8 @@ fn local(path: &str) -> bool {
 }
 
 impl Judge<'_> {
-    fn check(&mut self, hit: &Hit) -> Check<bool> {
+    fn check(&mut self, u: &Unit) -> Check<(Target, Ident, bool)> {
         let ctx = &self.rules.ctx;
-        let u = place_of(ctx.env, &hit.key, hit.value.as_deref()).ok_or("outside table")?;
-        if hit.binary || clean_changed(&hit.key.path, hit.value.as_deref()) {
-            return Err("binary or abbreviated identity");
-        }
         if self.rules.installed || !self.rules.search.folder {
             return Err("no removed program folder");
         }
@@ -231,25 +300,30 @@ impl Judge<'_> {
             return Err("another program's key");
         }
         owner(key)?;
-        if let Some(name) = u.name.as_deref() {
+        if let Some(name) = &u.name {
+            let mut tied = true;
             let v = registry::read_value(key, name).map_err(|_| "value unavailable")?;
             if u.place == Place::Environment {
-                return self.environment(key, &v);
+                let t = match self.environment(key, &v)? {
+                    Some(previous) => Target::RegRevert { key: key.clone(), name: name.clone(), previous },
+                    None => Target::RegValue { key: key.clone(), name: name.clone() },
+                };
+                return Ok((t, Ident::Value { val: v }, true));
             }
             if scan::value_refers(ctx, &v).is_some() {
                 return Err("another program's folder");
             }
-            match u.place {
+            match &u.place {
                 Place::Vendor(vendor) => {
-                    let tied = self.rules.search.own_names.contains(&vendor);
-                    if !tied && ctx.anchors.vendors.contains_key(&vendor) {
+                    tied = self.rules.search.own_names.contains(vendor);
+                    if !tied && ctx.anchors.vendors.contains_key(vendor) {
                         return Err("another vendor");
                     }
                     if !self.value(key, &v)? {
                         return Err("no owned path");
                     }
                     let hosts = ctx.env.software_roots.iter().any(|root| key.below(&root.child(r"Mozilla\NativeMessagingHosts")).is_some());
-                    return Ok(tied || vendor == "khronos" || hosts || self.owned(name));
+                    tied |= vendor == "khronos" || hosts || self.owned(name);
                 }
                 Place::Gpu | Place::JumpList | Place::ErrorModule => {
                     self.named_path(name)?;
@@ -263,15 +337,18 @@ impl Judge<'_> {
                 Place::Shortcut => self.shortcut(&v)?,
                 _ => return Err("unexpected value"),
             }
+            Ok((Target::RegValue { key: key.clone(), name: name.clone() }, Ident::Value { val: v }, tied))
         } else {
             let node = registry::capture(key).map_err(|_| "tree unavailable")?;
-            if u.place == Place::Icon && (!node.keys.is_empty() || node.values.len() != 1) {
-                // Only the default value, not any siblings.
+            if u.place == Place::Icon {
                 let v = default(&node).ok_or("missing icon")?;
-                if scan::value_refers(ctx, v).is_some() || !self.value(key, v)? {
-                    return Err("shared icon");
+                if !node.keys.is_empty() || node.values.len() != 1 {
+                    // Only the default value, not any siblings.
+                    if scan::value_refers(ctx, v).is_some() || !self.value(key, v)? {
+                        return Err("shared icon");
+                    }
+                    return Ok((Target::RegValue { key: key.clone(), name: String::new() }, Ident::Value { val: v.clone() }, true));
                 }
-                return Ok(true);
             }
             if ctx.anchors.key_holding(key).is_some() || scan::tree_refers(ctx, &node).is_some() {
                 return Err("shared tree");
@@ -293,8 +370,8 @@ impl Judge<'_> {
             if !self.tree(key, &node, &u.place)? && !matches!(u.place, Place::Consent | Place::Tray) {
                 return Err("no owned path");
             }
+            Ok((Target::RegKey { key: key.clone() }, Ident::Key { node }, true))
         }
-        Ok(true)
     }
 
     fn owned(&self, path: &str) -> bool {
@@ -326,7 +403,11 @@ impl Judge<'_> {
         }
         match paths::look_link(p) {
             Look::Unknown => return Err("unreadable path"),
-            Look::File | Look::Dir => self.waiting = true,
+            Look::File | Look::Dir => {
+                if !self.waiting.iter().any(|b| b.path.as_deref() == Some(p)) {
+                    self.waiting.push(Block { code: BlockCode::AppStillInstalled, detail: format!("the referenced path still exists: {}", p.display()), path: Some(p.into()) });
+                }
+            }
             Look::Absent => (),
         }
         Ok(())
@@ -402,7 +483,7 @@ impl Judge<'_> {
                     }
                     return Err("foreign path");
                 }
-                own = true;
+                let mut probed = false;
                 for end in tail.match_indices([' ', ',', '"', ';', '\n']).map(|(i, _)| i).chain([tail.len()]) {
                     let p = &tail[..end];
                     if inside(p, &self.rules.search.origs) {
@@ -410,11 +491,16 @@ impl Judge<'_> {
                             break;
                         }
                         self.gone(p)?;
+                        probed = true;
                     }
                     if tail.as_bytes().get(end).is_some_and(|b| matches!(b, b'"' | b';' | b'\n')) {
                         break;
                     }
                 }
+                if !probed {
+                    return Err("ambiguous path");
+                }
+                own = true;
             }
         }
         if windows && !own {

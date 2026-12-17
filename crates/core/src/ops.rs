@@ -940,8 +940,11 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     }
     op.entry_after = Some(live);
     // Started only now: the uninstaller has finished and the entry is gone, so nothing was read before the program left.
-    let pre = crate::scan::prefetch(env, &op.app, Some(&op.launch), op.forced.as_ref(), op.msi.as_ref());
+    let mut pre = crate::scan::review_prefetch(env, &op);
     let (others, unread) = others(env, &op.app)?;
+    if let Some(review) = &mut pre.mentions {
+        review.inventory_unread = unread != (None, None);
+    }
     // The program's own uninstaller has run: a hidden component it left installed makes the journal untrusted.
     let tr = trace::find_for(env, &op.app, true);
     // No uninstaller ran (`begin_leftovers`): a program folder that is still there is never confirmed, and the install journal is used only when the program's
@@ -1245,7 +1248,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     }
     let explicit: Vec<&str> = if seen.is_some() { unblock.iter().filter(|u| candidate_ids.contains(u)).map(String::as_str).collect() } else { vec![] };
     // Blocks only add: a candidate blocked by a package anchor at scan time cannot have been chosen, and an unread package list is not an error here.
-    let (others, _) = others(env, &op.app)?;
+    let (others, unread) = others(env, &op.app)?;
     let mut anchors = anchors_of(env, &others);
     anchors.links = op.links.clone();
     anchors.ext_ids = op.ext_ids.clone();
@@ -1266,7 +1269,16 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             chosen.push(c);
         }
     }
-    chosen.sort_by_key(|c| target_rank(&c.target));
+    let mention_ids: std::collections::HashSet<_> = plan.mention_ids.iter().flatten().collect();
+    // A manually lifted key can contain an independently reviewed value. Capture the whole key
+    // first so the child settles as already gone and the key's identity is still the one reviewed.
+    chosen.sort_by_key(|c| {
+        if mention_ids.contains(&c.id) && matches!(c.target, Target::RegValue { .. }) {
+            (2, usize::MAX)
+        } else {
+            target_rank(&c.target)
+        }
+    });
     // A blocked row is lifted by this call's explicit list, or by an earlier accepted lift of this very plan that the record keeps (a retry, a
     // close-and-retry); a rescan makes a newer plan and lapses it.
     let plan_blocked = |c: &Candidate| !c.blocks.is_empty() || c.tier == Tier::Blocked;
@@ -1338,32 +1350,41 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             // a startup entry is judged against the folder its missing program lay in (one reference folder per candidate)
             let own_ref = if startup_op { broken::ref_dir(env, &c.id) } else { None };
             let sctx = Ctx { env, app: &app, launch: Some(&launch), install_dir: confirmed.as_deref(), ref_dir: own_ref.as_deref().or(pkg_root.as_deref()), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
-            let e = evaluate(&sctx, c.group, &c.target);
-            // a candidate a traced install created is tied by that trace (docs/browser-extensions.md)
-            let blocks = crate::browser::untie(e.blocks, &c.evidence);
-            if is_lift && let Some(b) = never_lifted(&blocks) {
-                refuse(&mut rec, ItemStatus::Blocked, first_block(std::slice::from_ref(b)));
-            } else if is_lift && !same_blocks_or_fewer(&blocks, &c.blocks) {
-                refuse(&mut rec, ItemStatus::Blocked, LIFT_UNSEEN.into());
-            } else if !is_lift && !blocks.is_empty() {
-                refuse(&mut rec, ItemStatus::Blocked, first_block(&blocks));
-            } else if is_lift && c.ident == (Ident::None {}) && e.ident == (Ident::None {}) {
-                refuse(&mut rec, ItemStatus::Failed, CANNOT_READ_NOW.into());
-            } else if c.ident != (Ident::None {}) && !same_ident(&e.ident, &c.ident) {
-                refuse(&mut rec, ItemStatus::Changed, CHANGED.into());
+            let checked = if mention_ids.contains(&c.id) {
+                crate::mentions::review::recheck(&sctx, &op, c, unread != (None, None))
             } else {
-                if c.ident == (Ident::None {}) {
-                    ident = e.ident.clone();
-                }
-                if let (Target::Path { path, .. }, Some(id)) = (&c.target, path_id(&ident)) {
-                    let differs = matches!(&sctx.data_volume, Ok(v) if *v != id.volume);
-                    route = no_copy_branch(id.volume, &sctx.data_volume, c.no_copy, differs && paths::local_ntfs_at(path));
-                    match &route {
-                        Branch::Unseen => refuse(&mut rec, ItemStatus::Changed, NO_COPY_UNSEEN.into()),
-                        Branch::Refused(why) => refuse(&mut rec, ItemStatus::Blocked, (*why).into()),
-                        // a sandbox run deletes without a copy only inside its own root (the same scope as a lift)
-                        Branch::NoCopy if outside_sandbox(env, &c.target) => refuse(&mut rec, ItemStatus::Blocked, OUTSIDE_SANDBOX.into()),
-                        _ => {}
+                Ok(evaluate(&sctx, c.group, &c.target))
+            };
+            match checked {
+                Err(why) => refuse(&mut rec, ItemStatus::Blocked, format!("Unverifiable: {why}")),
+                Ok(e) => {
+                    // a candidate a traced install created is tied by that trace (docs/browser-extensions.md)
+                    let blocks = crate::browser::untie(e.blocks, &c.evidence);
+                    if is_lift && let Some(b) = never_lifted(&blocks) {
+                        refuse(&mut rec, ItemStatus::Blocked, first_block(std::slice::from_ref(b)));
+                    } else if is_lift && !same_blocks_or_fewer(&blocks, &c.blocks) {
+                        refuse(&mut rec, ItemStatus::Blocked, LIFT_UNSEEN.into());
+                    } else if !is_lift && !blocks.is_empty() {
+                        refuse(&mut rec, ItemStatus::Blocked, first_block(&blocks));
+                    } else if is_lift && c.ident == (Ident::None {}) && e.ident == (Ident::None {}) {
+                        refuse(&mut rec, ItemStatus::Failed, CANNOT_READ_NOW.into());
+                    } else if c.ident != (Ident::None {}) && !same_ident(&e.ident, &c.ident) {
+                        refuse(&mut rec, ItemStatus::Changed, CHANGED.into());
+                    } else {
+                        if c.ident == (Ident::None {}) {
+                            ident = e.ident.clone();
+                        }
+                        if let (Target::Path { path, .. }, Some(id)) = (&c.target, path_id(&ident)) {
+                            let differs = matches!(&sctx.data_volume, Ok(v) if *v != id.volume);
+                            route = no_copy_branch(id.volume, &sctx.data_volume, c.no_copy, differs && paths::local_ntfs_at(path));
+                            match &route {
+                                Branch::Unseen => refuse(&mut rec, ItemStatus::Changed, NO_COPY_UNSEEN.into()),
+                                Branch::Refused(why) => refuse(&mut rec, ItemStatus::Blocked, (*why).into()),
+                                // a sandbox run deletes without a copy only inside its own root (the same scope as a lift)
+                                Branch::NoCopy if outside_sandbox(env, &c.target) => refuse(&mut rec, ItemStatus::Blocked, OUTSIDE_SANDBOX.into()),
+                                _ => {}
+                            }
+                        }
                     }
                 }
             }
@@ -1405,6 +1426,14 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         }
         op.items[idx] = rec.clone();
         save(env, &op)?;
+        if mention_ids.contains(&c.id) && !crate::mentions::review::unchanged(&c.target, &ident) {
+            rec.reg_backup = None;
+            rec.unblocked_ms = None;
+            refuse(&mut rec, ItemStatus::Changed, CHANGED.into());
+            op.items[idx] = rec;
+            save(env, &op)?;
+            continue;
+        }
         let mut deferred = false;
         let mut changed = false;
         let mut gone = paths::Gone::Done;
@@ -2051,7 +2080,7 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
             None => None,
             Some(backup) => {
                 // a lifted key or value (`ItemRecord.unblocked_ms`) was removed past exactly these blocks; the backup is the user's own capture
-                if item.unblocked_ms.is_none() && !registry_blocks(env, t).is_empty() {
+                if item.unblocked_ms.is_none() && !registry_blocks(env, t).is_empty() && !crate::mentions::review::restorable(env, t, backup) {
                     Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))))
                 } else if let Target::RegKey { key } = t
                     && is_assoc_key(env, key)
@@ -2529,6 +2558,7 @@ mod tests {
             schema: 1, created_ms: 1, app_id: "x".into(), dry_run: false, install_dir: None, install_dir_status: DirStatus::NotSet {}, corroborated: false, still_running: vec![],
             candidates, trace: None, other_users: vec![], references: Some(References { found, ..Default::default() }), packages_unread: None, saves: vec![], managers_unread: None,
             lookalikes: vec![],
+            mention_ids: None, mentions_cut: None,
         }
     }
 

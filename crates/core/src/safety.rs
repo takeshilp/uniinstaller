@@ -373,7 +373,8 @@ pub fn path_blocks(env: &Env, path: &Path, group: Group, install_dir: Option<&Pa
     out
 }
 
-/// Registry shapes the product may touch; anything else is blocked.
+/// Registry shapes of the targeted sections. A sandbox review may add a strictly checked record
+/// from the closed table in docs/mentions.md. The ordinary shape rules stay in force everywhere else.
 pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
     let block = |code, d: &str| vec![Block { code, detail: d.to_string(), path: None }];
     match target {

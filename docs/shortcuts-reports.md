@@ -48,7 +48,9 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 
 ## Registry mentions (docs/mentions.md)
 - `mentions/places.rs`: predictions probe up to 256 paths per hit on fixed drives or RAM disks. Reassess the cap if command lines hit it. Nested library exclusions cover Steam and RecompLauncher. Extend them after measuring another launcher.
-- `mentions.rs`: report only; nothing is selectable or removable; removal waits for the measuring protocol (docs/mentions.md) and the owner's word.
+- `mentions.rs` keeps the real system report only. Integration on real machines needs the measuring protocol in docs/mentions.md and the owner's decision.
+- `mentions/review.rs` limits the sandbox walk to ten seconds and skips file-only picks. Revisit the deadline with larger registries and measure exact-file rules separately.
+- `mentions/places.rs` still treats an MSI orphan after exit 1605 as installed. Measure those registrations before considering an exception.
 - `mentions.rs` (`Env.mention_roots`): the roots are HKCU, the user's classes, HKLM\SOFTWARE and two single SYSTEM keys (machine environment, AppCertDlls); not the rest of HKLM\SYSTEM (services, firewall, event sources have their own sections), not other users' hives, not `HKU\.DEFAULT`; links are never followed.
 - `mentions.rs` (skip list): `Classes\Interface` (both views), SideBySide, Component Based Servicing and `AppModel\StateRepository` are not walked; in `Installer\UserData` only `Components` values count.
 - `mentions.rs` (`Limits`): 20 s, 1,500,000 keys, depth 64, 64 KiB of data per value (the name is still matched), 20,000 raw hits or 16 MiB of raw strings per worker, 3,000 rows per worker and in all, 20 unreadable keys listed, key paths at 1,000 characters.

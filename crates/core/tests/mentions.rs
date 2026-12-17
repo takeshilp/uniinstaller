@@ -269,7 +269,20 @@ fn after_an_uninstall_what_the_scan_offers_is_dropped_and_the_rest_is_shown() {
         });
         assert!(!offered, "{r:#?} is offered by the plan");
     }
-    assert!(!at(&m, &format!(r"Software\{MENTIONS_VENDOR}\Product")).is_empty());
+    let product = format!(r"Software\{MENTIONS_VENDOR}\Product");
+    let row = plan.candidates.iter().find(|c| matches!(&c.target, Target::RegValue { key, name } if key.path.ends_with(&product) && name == "Path")).unwrap();
+    assert!(plan.mention_ids.as_ref().unwrap().contains(&row.id));
+    assert!(!row.selected && row.blocks.is_empty(), "an untied vendor value needs a manual selection");
+    assert!(at(&m, &product).is_empty());
+    assert!(!at(&m, &format!(r"Software\{MENTIONS_VENDOR}\Blob")).is_empty());
+
+    // The same record is still reported for a plan from before integrated reviews.
+    let mut legacy = op.clone();
+    let old = legacy.plan.as_mut().unwrap();
+    let added = old.mention_ids.take().unwrap();
+    old.candidates.retain(|c| !added.contains(&c.id));
+    let old_report = mentions::for_op(&f.env, &legacy, &no());
+    assert_eq!(one(&old_report, &product).value.as_deref(), Some("Path"));
 
     // A real operation must recheck the entry. Only the installed-app rehearsal skips this check.
     let key = f.env.software_roots[0].child(r"Sandbox Soft\NewAfterReview");

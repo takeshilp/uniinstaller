@@ -266,6 +266,7 @@ mod tests {
         Plan {
             schema: 1, created_ms: 1, app_id: "x".into(), dry_run: false, install_dir: None, install_dir_status: DirStatus::NotSet {}, corroborated: false, still_running: vec![],
             candidates: c, trace: None, other_users: vec![], references: None, packages_unread: None, saves: vec![], managers_unread: None, lookalikes: vec![],
+            mention_ids: None, mentions_cut: None,
         }
     }
 

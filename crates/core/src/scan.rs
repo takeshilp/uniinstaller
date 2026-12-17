@@ -388,6 +388,18 @@ fn find_anchor(env: &Env, app: &InstalledApp, launch: Option<&Launch>, anchors: 
     Anchor { dir: Some(d.to_path_buf()), status: DirStatus::Confirmed {}, corroborated }
 }
 
+/// Re-run the same folder gates for an integrated registry row at apply, including Steam's live library checks.
+pub(crate) fn confirmed_again(ctx: &Ctx, op: &Operation) -> bool {
+    if op.forced.is_none() && op.native.is_none() {
+        return false;
+    }
+    let missing = op.native.as_ref().is_some_and(|n| n.uninstaller_missing);
+    let anchor = find_anchor(ctx.env, ctx.app, ctx.launch, ctx.anchors, missing);
+    matches!(anchor.status, DirStatus::Confirmed {})
+        && anchor.dir.as_deref() == ctx.install_dir
+        && op.forced.as_ref().is_none_or(|f| f.folder.as_deref() == ctx.install_dir)
+}
+
 /// Whether a shortcut target is, or lies inside, `d`, as written or canonical.
 pub(crate) fn target_in(target: &Path, d: &Path) -> bool {
     same_or_inside(target, d) || same_or_inside(&canon_if_exists(target), d)
@@ -414,6 +426,8 @@ fn link_targets(env: &Env) -> Vec<(PathBuf, PathBuf)> {
 /// nothing is kept across requests and nothing is read before the uninstaller has finished (`scan_leftovers` starts it after its live-entry check).
 #[derive(Default)]
 pub(crate) struct Prefetch {
+    /// Only after the operation's live entry check. Previews and installer rehearsals never start it.
+    pub(crate) mentions: Option<crate::mentions::review::Review>,
     tasks: Option<std::thread::JoinHandle<std::io::Result<Vec<sysobj::Task>>>>,
     /// The folder the references were started for, and the read.
     refs: Option<(PathBuf, std::thread::JoinHandle<References>)>,
@@ -455,6 +469,12 @@ pub(crate) fn prefetch(env: &Env, app: &InstalledApp, launch: Option<&Launch>, f
         let e = env.clone();
         pre.lookalikes = start(move || crate::lookalike::listing(&e));
     }
+    pre
+}
+
+pub(crate) fn review_prefetch(env: &Env, op: &Operation) -> Prefetch {
+    let mut pre = prefetch(env, &op.app, Some(&op.launch), op.forced.as_ref(), op.msi.as_ref());
+    pre.mentions = crate::mentions::review::Review::start(env, op, pre.refs.as_ref().map(|(dir, _)| dir.as_path()));
     pre
 }
 
@@ -1060,6 +1080,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     anchors.aumids = aumids.to_vec();
     let anchor = find_anchor(env, app, launch, &anchors, leftovers_only);
     let confirmed: Option<PathBuf> = matches!(anchor.status, DirStatus::Confirmed {}).then(|| anchor.dir.clone()).flatten();
+    let review = pre.mentions.take().filter(|_| !dry_run).and_then(|r| r.confirm(env, confirmed.as_deref()?));
     // A forced target's folder and name are the user's word, not the registry's (spec 1.5): never corroborated (pre-ticked like every unblocked row, Q1).
     let corroborated = anchor.corroborated && forced.is_none();
     // References point into the confirmed folder, or at the picked file itself for a file-only forced target.
@@ -1551,8 +1572,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         (None, _) => None,
     };
     let ctx = Ctx { env, app, launch, install_dir: confirmed.as_deref(), ref_dir: pkg_root.as_deref(), anchors: &anchors, data_volume: data_volume(env), msi: live.as_ref(), theirs: Default::default() };
-    let make = |r: Raw| -> Candidate {
-        let mut e = evaluate(&ctx, r.group, &r.target);
+    let from_eval = |r: Raw, mut e: Eval| -> Candidate {
         e.blocks = crate::browser::untie(e.blocks, &r.evidence);
         let mut evidence = r.evidence;
         if e.user_data {
@@ -1597,6 +1617,10 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
             together: None,
             needs_rights,
         }
+    };
+    let make = |r: Raw| {
+        let e = evaluate(&ctx, r.group, &r.target);
+        from_eval(r, e)
     };
     let mut candidates: Vec<Candidate> = raw.into_iter().map(&make).collect();
     if !together.is_empty() {
@@ -1725,6 +1749,25 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         candidates.extend(traces.into_iter().map(&make));
     }
 
+    // K5. Registry records not covered by the targeted sections. The identity comes from the same
+    // snapshot that passed the content rules, including a DefaultIcon's choice of whole key or value.
+    let (mention_ids, mentions_cut) = match review {
+        Some(review) => {
+            let (rows, cut) = review.finish(&ctx, forced, &candidates);
+            let mut ids = Vec::with_capacity(rows.len());
+            for row in rows {
+                let evidence = refers("a registry record names the program's folder".into(), row.eval.blocks.is_empty());
+                let mut candidate = from_eval(Raw { group: row.group, target: row.target, evidence }, row.eval);
+                // A reference alone does not tie an unknown vendor key to this program.
+                candidate.selected &= row.tied;
+                ids.push(candidate.id.clone());
+                candidates.push(candidate);
+            }
+            (Some(ids), cut)
+        }
+        None => (None, None),
+    };
+
     // Look-alike folders (docs/lookalike-names.md): read after every candidate is known so a row never repeats or shadows one. Reported; while the offer is on
     // (`lookalike::offering`) the `otherVendor` and `squashed` rows also become Weak candidates, added after every other section so they never take part in
     // `holds_found`, the nested drop or the dedup above.
@@ -1758,6 +1801,8 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         packages_unread: None,
         managers_unread: None,
         lookalikes,
+        mention_ids,
+        mentions_cut,
         // A Steam game: its Documents places and the other accounts' `userdata`. Every other program (a launcher game of another kind included): the Documents
         // places of its names, minus what lies in its own folder. A forced removal: none.
         saves: match launch {

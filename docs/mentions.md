@@ -1,10 +1,13 @@
 # Registry mentions (roadmap 13b)
 
-After an uninstall the review shows a card "Упоминания в реестре": every place in the registry that still names the removed program's folder and that no
+On a real machine, after an uninstall the review shows a card "Упоминания в реестре": every place in the registry that still names the removed program's folder and that no
 other section of the review already offers or reads. It is **report only**: the card has no checkbox, no folder button and no removal path. Removal is a
 later decision, after the measuring protocol below. Code: `crates/core/src/mentions.rs` (the walk and the report), `crates/core/src/env.rs`
 (`MentionRoot`, `RootKind`), `crates/core/src/sandbox.rs` (`seed_mentions`), `src-tauri/src/mention_slot.rs` and `main.rs` (`mentions_find`,
 `mentions_cancel`), `ui/app.js` (`mentionsCard`), `crates/cli` (`uni mentions`).
+
+The seeded sandbox also exercises an integrated review. Only this test environment can add rows from the walk.
+See [Sandbox review](#sandbox-review-s3) for the scope, the safety checks and the test commands.
 
 ## What is walked
 One read-only pass (`KEY_READ`, never a write) over these roots, from `Env.mention_roots`:
@@ -163,11 +166,48 @@ A separate `--json` check of eight completed or partially completed operations s
 The other three had 17 hits combined, two simulated ticks, three waiting and twelve rejected. These historical reads are
 not labelled post-uninstall trials. The multi-machine and held-out checks below remain open.
 
-### Follow-up work
+## Sandbox review (S3)
 
-Before any write integration, keep the removal conditions below in force. Re-evaluate the exact record at scan and apply, bind it to the backup,
-test changed records and restore in the sandbox, then verify the window and CLI together. An Environment list edit needs its own restore tests
-for later user changes. The report and its measurements cannot substitute for those checks.
+The product on a real machine remains subject to the [owner's measuring protocol](#measuring-protocol-before-any-removal-owner).
+`mentions/review.rs` requires both sandbox mode and a valid HKCU test branch. A plan flag, a CSV file or a
+registry path copied from a report cannot enable it. Machine places in the sandbox are per-fixture HKCU stand-ins.
+
+1. `ops::scan_leftovers` starts a read-only walk next to the reference prefetch, only after the native and live-entry
+   checks. A preview never starts it. In `scan_pre`, a forced folder, a Steam library entry or a changed guess starts
+   the read for the confirmed directory. A package, a manager operation, an unconfirmed folder and a file-only pick
+   get no integrated rows. An incomplete inventory withholds the section.
+2. Section K5 runs after the targeted sections, including usage traces. It uses the closed table above and raw identities.
+   A key offered whole, including a key only waiting for files, covers its descendants. A blocked parent with another
+   reason can leave a separately verified value. A whole key also cannot shadow an earlier candidate inside it.
+   An untied vendor value needs a manual selection. An existing referenced file yields a block with its path, so
+   the ordinary rescan hint works. Paths, installer records and unrelated keys keep their existing rules.
+3. `Plan.mentionIds` holds the additional IDs. An empty array records a completed section with no eligible records.
+   `Plan.mentionsCut` gives the reason for an incomplete search. Both fields are optional and omitted from legacy plans.
+   A missing section gives no extra permission. The operation and targeting protocol and schema number are unchanged.
+4. Apply repeats the live checks on the exact unit, including its type, group, install folder, launcher state, other programs
+   and registry ownership. It compares the identity, saves the normal backup, then compares it with the live record again.
+   A lifted parent key runs before its separately reviewed values. A value already removed with that key needs no second copy.
+   A changed record, an unverified owner or an invalid unit cannot be accepted by lifting a previous file-related block.
+5. Restore uses the journalled target and backup even after a rescan. The exact shape and sandbox address are checked
+   before the ordinary key merge or value restore. Same-hive registry links cannot redirect a write to another fixture.
+   Older readers lack these shape checks and can refuse to restore a new row. Use the build which made the backup.
+
+Run `cargo test -p uni-core --test mention_rows --test mentions` for the sandbox coverage. The separate timing test
+`cargo test --release -p uni-core --test mention_rows review_timings -- --ignored --nocapture` warms each operation
+once and measures three reviews, including the plan save. The fixture size does not model a real HKLM registry.
+
+### S3 verification on 2026-12-17
+
+| Seeded sandbox review | Before K5, ms | With K5, ms | Mean change, ms |
+| --- | --- | --- | ---: |
+| Sandbox Notes | 37.23, 39.95, 41.21 | 59.41, 63.65, 61.28 | +21.98 |
+| Forced portable folder | 28.29, 26.20, 30.83 | 35.53, 33.47, 27.77 | +3.82 |
+| Steam stand-in | 27.04, 25.38, 27.81 | 26.68, 25.35, 25.80 | -0.80 |
+
+A separate release run of `real_system_mentions` on 57 installed programs checked the report only. All 224 HKLM hits
+marked eligible or waiting had readable owners other than TrustedInstaller. All walks finished with no cut.
+They averaged 1,433 ms with a maximum of 1,968 ms while workspace tests ran. This gives no measurement of a
+real uninstall or elevated write and supplies no labelled trials for the removal protocol.
 
 ## Measurements (owner's machine, 16 logical CPUs, read only, not elevated, 2026-12-12)
 Plan phase (one-thread probe): HKCU 8,950 keys 129 ms, the user's classes 9,234 keys 121 ms, HKLM\SOFTWARE 368,913 keys about 5.1 s; with the skip list and 4
@@ -201,13 +241,15 @@ than 20% of the units of a decision.
 ## Tests
 - `crates/core/src/mentions.rs` and `mentions/places` (unit tests): the WOW64 mapping table, value decoding (both byte alignments), the `#` key-name form, skip-list prefixes, the
   user-root rule, places and shapes, name boundaries, the CSV columns and the formula guard, current-user root identity, game libraries, environment indirection and byte-preserving list edits.
+- `crates/core/tests/mention_rows.rs` covers the integrated review, identity changes, reinstall and Steam, forced removal,
+  overlapping targets, interrupted writes, partial walks, old plans, tampered units and byte-for-byte recovery.
 - `crates/core/tests/mentions.rs` (18 tests, sandbox): every rule puts its place in its group; the machine stand-in maps the views; a nested program is not a
   mention of the suite; our own product is targeted and another one is shown; the walk writes nothing; the JSON round trip and a manifest without forms
   staying byte-identical; the CSV; spellings recorded at `begin` find a mixed spelling after the folder is gone; a short name now taken by another folder is
   dropped; a failing install-location gate records no forms; no walk for a package, without a folder or without a plan; what the scan offers after an
   uninstall is dropped; the caps and cuts; cancel; a key deleted during the walk is vanished; a deep chain is cut and long names are bounded. Measurement fixtures cover owned, waiting, foreign and shared records in the table above.
 - `src-tauri/src/mention_slot.rs` (5 tests): same key shares, another key cancels, a cancelled waiter errors, `fresh`, a cancel of a key that is not running.
-- `real_system_mentions` (ignored, read only): no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
+- `real_system_mentions` (ignored, read only): read-only previews without integrated rows, eligible HKLM records with a known owner other than TrustedInstaller, no duplicate rows, no mappable `WOW6432Node` in HKLM paths, `cut` none, at least one link, fewer than 300,000 keys.
 - UI: the `mentionsself` self-test and the `mentions*` shots (docs/ui-mocks.md). Lab: none, by design (docs/lab.md "When to run the lab": a report-only feature, like
   `who`); a lab scenario becomes necessary with a removal stage.
 

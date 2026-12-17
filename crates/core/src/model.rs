@@ -750,6 +750,12 @@ pub struct Plan {
     /// removal, a package, a Microsoft program and every program with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lookalikes: Vec<Lookalike>,
+    /// IDs from the integrated registry walk. Some(empty) means it ran but added no rows. Never a grant to write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_ids: Option<Vec<String>>,
+    /// A short reason code when the integrated walk returned only partial results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentions_cut: Option<String>,
 }
 
 /// Which look-alike rule found a folder (docs/lookalike-names.md). Display only: a build that does not know a rule reads it as `Unknown`.

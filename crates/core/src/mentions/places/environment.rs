@@ -64,9 +64,9 @@ fn edited(v: &RegVal, mut ours: impl FnMut(&str) -> Check<bool>) -> Check<Option
 }
 
 impl Judge<'_> {
-    pub(super) fn environment(&mut self, key: &RegPath, v: &RegVal) -> Check<bool> {
+    pub(super) fn environment(&mut self, key: &RegPath, v: &RegVal) -> Check<Option<RegVal>> {
         let ctx = &self.rules.ctx;
-        let _edit = edited(v, |part| {
+        edited(v, |part| {
             let item = part.trim();
             let item = item.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(item);
             let path = registry::expand_env(item).replace('/', "\\");
@@ -82,8 +82,7 @@ impl Judge<'_> {
             }
             self.gone(&path)?;
             Ok(true)
-        })?;
-        Ok(true)
+        })
     }
 }
 

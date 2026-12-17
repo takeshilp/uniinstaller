@@ -141,6 +141,13 @@ dialogs). Two cases clear every tick: `ops::note_unread` (the Store packages or 
 Chocolatey record with a blocked member (`scan::scan`, the record is one choice). The managers' own dialogs (startup, browser) keep `selected: false`. Expected values are asserted in
 `tests/scan.rs` and `tests/trace.rs`. The weights are calibrations, not measurements.
 
+### Seeded registry review
+
+The sandbox adds a closed set of registry records through `mentions/review.rs` (see `docs/mentions.md`).
+D1 leaves a vendor value unticked when the first-level name, publisher, location and value name do not establish a tie.
+The ordinary shape checks still apply to all other targets. The review requires a valid sandbox scope, checks the exact
+unit at apply and checks the scope again for restoration. The real system retains its report-only behavior.
+
 ## Lifting a block by hand (roadmap simplify-review S3)
 A row the scan blocked is applied only when the user lifts it, and only with the plan they saw. `ops::apply_lifting(env, op_id, plan_ms, ids, unblock)` (the window's `apply`
 command and the helper's `Apply.unblock` carry the list; `ops::apply` and `apply_seen` never do) is `apply_seen` plus the ids the user ticked past their block.

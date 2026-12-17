@@ -1336,6 +1336,8 @@ fn real_system_mentions() {
     use std::collections::HashSet;
     use uni_core::mentions::{self, MentionGroup as G};
     use uni_core::model::{DirStatus, Hive, View};
+    use uni_core::{references, registry};
+    let mut machine_checks = 0;
     let env = Env::system().unwrap();
     let no = std::sync::atomic::AtomicBool::new(false);
     let apps = list_apps(&env, false).unwrap();
@@ -1346,6 +1348,7 @@ fn real_system_mentions() {
         if !matches!(plan.install_dir_status, DirStatus::Confirmed {}) {
             continue;
         }
+        assert!(plan.mention_ids.is_none() && plan.mentions_cut.is_none(), "read-only previews never integrate registry records");
         let m = mentions::for_app(&env, &a.id, &no).unwrap();
         let n = |g: G| m.found.iter().filter(|r| r.group == g).count();
         let s = &m.skipped;
@@ -1368,6 +1371,11 @@ fn real_system_mentions() {
         let unique: HashSet<_> = m.found.iter().map(|r| (r.key.hive == Hive::Hklm, r.key.view == View::V32, r.key.path.to_lowercase(), r.value.clone(), format!("{:?}", r.at))).collect();
         assert_eq!(unique.len(), m.found.len(), "a row is repeated: a key was walked twice");
         for r in m.found.iter().filter(|r| r.key.hive == Hive::Hklm) {
+            if matches!(r.offered.as_str(), "yes" | "waits") {
+                let owner = registry::open(&r.key, winreg::enums::KEY_READ).and_then(|k| registry::key_owner(&k));
+                assert!(references::owner_block(owner).is_none(), "an eligible HKLM record has a protected or unreadable owner");
+                machine_checks += 1;
+            }
             let p = r.key.path.to_lowercase();
             assert!(!p.starts_with(r"software\wow6432node\") && !REDIRECTED.iter().any(|x| p.starts_with(&format!(r"software\classes\wow6432node\{x}\"))), "an unmapped WOW6432Node path: {p}");
         }
@@ -1380,6 +1388,7 @@ fn real_system_mentions() {
         }
         assert_eq!(m.cut, None, "the deadline or a cap fired");
     }
+    println!("Verified {machine_checks} eligible machine records");
     println!("TOTAL {programs} programs; program {} installer {} windows {} other {}; mean {} ms, worst {worst_ms} ms; keys {keys}, links {links}, denied keys {denied}", hits[0], hits[1], hits[2], hits[3], total_ms / programs.max(1) as u128);
     assert!(links >= 1 || programs == 0, "HKLM has registry links, and they are counted, not walked");
     assert!(keys < 300_000, "{keys} keys: a link was followed");
