@@ -165,7 +165,7 @@ programs and 120 review probes, including 45 MSI programs. Each cell shows media
 | Ownership and shortcuts 2 | 520 / 709 | 602 / 847 | 590 / 709 |
 
 Both C runs met the 550 ms preview goal. The 120 review probes were faster at the median than the
-baseline between them. The 600 ms review goal remains open. The slower C run had a higher review p90
+baseline between them. Neither reached the 600 ms review goal. The slower C run had a higher review p90
 than that baseline and the MSI subset varied. Keep whole-request measurements separate from the
 alternating pairs for the individual reads.
 
@@ -178,6 +178,13 @@ The raw files contain private paths and are never committed. For subsequent comp
 the same UTF-8 bytes including the last newline in memory. The 719,816-byte result matched the baseline SHA-256. An empty inventory or any plan error fails this
 mode. Use the private raw dump only to investigate differences. This comparison checks the fields in the
 dump (including candidate identities, scores, blocks and selections), not every byte in the operation store.
+
+### Parallel COM reads
+
+The next change read the two machine CLSID views alongside the other sources. [Paired reference checks
+and full timings](references.md#parallel-class-views) showed unchanged reports. The preview medians
+were 396 and 406 ms and the review medians 578 and 585 ms. Both warm runs met the two targets on this
+computer. A separate read after a normal reboot remains outstanding.
 
 ### First and repeat preview timings
 

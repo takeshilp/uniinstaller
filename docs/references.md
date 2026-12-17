@@ -76,11 +76,17 @@ Lexical, on parsed paths.
   Labels lose control characters and are cut at 200 characters.
 - **Firewall: registry, not `INetFwPolicy2`.** Both list 659 rules, 571 with a program path (PowerShell `HNetCfg.FwPolicy2`: 27 ms to enumerate and
   17 ms to filter; the registry read takes 2 ms and needs no COM or service). Removal is not through `INetFwPolicy2` (it has no rule id: no delete by id, no create with the old id): it is WMI `MSFT_NetFirewallRule` by `InstanceID` in the helper (docs/firewall.md).
-- **Cost and the second thread.** The read takes about 0.3 s, mostly the 13,301 COM class keys (opening `<class>\<server>` relative to the root was
-  the fastest of three ways: 114 / 110 ms for the HKLM views). It runs on a second thread started next to the tasks thread and is joined at the end
-  of the scan. No cache. A panic in the thread becomes `References.error` and the scan goes on (a report must never cost the user the review). If
-  the thread cannot start, the read runs on the scan thread. An early return between the spawn and the join (only `msi::Live::read` failing in a
-  scan with a Windows Installer manifest) leaves the thread to finish on its own: it only reads and holds an `Env` clone.
+- **Cost and concurrency.** An early measurement found 13,301 COM class keys. Opening `<class>\<server>` relative to
+  the root was fastest of three methods (114 / 110 ms for the two HKLM views). The scan starts the reference read alongside
+  the tasks read. It joins near the end. If the thread cannot start, the scan reads inline. A panic in the reference thread
+  becomes `References.error`. If a Windows Installer read fails before the join, the thread can finish with its own `Env` clone.
+- **COM views.** Two scoped readers start on the first two CLSID roots (the two machine views in a system scan)
+  while the caller reads the firewall and handlers. A failed spawn falls back to reading that root inline.
+  Each reader sends only prefiltered server text, the key, a bounded label and the command flag through a channel
+  of 16 rows. The caller drains channels in root order, then reads any remaining roots. It parses commands and
+  probes files itself. All roots share the original per-kind caps. Unreadable keys merge in traversal order
+  before sorting, including overflow counts. A worker panic propagates to the enclosing read. No data crosses
+  requests. The same order applies to `find_no_disk`. The unbounded inventory for orphans (`collect_all`) stays sequential.
 
 ## MSI startup commands
 
@@ -150,6 +156,9 @@ for a key not checked, a failed read, nothing found and the dropped counts (the 
   calls); `disk_is_touched_only_inside_the_target`, whose probe panics on any path outside the target.
 - `tests/references.rs` (sandbox): the seeded records, a file target, a drive root, nested programs, no folder, `Directory\Background` and the
   skipped logs, and `only_dangling_handler_shells_become_candidates`.
+- `class_readers_preserve_the_probe_sequence_and_the_report` compares zero, one and two readers with
+  both server kinds, more matches per view than the buffer holds, and no-disk reads.
+  `class_views_share_caps_and_keep_the_first_unreadable_keys` checks the disk probe limit and key overflow.
 - Read-only on the real machine: `real_system_references` (counts and ms only); `real_system_preview_dump` adds one line per program with the
   section, `<id> REFS <found> <missing> <unchecked> <dropped> <droppedKeys> <failed>`.
 - Lab: no scenario in this stage (nothing is removed; real data shapes are proven read-only); stage 6 added the HKLM handler shell to `nsis-machine-svc`
@@ -209,6 +218,36 @@ median at most +75 ms; p90 stays at +100 ms.** The code was not changed to chase
 
 Why it is more than the planner's +29 ms is not verified. His figure is over the 64 programs with a folder, the timing test takes the median of all
 100, and the read alone (about 0.33 s) is close to a whole preview, so a short preview probably waits for the second thread at the join.
+
+### Parallel class views
+
+On 2026-12-17, `references::tests::real_class_views` alternated the order of sequential and parallel
+reads for the same eleven program folders in a release build. Both runs compared complete reports,
+including labels, paths, flags, counts and order, without logging any paths. Both produced 17 records.
+Excluding the first pair of each run, the two medians fell from 367.6 to 168.4 ms and from 372.5 to
+174.5 ms. The parallel read finished first in all 20 measured pairs.
+
+`references::tests::real_class_views_broad_target` uses the Windows directory only as a string to match
+and never probes a target. Both schedules retained the same 1,082 rows (300 COM), counted 11,622 dropped
+rows and reported no unreadable keys. Repeat both checks with
+`cargo test --locked --release -p uni-core --lib references::tests::real_class_views -- --ignored --nocapture --test-threads=1`.
+
+**Whole requests.** Alternating builds on the same machine using the [package and shortcut changes](research-results.md#fresh-package-and-shortcut-reads)
+in both. The first sequential row is the second combined run in those measurements. There were 156 previews
+and 120 review probes per build, including 45 MSI probes, with zero errors. Cells are median / p90 in ms.
+
+| CLSID read | Preview | Review | MSI review |
+| --- | ---: | ---: | ---: |
+| Sequential 1 | 520 / 709 | 602 / 847 | 590 / 709 |
+| Parallel 1 | 396 / 637 | 578 / 815 | 607 / 785 |
+| Sequential 2 | 493 / 750 | 680 / 1271 | 655 / 1135 |
+| Parallel 2 | 406 / 645 | 585 / 767 | 613 / 724 |
+
+Both parallel runs reached the 550 ms preview and 600 ms review goals on this machine with a warm cache.
+The first MSI subset was slower with the parallel read. The full request includes other work in parallel,
+so it does not save the entire time of the class reader. A separate comparison with `UNI_PREVIEW_DIGEST=1`
+and `UNI_PREVIEW_REVIEW=1` matched the original `18d3f33` result (5,747 lines and 719,816 bytes).
+That digest includes aggregate reference counts. The paired class tests above compare individual records.
 
 ## Next
 - [Registry mentions](mentions.md) also search TypeLib, `DefaultIcon`, vendor keys and history lists. The read-only

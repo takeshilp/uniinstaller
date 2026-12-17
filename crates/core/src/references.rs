@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use winreg::RegKey;
 use winreg::enums::{KEY_READ, RegType};
 
@@ -25,6 +26,8 @@ pub const MAX_PER_KIND: usize = 300;
 pub const HARD_CAP: usize = 10 * MAX_PER_KIND;
 pub const MAX_UNCHECKED: usize = 20;
 const LABEL_MAX: usize = 200;
+// shortcut: only the first two CLSID roots (machine views) use workers. Remeasure if the user views grow.
+const COM_READERS: usize = 2;
 pub(crate) const PROGRAM_EXT: &[&str] = &["exe", "com", "bat", "cmd", "dll", "ocx", "cpl", "scr"];
 const EVENT_VALUES: [&str; 3] = ["EventMessageFile", "CategoryMessageFile", "ParameterMessageFile"];
 /// EventLog keys that are never read: `State` and `Parameters` are not logs; `Security` is readable by administrators only, so a preview (always
@@ -171,13 +174,17 @@ pub fn clean(s: &str) -> String {
 // here 8.3, bare names and a host's own exe (rundll32.exe, msiexec.exe) are still not found.
 pub fn find(env: &Env, target: &Path, folder: bool) -> References {
     // Windows follows intermediate links in a path, as in every other read of the scan; the last component is never followed.
-    find_with(env, target, folder, &|p: &Path| std::fs::symlink_metadata(p).map(|m| m.is_file()))
+    find_with(env, target, folder, &|p: &Path| std::fs::symlink_metadata(p).map(|m| m.is_file()), COM_READERS)
 }
 
 /// `find` without any disk access (stage 5b: the target may be a hostile folder whose links lead anywhere). Nothing is `missing`; an unquoted
 /// program falls back to the extension rule.
 pub fn find_no_disk(env: &Env, target: &Path, folder: bool) -> References {
-    find_with(env, target, folder, &|_: &Path| Err(io::Error::other("not looked at")))
+    find_with(env, target, folder, &no_disk, COM_READERS)
+}
+
+fn no_disk(_: &Path) -> io::Result<bool> {
+    Err(io::Error::other("not looked at"))
 }
 
 /// Only a literal first executable. The regular program parser can legitimately guess an unquoted
@@ -656,8 +663,7 @@ pub(crate) struct Collected {
 /// (docs/orphans.md): no target, no probe, no disk access at all. The second value counts the places (root keys) that could not be read whole.
 /// `find` and `find_no_disk` are unchanged.
 pub(crate) fn collect_all(env: &Env) -> (Vec<Collected>, usize, References) {
-    let probe = |_: &Path| -> io::Result<bool> { Err(io::Error::other("not looked at")) };
-    let mut f = Finder::new(Path::new(""), true, &env.folders.windows_dir, &probe);
+    let mut f = Finder::new(Path::new(""), true, &env.folders.windows_dir, &no_disk);
     f.collect = Some(vec![]);
     f.firewall(&env.firewall_rules);
     for r in &env.firewall_policy {
@@ -667,29 +673,60 @@ pub(crate) fn collect_all(env: &Env) -> (Vec<Collected>, usize, References) {
         f.handlers(r);
     }
     for r in &env.clsid {
-        f.com(r);
+        f.com(r, None);
     }
     f.events(&env.event_log);
     let (got, failed) = (f.collect.take().unwrap_or_default(), f.failed_roots);
     (got, failed, f.finish())
 }
 
-fn find_with(env: &Env, target: &Path, folder: bool, probe: Probe) -> References {
+/// A registry text that passed the substring filter. Parsing, path checks and disk
+/// probes still happen on the caller, in root order and under one shared hard cap.
+struct ComServer {
+    key: RegPath,
+    label: String,
+    text: String,
+    command: bool,
+}
+
+fn find_with(env: &Env, target: &Path, folder: bool, probe: Probe, readers: usize) -> References {
     if !is_local_abs(target) || is_drive_root(target) {
         return References::default();
     }
-    let mut f = Finder::new(target, folder, &env.folders.windows_dir, probe);
-    f.firewall(&env.firewall_rules);
-    // after the local store: the cap is per kind, so a policy rule never crowds out a local one
-    for r in &env.firewall_policy {
-        f.firewall(r);
-    }
-    for r in &env.classes {
-        f.handlers(r);
-    }
-    for r in &env.clsid {
-        f.com(r);
-    }
+    let windows = &env.folders.windows_dir;
+    let mut f = Finder::new(target, folder, windows, probe);
+    std::thread::scope(|scope| {
+        // Keep only a few matches in flight per view, even for a very broad target.
+        // On spawn failure that view is read inline. Dropping a receiver stops its sender.
+        let mut jobs = env.clsid.iter().take(readers).map(|root| {
+            let (send, receive) = sync_channel(16);
+            std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut reader = Finder::new(target, folder, windows, &no_disk);
+                reader.com(root, Some(&send));
+                (reader.unchecked, reader.dropped_keys)
+            }).ok().map(|job| (receive, job))
+        }).collect::<Vec<_>>().into_iter();
+
+        f.firewall(&env.firewall_rules);
+        // After the local store so a policy rule never crowds out a local one.
+        for r in &env.firewall_policy {
+            f.firewall(r);
+        }
+        for r in &env.classes {
+            f.handlers(r);
+        }
+        for root in &env.clsid {
+            let Some((receive, job)) = jobs.next().flatten() else {
+                f.com(root, None);
+                continue;
+            };
+            for server in receive {
+                f.server(server);
+            }
+            let (unchecked, dropped) = job.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+            f.append_unchecked(unchecked, dropped);
+        }
+    });
     f.events(&env.event_log);
     f.finish()
 }
@@ -838,9 +875,24 @@ impl<'a> Finder<'a> {
         }
     }
 
+    // Merge before the final sort. A later view cannot take an earlier unreadable key's slot.
+    fn append_unchecked(&mut self, rows: Vec<Unchecked>, dropped: usize) {
+        self.unchecked.extend(rows);
+        self.dropped_keys += dropped + self.unchecked.len().saturating_sub(MAX_UNCHECKED);
+        self.unchecked.truncate(MAX_UNCHECKED);
+    }
+
+    fn server(&mut self, row: ComServer) {
+        if row.command {
+            self.command(RefKind::Com, row.key, "", &row.label, &row.text);
+        } else {
+            self.add(RefKind::Com, row.key, "", &row.label, PathBuf::from(row.text.trim().trim_matches('"').trim()));
+        }
+    }
+
     // shortcut: COM servers are the default values of InprocServer32 and LocalServer32 only; CodeBase (.NET), InprocHandler32, AppID and TypeLib
     // paths are not read (TypeLib: 23 references in 5 programs on the owner's machine, 15 to files that are gone).
-    fn com(&mut self, root: &RegPath) {
+    fn com(&mut self, root: &RegPath, sink: Option<&SyncSender<ComServer>>) {
         let Some(k) = self.open(RefKind::Com, root) else { return };
         for n in k.enum_keys().flatten().collect::<Vec<_>>() {
             for (server, command) in [("InprocServer32", false), ("LocalServer32", true)] {
@@ -853,10 +905,13 @@ impl<'a> Finder<'a> {
                 }
                 let class = k.open_subkey_with_flags(&n, KEY_READ).ok().and_then(|c| read_string(&c, "", false)).unwrap_or_default();
                 let label = format!("{n} {class}");
-                if command {
-                    self.command(RefKind::Com, root.child(&rel), "", label.trim(), &text);
+                let row = ComServer { key: root.child(&rel), label: clean(label.trim()), text, command };
+                if let Some(send) = sink {
+                    if send.send(row).is_err() {
+                        return;
+                    }
                 } else {
-                    self.add(RefKind::Com, root.child(&rel), "", label.trim(), PathBuf::from(text.trim().trim_matches('"').trim()));
+                    self.server(row);
                 }
             }
         }
@@ -1071,6 +1126,109 @@ mod tests {
         let fw = texts.iter().filter(|t| t.kind == RefKind::Firewall && t.text.contains(r"C:\Orph\Many")).count();
         assert_eq!(fw, n, "every rule is collected, past the caps of `find`");
         assert!(texts.iter().any(|t| t.kind == RefKind::Handler && t.text.contains(r"C:\Orph\Icon")), "DefaultIcon is read in collect-all");
+    }
+
+    #[test]
+    fn class_readers_preserve_the_probe_sequence_and_the_report() {
+        use crate::registry::{create, set_string};
+        use std::cell::RefCell;
+        use winreg::enums::KEY_ALL_ACCESS;
+        let dir = tempfile::tempdir().unwrap();
+        let tag = format!("refs_views_{}", std::process::id());
+        let env = crate::sandbox::seed(dir.path(), &tag).unwrap();
+        let target = Path::new(r"C:\ClassReadTarget");
+        // Both views have more matches than a channel can hold. A class can have both servers.
+        for (view, root) in env.clsid.iter().enumerate() {
+            for i in 0..24 {
+                let key = root.child(&format!("Class-{i:02}"));
+                let k = create(&key, KEY_ALL_ACCESS).unwrap();
+                set_string(&k, "", &format!("Class\n{view}-{i}"), false).unwrap();
+                let dll = create(&key.child("InprocServer32"), KEY_ALL_ACCESS).unwrap();
+                set_string(&dll, "", &format!(r"C:\ClassReadTarget\{view}-{i}.dll"), false).unwrap();
+                let exe = create(&key.child("LocalServer32"), KEY_ALL_ACCESS).unwrap();
+                set_string(&exe, "", &format!(r#""C:\ClassReadTarget\{view}-{i}.exe" /arg"#), false).unwrap();
+            }
+        }
+        let run = |readers| {
+            let paths = RefCell::new(Vec::new());
+            let found = find_with(&env, target, true, &|p| {
+                assert!(hits(p, target, true));
+                paths.borrow_mut().push(p.to_path_buf());
+                Ok(p.extension().is_some_and(|ext| ext == "exe"))
+            }, readers);
+            (found, paths.into_inner())
+        };
+        let serial = run(0);
+        let one = run(1);
+        let both = run(COM_READERS);
+        let offline = find_no_disk(&env, target, true);
+        let serial_offline = find_with(&env, target, true, &no_disk, 0);
+        crate::sandbox::clean(env.data_dir.parent().unwrap(), &tag).unwrap();
+        assert_eq!(serial.0.found.len(), 48 * env.clsid.len());
+        assert!(!serial.1.is_empty());
+        assert_eq!(one, serial);
+        assert_eq!(both, serial);
+        assert_eq!(offline, serial_offline);
+    }
+
+    #[test]
+    fn class_views_share_caps_and_keep_the_first_unreadable_keys() {
+        let calls = Cell::new(0);
+        let probe = |_: &Path| { calls.set(calls.get() + 1); Ok(true) };
+        let mut f = Finder::new(Path::new(r"C:\A"), true, Path::new(r"C:\Windows"), &probe);
+        let key = |i| RegPath::new(Hive::Hkcu, View::V64, format!(r"K\{i:05}"));
+        let error = |i| Unchecked { kind: RefKind::Com, key: key(i), denied: true, detail: "denied".into() };
+        f.opened(RefKind::Handler, || key(0), Err(io::ErrorKind::PermissionDenied.into()));
+        f.append_unchecked((1..=MAX_UNCHECKED).map(error).collect(), 2);
+        f.append_unchecked(vec![error(0)], 3);
+        for i in 0..HARD_CAP + 2 {
+            f.server(ComServer { key: key(i), label: "a".into(), text: r"C:\A\lib.dll".into(), command: false });
+        }
+        let r = f.finish();
+        assert_eq!(calls.get(), HARD_CAP);
+        assert_eq!(r.dropped as usize, HARD_CAP + 2 - MAX_PER_KIND);
+        assert_eq!((r.unchecked.len(), r.dropped_keys), (MAX_UNCHECKED, 7));
+        assert_eq!(r.unchecked[0].kind, RefKind::Handler);
+        assert!(r.unchecked.iter().enumerate().all(|(i, u)| u.key == key(i)));
+    }
+
+    /// Alternate schedules and compare every field. Keep paths, class names and labels out of the log.
+    #[test]
+    #[ignore = "reads the real machine and user classes"]
+    fn real_class_views() {
+        let env = Env::system().unwrap();
+        let apps = crate::inventory::list_programs(&env, false).unwrap();
+        let folders: Vec<_> = apps.iter().filter_map(|app| crate::scan::own_folder(&env, app)).take(11).collect();
+        assert!(!folders.is_empty());
+        for (i, target) in folders.iter().enumerate() {
+            let read = |workers| {
+                let started = std::time::Instant::now();
+                let report = find_with(&env, target, true, &|p| fs::symlink_metadata(p).map(|m| m.is_file()), workers);
+                (report, started.elapsed().as_micros())
+            };
+            let (serial, joined) = if i % 2 == 0 { (read(0), read(COM_READERS)) } else {
+                let joined = read(COM_READERS);
+                (read(0), joined)
+            };
+            assert!(serial.0 == joined.0, "reference report changed for sample {i}");
+            println!("class views {i}: {} vs {} us, {} records", serial.1, joined.1, serial.0.found.len());
+        }
+    }
+
+    /// A broad target on the two system views exercises caps across roots. No file probe
+    /// and no logging of individual records, even if a comparison fails.
+    #[test]
+    #[ignore = "reads the real machine and user classes without probing targets"]
+    fn real_class_views_broad_target() {
+        let env = Env::system().unwrap();
+        let target = &env.folders.windows_dir;
+        let serial = find_with(&env, target, true, &no_disk, 0);
+        let joined = find_no_disk(&env, target, true);
+        assert!(serial == joined, "different reports for a broad target");
+        let classes = serial.found.iter().filter(|r| r.kind == RefKind::Com).count();
+        assert!(classes > 0 && classes <= MAX_PER_KIND);
+        println!("broad target: {classes} class rows, {} total, {} dropped, {} unchecked, {} unreadable keys dropped",
+            serial.found.len(), serial.dropped, serial.unchecked.len(), serial.dropped_keys);
     }
 
     #[test]
