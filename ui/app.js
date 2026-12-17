@@ -313,7 +313,7 @@ const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op
 // In an operation such a row cannot succeed: it is not ticked, not in the group tick, not retried.
 const candNeedsRights = (c) => needsRights(c.target) || !!c.needsRights;
 const noRightsRow = (c, op = state.op) => !!op && candNeedsRights(c) && rightsMissing(op);
-// A row the scan blocked is ticked only by hand, one by one (docs/safety.md "Lifting a block by hand"); every other row is ticked with its group (D1).
+// Blocked rows are ticked only by hand (docs/safety.md "Lifting a block by hand").
 const isBlocked = (c) => c.blocks.length > 0 || c.tier === 'blocked';
 // Blocks no lift passes: the path does not name the object it seems to, or it lies on a drive that is no local NTFS volume. The core refuses them again (and its own files, and
 // anything outside a sandbox) at apply and answers with a row status.
@@ -324,7 +324,10 @@ const tickable = (c) => !noRightsRow(c) && (!isBlocked(c) || liftable(c));
 const okAlone = (c) => !isBlocked(c) && !noRightsRow(c);
 // The Chocolatey record of a package is one choice (docs/package-managers.md): its parts are ticked, applied and restored together.
 const togetherOf = (c) => (c.together ? (state.plan?.candidates || []).filter((x) => x.together === c.together) : [c]);
-const groupable = (c) => okAlone(c) && togetherOf(c).every(okAlone);
+// Only an untied vendor value starts unchecked among the unblocked K5 rows.
+const manualMention = (c) => c.target.type === 'regValue' && !c.selected && !isBlocked(c) && state.plan?.mentionIds?.includes(c.id);
+// A group can clear a manual choice. Neither the group checkbox nor Ctrl+A can add one.
+const groupable = (c) => okAlone(c) && togetherOf(c).every(okAlone) && (!manualMention(c) || state.selected.has(c.id));
 const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === g);
 const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && tickable(c));
 const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && !isBlocked(c) && !noRightsRow(c, op)).map((c) => c.id));
@@ -1711,7 +1714,7 @@ function reviewGroupCard(g) {
   if (!cands.length) return '';
   const toggleable = cands.filter(groupable);
   const nSel = toggleable.filter((c) => state.selected.has(c.id)).length;
-  const allSafe = cands.filter((c) => c.blocks.length === 0).every((c) => c.tier === 'safe') && cands.some((c) => c.blocks.length === 0);
+  const allSafe = cands.filter((c) => c.blocks.length === 0).every((c) => c.tier === 'safe' && !manualMention(c)) && cands.some((c) => c.blocks.length === 0);
   const open = state.expanded.has(g);
   const [title, defaultDesc] = S.groups[g];
   const desc = (integratedMentions(state.plan) && S.mentionGroupDesc[g]) || defaultDesc;
@@ -1735,12 +1738,13 @@ function reviewGroupCard(g) {
   return `<div class="card">${head}${kids}</div>`;
 }
 
-// At most one status pill on a row, in this priority: blocked, needs rights, deleted without a copy, looks like the user's own data.
+// At most one status pill. The manual registry hint comes after all existing risk warnings.
 function rowPill(c, tg) {
   const p = tg.some(isBlocked) ? ['danger', S.pillBlocked]
     : candNeedsRights(c) && rightsMissing(state.op) ? ['muted', S.needsRightsPill]
       : tg.some((x) => x.noCopy) ? ['warn', S.pillNoCopy]
-        : tg.some((x) => x.evidence.some((e) => e.code === 'userDataLikely')) ? ['warn', S.pillUserData] : null;
+        : tg.some((x) => x.evidence.some((e) => e.code === 'userDataLikely')) ? ['warn', S.pillUserData]
+          : manualMention(c) ? ['warn', S.pillManualMention] : null;
   return p ? ` ${pill(p)}` : '';
 }
 
@@ -1756,7 +1760,6 @@ function childRow(c) {
   const lk = c.group === 'lookalike' ? c.evidence.find((e) => e.code === 'lookalike') : null;
   const why = lk ? [S.lookalikeRule[lk.detail] || S.lookalikeRule.unknown, ...(c.evidence.some((e) => e.code === 'userDataLikely') ? [S.lookalikeData] : [])].join(' · ')
     : c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
-  const mention = state.plan?.mentionIds?.includes(c.id);
   const blockWhy = c.blocks.filter((b) => !mentionWait(c, b)).map((b) => { const d = b.detail && (S.statusDetail[b.detail] || b.detail); return d && d !== S.blockCode[b.code] ? d : ''; }).filter(Boolean).join('; ');
   const blocked = c.blocks.length ? S.blocked(c.blocks.map((b) => blockLabel(c, b)).join('; ')) + (blockWhy ? ` — ${blockWhy}` : '') : '';
   const folder = c.target.type === 'path'
@@ -1765,7 +1768,7 @@ function childRow(c) {
   const sys = isSystem(c.target) ? sysLines(c.target, c.ident).state : '';
   const bnote = c.group === 'browser' ? S.browserRowNote : c.group === 'policies' ? S.policiesRowNote : '';
   // shortcut: the reasons of a row (evidence, block, revert, service state) sit in its tooltip and a hidden description, not inline; upgrade: a per-row disclosure if a tooltip is too hidden for touch
-  const untied = mention && !c.selected && !c.blocks.length ? S.mentionUntied : '';
+  const untied = manualMention(c) ? S.mentionUntied : '';
   const reasons = [blocked, untied, was, sys, bnote, why].filter(Boolean);
   const rid = `rd-${String(c.id).replace(/[^\w-]/g, '_')}`;
   return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc([...reasons, tip].join('\n'))}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}" aria-describedby="${rid}"` : ''}>
@@ -4034,7 +4037,7 @@ document.addEventListener('keydown', (e) => {
   if (editable(e.target) || e.altKey || e.metaKey) return;
   if (roveKeydown(e)) return;
   const t = e.target;
-  // review: Right opens a group and Left closes it, Ctrl+A ticks everything tickable in the group, Enter on a row shows its file
+  // review: Right opens a group and Left closes it, Ctrl+A ticks the group selection, Enter on a row shows its file
   if (state.view === 'review') {
     if (t.matches?.('.group-toggle') && ((e.key === 'ArrowRight' && t.getAttribute('aria-expanded') === 'false') || (e.key === 'ArrowLeft' && t.getAttribute('aria-expanded') === 'true'))) { e.preventDefault(); t.click(); return; }
     if (e.ctrlKey && e.key.toLowerCase() === 'a' && !state.preview) {

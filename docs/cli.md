@@ -57,7 +57,8 @@ locate the manifest in those same stores, including after an uninstall through t
 They never start a helper or create a missing store. The `protected` field on a history result comes from the store
 that held the operation. The permission rules for writes are unchanged.
 
-An untied vendor value needs an explicit row number. A real machine keeps the separate read-only `mentions` report
+The plan flags an unconfirmed publisher link on an untied vendor value. Select it explicitly by row number.
+A real machine keeps the separate read-only `mentions` report
 and the existing rights rules. See `docs/mentions.md`.
 
 `uni mentions <op> --csv` keeps the same columns and adds metadata rows. `opId` and `planMs` identify the walk,

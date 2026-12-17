@@ -163,6 +163,9 @@ fn every_place_uses_the_review_journal_and_restore_keeps_survivors() {
     }
     let unknown = row(plan, &value(&untied, "File"));
     assert!(!unknown.selected && unknown.blocks.is_empty());
+    assert_eq!(unknown.tier, Tier::Review, "a known installation directory cannot establish ownership of an unknown vendor key");
+    assert_eq!(unknown.score, 45);
+    assert!(!unknown.evidence.iter().any(|e| e.code == EvidenceCode::InstallDirCorroborated));
     let installer = env.installer_data.child(r"S-1-5-18\Components\AAAA0000AAAA0000AAAA0000AAAA0000");
     let controls = [
         value(&vendor, "Keep"), value(&listed, "Dir"), value(&decoy, "File"), value(&decoy, "Mixed"), tree(&foreign_verb), tree(&shared),

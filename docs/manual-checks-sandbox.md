@@ -52,7 +52,8 @@ with `UNIINSTALLER_SANDBOX` still set. Stop if the title bar lacks the ПЕСО�
 
 1. Open a preview. The broad search does not run. Return to Sandbox Notes and run its fixture uninstaller.
 2. In the review, find registry rows and usage traces in the ordinary groups. The separate "Упоминания в реестре"
-   card is absent. `Unrelated Vendor\Product` has an unticked `Path` value with a publisher warning.
+   card is absent. `Unrelated Vendor\Product` has an unticked `Path` value marked "ВРУЧНУЮ" with a publisher warning.
+   Focus a registry row and press Ctrl+A. Check that `Path` remains unticked. Clear and select the group. Check again.
    `MentionsPath` shows the sandbox folder and the machine scope. If it is waiting, the folder is still present.
 3. Clear the selection and explicitly select only the untied `Path` value. Apply, then restore from the result.
    The backup should contain that one value. A binary blob and the other vendor's entry must remain intact.

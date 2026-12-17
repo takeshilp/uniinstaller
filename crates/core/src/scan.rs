@@ -1756,7 +1756,11 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
             let (rows, cut) = review.finish(&ctx, forced, &candidates);
             let mut ids = Vec::with_capacity(rows.len());
             for row in rows {
-                let evidence = refers("a registry record names the program's folder".into(), row.eval.blocks.is_empty());
+                let mut evidence = refers("a registry record names the program's folder".into(), row.eval.blocks.is_empty());
+                if !row.tied {
+                    // Confirming the directory cannot corroborate who owns a separate vendor's value.
+                    evidence.retain(|e| e.code != EvidenceCode::InstallDirCorroborated);
+                }
                 let mut candidate = from_eval(Raw { group: row.group, target: row.target, evidence }, row.eval);
                 // A reference alone does not tie an unknown vendor key to this program.
                 candidate.selected &= row.tied;

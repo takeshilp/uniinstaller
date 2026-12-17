@@ -14,6 +14,7 @@ Design checks of the UI: the headless-Edge harness in `tools/ui-harness/` (see "
 
 An integrated sandbox review uses the existing registry and usage groups. A registry-only plan counts records where
 a mixed plan shows bytes. The warning for an incomplete search carries its reason in the tooltip and a hidden span.
+A vendor value without a confirmed publisher link carries "ВРУЧНУЮ" and requires an individual check.
 The manual override dialog names a file still on disk. A list edit shows only the affected entries and the variable's
 scope. See [registry mentions](mentions.md#sandbox-window-s5) for the distinction from a trace revert.
 

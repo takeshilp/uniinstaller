@@ -247,7 +247,9 @@ review, selection and restore through the normal plan and history tokens.
 
 The presence of the `mentionIds` array, even when empty, suppresses the report card and its separate search.
 The two existing groups contain the new rows. Registry-only reviews count records in the heading and bottom bar.
-An untied value starts unchecked. A waiting row identifies the path in its description and in the manual override dialog.
+An untied value starts unchecked with the "ВРУЧНУЮ" label. Select it individually. Ctrl+A and the group checkbox
+skip it when adding rows. Clearing the group clears a manual selection too.
+A waiting row identifies the path in its description and in the manual override dialog.
 A partial search displays one warning with the reason in the tooltip and accessible text. Even an empty partial review
 offers another scan. Denied-key counts remain in the CLI.
 

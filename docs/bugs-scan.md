@@ -214,3 +214,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause. A sandbox HKCU subtree has no WOW64 redirection. The logical report path also names the physical 64-bit twin. Only the user's Software branch was checked.
 - Fix. Keep the physical test address from the walk for vendor values, and the logical view for display and expansion.
 - Verified. `mention_rows::the_32_bit_vendor_row_edits_only_its_physical_stand_in` checks prediction, selection, removal and exact restore with distinct twin bytes, a sibling, reserved and foreign vendors, and a literal user Wow6432Node.
+
+## An unconfirmed registry value looked safe and could be selected in bulk (2026-12-17)
+- Symptom. An unticked vendor value with no publisher link scored 80, appeared in a Safe group and could be added by Ctrl+A or the group checkbox.
+- Cause. A confirmed folder counted as evidence for ownership of a different vendor's key. Bulk selection only considered blocks.
+- Fix. Withhold `InstallDirCorroborated` from an untied row. The missing target scores 45 (Review). Mark the row for manual selection in the window and CLI. Bulk selection can clear it but cannot add it, even on an earlier plan.
+- Verified. `mention_rows`, `only_a_manual_registry_mention_has_a_publisher_note`, `mentrowsself` and Rule 49 cover the score, explanation, selection and unchanged control.

@@ -956,6 +956,8 @@
       tree('tray', 'Control Panel\\NotifyIconSettings\\712', [sz('ExecutablePath', exe)]),
       tree('perm', version + 'CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged\\' + exe.replace(/\\/g, '#'), []),
     ];
+    // Older integrated plans gave even an untied row 80 points. The group must still ask for a personal choice.
+    if (is('mentrowsself')) for (const r of candidates) if (!r.blocks.length) Object.assign(r, { tier: 'safe', score: 80 });
     Object.assign(plan, { candidates, mentionIds: candidates.map((r) => r.id), trace: null, references: null, otherUsers: [], installDir: base });
     if (is('mentrowscut', 'mentrowsself')) plan.mentionsCut = 'deadline';
     const empty = { ...plan, candidates: [], mentionIds: [], mentionsCut: 'inventory' };
@@ -2846,10 +2848,22 @@
         ok('a waiting path and an untied vendor have their own reasons', row('wait').title.includes('helper.exe') && !/still exists/.test(row('wait').title) && /не подтверждена/.test(row('untied').title));
         ok('six trace labels, with the path decoded from its different forms', [['gpu', 'Настройки графики'], ['jump', 'Списки переходов'], ['error', 'Модуль отчётов об ошибках'], ['ufh', 'История запуска ярлыков'], ['tray', 'Значок в области уведомлений'], ['perm', 'Разрешения приложения']].every(([id, label]) => text(id).includes(label) && text(id).includes('C:\\Sandbox\\Blue Notes\\' + (id === 'error' ? 'guard.dll' : 'notes.exe'))));
         ok('a cut has a short warning and a reason, no count of denied keys', cut()?.title.includes('время') && !/отказано|доступ/i.test(cut().textContent));
+        const registryBox = () => el('input[data-group="registry"][data-act="toggle-group"]');
+        const manual = () => box('untied').checked;
+        const bulk = () => ['path', 'machine', 'vendor'].every((id) => box(id).checked);
+        ok('an untied row is visibly manual even on a previously safe plan', text('untied').includes('ВРУЧНУЮ') && el('.group-toggle[data-group="registry"] .badge').classList.contains('call'));
+        box('vendor').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })); await wait(110);
+        ok('Ctrl+A never adds a manual registry value', bulk() && !manual() && !box('wait').checked);
+        registryBox().click(); await wait(110);
+        ok('the group can clear all selected registry rows', !bulk() && !manual());
+        registryBox().click(); await wait(110);
+        ok('selecting the group skips the untied and waiting rows', bulk() && !manual() && !box('wait').checked);
         box('untied').focus(); box('untied').click(); await wait(150);
         ok('the untied row can be selected explicitly without losing focus', box('untied').checked && document.activeElement === box('untied'));
         ok('record count updates with selection', /10 записей реестра/.test(el('h1.big').textContent));
-        box('untied').click(); await wait(100);
+        registryBox().click(); await wait(110);
+        ok('clearing the group also clears the manually selected value', !manual() && !bulk());
+        registryBox().click(); await wait(110);
         ok('a registry label marks bidi and escapes markup', text('vendor').includes('U+202E') && text('vendor').includes('<b>') && !row('vendor').querySelector('b'));
         box('wait').click(); await wait(100); await click('[data-act="apply"]');
         ok('lifting a waiting row names the exact existing path and starts on Cancel', el('#riskylist')?.textContent.includes('C:\\Sandbox\\Blue Notes\\helper.exe') && document.activeElement?.id === 'mcancel' && !window.__applyArgs);

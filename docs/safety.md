@@ -145,6 +145,8 @@ Chocolatey record with a blocked member (`scan::scan`, the record is one choice)
 
 The sandbox adds a closed set of registry records through `mentions/review.rs` (see `docs/mentions.md`).
 D1 leaves a vendor value unticked when the first-level name, publisher, location and value name do not establish a tie.
+A confirmed folder gives no ownership points for that value. Mark it for individual selection even on older plans
+that scored it Safe. The group checkbox can clear a manual selection and cannot add one.
 The ordinary shape checks still apply to all other targets. The review requires a valid sandbox scope, checks the exact
 unit at apply and checks the scope again for restoration. The real system retains its report-only behavior.
 

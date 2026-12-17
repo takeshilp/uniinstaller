@@ -36,7 +36,8 @@ Package managers (3i, docs/package-managers.md): the mock block `MGR-MOCK` (Scoo
 Leftovers with no program (3j, docs/orphans.md): the mock block `ORPH-MOCK` (handlers `orphans_find`, `orphans_cancel`, `orphans_export`, state in `window.__orph`, calls in `window.__calls`), shots `orphans`, `orphansopen`, `orphansbusy`, `orphansnone`, `orphansinc`, `orphansun`, `orphansbidi` and the self-test `orphanssb` (14 checks: the menu item, one search on the first open, Cancel, "Проверить снова", no checkbox or remove button, the pills and lines, leave-and-return keeps the report, group and reason toggles, "Кто ссылается" opens `who` with the path, the export toast, Escape). All older sets PASS with it (2026-12-12).
 
 Registry mentions in a seeded sandbox (13b, S5). `mentrows`, `mentrowscut` and `mentrowsresult` show the review,
-the incomplete warning and the result. `mentrowsself` (21 checks) also covers a retry after an empty partial scan,
+the incomplete warning and the result. `mentrowsself` (26 checks) covers the manual label and group selection rules
+for an older plan with an untied value marked Safe, a retry after an empty partial scan,
 a real revert with the same name, a path still in use, the selected count, hidden characters, reconstructing results
 after a rescan and the two restore outcomes for lists changed later. It checks that no report request runs.
 Run `python selftest.py mentrowsself mentionsself` to check both modes together.

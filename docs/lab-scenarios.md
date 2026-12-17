@@ -123,15 +123,19 @@ when a member of a record with a blocked member is, and when a plan made with un
   checks immediate removal or the exact retained list (including bytes after NUL), and requires exact restoration.
 - Controls include the untouched sibling value, the 64-bit twin, another vendor, a foreign verb with a matching icon,
   a shared TypeLib with a SysWOW64 registration, an indirect environment reference and an untied vendor.
-  Rule 47 allows an unticked, unblocked registry value only for that explicit untied fixture row. Every control must
+  Rule 47 allows an unticked, unblocked registry value only for that explicit untied fixture row.
+  Rule 49 also requires its tier to be Review. Every control must
   remain unchanged even before restore. The whole seed must match after scanning and after restoration.
 - `cargo test -p uni-lab` exercises the real seed and the host predicates. The PowerShell test accepts the fixture
-  and rejects 24 independently changed reports. The native-view part of this test uses synthetic input.
+  and rejects 25 independently changed reports. The native-view part of this test uses synthetic input.
 
 **Windows Sandbox, 2026-12-17.** Run `20261217-085220` passed `registry-trail`. The native report walked
 104,440 keys in 662 ms with no cut or dropped rows. Only the 32-bit test value matched. Rules 47 and 49 had zero
 mismatches. All 31 expected leftovers were found, 24 items removed, zero false deletions and restore OK.
 The eight known gap entries under notification settings and Start tiles stayed protected while files remained.
+Run `20261217-091837` repeated `registry-trail` after adding the Review check. The untied control scored 45,
+was unchecked and stayed intact. The same 31 were found, 24 removed and restored, with zero false deletions
+and zero mismatches under Rules 47 and 49.
 Run `20261217-085348` passed `nsis-machine-svc`, `msi-keep`, `force-portable`, `steam-cold`, `crash-resume`
 and `cli-flow`. The CLI refused the stale token and restored its five items. The guest starts elevated, so the
 owner's split-token check still applies. These runs cover the affected scenarios only.

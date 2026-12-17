@@ -473,7 +473,7 @@ pub fn uninstall(ctx: &mut Ctx, o: &Opts) -> R<i32> {
 // ---------- review and apply ----------
 
 /// The notes of one plan row (`i` is its index): every block, what a lift would do, the confirmation flags it needs, and the `no copy` and `user data` marks (docs/cli.md).
-fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool) -> Vec<String> {
+fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool, mention_ids: &[String]) -> Vec<String> {
     let mut notes = vec![];
     if select::plan_blocked(c) {
         // every block of the row, then what the apply would do with it (docs/cli.md)
@@ -483,6 +483,8 @@ fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool) -> Vec<Str
             None => format!("remove anyway with --unblock {}", i + 1),
         };
         notes.push(format!("BLOCKED ({}); {lift}", if why.is_empty() { "no reason given".to_string() } else { why.join("; ") }));
+    } else if !c.selected && matches!(c.target, Target::RegValue { .. }) && mention_ids.contains(&c.id) {
+        notes.push("publisher link unconfirmed, check this value before selecting it by number".into());
     }
     if missing && select::needs_rights_row(c) {
         notes.push(format!("needs administrator rights: {}", select::rights_advice(Some(protected))));
@@ -536,7 +538,7 @@ fn print_plan(ctx: &Ctx, op: &Operation) {
         ctx.say(format!("note: incomplete registry search ({reason})"));
     }
     for (i, c) in plan.candidates.iter().enumerate() {
-        let notes = row_notes(i, c, missing, op.protected);
+        let notes = row_notes(i, c, missing, op.protected, plan.mention_ids.as_deref().unwrap_or_default());
         ctx.say(format!("{:>3} {} {:?}/{:?}\t{}\t{}\t{}", i + 1, if default.contains(&i) { "*" } else { " " }, c.group, c.tier, size(c.size), select::target_text(&c.target), notes.join("; ")));
     }
     ctx.say("(* = chosen by default; a row that needs a --confirm flag is left out of the default and named when it is applied)");
@@ -912,11 +914,26 @@ mod tests {
             blocks: vec![Block { code: BlockCode::OutsideAllowedZone, detail: "first".into(), path: None }, Block { code: BlockCode::SharedWithOtherApp, detail: "second".into(), path: None }],
             score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: true,
         };
-        let text = row_notes(2, &c, false, true).join(" | ");
+        let text = row_notes(2, &c, false, true, &[]).join(" | ");
         assert!(text.contains("OutsideAllowedZone: first") && text.contains("SharedWithOtherApp: second"), "every block: {text}");
         assert!(text.contains("remove anyway with --unblock 3") && text.contains("no copy:") && text.contains("user data:"), "{text}");
         c.blocks = vec![Block { code: BlockCode::NonCanonicalPath, detail: "odd".into(), path: None }];
-        assert!(row_notes(0, &c, false, true).join(" | ").contains("cannot be removed: its path does not name"), "a block no lift passes");
+        assert!(row_notes(0, &c, false, true, &[]).join(" | ").contains("cannot be removed: its path does not name"), "a block no lift passes");
+    }
+
+    #[test]
+    fn only_a_manual_registry_mention_has_a_publisher_note() {
+        let mut c = Candidate {
+            id: "x".into(), group: Group::Registry, size: 0,
+            target: Target::RegValue { key: RegPath::new(Hive::Hkcu, View::V64, r"Software\Vendor"), name: "Path".into() },
+            evidence: vec![], blocks: vec![], score: 45, tier: Tier::Review, selected: false,
+            ident: Ident::None {}, together: None, needs_rights: false, no_copy: false,
+        };
+        let ids = [c.id.clone()];
+        assert!(row_notes(0, &c, false, false, &ids).join(" ").contains("publisher link unconfirmed"));
+        assert!(row_notes(0, &c, false, false, &[]).is_empty());
+        c.selected = true;
+        assert!(row_notes(0, &c, false, false, &ids).is_empty());
     }
 
     #[test]

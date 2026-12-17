@@ -43,6 +43,7 @@ function Test-MentionTrail($Report, $Fixture, $Scan) {
             if ($r.count -ne 1 -or $r.marked -ne $true -or $r.targetMatches -ne $true -or $c.id -cne $r.id -or @($c.blocks).Count) {
                 "$label missing, duplicated, blocked or bound to the wrong bytes"
             }
+            if ($untied -and $c.tier -cne 'review') { 'untied vendor must be marked for review' }
             $want = Test-LabPretick $c $false $false $untied
             if ($want -ne $ours -or $c.selected -ne $want -or $selected -ne $want) { "$label violates rule 47" }
         } elseif ($r.count -ne 0 -or $r.marked -or $null -ne $r.candidate) {
