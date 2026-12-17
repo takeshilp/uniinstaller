@@ -218,8 +218,9 @@ the expected evidence and selection. Whole types need a matching command. An ext
 whole ProgID in this plan. No direct registry edit may target a COM, firewall or event source root.
 The 156-program run verified 106 MuiCache values, three whole types and 90 shells (76 blocked).
 The two `reference_rows` fixture tests cover invalid rows and both extension shapes. With `UNI_PREVIEW_HIDDEN=1`,
-491 rows yielded 221 sections. Some framework rows shared a family ID, so those counts did not prove
-that each installed architecture had been checked separately.
+491 rows yielded 221 sections. The first run exposed 15 shared framework IDs. Repeating the check with
+[distinct framework selectors](store-frameworks.md) covered the same 491 rows and 221 sections with no skipped
+keys, dropped records or failed reads. All 33 affected cards matched the listed versions and architectures.
 
 ### The product (`real_system_references`)
 100 programs, 64 with a section; 0 keys not checked, 0 records and 0 keys dropped, 0 failed reads.

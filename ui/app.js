@@ -941,18 +941,23 @@ const sortApps = (apps) => {
     return m * c || byName(a, b);
   });
 };
+const sameInstallation = (a, b) => a?.fullName === b?.fullName && a?.installedPath === b?.installedPath;
 // A program's size in bytes: the registry's estimate, or the installed size of a package once `package_sizes` answered.
 // shortcut: lazy package sizes last for the session per family, full name and path. Invalidate sooner if installs change in place without updating.
 function sizeBytes(a) {
   if (a.estimatedSizeKb != null) return a.estimatedSizeKb * 1024;
   // A package id survives updates and moves. A folder size belongs to this version at this location.
   const current = a.package, saved = state.pkgSizes[a.id];
-  return current && saved && current.fullName === saved.fullName && current.installedPath === saved.installedPath ? saved.bytes : null;
+  return current && saved && sameInstallation(current, saved) ? saved.bytes : null;
 }
 const inSource = (a) => state.source === 'all' || (state.source === 'scoop' ? mgrKind(a) === 'scoop' : state.source === 'choco' ? mgrKind(a) === 'chocolatey' : (state.source === 'store') === !!a.package);
+const frameworkFields = (a) => a.package?.framework ? [a.package.arch, a.package.version].filter(Boolean) : [];
+const listPublisher = (a) => [...frameworkFields(a), a.publisher || S.unknown].join(' · ');
+const exactFramework = (a) => a?.package?.framework && a.id === 'msix:' + a.package.fullName;
 function filtered() {
   const q = state.query.trim().toLowerCase();
-  return sortApps((state.apps || []).filter(inSource).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)));
+  return sortApps((state.apps || []).filter(inSource).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)
+    || (a.package?.framework && [a.displayName, ...frameworkFields(a), a.package.fullName].join(' ').toLowerCase().includes(q))));
 }
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
 // A game that Steam removes: told from the uninstall command alone (no describe per row), the card reads the launcher's own files.
@@ -990,7 +995,7 @@ const progRow = (a) => `
     <button class="prow" data-act="open" data-id="${esc(a.id)}" ${a.id === state.appId ? 'aria-current="true"' : ''}>
       ${appTile(a, 'sm')}
       <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span>
-        <span class="pub">${deadMark(a)}${esc(a.publisher || S.unknown)}</span></span>
+        <span class="pub">${deadMark(a)}${esc(listPublisher(a))}</span></span>
       <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>${ic('\uE76C')}
     </button>`;
 function renderList() {
@@ -1007,8 +1012,16 @@ function renderList() {
   list.scrollTop = listTop;
   loadIcons();
 }
-// A program the filters no longer show is no longer selected: its details and removal actions go (spec: no stale details).
-const staleSelection = () => !!state.appId && ['list', 'card'].includes(state.view) && !state.modal && !!state.apps && !filtered().some((a) => a.id === state.appId);
+// A refreshed family can point to a different build or folder. Old details and actions must leave with the old row.
+function staleSelection() {
+  if (!state.appId || !['list', 'card'].includes(state.view) || state.modal) return false;
+  if (!state.apps) return !!state.appsError;
+  const row = filtered().find((a) => a.id === state.appId);
+  if (!row) return true;
+  const card = state.details?.app;
+  return card?.id === row.id && (!sameInstallation(card.package, row.package)
+    || (card.package && (card.hidden !== row.hidden || card.package.provisioned?.fullName !== row.package?.provisioned?.fullName)));
+}
 function dropStale() {
   if (!staleSelection()) return false;
   Object.assign(state, { appId: null, details: null, detailsError: null, pkg: null, cardFinder: null, view: 'list' });
@@ -1024,7 +1037,7 @@ function panelHtml() {
   const id = state.appId, d = state.details?.app.id === id ? state.details : null;
   if (!id) return panelRegion(`<div class="pplace">${ic('\uE71D')}<p id="ptitle" tabindex="-1">${S.panelEmpty}</p></div>`);
   if (state.detailsError) return panelRegion(`<div class="phd"><span class="tile lg warn">${ic('\uE7BA')}</span><h2 id="ptitle" tabindex="-1">${S.panelErrorTitle}</h2></div>
-    ${strip('danger', state.detailsError, `<button class="btn secondary" data-act="card-retry">${S.retry}</button>`)}`);
+    ${strip('danger', state.detailsError, `<button class="btn secondary" data-act="card-retry">${S.retry}</button>`, rawOf(state.detailsError))}`);
   if (!d) {
     const a = (state.apps || []).find((x) => x.id === id);
     return panelRegion(`<div class="phd">${a ? appTile(a, 'lg') : '<span class="tile lg"></span>'}<div><h2 id="ptitle" tabindex="-1">${esc(a?.displayName || S.panelLoadingTitle)}</h2></div></div>${loadingBlock(S.loadingCard)}`);
@@ -1033,19 +1046,21 @@ function panelHtml() {
 }
 function cardPanel(d) {
   const a = d.app, pkg = !!a.package, po = provOnly(a);
+  const protectedPkg = pkg && !po && ['PKG_FRAMEWORK', 'PKG_SYSTEM'].includes(d.launchError);
   const folder = (p) => p ? `<button class="iconbtn" data-act="folder" data-path="${esc(p)}" title="${S.showInFolder}">${ic('\uE838')}</button>` : '';
   const row = (k, v, mono, path) => `<dt>${k}</dt><dd><span class="${mono ? 'mono' : ''}">${v}</span>${folder(path)}</dd>`;
   const path = pkg ? a.package.installedPath : a.installLocation;
   const sourceName = pkg ? S.srcStoreFull + (a.package.provisioned && !po ? S.provSrcSuffix : '') : a.manager ? (S.mgrName[a.manager.kind] || a.manager.kind) : S.srcWindows;
   const kv = [[S.kVersion, a.displayVersion ? esc(a.displayVersion) : S.unknown], [S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown],
     [S.kDate, esc(longYmd(a.installDate) || S.unknown)], [S.kAccess, a.perUser ? S.onlyMe : S.forAll], [S.kSource, esc(sourceName)]];
+  if (a.package?.framework) kv.splice(1, 0, [S.kArch, esc(a.package.arch)]);
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn() ? strip('warn', S.perMachineWarn, grantBtn()) : '';
   const gone = d.uninstallerGone && !pkg ? d.uninstallerGone : null;
-  const err = gone ? strip('danger', S.uninstallerGone(gone)) : d.launchError && !po ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
+  const err = protectedPkg ? '' : gone ? strip('danger', S.uninstallerGone(gone)) : d.launchError && !po ? `<div class="strip danger"><span><b>${S.launchErrorTitle}.</b> ${esc(mgrErr(d) || reasonText(d.launchError))}${moreBlock(rawOf(reasonText(d.launchError)))}</span></div>` : '';
   const tr = d.trace
     ? (d.trace.trusted ? strip('info', S.traceOnCard(fmtDate(d.trace.createdMs)))
       : strip('warn', S.traceUntrusted(fmtDate(d.trace.createdMs), S.distrust[d.trace.distrust] || d.trace.distrust))) : '';
-  const hid = a.hidden && !po ? strip('warn', pkg ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
+  const hid = protectedPkg ? strip('info', pkgText(d.launchError)) : a.hidden && !po ? strip('warn', pkg ? S.hiddenReason[a.hidden] || a.hidden : S.hiddenCard(S.hiddenReason[a.hidden] || a.hidden)) : '';
   const off = (d.launchError && !gone) || (isMgrOnly(d.launch) && d.managerRefused) || (pkg && state.pkg?.id === a.id && state.pkg.running.length);
   const tech = !state.techOpen ? '' : `<div class="ptech" id="ptech"><dl class="kv">
       ${pkg ? pkgRows(a, row) : row(S.kDir, a.installLocation ? esc(a.installLocation) : S.unknown, !!a.installLocation, a.installLocation)}
@@ -1064,8 +1079,8 @@ function cardPanel(d) {
     <dl class="prows">${kv.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
     <div class="ptools">${path ? `<button class="link" data-act="folder" data-path="${esc(path)}">${ic('\uE838')} ${S.showInFolder}</button>` : '<span></span>'}
       <button class="link" data-act="tech-toggle" aria-expanded="${!!state.techOpen}" aria-controls="ptech">${S.techToggle} ${ic(state.techOpen ? '\uE70E' : '\uE70D')}</button></div>${tech}
-    <div style="margin-top:16px">${finderCardStrips(a)}${mgrCardStrips(d, 'info')}${pkgStrips(d, 'info')}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${tr}</div>`;
-  const foot = `<div class="pstrips" style="padding-top:12px">${hid}${warn}${mgrCardStrips(d, 'act')}${pkgStrips(d, 'act')}${err}</div><p class="consq">${consq}</p>
+    <div style="margin-top:16px">${finderCardStrips(a)}${mgrCardStrips(d, 'info')}${protectedPkg ? '' : pkgStrips(d, 'info')}${d.launch?.launcher ? strip('info', S.cardSteam) : ''}${tr}</div>`;
+  const foot = `<div class="pstrips" style="padding-top:12px">${hid}${warn}${mgrCardStrips(d, 'act')}${protectedPkg ? '' : pkgStrips(d, 'act')}${err}</div>${protectedPkg ? '' : `<p class="consq">${consq}</p>`}
     ${po ? '' : `<div class="pfoot"><button class="btn primary" data-act="preview" ${dis()}>${S.previewLeftovers}</button>
     <button class="btn destructive" data-act="confirm" ${dis()} ${off ? 'disabled' : ''}>${pkg ? S.removePackage : gone ? S.removeLeftovers : S.removeDesktop}</button></div>`}`;
   return panelRegion(inner, foot);
@@ -1141,7 +1156,7 @@ const pkgRows = (a, row) => {
 };
 const pkgTech = (a, row) => {
   const p = a.package;
-  return [row(S.kFamily, esc(p.familyName), true), row(S.kArch, esc(p.arch)), row(S.kSignature, esc(S.srcName[p.signature] || S.srcName.unknown)),
+  return [row(S.kFamily, esc(p.familyName), true), p.framework ? '' : row(S.kArch, esc(p.arch)), row(S.kSignature, esc(S.srcName[p.signature] || S.srcName.unknown)),
     p.appIds && p.appIds.length ? row(S.kAumid, p.appIds.map((x) => esc(`${p.familyName}!${x}`)).join('<br>'), true) : '',
     p.dependsOn && p.dependsOn.length ? row(S.kDepends, p.dependsOn.map(esc).join('<br>'), true) : '',
     p.installerUri ? `<dt>${S.kInstallerUri}</dt><dd><span class="mono">${esc(p.installerUri)}</span><button class="btn secondary" data-act="pkg-copy-uri">${S.copyText}</button></dd>` : ''].join('\n      ');
@@ -2866,7 +2881,7 @@ const pickRow = (a) => `
     <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${pickOff(a) ? 'disabled' : ''}>
     <span class="ordbadge ${state.pick.has(a.id) ? '' : 'off'}">${state.pick.has(a.id) ? `${[...state.pick].indexOf(a.id) + 1}<span class="sr"> ${S.orderOf}</span>` : ''}</span>
     ${appTile(a, 'sm')}
-    <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span><span class="pub">${esc(a.publisher || S.unknown)}</span></span>
+    <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span><span class="pub">${esc(listPublisher(a))}</span></span>
     <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span></label>`;
 
 // A package's launch error is a code (see pkgText); other errors are core texts.
@@ -3167,10 +3182,15 @@ async function loadApps() {
   try {
     const { apps, packagesError } = await invoke('list_apps', { includeHidden: hidden });
     if (request !== listRequest || hidden !== state.showHidden) return;
-    set({ apps, packagesError });
+    Object.assign(state, { apps, packagesError });
+    dropStale();
+    render();
     loadPackageExtras(apps, request);
   } catch (e) {
-    if (request === listRequest && hidden === state.showHidden) set({ appsError: String(e) });
+    if (request !== listRequest || hidden !== state.showHidden) return;
+    state.appsError = String(e);
+    dropStale();
+    render();
   }
 }
 
@@ -3195,11 +3215,14 @@ async function loadPackageExtras(apps, request) {
 
 // The card of a package: who runs it now and how big its data folder is (read only).
 async function loadPkgCard(id) {
+  const card = state.details;
+  const current = () => state.appId === id && state.details === card;
   try {
     const [running, data] = await Promise.all([invoke('package_running', { id }), invoke('package_data', { id })]);
+    if (!current()) return;
     const prov = await invoke('provision_info', { appId: id }).catch(() => null); // registry only: whether Windows no longer installs it for new users
-    if (state.appId === id) set({ pkg: { id, running: running || [], data: data || null, prov } });
-  } catch (e) { if (state.appId === id) set({ pkg: { id, running: [], data: null } }); }
+    if (current()) set({ pkg: { id, running: running || [], data: data || null, prov } });
+  } catch (e) { if (current()) set({ pkg: { id, running: [], data: null } }); }
 }
 
 // winget's data for the list (docs/package-managers.md): read on demand, or at start when the setting says so. A refusal or a failure is a code the
@@ -3252,20 +3275,30 @@ async function loadHistory() {
 // Select a program into the panel. `reveal` is for a program found elsewhere (a window answer, a trace, a forced removal): the filters that would
 // hide it are cleared, and a hidden entry turns the hidden toggle on after its details arrive. A slow answer for a program that is no longer the
 // selected one is dropped (side by side with the list the selection changes fast).
+let cardRequest = 0;
 async function openCard(id, via = null, reveal = false) {
   const name = (state.apps || []).find((x) => x.id === id)?.displayName;
   if (!via && !reveal && state.appId === id && state.details?.app.id === id && !state.detailsError) { set({ view: 'card' }); return; }
+  const request = ++cardRequest;
   if (reveal) revealInList();
   if (name) announce(S.selectedAnnounce(name));
   set({ view: 'card', appId: id, details: null, detailsError: null, pkg: null, keepFailed: null, cardFinder: via });
   try {
     const details = await invoke('describe_app', { id });
-    if (state.appId !== id) return;
-    set({ details });
-    if (details.app.package) loadPkgCard(id);
+    if (state.appId !== id || request !== cardRequest) return;
+    state.details = details;
+    if (!reveal && !via && details.app.package && dropStale()) {
+      // A Store update can land between a click and the live description. Never act on that replacement from the old row.
+      state.toast = { text: S.packageListChanged };
+      await loadApps();
+      return;
+    }
+    render();
+    // Running processes, data and provisioning belong to a family, not to one of its framework builds.
+    if (details.app.package && !exactFramework(details.app)) loadPkgCard(id);
     if (reveal && details.app.hidden && !state.showHidden) { state.showHidden = true; await loadApps(); }
     $('#list [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
-  } catch (e) { if (state.appId === id) set({ detailsError: String(e) }); }
+  } catch (e) { if (state.appId === id && request === cardRequest) set({ detailsError: errText(e) }); }
 }
 
 async function doPreview() {
@@ -3638,7 +3671,7 @@ const actions = {
   'bk-history': () => { if (!leave()) return; set({ tab: 'history', view: 'list' }); loadHistory(); },
   'menu-fix': () => menuSet(true),
   'bk-confirm-go': () => { const a = state.bkAsk; set({ modal: null, bkAsk: null }); if (a) bkRun(a.want, a.targets, true); },
-  reload: async () => { await loadApps(); if (dropStale()) render(); },
+  reload: loadApps,
   source: (el) => { state.source = el.dataset.source; topList(); dropStale(); set({ menu: false }); $('#srcmenu')?.focus(); },
   'pkg-recheck': () => loadPkgCard(state.appId),
   'pkg-reconcile': async () => {
@@ -3767,7 +3800,7 @@ const actions = {
   'outcome-preview': () => { state.appId = state.op.app.id; doPreview(); },
   'outcome-force': (el) => forceFromOp(el.dataset.op || state.op.id),
   confirm: () => openUninstall(),
-  'show-hidden': async (el) => { state.showHidden = el.checked; await loadApps(); if (dropStale()) render(); },
+  'show-hidden': (el) => { state.showHidden = el.checked; return loadApps(); },
   'hidden-ok': (el) => { state.hiddenOk = el.checked; $('#mrun').disabled = state.details?.app.package ? pkgGoOff(state.details) : runOff(state.details); },
   'quiet-on': (el) => { set({ quietOn: el.checked, quietRun: null }); if (el.checked) quietCheck(); },
   'quiet-recheck': () => quietCheck(),

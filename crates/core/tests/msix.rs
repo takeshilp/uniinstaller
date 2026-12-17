@@ -414,3 +414,68 @@ fn packages_unread_scans_without_them() {
     assert_eq!(plan.candidates.len(), healthy.candidates.len(), "the same candidates are found");
     assert!(!serde_json::to_string(&healthy).unwrap().contains("packagesUnread"), "absent from a plan with no problem");
 }
+
+#[test]
+fn side_by_side_framework_rows_address_the_exact_version_and_never_grant_a_write() {
+    let f = with_packages();
+    let env = &f.env;
+    let family = msix::family_of(RUNTIME_FULL).unwrap();
+    let old_id = msix::app_id(&family);
+    let sibling = RUNTIME_FULL.replace("_x64_", "_x86_");
+    let older = RUNTIME_FULL.replace("_2.0.", "_1.0.");
+    for full in [&sibling, &older] {
+        sandbox::put_package(env, full, "Sandbox Runtime", "store", &[], &[("Kinds", &["framework"])]).unwrap();
+    }
+    sandbox::put_provisioned(env, &sibling, "Sandbox Runtime", &[], &[], &[]).unwrap();
+    std::fs::write(sandbox::package_dir(env, &sibling).join("x86.dat"), [0; 257]).unwrap();
+    let rows: Vec<_> = list_apps(env, true).unwrap().into_iter()
+        .filter(|a| a.package.as_ref().is_some_and(|p| p.family_name == family)).collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.iter().map(|a| &a.id).collect::<std::collections::HashSet<_>>().len(), 3);
+    assert!(!list_apps(env, false).unwrap().iter().any(|a| a.package.as_ref().is_some_and(|p| p.family_name == family)));
+    assert!(find_app(env, &old_id).is_err(), "a family is not a version selector");
+    assert!(msix::registered(env, &family).is_err());
+    let sizes = msix::sizes(&rows);
+    assert_eq!(sizes.len(), 3);
+    for a in &rows {
+        let p = a.package.as_ref().unwrap();
+        assert_eq!(a.id, format!("msix:{}", p.full_name));
+        assert!(msix::family_of_id(&a.id).is_none(), "read-only selectors are not operation ids");
+        let d = ops::describe(env, &a.id).unwrap();
+        assert_eq!(d.app.id, a.id);
+        let card = d.app.package.as_ref().unwrap();
+        for package in [p, card] {
+            let expected = (p.full_name == sibling).then_some(sibling.as_str());
+            assert_eq!(package.provisioned.as_ref().map(|pr| pr.full_name.as_str()), expected);
+        }
+        assert_eq!((&card.full_name, &card.installed_path, &card.arch), (&p.full_name, &p.installed_path, &p.arch));
+        assert_eq!(d.launch_error.as_deref(), Some(msix::PKG_FRAMEWORK));
+        assert!(d.launch.is_none());
+        let plan = ops::preview(env, &a.id).unwrap();
+        assert!(plan.dry_run && plan.app_id == a.id && plan.references.is_some());
+        assert!(!plan.candidates.iter().any(|c| c.group == Group::Package));
+        assert!(ops::begin(env, &a.id, true).is_err());
+        assert!(ops::provision_facts(env, &a.id, false).is_err());
+        assert!(ops::deprovision(env, &a.id, &p.full_name, true, true, &Default::default()).is_err());
+        let size = sizes.iter().find(|(id, _)| id == &a.id).unwrap().1;
+        assert_eq!(Some(size), msix::folder_size(&sandbox::package_dir(env, &p.full_name)));
+    }
+    assert!(ops::begin(env, &old_id, true).is_err());
+    registry::delete_key(&sandbox::package_key(env, &sibling)).unwrap();
+    assert!(find_app(env, &format!("msix:{sibling}")).is_err(), "never fall back to another architecture");
+    registry::delete_key(&sandbox::package_key(env, &older)).unwrap();
+    assert_eq!(find_app(env, &old_id).unwrap().id, old_id, "one registration keeps its family lookup");
+    registry::delete_key(&sandbox::package_key(env, RUNTIME_FULL)).unwrap();
+    assert_eq!(find_app(env, &old_id).unwrap().hidden, Some(HiddenReason::ProvisionedOnly));
+    assert!(find_app(env, &format!("msix:{sibling}")).is_err(), "never fall back to a provisioned-only package");
+}
+
+#[test]
+fn full_name_is_not_an_alternate_id_for_an_uninstallable_application() {
+    let f = with_packages();
+    let id = format!("msix:{STORE_NOTES_FULL}");
+    assert!(find_app(&f.env, &id).is_err());
+    assert!(ops::begin(&f.env, &id, true).is_err());
+    assert!(msix::family_of_id(&id).is_none());
+    assert_eq!(find_app(&f.env, &msix::app_id(STORE_NOTES_FAMILY)).unwrap().id, msix::app_id(STORE_NOTES_FAMILY));
+}

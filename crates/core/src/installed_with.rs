@@ -148,7 +148,7 @@ pub(crate) fn journal_mates(env: &Env, target: &InstalledApp, live: bool) -> Ins
 
 /// A Store package, a package-manager program or another synthetic target has no registry entry a journal could name.
 fn registry_id(id: &str) -> bool {
-    crate::msix::family_of_id(id).is_none() && !crate::manager::is_manager_id(id)
+    !id.starts_with(crate::msix::ID_PREFIX) && !crate::manager::is_manager_id(id)
 }
 
 /// The mates of an installed program (the target is live: its journal must still match it).

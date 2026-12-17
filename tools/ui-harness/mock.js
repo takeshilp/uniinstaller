@@ -1024,13 +1024,36 @@
       },
     });
   }
+  if (is('pkgsiblings', 'pkgsiblingssb')) {
+    const instances = [['x64', '2.0.0.0', 37], ['x86', '2.0.0.0', 12], ['x64', '1.4.0.0', 21]].map(([arch, version, mb]) => {
+      const row = pkgHidden[0], p = row.package;
+      const fullName = p.fullName.replace(p.version, version).replace(p.arch, arch);
+      const id = 'msix:' + fullName;
+      pkgSizes[id] = mb * 1048576;
+      return { ...row, id, displayVersion: version, package: { ...p, fullName, arch, version, installedPath: p.installedPath.replace(p.fullName, fullName) } };
+    });
+    const fx = window.__versions = { instances, familyCalls: 0 };
+    const veryLong = { ...apps[8], displayName: 'Contoso Supplemental Compatibility Components for Desktop Applications '.repeat(3) };
+    Object.assign(handlers, {
+      list_apps: (a) => {
+        const hidden = instances.filter((x) => !fx.gone || x.package.arch !== 'x86');
+        if (is('pkgsiblingssb')) hidden.push(veryLong);
+        return { apps: [apps[1], ...(a.includeHidden ? hidden : [])], packagesError: null };
+      },
+      describe_app: ({ id }) => ({ app: instances.find((x) => x.id === id), launch: null, launchError: 'PKG_FRAMEWORK' }),
+      package_running: () => { fx.familyCalls++; return []; },
+      package_data: () => { fx.familyCalls++; return null; },
+      provision_info: () => { fx.familyCalls++; return null; },
+    });
+  }
   if (is('pkgrefreshsb')) {
     const t = window.__refresh = { lists: 0, statusCalls: 0, sizes: 0, dead: 0 };
     const installed = (version, path) => ({ ...pkgs[0], package: { ...pkgs[0].package, fullName: version, installedPath: path } });
     Object.assign(handlers, {
       list_apps: () => {
         const n = ++t.lists;
-        const row = installed(n < 5 ? 'Notes-1' : 'Notes-2', n < 6 ? 'C:\\Old' : 'D:\\New');
+        const row = installed(t.upgrade ? 'Notes-3' : n < 5 ? 'Notes-1' : 'Notes-2', n < 6 ? 'C:\\Old' : 'D:\\New');
+        t.current = row;
         const ok = { apps: [apps[1], row], packagesError: null };
         if (n === 2) return new Promise((resolve) => { t.oldList = () => resolve(ok); });
         if (n === 3) return { apps: [apps[1]], packagesError: 'Store <unavailable>' };
@@ -1038,6 +1061,10 @@
         if (n === 9 || n === 10) return { apps: [apps[1]], packagesError: n === 9 ? 'Access is denied. (os error 5)' : 'Access is denied. (0x80070005)' };
         return ok;
       },
+      describe_app: () => pkgDescribe(t.upgrade ? installed('Notes-3', t.current.package.installedPath) : t.current),
+      package_running: () => [],
+      package_data: () => null,
+      provision_info: () => null,
       packages_status: () => { t.statusCalls++; return null; },
       package_sizes: () => {
         const n = ++t.sizes;
@@ -1881,6 +1908,58 @@
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // PROV-KEYS-END
+    if (s === 'pkgsiblings' || s === 'pkgsiblingssb') try {
+      const fx = window.__versions, [x64, x86, old] = fx.instances;
+      const select = (a) => '#list [data-act="open"][data-id="' + a.id + '"]';
+      const row = (a) => document.querySelector(select(a));
+      const size = (a) => row(a)?.querySelector('.colsize')?.textContent.trim();
+      const panel = () => document.querySelector('#panel');
+      const search = async (value) => {
+        const q = document.querySelector('#q'); q.value = value;
+        q.dispatchEvent(new Event('input', { bubbles: true })); await wait(140);
+      };
+      const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      ok('framework versions are hidden by default', !row(x64) && !row(x86));
+      await click('input[data-act="show-hidden"]');
+      await click(select(x86));
+      if (s === 'pkgsiblings') return;
+      ok('three rows have distinct architecture and version labels', fx.instances.every((a) => row(a)?.innerText.includes(a.package.arch) && row(a).innerText.includes(a.package.version)));
+      const lines = [...document.querySelectorAll('#list .nameline')];
+      const wrapped = (e) => e.getBoundingClientRect().top >= e.parentElement.getBoundingClientRect().bottom;
+      ok('the long name wraps its hidden marker fully below the first line', lines.some((line) => [...line.children].some(wrapped)));
+      ok('the name and visible pills fit vertically including contrast borders', lines.length >= 5 && lines.every((line) => {
+        const end = line.getBoundingClientRect().bottom;
+        return [...line.children].every((e) => wrapped(e) || e.getBoundingClientRect().bottom <= end + 0.1);
+      }));
+      ok('each row receives its own size', /^37\D/.test(size(x64)) && /^12\D/.test(size(x86)) && /^21\D/.test(size(old)));
+      ok('only the x86 row is selected', row(x86)?.matches('[aria-current=true]') && document.querySelectorAll('#list [aria-current=true]').length === 1);
+      const details = () => panel()?.querySelector('.prows')?.textContent || '';
+      ok('the card states the selected architecture and size immediately', details().includes('x86') && details().includes('12') && details().includes('2.0.0.0'));
+      ok('a blocked library has one explanation and no removal promise', panel()?.querySelectorAll('.strip').length === 1 && !panel().querySelector('.consq') && panel().querySelector('[data-act="confirm"]')?.disabled && !panel().querySelector('[data-act="prov-ask"]'));
+      await techOpen();
+      ok('the technical section and folder belong to x86', panel()?.querySelector('#ptech')?.textContent.includes(x86.package.fullName) && panel().querySelector('[data-act="folder"]')?.dataset.path === x86.package.installedPath);
+      await click(select(old));
+      ok('an older x64 version opens its own details', details().includes('x64') && details().includes('1.4.0.0') && details().includes('21') && row(old)?.matches('[aria-current=true]'));
+      ok('no family-wide reads are attributed to a version', fx.familyCalls === 0);
+      await search('x86');
+      ok('architecture search finds only x86 and clears the old card', !!row(x86) && !row(x64) && !row(old) && !panel()?.querySelector('[data-act="confirm"]'));
+      await search('1.4.0.0');
+      ok('version search separates the two x64 builds', !!row(old) && !row(x86) && !row(x64));
+      await search('');
+      await click(select(x86));
+      const refresh = async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true }));
+        await wait(120);
+      };
+      fx.gone = true;
+      await refresh();
+      ok('F5 clears a withdrawn build and never selects a sibling', !row(x86) && !!row(x64) && !document.querySelector('#list [aria-current=true]') && !panel()?.querySelector('[data-act="confirm"]'));
+      fx.gone = false;
+      await refresh();
+      await click('[data-act="pick-start"]');
+      ok('all three versions stay disabled in a batch', fx.instances.every((a) => document.querySelector('#list [data-act="pick"][data-id="' + a.id + '"]')?.disabled));
+      document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;background:#fff;color:#000;z-index:999">' + out.join('<br>') + '</pre>');
+    } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;background:#fff;color:#c00;z-index:999">' + e.stack + '</pre>'); }
     if (s === 'pkgrefreshsb') try {
       const t = window.__refresh;
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
@@ -1902,18 +1981,28 @@
       ok('retry restores the package and clears its warning', t.lists === 4 && !warns() && /^9\D/.test(size()));
       t.oldSize(); t.oldDead(); await wait(100);
       ok('late sizes and dead markers cannot replace newer data', /^9\D/.test(size()) && !document.querySelector('#list .deadmark'));
+      const openPackage = () => click('#list [data-act="open"][data-id="' + pkgs[0].id + '"]');
+      const card = () => document.querySelector('#panel [data-act="confirm"]');
+      await openPackage();
+      ok('a selected package has an actionable card', !!card() && !card().disabled);
       await refresh();
+      ok('a new full name clears the old card and its actions', !card() && !row()?.matches('[aria-current=true]'));
       ok('a new full name clears the old size while its read is pending', t.sizes === 3 && size() === '');
       t.freshSize(); await wait(90);
       ok('the new version gets its own size', /^19\D/.test(size()));
+      await openPackage();
       await refresh();
+      ok('moving the same version also retires the old card', !card() && !row()?.matches('[aria-current=true]'));
       ok('moving the same version to another folder refreshes its size', t.sizes === 4 && /^23\D/.test(size()));
+      await openPackage();
       await refresh(); await refresh(); t.oldError(); await wait(100);
+      ok('an unchanged package retains its selection on a fresh list', !!card() && row()?.matches('[aria-current=true]'));
       ok('a stale list failure cannot hide the latest rows', !!row() && !main().includes('stale list error'));
       ok('unchanged versions reuse sizes and no second package read runs', t.lists === 8 && t.sizes === 4 && t.statusCalls === 0);
       await srcPick('store');
       ok('the Store filter only shows packages', !!row() && !main().includes(apps[1].displayName));
       await refresh();
+      ok('an unavailable package cannot be acted on from a stale card', !card());
       const warning = () => document.querySelector('#main .strip [data-act="reload"]')?.closest('.strip');
       const denied = () => warning()?.innerText.includes('Нет доступа') && !warning().innerText.includes('Access is denied');
       ok('a missing source stays visible and the active filter is explicit', document.querySelector('#srcmenu')?.textContent.includes('Store') && !row() && !main().includes(apps[1].displayName));
@@ -1924,6 +2013,11 @@
       ok('a WinRT access failure shows the same reason and retains its HRESULT', denied() && warning().querySelector('details')?.textContent.includes('0x80070005'));
       await click('#main .strip [data-act="reload"]');
       ok('recovery after a failed retry clears the notice and keeps both sources', !warning() && !!row() && main().includes(apps[1].displayName) && t.lists === 11 && t.statusCalls === 0);
+      t.upgrade = true;
+      await openPackage();
+      ok('an upgrade between clicking and opening refreshes the list and explains the change', !card() && t.lists === 12 && !!document.querySelector('#toast .t'));
+      await openPackage();
+      ok('a fresh click opens the updated build', !!card() && !card().disabled);
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;background:#fff;color:#000;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;background:#fff;color:#c00;z-index:999">' + e.stack + '</pre>'); }
     // PKG-KEYS-BEGIN

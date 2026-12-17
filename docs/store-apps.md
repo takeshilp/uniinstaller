@@ -18,7 +18,8 @@ Guesses, each settled by a check (written down here when it is): sideloading a g
 runs (lab rule 26g); "staged" = `<InstalledPath>\AppxManifest.xml` exists and is readable (lab rule 26e).
 
 ## Decisions
-- D1. Packages are a second program source behind the same `InstalledApp`: `InstalledApp.package: Option<PackageInfo>`, id `msix:<PackageFamilyName>`.
+- D1. Packages are a second program source behind the same `InstalledApp`: `InstalledApp.package: Option<PackageInfo>`, normally `msix:<PackageFamilyName>`.
+  [Side-by-side frameworks](store-frameworks.md) use the full package name for read-only inspection. Operations always require a family.
   `ops::is_package_op(op)` is derived from the id, not from `app.package`, so an operation re-saved by an older build (which drops the field) is still
   recognised. Rejected: a separate type with its own screens.
 - D2. `inventory::list_apps` = registry programs plus packages; `inventory::list_programs` is the registry-only reader, used by `profiles` (another
@@ -126,7 +127,7 @@ after reboot, use the [CLI protocol](research-results.md#first-and-repeat-previe
   «Подробнее» and a retry that refreshes the entire list. Each new refresh supersedes older lists, unreadable-entry markers and size replies.
   The native icon and size lookup also ignores older list completions.
 - `package_sizes` runs lazily for unknown sizes only. A size is reusable for the same family, full package name and installation path.
-  An update or a move requests it again. Unknown sizes sort last. `package_running` and `package_data` serve the card.
+  An update or a move requests it again and retires the old card. Unknown sizes sort last. `package_running` and `package_data` serve the card.
 - Verified in the headless harness (dark, light, high contrast, 900x620) with mock states. Self-tests include `pkgkeyssb` and
   [`pkgrefreshsb`](bugs-ui.md#store-refresh-and-missing-source-filter-2026-12-17).
   The private-use glyphs of `ui/app.js` and `ui/strings.js` were compared with the base commit: identical.

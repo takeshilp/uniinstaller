@@ -174,10 +174,14 @@ pub(crate) fn attach_provisioned(env: &Env, apps: &mut Vec<InstalledApp>, only: 
     let Ok(r) = provisioned::read(env) else { return };
     for e in r.entries.iter().filter(|e| only.is_none_or(|f| e.family.eq_ignore_ascii_case(f))) {
         let (block, warn) = provisioned::read_codes(&r, e);
-        let have = apps.iter().position(|a| a.package.as_ref().is_some_and(|p| p.family_name.eq_ignore_ascii_case(&e.family)));
+        let in_family = |a: &InstalledApp| a.package.as_ref().is_some_and(|p| p.family_name.eq_ignore_ascii_case(&e.family));
+        let have = apps.iter().position(|a| in_family(a) && a.package.as_ref().is_some_and(|p| p.full_name.eq_ignore_ascii_case(&e.full_name)))
+            .or_else(|| apps.iter().position(in_family));
         match have {
             Some(i) => {
-                if let Some(p) = apps[i].package.as_mut().filter(|p| p.provisioned.is_none()) {
+                // Never attach a different version's provisioning to an exact framework row.
+                let exact = crate::msix::family_of_id(&apps[i].id).is_none();
+                if let Some(p) = apps[i].package.as_mut().filter(|p| p.provisioned.is_none() && (!exact || p.full_name.eq_ignore_ascii_case(&e.full_name))) {
                     p.provisioned = Some(ProvisionedInfo { full_name: e.full_name.clone(), manifest: Some(e.manifest.clone()), block, warn });
                 }
             }
@@ -190,10 +194,15 @@ pub(crate) fn attach_provisioned(env: &Env, apps: &mut Vec<InstalledApp>, only: 
 /// cost nothing new.
 pub fn find_app(env: &Env, id: &str) -> Result<InstalledApp> {
     let missing = || Error(format!("program not found: {id}"));
-    if let Some(family) = id.strip_prefix(crate::msix::ID_PREFIX) {
-        // an installed family carries its provisioned entry; a family only provisioned is the hidden row `provisionedOnly` (docs/provisioned.md)
-        let mut one: Vec<InstalledApp> = crate::msix::family(env, family)?.into_iter().collect();
-        attach_provisioned(env, &mut one, Some(family));
+    if let Some(selector) = id.strip_prefix(crate::msix::ID_PREFIX) {
+        // Only a family selector can fall back to a hidden `provisionedOnly` row (docs/provisioned.md).
+        let owner = crate::msix::family_of(selector);
+        let mut one = if owner.is_some() {
+            vec![crate::msix::framework(env, selector)?.ok_or_else(missing)?]
+        } else {
+            crate::msix::family(env, selector)?.into_iter().collect()
+        };
+        attach_provisioned(env, &mut one, Some(owner.as_deref().unwrap_or(selector)));
         return one.into_iter().next().ok_or_else(missing);
     }
     if id.starts_with(crate::manager::SCOOP_PREFIX) || id.starts_with(crate::manager::SCOOP_GLOBAL_PREFIX) {

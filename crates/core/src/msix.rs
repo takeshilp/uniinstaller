@@ -12,7 +12,7 @@ use winreg::enums::*;
 
 pub mod provisioned;
 
-/// The id prefix of a package in the program list: `msix:<PackageFamilyName>`.
+/// `msix:<family>` for operations. Side-by-side frameworks have read-only `msix:<full name>` list rows.
 pub const ID_PREFIX: &str = "msix:";
 
 // ----------------------------------------------------------------------------------------------------------------------------------------
@@ -672,11 +672,23 @@ mod live {
 
 fn finish(raws: Vec<Raw>) -> PackageRead {
     let mut read = PackageRead::default();
+    let mut families = std::collections::HashMap::new();
     for r in &raws {
         match to_app(r) {
-            Ok(a) => read.apps.push(a),
+            Ok(a) => {
+                *families.entry(r.family.as_str()).or_insert(0usize) += 1;
+                read.apps.push(a);
+            }
             Err(Skipped::Invalid) => read.dropped += 1,
             Err(Skipped::Quiet) => {}
+        }
+    }
+    // A framework can have several architectures and versions for one user. Only these blocked
+    // rows use an exact selector. `family_of_id` deliberately rejects it at every operation boundary.
+    // shortcut: other packages keep family ids; add read-only selectors if ordinary registrations ever share one user's family.
+    for a in &mut read.apps {
+        if let Some(p) = a.package.as_ref().filter(|p| p.framework && families[p.family_name.as_str()] > 1) {
+            a.id = format!("{ID_PREFIX}{}", p.full_name);
         }
     }
     read.apps.sort_by_key(|a| a.display_name.to_lowercase());
@@ -720,8 +732,7 @@ pub fn packages(env: &Env) -> Result<Vec<InstalledApp>> {
     Ok(read(env)?.apps)
 }
 
-/// One family (`find_app`): its package of the current user, if registered.
-pub fn family(env: &Env, family: &str) -> Result<Option<InstalledApp>> {
+fn family_members(env: &Env, family: &str) -> Result<Vec<InstalledApp>> {
     if !valid_family(family) {
         return Err(Error("invalid package family name".into()));
     }
@@ -729,7 +740,30 @@ pub fn family(env: &Env, family: &str) -> Result<Option<InstalledApp>> {
         Some(root) => read_stand_in(root)?.into_iter().filter(|r| r.family == family).collect(),
         None => on_mta(|| live::family(family))??,
     };
-    Ok(finish(raws).apps.into_iter().next())
+    Ok(finish(raws).apps)
+}
+
+/// A family-only lookup must never pick the first of several registered versions.
+pub fn family(env: &Env, family: &str) -> Result<Option<InstalledApp>> {
+    let mut members = family_members(env, family)?;
+    if members.len() > 1 {
+        return Err(Error("more than one registered version of a package family".into()));
+    }
+    Ok(members.pop())
+}
+
+/// A read-only list selector, never a fallback to the family, a provisioned row or an ordinary application.
+pub(crate) fn framework(env: &Env, full: &str) -> Result<Option<InstalledApp>> {
+    let family = family_of(full).ok_or_else(|| Error("invalid package full name".into()))?;
+    let mut members = family_members(env, &family)?.into_iter().filter(|a| {
+        a.package.as_ref().is_some_and(|p| p.framework && p.full_name == full)
+    });
+    let Some(mut app) = members.next() else { return Ok(None) };
+    if members.next().is_some() {
+        return Err(Error("more than one registered version of a package family".into()));
+    }
+    app.id = format!("{ID_PREFIX}{full}");
+    Ok(Some(app))
 }
 
 /// The registered full name of a family for the current user, live (`None` = not registered).
@@ -741,7 +775,7 @@ pub fn registered(env: &Env, family: &str) -> Result<Option<String>> {
         Some(root) => read_stand_in(root)?.into_iter().filter(|r| r.family == family).map(|r| r.full_name).collect(),
         None => on_mta(|| live::registered(family))??,
     };
-    // A family has one registered version per user; if Windows ever reports two, the one the list shows first is not guessed at.
+    // A family-wide change requires one unambiguous registration. In particular, never guess a framework version.
     match names.len() {
         0 => Ok(None),
         1 => Ok(names.into_iter().next().filter(|n| family_of(n).as_deref() == Some(family))),

@@ -6,6 +6,10 @@ without `--out`, `startup`, `browser`, `orphans`, `mentions`, `provisioned`, `re
 window's confirmations in a file and a console.
 
 ## Commands
+
+Use the exact ID returned by `uni list --hidden` for `uni show` and `uni plan`.
+[Side-by-side frameworks](store-frameworks.md) have read-only IDs containing a full package name. A family alone can be ambiguous.
+
 | Command | What it does |
 |---|---|
 | `prepare <id>... [--managers] [--out f] [--json]` | lists what an uninstall of these programs would run (`batch::prepare`); `--out` writes the token file; changes nothing |

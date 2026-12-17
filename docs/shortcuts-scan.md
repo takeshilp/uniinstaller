@@ -53,6 +53,8 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   6. A mate's key that a later, different install re-created under the same name is not detected.
   7. No block on the outcome, the card, the batch confirmation or a batch result.
 - Store and MSIX apps (`msix.rs`, `inventory.rs`, one comment per item in the code, details in docs/store-apps.md):
+  - Only [side-by-side frameworks](store-frameworks.md) have full-name selectors. Family lookups refuse ambiguity.
+    Add read-only selectors for other package kinds if multiple ordinary registrations for the same user and family are observed.
   - `NonRemovable` is not in WinRT: System-signed packages are blocked by their signature; two Store-signed families measured on build 26300 (`msix::NON_REMOVABLE`) get a warning only, so a build or a policy (`Set-NonRemovableAppsPolicy`) that differs shows a needless warning or none, and the batch confirmation does not show it. Upgrade: add or drop a family when the measurer (`real_system_packages`, lab rule 41) prints it.
   - Only the current user's packages are listed. Upgrade: with other users' packages (roadmap 11).
   - Dependencies and the App Installer source are read for one package (card, `find_app`), not for the list; dependents are computed when a removal is confirmed. Upgrade: if the list needs them.

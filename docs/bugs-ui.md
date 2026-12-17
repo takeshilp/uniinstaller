@@ -129,3 +129,15 @@ Symptom (shots of 30 screens at 900x620, the minimum, and 720x496, the minimum a
 - Cause. Menu choices came only from the latest rows. The package warning used a second enumeration. Responses shared a hidden-program flag across refreshes and sizes were keyed by family alone.
 - Fix. Keep the chosen source available, pair rows with their actual read error, and ignore older list and detail replies. Reuse a size only for the same full package name and location. Show the Windows error behind «Подробнее».
 - Verified. `pkgrefreshsb` reproduced the missing menu and the untranslated warning. It exercises two rapid F5 requests, stale success and failure, slow sizes, a move, an update, Win32 and WinRT errors, switching back to all sources and retrying. Core and Tauri tests cover the serialized response and the native lookup order.
+
+## Side-by-side Store frameworks and stale cards (2026-12-17)
+- Symptom. Several hidden versions shared a selection, folder and size. F5 could also leave the old card and its actions visible after a package moved, changed version or disappeared.
+- Cause. A family identifies several framework registrations. The card took the first one. F5 refreshed rows without checking the selected package against the new list.
+- Fix. Use [read-only full-name selectors](store-frameworks.md) for sibling frameworks. Recheck the selected package against the current list, including its folder and provisioning, before showing actions. Ignore answers for older cards.
+- Verified. Three simulated builds used to have one ID. The Rust fixture now checks each version, its own size, provisioning and operation refusals. Four F5 assertions in `pkgsiblingssb` and `pkgrefreshsb` failed before the refresh fix and passed afterwards. The unchanged package keeps its card. If the app changes between the click and the live lookup, the list refreshes with a notice and a fresh click opens the new build.
+
+## Status badges clipped in high contrast (2026-12-17)
+- Symptom. At 960 × 681 the lower border of a badge next to the program name was cut off.
+- Cause. The clipped first line allowed for text but missed the extra height of the borders in forced colors.
+- Fix. Reserve the height of a padded badge with both borders. Keep wrapped badges below the clip.
+- Verified. The original size check failed under forced colors. `pkgsiblingssb` checks each first line and a long name that wraps the marker. Both standard and forced colors passed.

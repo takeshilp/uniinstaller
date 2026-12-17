@@ -266,8 +266,20 @@ pub(crate) fn own_folder_raw(env: &Env, app: &InstalledApp) -> Option<PathBuf> {
 /// The folder a package's references are looked for in (docs/store-apps.md, section 7): its installed folder, except for a development-mode package
 /// (that folder is the developer's own). Never a removal anchor: nothing inside a package's own folders is ever a candidate.
 pub(crate) fn package_root(app: &InstalledApp) -> Option<PathBuf> {
-    crate::msix::family_of_id(&app.id)?;
-    app.package.as_ref().filter(|p| !p.dev_mode).and_then(|p| p.installed_path.clone()).filter(|d| is_local_abs(d) && !is_drive_root(d))
+    package_reference_dir(app, false)
+}
+
+fn package_reference_dir(app: &InstalledApp, dry_run: bool) -> Option<PathBuf> {
+    let p = app.package.as_ref().filter(|p| !p.dev_mode)?;
+    // Only a preview may read references for an exact framework row. Operations still require a family id.
+    if crate::msix::family_of_id(&app.id).is_none() {
+        let exact = dry_run && p.framework && app.id.strip_prefix(crate::msix::ID_PREFIX) == Some(p.full_name.as_str())
+            && crate::msix::family_of(&p.full_name).as_ref() == Some(&p.family_name);
+        if !exact {
+            return None;
+        }
+    }
+    p.installed_path.clone().filter(|d| is_local_abs(d) && !is_drive_root(d))
 }
 
 struct Anchor {
@@ -1085,7 +1097,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
     let corroborated = anchor.corroborated && forced.is_none();
     // References point into the confirmed folder, or at the picked file itself for a file-only forced target.
     // A package's references are looked for under its installed folder (`package_root`): a folder, like a confirmed one, but never an anchor.
-    let pkg_root = package_root(app);
+    let pkg_root = package_reference_dir(app, dry_run);
     let ref_dir: Option<PathBuf> = confirmed.clone().or_else(|| pkg_root.clone());
     let refs: Option<PathBuf> = ref_dir.clone().or_else(|| forced.filter(|f| f.folder.is_none()).map(|f| f.picked.clone()));
     // Section H reads every scheduled task (about 150 ms with its workers on the owner's machine): it runs on another thread, started by `prefetch` when
@@ -1839,6 +1851,26 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_framework_directory_is_for_previews_only() {
+        let full = crate::sandbox::RUNTIME_FULL;
+        let f = crate::msix::parse_full_name(full).unwrap();
+        let path = PathBuf::from(r"C:\Program Files\WindowsApps").join(full);
+        let mut a = crate::msix::to_app(&crate::msix::Raw {
+            full_name: full.into(), family: f.family(), name: f.name.into(), version: f.version.into(), arch: f.arch.into(),
+            framework: true, installed_path: path.to_string_lossy().into_owned(), ..Default::default()
+        }).unwrap();
+        assert_eq!(package_root(&a), Some(path.clone()), "an ordinary family selector");
+        a.id = format!("msix:{full}");
+        assert_eq!(package_reference_dir(&a, true), Some(path));
+        assert_eq!(package_root(&a), None);
+        a.package.as_mut().unwrap().framework = false;
+        assert_eq!(package_reference_dir(&a, true), None);
+        a.package.as_mut().unwrap().framework = true;
+        a.id = a.id.replace("_x64_", "_x86_");
+        assert_eq!(package_reference_dir(&a, true), None);
+    }
 
     fn cand(id: &str, together: Option<&str>, blocked: bool) -> Candidate {
         Candidate {
