@@ -41,7 +41,10 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
 - Manifest classes: `owned` (left behind by the app, the product may remove it), `userdoc` and `control` (must survive), `gap` (known,
   not handled). Verdicts: ERROR, FAIL, RISK, PASS; the rules are in `lab/analyze.ps1` and summarised in `docs/development.md`.
 - Snapshots: `s0` baseline, `s1` after installs, `st` (trace scenarios) right after the traced install, `s2` after the native uninstaller, `s3` after the scan,
-  `s4a` after a killed apply, `s4` after apply, `s4r` after the rescan, `s5` after restore.
+  `s4a` after a killed apply, `s4` after apply, `s4r` after the rescan, `s4b` after a second apply in `registry-trail`, `s5` after restore.
+- [Rule 52](usage-traces.md#the-second-apply-in-registry-trail) checks `rescanTrees` in `registry-trail`.
+  Only the two expected HKCU usage trees may be selected in the second plan. The first-pass totals stay
+  comparable with earlier runs. `rescanTrees` in the scenario report covers the extra two items separately.
 - Tracing in the lab: `uni-lab trace <installer>` runs `trace::installer_launch`, `begin`, `install` (timeout 300 s) and `finish` and prints the journal; it
   fails when the installer did not start, timed out or exited non-zero. A scenario with `"trace": true` has exactly one installer, may set pre-existing state
   with `before_install` (same actions as `after_install`, run before `s0`), the manifest class `revert` (values the install overwrites and the product should

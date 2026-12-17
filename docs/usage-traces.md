@@ -109,3 +109,28 @@ still present is not offered key by key.
 
 **GUI.** `traceOf` in `ui/app.js` knows the new places (`featureUsage`, `tiles`, `notify`, `aumidClass`; the row of a key shows the name after `W~` or the path); the Russian names are in
 `S.usagePlace`; the harness shot `reviewall` shows one row per place.
+
+## The second apply in registry-trail
+
+The two path trees in `registry-trail` have DWORDs on the folder key and on its `labtrail.exe` child.
+While the folder exists both candidates are blocked. The first apply removes the folder. The result
+screen offers a [rescan](handlers.md) before any further choice. A positive hint is an upper bound.
+The window promises no count. Test `reshintsb` opens the fresh review, unchecks the tile tree and checks
+that only the notification tree and the new plan timestamp reach apply. The hint then clears.
+
+**Windows Sandbox rule 52.** The fixture declares the two roots in `rescanTrees`. Rules 40 and 49 still
+check the first pass. The guest checks the operation id and exact default selection after the rescan.
+Only the expected HKCU paths in the 64-bit view may be unblocked and selected. An unexpected selection
+stops the scenario. The guest invokes the ordinary guarded `apply` with the default selection, takes
+`s4b` and restores the entire operation once. No new product switch or lab command is needed.
+
+The host checks the original `appStillInstalled` blocks and their paths, the hint and its reset, both
+new candidates and backups, and every prior item id, timestamp and status. `s4r` to `s4b` must lose
+only the four keys and four values. This includes comparing all surviving objects with the previous
+snapshot. The final `s5` must match `s3`. Run `lab/test-rescan-trees.ps1` for synthetic host checks.
+
+**Run 20261217-111626 (2026-12-17).** Both `registry-trail` and `nsis-machine-svc` passed.
+`registry-trail` kept its 31/31 first-pass recall and 24 first-pass removals. The second apply added
+two items, removed exactly eight inventory entries and left all other entries unchanged. Restore returned
+all 26 items, with no false deletions. The fixture writes the trees itself. This verifies the change
+and restore of that shape, without assumptions about when Windows creates a tree.

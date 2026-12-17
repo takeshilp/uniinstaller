@@ -381,6 +381,25 @@ try {
         }
         if ((Lab 'op-rescan.json' @('scan', $op)) -ne 0) { throw 'rescan failed' }
         Save-Inventory $out 's4r' $T; Step 's4r'
+        if ($sc.rescanTrees) {
+            # registry-trail only. The first apply removes the folder. Confirm the new plan is
+            # exactly the two expected HKCU trees before using the ordinary default selection.
+            $folder52 = X '{LOCALAPPDATA}\Programs\Lab Trail'
+            $cv52 = 'Software\Microsoft\Windows\CurrentVersion'
+            $keys52 = @("$cv52\Start\TileProperties\W~$folder52", "$cv52\Notifications\Settings\$folder52")
+            $again52 = Read-Json 'op-rescan.json'
+            $rows52 = @($again52.plan.candidates | Where-Object { $_.selected -or -not $_.blocks.Count })
+            if ($sc.target -cne 'Lab Trail' -or $again52.id -cne $op -or $rows52.Count -ne 2) { throw 'unexpected second selection' }
+            foreach ($path52 in $keys52) {
+                $id52 = "key:hkcu64:$path52".ToLowerInvariant()
+                $tree52 = @($rows52 | Where-Object { $_.id -ceq $id52 })
+                if ($tree52.Count -ne 1 -or $tree52[0].group -cne 'traces' -or $tree52[0].selected -ne $true -or
+                    $tree52[0].blocks.Count -or $tree52[0].target.type -cne 'regKey' -or $tree52[0].target.key.hive -cne 'hkcu' -or
+                    $tree52[0].target.key.view -ne '64' -or $tree52[0].target.key.path -ne $path52) { throw 'unexpected rescan tree' }
+            }
+            if ((Lab 'op-rescan-apply.json' @('apply', $op, 'default')) -ne 0) { throw 'second apply failed' }
+            Save-Inventory $out 's4b' $T; Step 's4b'
+        }
         if ($sc.helper) {
             # The restore goes through the helper: the guest's elevated administrator serves the pipe (the same exe and the same checks as the GUI's
             # grant), a medium-integrity client of the same user asks it to restore. The client retries until the pipe exists (no Test-Path on a pipe).

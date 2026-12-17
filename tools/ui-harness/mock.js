@@ -205,7 +205,7 @@
     op.items.push({ candidateId: '1', target: plan.candidates[0].target, status: 'locked', detail: null, quarantine: null, regBackup: null, restore: null, restoreDetail: null });
     op.items.push({ candidateId: '2', target: plan.candidates[1].target, status: 'accessDenied', detail: null, quarantine: null, regBackup: null, restore: null, restoreDetail: null });
   }
-  if (is('reshintsb')) op.verify = { appStillListed: false, reappeared: [], rescanMayFind: 2 };
+  if (is('reshintsb', 'reshint', 'rescantraces')) op.verify = { appStillListed: false, reappeared: [], rescanMayFind: 2 };
   if (is('resultfail')) { op.status = 'failed'; op.statusDetail = 'nothing could be removed'; op.items.forEach((i, k) => { i.status = 'failed'; i.detail = ['cannot move C:/Temp/x: Access is denied. (os error 5)', 'The process cannot access the file because it is being used by another process. (os error 32)', 'weird failure in quarantine', 'Не удаётся найти файл. (os error 2)'][k % 4]; i.quarantine = null; }); }
   // per-item restore: an operation with seven items in four groups (a folder with a file and a folder inside it, a service that runs from another folder)
   const RS = ['rsel0', 'rsel1', 'rsel2', 'rlinks', 'rmixed', 'rintr', 'rpurgeintr', 'rbusy', 'rhist', 'reskeyssb'];
@@ -387,6 +387,24 @@
       return { purged: [], failed: [] };
     },
   };
+
+  // The folder is gone after the first apply. Rescanning offers both previously blocked trees.
+  if (is('reshintsb', 'reshint', 'rescantraces')) {
+    const prefix = 'Software\\Microsoft\\Windows\\CurrentVersion\\';
+    const tree = (id, root) => c(id, 'traces', { type: 'regKey', key: key(prefix + root + 'C:\\Program Files\\Blue Notes') },
+      'safe', 80, 0, true, [ev('refersToInstallDir', 30), ev('installDirCorroborated', 35), ev('targetMissing', 15)]);
+    const rows = [tree('second-tile', 'Start\\TileProperties\\W~'), tree('second-notify', 'Notifications\\Settings\\')];
+    const next = { ...op, plan: { ...plan, createdMs: plan.createdMs + 1, candidates: rows, mentionIds: [] },
+      verify: { appStillListed: false, reappeared: [] } };
+    handlers.scan_leftovers = (a) => { window.__secondScan = a; return next; };
+    handlers.apply = (a) => {
+      window.__applyArgs = a;
+      const removed = rows.filter((x) => a.ids.includes(x.id)).map((x) => ({
+        candidateId: x.id, target: x.target, status: 'removed', regBackup: { type: 'key' }, restore: null, atMs: next.plan.createdMs + 1,
+      }));
+      return { ...next, items: [...items, ...removed] };
+    };
+  }
 
   // STEAM-HANDLERS: the wait, the outcome after it and the recheck (window.__steamHold / __steamRelease / __steamGone drive the self-test)
   if (isSteam) {
@@ -1533,14 +1551,34 @@
       ok('the strip names files in protected folders', /файлы в защищённых папках/.test(txt('#main')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('\n') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
+    if (is('reshint', 'rescantraces')) {
+      await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]');
+      if (s === 'rescantraces') {
+        await click('[data-act="scan-op"]'); await click('[data-act="expand"][data-group="traces"]');
+      }
+    }
     if (s === 'reshintsb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
       await click('[data-act="tab"][data-tab="history"]'); await click('[data-act="open-op"]'); await wait(300);
       const btn = (act) => document.querySelector('#bar [data-act="' + act + '"]');
-      ok('the hint strip is shown', /освободили записи/.test(document.querySelector('#main')?.textContent || ''));
+      const main = () => document.querySelector('#main')?.textContent || '';
+      ok('the hint describes possible finds without promising a count', /повторный поиск может найти/i.test(main()) && !/освободили записи/.test(main()));
       ok('the rescan is the primary button', btn('scan-op')?.classList.contains('primary') && !btn('scan-op')?.classList.contains('secondary'));
       ok('"Готово" steps back to secondary', btn('home')?.classList.contains('secondary') && !btn('home')?.classList.contains('primary'));
       ok('the rescan keeps its label', btn('scan-op')?.textContent.trim() === 'Искать остатки снова');
+      await click('[data-act="scan-op"]');
+      const box = (what) => document.querySelector('input[data-act="toggle"][data-id="second-' + what + '"]');
+      ok('the rescan only requests a new review for this operation', window.__secondScan?.opId === op.id && !window.__applyArgs);
+      await click('[data-act="expand"][data-group="traces"]');
+      ok('the new review shows both usage trees', main().includes('Настройки уведомлений') && main().includes('Значки меню «Пуск»'));
+      ok('both newly available rows are checked', box('tile')?.checked && box('notify')?.checked);
+      await click('input[data-act="toggle"][data-id="second-tile"]');
+      ok('the trees can be selected independently', !box('tile')?.checked && box('notify')?.checked);
+      await click('[data-act="apply"]');
+      const a = window.__applyArgs;
+      ok('only the chosen tree goes to apply on the new plan', a?.opId === op.id && a.planMs === plan.createdMs + 1 &&
+        a.ids.join() === 'second-notify' && !a.unblock.length);
+      ok('the old rescan hint is gone and Done is primary again', !/повторный поиск может найти/i.test(main()) && btn('home')?.classList.contains('primary'));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
     if (s === 'reskeyssb') try {

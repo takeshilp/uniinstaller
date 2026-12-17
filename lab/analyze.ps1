@@ -1,10 +1,11 @@
 # Host, read-only over guest output: manifest comparison, metrics and verdicts. Writes only under <RunDir>\_results.
 # It parses JSON and TSV and never executes, deletes or follows anything from the guest folders. Keep this file ASCII-only.
-# shortcut: only rules 47, 49 and 50 have focused tests, add synthetic runs for other rules if they change often.
+# shortcut: rules 47 and 49-52 have focused tests, add synthetic runs for other rules if they change often.
 param([Parameter(Mandatory)][string]$RunDir)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\mention-rules.ps1"
 . "$PSScriptRoot\msi-tables.ps1"
+. "$PSScriptRoot\rescan-trees.ps1"
 $RunDir = (Resolve-Path -LiteralPath $RunDir).Path
 $results = Join-Path $RunDir '_results'
 $rank = @{ PASS = 0; RISK = 1; FAIL = 2; ERROR = 3 }
@@ -772,6 +773,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         if ($sc.crash) { $expect['op-apply-crash.json'] = 99; $expect['op-after-crash.json'] = 0 }
         if ($sc.purge) { $expect['op-begin2.json'] = 0; $expect['op-scan2.json'] = 0; $expect['op-apply2.json'] = 0 }   # op-purge.json is judged by rule 24
     }
+    if ($sc.rescanTrees) { $expect['op-rescan-apply.json'] = 0 }
     if ($sc.expectLaunchRefusal) { $expect['op-native.json'] = 0 }
     if ($sc.trace) { $expect['trace.json'] = 0 }
     if ($codes.'op-begin.json' -eq 2) { Add-Reason 'ERROR' 'op-begin exited 2: the guard refused in the guest' }
@@ -785,9 +787,11 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $invErr = New-Object System.Collections.Generic.List[string]
     $snap = @{}
     foreach ($n in 's0', 's1', 'st', 's2', 's3', 's4a', 's4', 's4r', 's5', 's6', 's7') { $snap[$n] = Load-Tsv (& $f "$n.tsv") $invErr }
+    if ($sc.rescanTrees) { $snap['s4b'] = Load-Tsv (& $f 's4b.tsv') $invErr }
     $res.inventoryErrors = @($invErr | Select-Object -Unique | Select-Object -First 50)
     $need = if ($sc.expectLaunchRefusal) { @('s0', 's1', 's2', 's5') } elseif ($broken) { @('s0', 's1', 's5') } else { @('s0', 's1', 's2', 's3', 's4', 's4r', 's5') }
     if ($sc.trace) { $need += 'st' }
+    if ($sc.rescanTrees) { $need += 's4b' }
     foreach ($n in $need) { if ($null -eq $snap[$n]) { Add-Reason 'ERROR' "snapshot $n is missing" } }
     if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count) { return (& $finish) }
 
@@ -795,7 +799,7 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     $tok = @{}
     foreach ($p in $envj.tokens.PSObject.Properties) { $tok[$p.Name] = [string]$p.Value }
     $pats = New-Object System.Collections.Generic.List[object]
-    foreach ($cls in 'owned', 'userdoc', 'control', 'gap', 'revert') {
+    foreach ($cls in 'owned', 'userdoc', 'control', 'gap', 'revert', 'rescanTrees') {
         foreach ($raw in @($sc.$cls)) {
             $t = [string]$raw
             foreach ($k in $tok.Keys) { $t = $t.Replace("{$k}", $tok[$k]) }
@@ -1267,6 +1271,17 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         $res['lookalike'] = "$n46 Weak rows, $(@($cands | Where-Object { $_.group -eq 'lookalike' }).Count) look-alike candidates, $(@($plan.lookalikes).Count) reported"
     }
 
+    # Rule 52. Keep every first-pass metric. The second apply can remove exactly two newly freed trees.
+    if ($sc.rescanTrees) {
+        $again52 = Read-Json (& $f 'op-rescan.json')
+        $second52 = Read-Json (& $f 'op-rescan-apply.json')
+        $declared52 = @($pats | Where-Object { $_.Class -eq 'rescanTrees' } | ForEach-Object { $_.Text })
+        try {
+            Assert-LabRescanTrees $scan $app $again52 $second52 $rst $snap $tok['LOCALAPPDATA'] $declared52
+            $res['rescanTrees'] = '2 blocked, hint 2, 2 backed up and removed after rescan, 8 objects restored, no other changes'
+        } catch { Add-Reason 'FAIL' "rescan trees: $($_.Exception.Message)" }
+    }
+
     # Rule 40 (aumid scenarios, docs/usage-traces.md "By AUMID", roadmap 13a): the begin step recorded the application IDs of the program's links, the folder came from the uninstaller and
     # the icon (the operation has no InstallLocation yet has links), every trace in those places is a Traces candidate and pre-ticked when unblocked (D1), the ID another program's link also carries is
     # sharedWithOtherApp, the Microsoft-looking one is protectedRegistry, an ID nobody recorded is not offered, and a path tree whose folder is still there is appStillInstalled.
@@ -1659,7 +1674,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'msiRun', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'msiRun', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions', 'rescanTrees') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

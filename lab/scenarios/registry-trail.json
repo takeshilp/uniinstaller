@@ -42,5 +42,5 @@
     "value:hkcu64:software\\microsoft\\windows\\currentversion\\explorer\\featureusage\\appswitched|labvendor.shared",
     "value:hkcu64:software\\microsoft\\windows\\currentversion\\explorer\\featureusage\\appswitched|microsoft.labtrail",
     "value:hkcu64:software\\microsoft\\windows\\currentversion\\explorer\\featureusage\\appswitched|labcontrol.other"],
-  "gap": ["key:hkcu64:software\\microsoft\\windows\\currentversion\\start\\tileproperties\\w~{LOCALAPPDATA}\\Programs\\Lab Trail", "key:hkcu64:software\\microsoft\\windows\\currentversion\\notifications\\settings\\{LOCALAPPDATA}\\Programs\\Lab Trail"],
+  "rescanTrees": ["key:hkcu64:software\\microsoft\\windows\\currentversion\\start\\tileproperties\\w~{LOCALAPPDATA}\\Programs\\Lab Trail", "key:hkcu64:software\\microsoft\\windows\\currentversion\\notifications\\settings\\{LOCALAPPDATA}\\Programs\\Lab Trail"],
   "aumid": {"recorded": ["LabVendor.LabTrail", "LabVendor.Shared", "Microsoft.LabTrail", "electron.app.labtrail"], "shared": ["labvendor.shared"], "reserved": ["microsoft.labtrail"], "blockedTrees": ["w~{LOCALAPPDATA}\\Programs\\Lab Trail", "{LOCALAPPDATA}\\Programs\\Lab Trail"]} }

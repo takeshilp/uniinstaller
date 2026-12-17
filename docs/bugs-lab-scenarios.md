@@ -153,3 +153,14 @@ Symptom: the full run 20261213-000426 ended FAIL with "the helper started throug
 - Verified. Run `20261217-103851` showed the exact user value once, with four other candidates. The value
   had the same type and contents in all six snapshots. `tests/msi.rs` also reproduces and checks the
   duplicate trace case, including a second value that must still appear. See [rule 51](msi.md#missing-msi-startup-target).
+
+## A rescan released two registry trees but the lab counted eight gaps (2026-12-17)
+- Symptom. `registry-trail` passed in `20261217-103851` with eight entries listed as left behind under
+  `TileProperties` and `Notifications\Settings`. Both roots were offered on the second scan.
+- Cause. The scenario marked both trees as gaps. It restored the first pass immediately after the rescan,
+  and rule 13 listed the two roots, their children and their four values from the restored snapshot.
+- Fix. Require the exact second selection, apply it in the guest and measure the difference from `s4r` to
+  `s4b` separately. Keep the first-pass metrics. Old scenario files still use the original gap classification.
+- Verified. [Rule 52](usage-traces.md#the-second-apply-in-registry-trail) passed in `20261217-111626`.
+  Only those eight objects disappeared. The original snapshot was reproduced on restore.
+  `lab/test-rescan-trees.ps1` rejects 22 invalid fixtures.

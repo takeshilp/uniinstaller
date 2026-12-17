@@ -156,19 +156,24 @@ user-dependent text) keep Windows' own shells out of reach whatever `d` is. Rule
 mean "dangling". An elevated scan still reads HKCU (docs/elevation.md).
 
 ## Rescan hint (`ops::rescan_may_find`)
-K2 offers a shell only when its command's file is gone, and a usage trace or firewall rule whose file is still on disk is Blocked `AppStillInstalled`.
-When the apply removes that file (a forced removal always does: the exe is on disk at scan time), those rows become removable, but only a rescan finds
-them. So the places that block on one file name it as data (`Block.path`: `usage.rs`, `firewall.rs`, `references.rs` `shell_problem`), and the apply
-stores `Verify.rescan_may_find` (`ops::rescan_may_find`, from the paths themselves, never from the text):
-- `gone` is every path item of the operation with status `Removed`, all applies together (a retry that moves nothing keeps the count). A path is freed when it
-  is inside an entry of `gone` or absent on disk now.
-- Counted once each: a plan candidate not yet removed whose blocks are all `AppStillInstalled`, all with a freed `path`; and a handler record (`kind
-  Handler`, not `missing`, path freed) per shell, unless a counted candidate is that shell or its protocol or ProgID key.
-- An upper bound (K2 needs every command of a shell to dangle; a rescan judges whole protocol keys again), so the window shows no number: an info strip
-  (`S.rescanMayFind`) and the rescan button is the primary one, "Готово" the secondary one. A blocked row with no path (Steam, MSI, packages) is never
-  counted. `scan_leftovers` sets the count to 0 when it replaces the plan. Nothing is offered without the usual rescan and review.
-Tests: `ops.rs` unit tests (`rescan_may_find_*`), `tests/handlers.rs` (`removed_folder_frees_a_handler_and_the_rescan_offers_it`, `data_only_apply_frees_nothing`),
-the UI scene `reshintsb`. Shortcut: docs/shortcuts-scan.md "Rescan hint".
+A handler command, usage trace or firewall rule may still refer to a file on disk during review.
+Removing the file can free the row on a later scan. Apply calculates `Verify.rescan_may_find` from
+`Block.path` (`usage.rs`, `firewall.rs` and `references.rs`) and handler paths, never from message text.
+
+- A path is free if it disappeared from disk or lies inside a path marked `Removed` by any apply of this
+  operation. An empty retry preserves earlier removals.
+- Count a remaining candidate once when every block is `AppStillInstalled` and names a freed path.
+  Blocks without a path (Steam, MSI, packages) do not count.
+- Count a previously present handler target with a freed path once per shell, unless a counted
+  candidate already covers that shell, its protocol or its ProgID.
+
+This gives an upper bound. K2 requires every command to dangle and the rescan checks whole protocol keys
+again. The strip (`S.rescanMayFind`) shows no count. Rescan becomes primary and "Готово" secondary.
+`scan_leftovers` resets the hint when it replaces the plan. The user reviews the new selection before apply.
+
+Tests include `rescan_may_find_*` in `ops.rs`, `removed_folder_frees_a_handler_and_the_rescan_offers_it`
+and `data_only_apply_frees_nothing` in `tests/handlers.rs`, the UI scene `reshintsb` and
+[rule 52](usage-traces.md#the-second-apply-in-registry-trail) in the guest. See [known limits](shortcuts-scan.md).
 
 ## Data model, downgrade and the other flows
 `Target::RegKey`, `Ident::Key` and the existing evidence codes; only `Group::Handlers` is new. No schema bump; manifests without a handler candidate stay

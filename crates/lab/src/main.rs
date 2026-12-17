@@ -1177,6 +1177,11 @@ mod tests {
     }
 
     #[test]
+    fn host_rules_check_a_second_apply_and_restore_of_the_freed_trees() {
+        check_host_rules("test-rescan-trees.ps1", None);
+    }
+
+    #[test]
     fn host_rules_measure_msi_tables_against_the_registered_and_installed_files() {
         check_host_rules("test-msi-tables.ps1", None);
     }
