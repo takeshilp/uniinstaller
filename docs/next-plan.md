@@ -157,7 +157,8 @@ The owner reported "0 registry findings" after every real uninstall.
   - Done: the scheduled-tasks read on 4 workers and started before the other programs are read (`scan::prefetch`); `anchors_of` on threads; the Windows Installer registrations on 8 threads; `batch::prepare` reads the list once (the only request that handles many programs: no batch preview exists, so no multi-scan snapshot was built); the registry search on 8 threads.
   - 2026-12-17. [Package ownership and shortcut capture](research-results.md#fresh-package-and-shortcut-reads)
     use a shared worker queue, skip presentation fields during ownership checks and read links once at `begin`.
-    Recheck the list on quieter machines and follow the cold-cache protocol (row 15) before 1.0.
+    [Parallel COM reads](references.md#parallel-class-views) reached both warm targets in two runs.
+    Recheck on other machines and follow the cold-cache protocol (row 15) before 1.0.
 - **13 Rejected ideas re-evaluated (M each, report only first):** done 2026-12-12 on `claude/reeval-13`, measured in docs/research-results.md section 13.
   - **Everything SDK.** Keep rejected: its measured value is the two features built below; the rest is another volume or user folders. Revisit with per-volume quarantine.
   - **Usage traces.** Done except BAM (the window cannot read it; docs/usage-traces.md). BAM stays rejected.
@@ -171,7 +172,9 @@ The owner reported "0 registry findings" after every real uninstall.
   - **"Your files" for every program** (new, from the Everything measurement): the Documents places by name for every program, report only (docs/launchers.md).
 - **14 Known shortcuts (ongoing).** Triage docs/shortcuts.md by user impact; each upgrade is an S or M item. Do the ones that block other
   items first (for example the package bundle and dependency shortcuts before 3a2). U0 to U4 are done (0.10.0). U5 (empty folder trees on another drive, deleted without a
-  backup and recreated on restore) was **rejected by the owner** (2026-12-13): the `OtherVolume` block stays (`paths.rs`), an upgrade goes only through a per-volume quarantine.
+  backup and recreated on restore) was **rejected by the owner** (2026-12-13). [D2](no-copy.md) separately allows
+  confirmed permanent deletion on another local NTFS volume. Other volume types keep `OtherVolume`.
+  Cross-volume restore would need per-volume quarantine (3f-7).
   - 2026-12-17. Registry report export is available in the window. Leaving the review retires even a search waiting to start.
     [Exact Run commands for absent MSI key files](msi.md#missing-msi-startup-target) can be shown without an install folder.
 - **15 Not checked yet** (Windows 10 deferred by the owner 2026-12-14 until a machine is available):
