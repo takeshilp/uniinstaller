@@ -32,13 +32,24 @@ Findings of single lab scenarios (split from `docs/bugs-lab.md` on 2026-12-16, w
 - Fix: none in the probe (the table and the decision did not depend on them); read `probe-hits.txt` or `.value`, not the object. The Cyrillic and emoji `%1` stay a manual check (docs/manual-checks.md, Explorer menu 4).
 - Verified: the same run, files in `target\lab\out\20261211-211626\menu-probe`.
 
-## `own-menu` step 5: the hand-off to a running window cannot be tested, WebView2 never starts in the guest (2026-12-11)
-- Symptom: runs 20261211-214321, -215454, -220039 and -220345: steps 1 to 4 and 6 passed, step 5 ("a second process hands its path to the first window") found no pipe, and the Cyrillic step then waited 5 min for a second window that had opened itself.
-- Measured: the first window stays alive (session 1, `MainWindowHandle` set, `Responding` true); the app log (`UNIINSTALLER_LAB`) ends at `stores done` with no `setup entered`; there is no `msedgewebview2.exe` process at all, no `EBWebView` data folder, no Crashpad dump, no Application Error or WER event; the runtime (157) is registered. The same with `Start-Process` and with `Win32_Process.Create` (the WMI start does not pass `UNIINSTALLER_LAB`, so it has no app log), and the same with the virtual GPU on (`lab.ps1 -VGpu`).
-- Cause: not the product's hand-off. In the guest the WebView2 environment is never created. Tauri 2.12.6 builds the config windows before the user `setup` hook, and wry 0.57.2 (`new_in_hwnd`) waits on `webview2_com::wait_with_pump` with no timeout, so the process hangs without a window and the pipe (created in `setup`) never exists. This is the first lab scenario that starts the GUI at all.
-- Fix: the lab only. Step 5 and the Cyrillic step are reported as a known gap "not verifiable: WebView2 did not start in the guest" when no pipe appears and the measured precondition holds (no `EBWebView` folder and no `msedgewebview2` process); analyzer rule 32 lists such rows under Known gaps and does not fail the verdict. If WebView2 did start and there is still no pipe, the row stays a FAIL. The diagnostics stay. The hand-off is an owner's manual check (docs/manual-checks.md, Explorer menu), and the pipe and peer logic is covered by `cargo test -p uni-core --test open`.
-- Product side: the hang itself is a product weakness, so a startup watchdog now ends a process whose window did not open in 30 s after a message box (docs/explorer-menu.md, "The hang"). In the guest the box appears and is never clicked; step 5 lists the windows of the first process (class `#32770`) to prove it.
-- Verified: the analyzer on a copy of run 20261211-220345 with the step 5 rows marked as gaps gives PASS, "11 steps, 0 failed, 2 known gaps"; runs 20261211-220916 and 20261211-221344 in the guest PASS with 2 known gaps (the second with the startup watchdog: its "Uniinstaller" message box, class #32770, is visible on the stuck window).
+## WebView2 in Windows Sandbox
+
+- Symptom. `own-menu` saw no running browser, `EBWebView` directory or hand-off pipe through WMI or `Start-Process`.
+  Starting with run 20261211-220916 this appeared as two known gaps. `portable` checked creation of `portable-data` and always listed the window as a gap.
+- Cause verified on 2026-12-20 with the published 0.15.0 build. The guest registered `157.0.4341.46` but had `159.0.4402.55` and `159.0.4402.72` on disk.
+  The WebView2 loader returned `0x80070002` for automatic discovery and `0x00000000` with the actual browser directory.
+  UI Automation read Tauri's missing-runtime dialog. The app had not reached WebView2 environment creation.
+- Fix. After the guest guards, `lab/guest/webview.ps1` checks that the registered machine version is absent. On this image it picks the highest newer
+  numeric version under `Program Files (x86)\Microsoft\EdgeWebView\Application`. Both browser and x64 engine must have that product version.
+  Run 20261220-032217 caught a first attempt that assumed a single version on disk. Two entries disabled that workaround and both scenarios failed.
+  Only the guest launch uses [the browser directory environment variable](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.3800.47).
+  WMI receives the [child environment](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-processstartup) explicitly.
+  Registry values, installed files and production loader settings remain unchanged.
+- Verification. Direct selection in the diagnostic guest made both hand-offs pass with the original 0.15.0 installer.
+  `powershell -NoProfile -ExecutionPolicy Bypass -File lab/lab.ps1 -Scenario own-menu,portable` tests the window, the calls from the page, both paths and profile isolation.
+  `lab/test-window-launch.ps1` covers missing, duplicate, skipped and failed steps and the old report format.
+  Run 20261220-032429 passed all 12 `own-menu` checks. Run 20261220-033550 passed all seven `portable` checks without gaps.
+  [The Medium token fix](bugs-lab.md#portable-webview2-could-not-create-its-sandboxed-child-processes) was also needed for the portable GUI.
 
 ## A quiet MSI run failed with 1603 next to an exclusive lock (`batch-quiet`, 2026-12-11)
 - Symptom: runs 20261211-224912 and 20261211-225312 FAIL: `Lab Msi exit code 1603`, the Uninstall entry still there at `s2`; the bystander alive.

@@ -8,17 +8,9 @@ $script:Dir = "$env:LOCALAPPDATA\Uniinstaller"
 $script:Exe = "$script:Dir\uniinstaller.exe"
 $script:Classes = 'exefile', 'lnkfile', 'Directory'
 $script:VerbText = [regex]::Unescape('\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 Uniinstaller')
-$script:Rows = @()
+$script:ScenarioName = 'own-menu'
 $script:Started = @()
 
-function Add-Row([string]$Name, [bool]$Ok, [string]$Detail, [bool]$Gap = $false) {
-    $script:Rows += [ordered]@{ name = $Name; ok = $Ok; gap = $Gap; detail = $Detail }
-    Step "own-menu $Name -> $Ok$(if ($Gap) { ' (known gap)' }) $Detail"
-}
-function Test-Row([string]$Name, [scriptblock]$Body) {
-    try { $r = & $Body; Add-Row $Name ([bool]$r.ok) ([string]$r.detail) ([bool]$r.gap) }
-    catch { Add-Row $Name $false "exception: $($_.Exception.Message)" }
-}
 function Open-Hkcu([string]$Sub) { [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64').OpenSubKey($Sub) }
 
 # What the guest finds in one class: the values of the verb key and of its command, or $null when the key is not there.
@@ -87,7 +79,7 @@ function Get-MenuCounts {
 
 # The pipes of ours that exist now.
 function Get-Pipes { @([IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -like '*uniinstaller-open-v1-*' }) }
-# The top-level windows of one process as "title|class" (a message box has the class #32770): proves the startup watchdog's box exists (docs/explorer-menu.md, "The hang").
+# Top-level windows of the given process. A native message box has the class #32770.
 function Get-PidWindows([int]$ProcId) {
     try {
         if (-not ('LabWin' -as [type])) {
@@ -136,11 +128,41 @@ function Get-HandOffDiag([int]$FirstPid) {
     }
     "first=$alive; $(Get-PidWindows $FirstPid); own session=$((Get-Process -Id $PID).SessionId); webview2=[$wv]; runtime: $($ver -join '; '); EBWebView=$(Test-Path $eb) Crashpad reports=$($dumps.Count); pipes=[$pipes]; events: $($ev -join ' || '); app log: $text"
 }
-# Starts the first window. How is 'wmi' (Win32_Process.Create, which is how an Explorer click starts a program) or 'start' (Start-Process); waits up to $Seconds for the pipe.
-# Returns the process id (tracked in $script:Started, stopped at the end) and the seconds to the pipe, or $null when there was none.
+# Exercise the release binary with an unavailable WebView2 folder. Inspect only this child and close only its own verified box.
+function Test-MissingRuntime {
+    $missing = Join-Path $bin 'no-webview2'
+    if (Test-Path -LiteralPath $missing) { throw 'the missing runtime fixture exists' }
+    $p = Start-WithWebView $missing { Start-Process $script:Exe -PassThru }
+    $null = $p.Handle
+    try {
+        $p.WaitForInputIdle(5000) | Out-Null
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $p.Refresh()
+            if ($p.HasExited) { throw "early exit $($p.ExitCode)" }
+            if ($p.MainWindowHandle -ne 0) { break }
+            Start-Sleep -Milliseconds 200
+        } while ($timer.Elapsed.TotalSeconds -lt 10)
+        $windows = Get-PidWindows $p.Id
+        if ($windows -notmatch 'Uniinstaller\|#32770\|visible=True' -or ([regex]::Matches($windows, '#32770')).Count -ne 1) { throw "expected a single error box, got $windows" }
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $box = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+        $labels = $box.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
+        $russian = [regex]::Unescape('\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u0435')
+        $text = ($labels -join ' ')
+        $seen = @(Get-LabLog $p.Id | Where-Object { $_ -like '*WebView2 runtime unavailable' }).Count -eq 1
+        if (-not $seen -or $text -notlike '*WebView2 Runtime*' -or $text -notlike "*$russian*") { throw "wrong startup error: $text" }
+        if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(5000)) { throw 'the process stayed after the startup error was dismissed' }
+        [ordered]@{ ok = ($p.ExitCode -eq 3); detail = "single Russian WebView2 error, exit=$($p.ExitCode)" }
+    } finally { if (-not $p.HasExited) { $p.Kill() } }
+}
+
+# WMI does not inherit the caller's environment. Supply the guest lab flag and the runtime selection to this child too.
 function Start-First([string]$How, [int]$Seconds) {
     if ($How -eq 'wmi') {
-        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$script:Exe`"" }
+        $vars = [string[]]@(Get-ChildItem Env: | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
+        $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ EnvironmentVariables = $vars; CreateFlags = [uint32]1024 }
+        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"' + $script:Exe + '"'; ProcessStartupInformation = $startup }
         $id = [int]$r.ProcessId
         if ($r.ReturnValue -ne 0 -or $id -eq 0) { Step "own-menu wmi create failed: $($r.ReturnValue)"; return [ordered]@{ id = 0; secs = $null } }
     } else {
@@ -152,6 +174,7 @@ function Start-First([string]$How, [int]$Seconds) {
     $t = Get-Date
     while (((Get-Date) - $t).TotalSeconds -lt $Seconds) {
         if (@(Get-Pipes).Count -gt 0) { return [ordered]@{ id = $id; secs = [math]::Round(((Get-Date) - $t).TotalSeconds, 1) } }
+        if (-not (Get-Process -Id $id -ErrorAction SilentlyContinue) -or @(Get-LabLog $id | Where-Object { $_ -like '*runtime unavailable' }).Count) { break }
         Start-Sleep -Milliseconds 500
     }
     [ordered]@{ id = $id; secs = $null }
@@ -177,8 +200,8 @@ function Invoke-OwnMenu {
 
     # 1. a fresh silent install writes the key set, and the shell shows one item on .exe, .lnk and folders
     Test-Row '1 install writes the keys' { $null = Invoke-Own $script:Setup @('/S'); Test-KeysOn }
-    Test-Row '1 one item each' { $m = Get-MenuCounts; [ordered]@{ ok = ($m['exe'] -eq 1 -and $m['lnk'] -eq 1 -and $m['dir'] -eq 1); detail = ($m | ConvertTo-Json -Compress) } }
-    Test-Row '1 no marker after a plain install' { $v = Get-Marker; [ordered]@{ ok = ($null -eq $v); detail = "marker=$v" } }
+    Test-Row '1a one item each' { $m = Get-MenuCounts; [ordered]@{ ok = ($m['exe'] -eq 1 -and $m['lnk'] -eq 1 -and $m['dir'] -eq 1); detail = ($m | ConvertTo-Json -Compress) } }
+    Test-Row '1b no marker after a plain install' { $v = Get-Marker; [ordered]@{ ok = ($null -eq $v); detail = "marker=$v" } }
 
     # 2. the user turned it off in the app (keys deleted, marker 0): an update install keeps it off
     Test-Row '2 off survives /UPDATE' {
@@ -215,35 +238,33 @@ function Invoke-OwnMenu {
 
     # 5. the hand-off: the guest token is elevated, so both processes are at high integrity and use the "high" pipe name
     $script:handOff = $false
-    $script:noWebView = $false
+    Test-Row '5a missing runtime: one localized error and exit 3' { Test-MissingRuntime }
+    $folder = Get-GuestWebViewFolder
     Test-Row '5 a second process hands its path to the first window' {
-        $first = Start-First 'wmi' 90
+        $first = Start-WithWebView $folder { Start-First 'wmi' 90 }
+        $server = $first.id
         $how = "wmi pid=$($first.id) session=$((Get-Process -Id $first.id -ErrorAction SilentlyContinue).SessionId) own session=$((Get-Process -Id $PID).SessionId) pipeAfter=$($first.secs)s"
         if ($null -eq $first.secs) {
             $diag = Get-HandOffDiag $first.id
             Stop-Process -Id $first.id -Force -ErrorAction SilentlyContinue
             Start-Sleep 3
-            $second = Start-First 'start' 45
+            $second = Start-WithWebView $folder { Start-First 'start' 45 }
+            $server = $second.id
             $how += "; start pid=$($second.id) pipeAfter=$($second.secs)s $(Get-PidWindows $second.id)"
             if ($null -eq $second.secs) {
-                # Measured precondition: WebView2 never started in this guest (no EBWebView folder, no msedgewebview2 process), so no window can serve the pipe. That is a gap of the lab, not a defect;
-                # if WebView2 did start, a missing pipe stays a failure.
-                $script:noWebView = (-not (Test-Path "$env:LOCALAPPDATA\io.github.takeshilp.uniinstaller\EBWebView")) -and @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count -eq 0
-                if ($script:noWebView) { return [ordered]@{ ok = $false; gap = $true; detail = "not verifiable: WebView2 did not start in the guest; $how; $diag" } }
                 return [ordered]@{ ok = $false; detail = "no open pipe by either start method: $how; $diag" }
             }
             Step "own-menu the pipe came only with Start-Process; wmi diag: $diag"
         }
-        $named = $true
+        if (-not (Wait-GuestWindow $server)) { throw "no frontend in serving process: $how" }
         $before = @(Get-Process -Name uniinstaller -ErrorAction SilentlyContinue).Count
         $r = Invoke-HandOff '"C:\probe\x.exe"'
         $after = @(Get-Process -Name uniinstaller -ErrorAction SilentlyContinue).Count
         $script:handOff = ($r.code -eq 0 -and $r.secs -lt 5 -and $after -eq $before)
         [ordered]@{ ok = $script:handOff; detail = "$how; exit=$($r.code) secs=$($r.secs) processes before=$before after=$after" }
     }
-    Test-Row '5 the same with a Cyrillic file name' {
+    Test-Row '5b the same with a Cyrillic file name' {
         if (-not $script:handOff) {
-            if ($script:noWebView) { return [ordered]@{ ok = $false; gap = $true; detail = 'not verifiable: WebView2 did not start in the guest' } }
             return [ordered]@{ ok = $false; detail = 'skipped: no hand-off' }
         }
         $cyr = 'C:\probe\' + [regex]::Unescape('\u0416\u0443k-\u0444\u0430\u0439\u043b') + '.exe'
@@ -262,7 +283,7 @@ function Invoke-OwnMenu {
         $null = Invoke-Own "$script:Dir\uninstall.exe" @('/S', '/UPDATE', "_?=$script:Dir")
         Test-KeysOn
     }
-    Test-Row '6 install again, then a full uninstall removes the keys' {
+    Test-Row '6b install again, then a full uninstall removes the keys' {
         $null = Invoke-Own $script:Setup @('/S')
         $on = Test-KeysOn
         $null = Invoke-Own "$script:Dir\uninstall.exe" @('/S', "_?=$script:Dir")

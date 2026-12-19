@@ -21,7 +21,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | mention-fixture | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | non-removable | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium <exe> [<arg>...] | location <exe> | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
+const USAGE: &str = "usage: uni-lab check | mention-fixture | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | non-removable | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium [--window] <exe> [<arg>...] | location <exe> | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -79,12 +79,12 @@ fn guarded(cmd: &str) -> bool {
 /// A process of the guest started with the standard user's token of `lowtoken` (Medium integrity, Administrators deny-only, no privileges): a primary copy of
 /// this process's own token, which `CreateProcessAsUserW` accepts without a privilege. What every elevated guest process is not: the Restart Manager holders
 /// of `nsis-user`, the maker of a junction (RedirectionGuard trusts what an administrator made). `wait` waits (60 s) and returns the exit code.
-fn spawn_medium(exe: &std::path::Path, args: &[String], hidden: bool, wait: bool) -> Result<(u32, Option<u32>, serde_json::Value), String> {
+fn spawn_medium(exe: &std::path::Path, args: &[String], window: bool, hidden: bool, wait: bool) -> Result<(u32, Option<u32>, serde_json::Value), String> {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateProcessAsUserW, GetExitCodeProcess, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject};
     use windows::core::PCWSTR;
     let own = lowtoken::own()?;
-    let tok = lowtoken::restricted_primary(own.0, 8192)?;
+    let tok = if window { lowtoken::window_primary(own.0)? } else { lowtoken::restricted_primary(own.0, 8192)? };
     let info = serde_json::json!({ "elevated": elevation::token_elevated(tok.0), "integrity": elevation::integrity_rid(tok.0).ok() });
     let w = |s: &std::ffi::OsStr| -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(s).chain(Some(0)).collect() };
     let mut line = uni_core::command::quote_arg(&exe.to_string_lossy());
@@ -243,6 +243,39 @@ mod lowtoken {
     /// The same as a primary token, for `CreateProcessAsUserW` (a restricted version of the caller's token needs no privilege there).
     pub fn restricted_primary(source: HANDLE, rid: u32) -> Result<Token, String> {
         build(source, rid, true)
+    }
+
+    /// The guest runner's default DACL gives Administrators full access. A filtered Medium user cannot use that ACE
+    /// for the objects it creates. Limit the default ACL of this synthetic window's new objects to the same user and SYSTEM.
+    pub fn window_primary(source: HANDLE) -> Result<Token, String> {
+        use uni_core::elevation;
+        use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows::Win32::Security::{GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR, TOKEN_DEFAULT_DACL, TokenDefaultDacl};
+
+        let token = restricted_primary(source, 8192)?;
+        if elevation::token_elevated(token.0) || elevation::enabled_privileges(token.0).map_err(|e| e.0)? != 0 {
+            return Err("the window token is not restricted".into());
+        }
+        let sid = elevation::token_sid(token.0).map_err(|e| e.0)?;
+        let text: Vec<u16> = format!("D:(A;;GA;;;SY)(A;;GA;;;{sid})").encode_utf16().chain(Some(0)).collect();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the ACL points into descriptor until SetTokenInformation copies it. Free the descriptor also on failure.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(text.as_ptr()), SDDL_REVISION_1, &mut descriptor, None).map_err(|e| e.to_string())?;
+            let mut acl = TOKEN_DEFAULT_DACL::default();
+            let mut present = windows::core::BOOL::default();
+            let result = GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl.DefaultDacl, &mut windows::core::BOOL::default())
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    if !present.as_bool() || acl.DefaultDacl.is_null() {
+                        return Err("missing window ACL".to_string());
+                    }
+                    SetTokenInformation(token.0, TokenDefaultDacl, &acl as *const _ as *const c_void, std::mem::size_of_val(&acl) as u32).map_err(|e| e.to_string())
+                });
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+            result?;
+        }
+        Ok(token)
     }
 
     fn build(source: HANDLE, rid: u32, primary: bool) -> Result<Token, String> {
@@ -882,7 +915,9 @@ fn run(args: &[String]) -> Result<i32, String> {
                 Ok(0)
             }
             "spawn-medium" => {
-                let (pid, _, info) = spawn_medium(std::path::Path::new(arg(1)?), &args[2..], false, false)?;
+                let window = arg(1)? == "--window";
+                let exe = if window { 2 } else { 1 };
+                let (pid, _, info) = spawn_medium(std::path::Path::new(arg(exe)?), &args[exe + 1..], window, false, false)?;
                 println!("{}", serde_json::json!({ "pid": pid, "elevated": info["elevated"], "integrity": info["integrity"] }));
                 Ok(0)
             }
@@ -1177,6 +1212,11 @@ mod tests {
     }
 
     #[test]
+    fn host_rules_require_installed_and_portable_windows() {
+        check_host_rules("test-window-launch.ps1", None);
+    }
+
+    #[test]
     fn host_rules_check_a_second_apply_and_restore_of_the_freed_trees() {
         check_host_rules("test-rescan-trees.ps1", None);
     }
@@ -1236,6 +1276,18 @@ mod tests {
         for lab in [None, Some(OsString::new()), Some(OsString::from(r"relative\lab")), Some(bare.path().as_os_str().to_owned()), Some(missing.into_os_string())] {
             assert!(check_guest("WDAGUtilityAccount", lab.clone()).is_err(), "{lab:?}");
         }
+    }
+
+    #[test]
+    fn a_guest_window_stays_medium_and_has_no_administrative_privileges() {
+        let own = lowtoken::own().unwrap();
+        let tok = lowtoken::window_primary(own.0).unwrap();
+        assert_eq!(elevation::token_sid(tok.0).unwrap(), elevation::token_sid(own.0).unwrap());
+        assert_eq!(elevation::integrity_rid(tok.0).unwrap(), 8192);
+        assert!(!elevation::token_elevated(tok.0));
+        assert_eq!(elevation::enabled_privileges(tok.0).unwrap(), 0);
+        let restricted = lowtoken::restricted(own.0, 4096).unwrap();
+        assert!(lowtoken::window_primary(restricted.0).is_err(), "never raise a lower-integrity token");
     }
 
     /// The token builder only lowers: Medium, Administrators deny-only, never above the process, and a level it was asked for is the level it

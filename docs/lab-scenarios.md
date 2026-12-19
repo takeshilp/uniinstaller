@@ -90,7 +90,7 @@ What each Windows Sandbox lab scenario and analyzer rule proves, with the measur
     timed out or exited otherwise than 0 (3010 allowed for the MSI), `native.quiet` or the detected `kind` differ from the scenario's `expect`, a quiet command was made up for Lab Ask, two runs
     overlap, the queue stopped (other than a restart after the last item), the clicker posted anything but exactly one answer to Lab Ask, the bystander was closed (the Restart Manager was used:
     `MSIRESTARTMANAGERCONTROL=Disable` did not hold), or an Uninstall entry is still there at `s2`. Known gap in the report: the `/qb-!` UAC prompt is not provable (the guest token is elevated).
-  - The GUI cannot run in the guest (WebView2, docs/bugs-lab-scenarios.md), so the confirmation dialog and its strips are covered by the UI harness (`quietuac`, `quietslowsb`).
+  - The UI harness covers the confirmation dialog and its strips (`quietuac`, `quietslowsb`).
 
 ## inno-keep and inno-user (rule 38, scenario key `inno`, metric `inno`, docs/inno.md)
 `labinnokeep.iss` (per machine, AppId `com.labvendor.innokeep`) is installed twice with `/VERYSILENT`; `labinno.iss` (per user) gained `{userappdata}\Lab Inno\data\d.dat`

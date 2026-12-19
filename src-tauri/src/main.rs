@@ -543,6 +543,7 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 
 #[tauri::command]
 fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, pending: State<finder::OpenPending>, portable: State<Portable>) -> AppInfo {
+    lab_log("frontend requested app_info");
     let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -2042,9 +2043,8 @@ fn main() {
     let (env, other, store_error) = stores(base);
     let helper_slot = HelperSlot::new(initial_helper_state(&env));
     lab_log(&format!("stores done elevated={} store_error={store_error:?}", elevation::is_elevated()));
-    // Only the GUI path gets here (the helper and the hand-off client left above). `setup` sets the flag; see `watchdog.rs`.
-    let setup_ran = Arc::new(AtomicBool::new(false));
-    watchdog::start(setup_ran.clone(), lab_log);
+    // Only the GUI needs WebView2. The helper and the hand-off client have already returned.
+    let startup = watchdog::start(plan.build_in_setup, lab_log);
     let mut context = tauri::generate_context!();
     if plan.build_in_setup {
         // The portable copy builds its window itself, in `setup`, with its own data directory (the config's `dataDirectory` takes relative paths only);
@@ -2093,11 +2093,7 @@ fn main() {
         // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
         .on_webview_event(finder::on_drop)
         .setup(move |app| {
-            // The installed copy's window is built by the config before `setup`, so reaching it proves the window exists; a portable copy builds it below,
-            // and the flag is set after that, so the watchdog still covers a WebView2 hang.
-            if data_dir.is_none() {
-                setup_ran.store(true, Ordering::SeqCst);
-            }
+            // The installed window is built before setup. A portable window still needs the watchdog during the build below.
             lab_log("setup entered");
             if let Some(dir) = &data_dir {
                 // A saved place is applied while the window is hidden, so it never shows at the default place first.
@@ -2112,12 +2108,11 @@ fn main() {
                     }
                     Err(e) => {
                         lab_log(&format!("portable refused: window {e}"));
-                        watchdog::message_box(&watchdog::portable_window_failed(&e));
-                        std::process::exit(watchdog::PORTABLE_EXIT);
+                        startup.portable_failed(&e);
                     }
                 }
-                setup_ran.store(true, Ordering::SeqCst);
             }
+            startup.ready();
             // Serve the pipe of the Explorer menu for the life of the process: a path from a second process goes to `on_open`. A failure (another window
             // owns the name) is ignored: this window then simply is not the one clicks are handed to.
             // shortcut: a window opened while another serves never takes over the name when the first closes; two clicks with no window open start two windows, upgrade: a startup mutex and a takeover retry if the owner wants one window.

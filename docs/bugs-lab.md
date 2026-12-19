@@ -2,6 +2,21 @@
 
 The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry template: symptom, cause, fix, how it was verified. The findings of single lab scenarios are in `docs/bugs-lab-scenarios.md`.
 
+## Portable WebView2 could not create its sandboxed child processes
+
+- Symptom. Run 20261220-032429 found the correct runtime and created the portable profile. Window creation then
+  failed with `0x80010108`. The same binary and runtime worked in the guest runner's original context.
+- Cause. The log showed repeated GPU child launch failures with [Chromium result 49](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/win/src/sandbox_types.h).
+  The guest's filtered Medium token inherited a default DACL that granted full access only to Administrators and SYSTEM.
+  The Administrators SID was deny-only. A read-only probe in the guest demonstrated that both the process and its child
+  were denied the [self-token access requested by Chromium](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/win/src/restricted_token.cc).
+- Fix. `uni-lab spawn-medium --window` starts from the same restricted token. It sets the default DACL for new objects
+  of that process to the current user and SYSTEM. It does not change the runner's token, existing ACLs or browser sandbox settings.
+  All other launch paths keep their original ACLs. The app does not ship `uni-lab`.
+- Verification. The probe succeeded in both processes with the window token, and the portable page reached `app_info`.
+  `cargo test -p uni-lab` checks the SID, integrity, elevation and privileges and refuses the new option outside the guest.
+  The normal `portable` scenario checks the token before accepting the GUI result. See [the runtime mismatch](bugs-lab-scenarios.md#webview2-in-windows-sandbox).
+
 ## A console program under the lab's Medium primary token does not start (0xC0000142)
 - Symptom: `uni-lab plant` made no junction: `cmd /C mklink /J` started with `CreateProcessAsUserW` and a restricted Medium primary token of the guest's administrator exited 0xC0000142 (`STATUS_DLL_INIT_FAILED`). GUI programs (the lock holders) started the same way work. Cause: a console program under a lower-integrity token cannot attach to or create a console from the elevated parent (with `CREATE_NO_WINDOW` too). Fix: the junction is made in process by a thread that impersonates the user (`paths::make_mount_point`, `FSCTL_SET_REPARSE_POINT`). Verified: lab `guard-junction` 20261212-142506, `an_in_process_junction_is_untrusted_too`.
 

@@ -90,17 +90,20 @@ build on the real system) or `sb<16 hex of sha256(norm(data_dir))>` (a sandbox: 
   elevated window: it starts a normal window of its own. A path is accepted in an elevated window (unlike a drop, UIPI does not matter here).
 
 ## The hang and the startup watchdog (`src-tauri/src/watchdog.rs`)
-Found by the lab `own-menu` (docs/bugs-lab-scenarios.md): where WebView2 never comes up, Tauri builds the configured window before the `setup` hook and wry waits for the environment with no timeout,
-so the process stays alive with no window, no message, and (the pipe is created in `setup`) no hand-off. Every Explorer click then started one more such process.
-- `main()` starts a watchdog thread just before the Tauri builder (the GUI path only: `--helper` and the hand-off client leave earlier). `setup` sets a flag at its top.
-- If the flag is not set within 30 s (`TIMEOUT`: a cold WebView2 start on a slow machine takes seconds, so 30 s is not a slow start), the thread shows a native `MessageBoxW` (title "Uniinstaller", error icon, topmost, no owner window) with
-  `MESSAGE` (Russian: the window did not open in 30 s, WebView2 looks broken, reinstall the WebView2 Runtime from Microsoft's site and start again), and after the box is closed the process exits with code 3 (`EXIT_CODE`), unless `setup` ran while the box was open (a slow WebView2 that did come up): then the process stays.
-  If `setup` ran, the thread ends quietly. `watch(flag, timeout, callback)` takes the timeout and the callback so the timing is unit-tested (the callback runs only when the flag stays unset).
-- `MESSAGE` is the one native-only string: it is shown before any webview exists, so `ui/strings.js` cannot serve it (docs/ui.md).
-- Lab: with `UNIINSTALLER_LAB` set the firing is also written to the lab log. In the guest the box appears in step 5 (nobody clicks it): the step's detail lists the top-level windows of the first window's
-  process (title, class `#32770` for a message box) so the run proves the watchdog fired. The gap rule is unchanged (no `EBWebView` folder and no `msedgewebview2` process).
-- Remaining limit (`// shortcut:` in `watchdog.rs`, docs/shortcuts-gui.md): while a box is open, a later menu click starts another process that waits and shows its own box after 30 s.
-  The component test is the watchdog unit test; the box text is checked by the lab run (it is not clicked), not by the owner.
+The GUI starts the watchdog after the non-window modes and the Explorer hand-off have returned.
+It calls `tauri::webview_version()` before creating the window. A missing or unreadable runtime gets one native Russian
+dialog with recovery instructions. This avoids Tauri's blocking English dialog followed by a second, misleading timeout.
+The app uses the system loader without trying alternate directories. The guest-only workaround is documented in [the lab notes](bugs-lab-scenarios.md#webview2-in-windows-sandbox).
+
+The watchdog waits on a channel for up to 30 seconds, including the version probe and the window build.
+The installed app signals readiness in `setup`. A portable copy signals it only after building its own window.
+An explicit failure sends the message to the same thread, so at most one topmost `MessageBoxW` appears.
+After it closes the process exits with 3 for a timeout or installed startup failure, or 4 for a portable startup failure.
+A successful start while the timeout box was open keeps the app running. The unit tests cover both late outcomes.
+All messages come from `nativeStartup` in `ui/strings.js` at build time.
+
+A second Explorer click before the window is ready can still start a separate process with its own box.
+See [the remaining limit](shortcuts-gui.md).
 
 ## The switch (settings popover)
 Group "Меню Проводника": checkbox "Пункт «Удалить через Uniinstaller» в меню файлов и папок", the Windows 11 note, a warning strip with "Исправить" when the state is `Other`, a danger strip with the
@@ -137,25 +140,14 @@ tests outside the sandbox roots.
   `/S /UPDATE`: still off; (3) `uninstall.exe /S _?=<dir>` keeps the marker and a reinstall stays off; (3b) a second `/S` over the install (the manual upgrade path) stays off; (4) no marker and a command pointing at
   `C:\nowhere.exe`, `/S /UPDATE` rewrites every key; (5) the first window serves the `high` pipe, `uniinstaller.exe --open-path "C:\probe\x.exe"` exits 0 within 5 s and no new process remains, the same with a Cyrillic name;
   (6) `uninstall.exe /S /UPDATE` keeps the keys, `/S` installs again, `uninstall.exe /S` removes the key set and nothing else of ours under `shell`. Only the windows the step started are stopped, by pid.
-  Risk: a guest without the WebView2 runtime makes the installer or the window fail (there is no network in the sandbox); then step 1 or 5 fails and says so.
-  First run 20261211-214321: steps 1 to 4 and 6 PASS (9 of 11); step 5 FAILED, no pipe within 20 s, and the Cyrillic step then waited 5 min for a second window that had opened itself.
-  The code path was read for an elevated, high-integrity guest token (RID 12288 maps to `high` on both ends, the pipe DACL names SYSTEM and the user SID only, no explicit label,
-  the exe is compared canonical on both sides) and no cause was found, so the step now diagnoses itself: on a missing pipe it records whether the first window is alive (exit code),
-  its `msedgewebview2` children, the WebView2 runtime version (EdgeUpdate client in HKLM WOW6432Node and HKCU), the pipes with "niinstaller" in the name, and the app's own log.
-  With `UNIINSTALLER_LAB` set (the guest only) the app appends lines to `%TEMP%\uniinstaller-lab.log`: the peer read, the pipe name, `stores` done, `setup entered`, the `start_server` result, a panic.
-  A missing "setup entered" means the window never got built (WebView2); a `start_server` error names the pipe failure. The second process is bounded (8 s, killed by its id) and the Cyrillic step
-  reports "skipped: no hand-off" when the first failed. Normal runs never set the variable and write nothing.
-  Second run 20261211-215454: still no pipe; the first window alive, no `msedgewebview2` child, the runtime registered (157), the app log ends at `stores done` with no `setup entered`:
-  Tauri builds the config windows before the setup hook and wry waits for the WebView2 environment without a timeout, so the process hangs creating the WebView2 browser process. Suspect: the
-  known trap of docs/bugs-ui.md "Black window" (a GUI started by `Start-Process` from PowerShell gets a crashing WebView2). This was the first lab scenario that starts the GUI at all.
-  Third run (lab script only): step 5 starts the first window through `Win32_Process.Create` (the way an Explorer click starts a program), waits up to 90 s for the pipe and records the seconds
-  to the pipe; with no pipe it records the diagnosis (WebView2 processes with start times, the window handle and `Responding`, sessions of the window and of the runner, the `EBWebView` and
-  `Crashpad\reports` folders, dumps copied to `C:\out\own-menu-crash`, the last Application Error and Windows Error Reporting events, the app log), stops that pid and retries once with
-  `Start-Process` for 30 s to compare. The detail names the start method that produced a pipe. The second process is started as before (8 s bound).
-  Runs 20261211-220039 and -220345 (the second with the virtual GPU, `lab.ps1 -VGpu`): no pipe by either method; the first window alive and responding, no `msedgewebview2` process, no `EBWebView` folder, no dump, no event.
-  WebView2 never starts in the guest, so the hand-off to a running window cannot be verified in the lab. The two rows are now a known gap ("not verifiable: WebView2 did not start in the guest") only while that
-  precondition is measured (no `EBWebView` folder and no `msedgewebview2` process); if WebView2 did start and there is still no pipe, they fail. Rule 32 lists the gap and does not fail the verdict (docs/bugs-lab-scenarios.md).
-  The hand-off to a running window (a normal and an elevated window, a Cyrillic name) is an owner's manual check. The pipe and peer logic is covered by `cargo test -p uni-core --test open`.
+  Step 5a first uses a missing browser directory for a single child. It checks one visible `Uniinstaller` error dialog
+  with the Russian WebView2 message, dismisses that child's box and requires exit 3.
+  Step 5 starts the real window with `Win32_Process.Create` (up to 90 seconds). If no pipe appears it records the windows,
+  WebView2 processes, registration, profile, crash reports, events and app log, then retries once with `Start-Process` (45 seconds).
+  The serving PID must have a main window and a request from the page for `app_info`. Both the plain and Cyrillic hand-offs are required.
+  Each child has an 8 second hard bound. The hand-off client uses the ordinary environment even if the server needed the guest runtime workaround.
+  Rule 32 requires all 12 rows, with no gaps. The original two missing hand-offs and the guest fix are in [the lab notes](bugs-lab-scenarios.md#webview2-in-windows-sandbox).
+  Normal runs do not set `UNIINSTALLER_LAB` and write no lab log. Use `cargo test -p uni-core --test open` for the pipe and peer logic.
 
 ## Owner's manual checks (real machine, installed release; never by an agent)
 See `docs/manual-checks.md`, "Explorer menu".

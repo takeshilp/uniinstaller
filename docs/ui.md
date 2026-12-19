@@ -33,7 +33,9 @@ Output and scratch go to `target/ui-harness/`. Run from Git Bash in that folder:
 - `python contrast.py` -> WCAG ratios of the three themes (Прозрачная composited over the cream window colour and over the Mica floor `#CBCBCB`, at the lowest workspace opacity and the strongest glow); exit 1 when a pair is below its minimum.
 `mock.js` holds the screens: `?shot=<name>` clicks through to one; a name ending in `sb` runs in sandbox mode. Test data only, no real names or paths.
 When `app.js` gains a command, add its mock there, or the screen that calls it renders an error.
-The one native-only string: `MESSAGE` in `src-tauri/src/watchdog.rs` (the startup watchdog's message box, Russian) is shown before any webview exists, so it is a Rust constant and not in `ui/strings.js`; keep it the only one. Roadmap 3p added the native strings of the portable copy next to it (`PORTABLE_NETWORK`, `portable_read_only`, `portable_window_failed`: the start refusals and the window-build failure, docs/portable.md); they are shown for the same reason, before a webview exists or when it could not be built.
+Native startup dialogs have no page to read from. Keep `nativeStartup` in `ui/strings.js` as a JSON object of single-line strings.
+`src-tauri/build.rs` reads just that object at compile time. `watchdog.rs` uses the embedded messages for runtime detection, timeout and portable startup errors.
+Preserve the `{path}` and `{error}` placeholders. The GUI tests check the dialog text and substitutions.
 
 ## UI style
 Plain CSS in `ui/styles.css`, tokens in `:root` (dark, the default) and `html[data-theme=light]`. `app.js` sets `data-theme` from the stored choice (`localStorage`

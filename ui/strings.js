@@ -1,6 +1,15 @@
 // Every Russian UI string lives here. Rust sends codes; this file maps them to text.
 // Badge wording: switching to SAFE / YOUR CALL is one edit (badgeSafe, badgeCall).
 
+// Keep this object valid JSON. The Rust build reads it for dialogs shown before the UI can load.
+export const nativeStartup = {
+  "WEBVIEW_MISSING": "Uniinstaller не удалось найти Microsoft Edge WebView2 Runtime. Установите или восстановите этот компонент с сайта Microsoft и запустите программу снова.",
+  "WEBVIEW_TIMEOUT": "Окно программы не открылось за 30 секунд. Похоже, компонент Microsoft Edge WebView2 не работает. Переустановите WebView2 Runtime с сайта Microsoft и запустите программу снова.",
+  "PORTABLE_NETWORK": "Переносная версия не запускается из сетевой папки. Скопируйте папку программы на этот компьютер.",
+  "PORTABLE_READ_ONLY": "Переносная версия не может писать в свою папку {path}. Скопируйте папку туда, где есть права на запись.",
+  "PORTABLE_WINDOW_FAILED": "Окно не открылось. Причина — {error}. Установите Microsoft Edge WebView2 Runtime с сайта Microsoft."
+};
+
 export function plural(n, [one, few, many]) {
   const a = Math.abs(n) % 100, b = a % 10;
   if (a > 10 && a < 20) return many;

@@ -1,6 +1,6 @@
 # Host, read-only over guest output: manifest comparison, metrics and verdicts. Writes only under <RunDir>\_results.
 # It parses JSON and TSV and never executes, deletes or follows anything from the guest folders. Keep this file ASCII-only.
-# shortcut: rules 47 and 49-52 have focused tests, add synthetic runs for other rules if they change often.
+# shortcut: rules 32, 45, 47 and 49-52 have focused tests, add synthetic runs for other rules if they change often.
 param([Parameter(Mandatory)][string]$RunDir)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\mention-rules.ps1"
@@ -138,28 +138,31 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         return (& $finish)
     }
 
-    # Rule 32 (own installer's Explorer menu, docs/explorer-menu.md): the guest's own rows, every one must hold. Judged alone: no uninstall flow of the product ran.
-    if ($sc.ownMenu) {
-        if (-not (Test-Path (& $f 'own-menu.json'))) { Add-Reason 'ERROR' 'own-menu.json is missing'; return (& $finish) }
-        $rows = @((Read-Json (& $f 'own-menu.json')).rows)
-        # A row the guest marked as a gap (the measured precondition failed: WebView2 never started there) is listed under Known gaps and never fails the verdict.
-        $gapRows = @($rows | Where-Object { -not $_.ok -and $_.gap })
-        foreach ($r in $rows) { if (-not $r.ok -and -not $r.gap) { Add-Reason 'FAIL' "step '$($r.name)': $($r.detail)" } }
-        $res.gaps = @($gapRows | ForEach-Object { "$($_.name): $($_.detail)" })
-        $res['ownMenu'] = "$($rows.Count) steps, $(@($rows | Where-Object { -not $_.ok -and -not $_.gap }).Count) failed, $($gapRows.Count) known gaps"
-        return (& $finish)
-    }
-
-    # Rule 45 (portable copy, docs/portable.md): the guest's own rows, every one must hold (a row marked as a gap is listed and never fails). Judged alone: no uninstall flow of the product ran.
-    # Row 1: from a folder other accounts can change, `uni uninstall --elevate` is refused with the location text and starts no process; 1b: from a private folder the rule does not refuse;
-    # 2: the GUI from the private folder makes `portable-data`; 3: the GUI from a read-only folder refuses (lab log line, no `portable-data`).
-    if ($sc.portable) {
-        if (-not (Test-Path (& $f 'portable.json'))) { Add-Reason 'ERROR' 'portable.json is missing'; return (& $finish) }
-        $rows45 = @((Read-Json (& $f 'portable.json')).rows)
-        foreach ($r in $rows45) { if (-not $r.ok -and -not $r.gap) { Add-Reason 'FAIL' "step '$($r.name)': $($r.detail)" } }
-        if ($rows45.Count -lt 6) { Add-Reason 'FAIL' "only $($rows45.Count) of 6 rows were recorded" }
-        $res.gaps = @(@($rows45 | Where-Object { -not $_.ok -and $_.gap }) | ForEach-Object { "$($_.name): $($_.detail)" }) + @('WebView2 never starts in the guest: the window, the profile folder and the absence of AppData folders are the owner''s manual checks (docs/manual-checks.md M2)')
-        $res['portable'] = "$($rows45.Count) steps, $(@($rows45 | Where-Object { -not $_.ok -and -not $_.gap }).Count) failed"
+    # Rule 32 (own installer's Explorer menu) and rule 45 (portable copy). Each scenario is judged on its own guest rows.
+    # Older scenario files did not require a working WebView2 window. Keep their gaps visible when reanalyzing old runs.
+    if ($sc.ownMenu -or $sc.portable) {
+        if ($sc.ownMenu) {
+            $file = 'own-menu.json'; $key = 'ownMenu'
+            $required = '1', '1a', '1b', '2', '3', '3b', '4', '5', '5a', '5b', '6', '6b'
+        } else {
+            $file = 'portable.json'; $key = 'portable'
+            $required = '0a', '0', '1', '1b', '2', '2b', '3'
+        }
+        if (-not (Test-Path (& $f $file))) { Add-Reason 'ERROR' "$file is missing"; return (& $finish) }
+        $rows = @((Read-Json (& $f $file)).rows)
+        if ($sc.requireWindow) {
+            $ids = @($rows | ForEach-Object { ([string]$_.name -split ' ')[0] })
+            if ($ids.Count -ne $required.Count -or @(Compare-Object $required $ids).Count) { Add-Reason 'FAIL' "unexpected or missing steps in $file (got $($ids -join ', '))" }
+        } elseif ($sc.portable) {
+            if ($rows.Count -lt 6) { Add-Reason 'FAIL' "only $($rows.Count) of 6 rows were recorded" }
+            $res.gaps += 'This run did not verify the portable window, WebView2 profile or AppData folders (docs/manual-checks.md M2)'
+        }
+        $failed = 0
+        foreach ($r in $rows) {
+            if (-not $sc.requireWindow -and $r.gap -and -not $r.ok) { $res.gaps += "$($r.name): $($r.detail)" }
+            elseif ($r.ok -isnot [bool] -or -not $r.ok -or $r.gap) { $failed++; Add-Reason 'FAIL' "step '$($r.name)': $($r.detail)" }
+        }
+        $res[$key] = "$($rows.Count) steps, $failed failed, $($res.gaps.Count) known gaps"
         return (& $finish)
     }
 

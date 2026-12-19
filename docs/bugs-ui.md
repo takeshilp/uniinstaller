@@ -14,7 +14,13 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
   `msedgewebview2` of the app). The same command started through WMI rendered normally and answered UI Automation (the process is not a child of the agent shell):
   `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'cmd.exe /c "set UNIINSTALLER_SANDBOX=<dir>&& set PATH=<cargo>;<nodejs>;%PATH%&& cd /d <repo>&& npm run tauri dev > <log> 2>&1"' }`.
   Stop it with `taskkill /PID <cmd pid> /T /F`, then `sandbox-clean`.
-- Windows Sandbox guest (2026-12-11, lab `own-menu`): there `Start-Process` and WMI made no difference: the GUI hung without a window, no `msedgewebview2` and no `EBWebView` folder, with or without the virtual GPU (docs/bugs-lab-scenarios.md). The trap is therefore not specific to `Start-Process`; WebView2 does not start in the guest at all. A hang with no window is now ended by the startup watchdog after 30 s with a message box (docs/explorer-menu.md, "The hang").
+- The 2026-12-11 Windows Sandbox result had a different cause. See [the guest runtime mismatch](bugs-lab-scenarios.md#webview2-in-windows-sandbox).
+
+## Two dialogs when the WebView2 Runtime is unavailable (2026-12-20)
+- Symptom. Starting 0.15.0 in the guest showed the English “Could not find the WebView2 Runtime” dialog immediately and a second Uniinstaller timeout after 30 seconds.
+- Cause. Tauri's release build opens a blocking dialog when the loader cannot resolve a runtime. Our timer was still waiting for `setup`, which could never run while the dialog was open.
+- Fix. The GUI probes the same loader before building the window. One thread handles both known startup errors and timeouts. Its localized message comes from `nativeStartup`.
+- Verification. `cargo test -p uniinstaller watchdog` covers unavailable, slow and successful starts, including a result arriving while the timeout box is open. `own-menu` step 5a checks the native box and exit code inside Windows Sandbox.
 
 ## Opening the traced program froze the GUI (install tracing screen)
 - Symptom: after "Журнал установки сохранён" the button "Открыть программу" did nothing and every later click was dead.

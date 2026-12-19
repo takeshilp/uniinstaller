@@ -4,23 +4,14 @@
 #   C:\Users\WDAGUtilityAccount\PortPrivate\Uni    only SYSTEM, Administrators and the user: the rule must not refuse, and the GUI must make portable-data;
 #   C:\Program Files\PortRO\Uni                    written by this elevated runner, read-only for the medium token: the GUI must refuse to start (read-only box).
 # Every program under test runs with a medium-integrity, non-administrator token (uni-lab spawn-medium), the way a real user starts it. Output: portable.json
-# (one row per step: name, ok, detail). Nothing here touches the host. Known limit: WebView2 never starts in the guest (docs/bugs-lab-scenarios.md), so rows 2 and 3 prove the
-# start plan and the folder it makes, not a window.
+# (one row per step: name, ok, detail). Nothing here touches the host.
 
-$script:Rows = @()
+$script:ScenarioName = 'portable'
 $script:Pids = @()
 $script:Shared = 'C:\PortShared\Uni'
 $script:Private = 'C:\Users\WDAGUtilityAccount\PortPrivate\Uni'
 $script:RO = 'C:\Program Files\PortRO\Uni'
 
-function Add-Row([string]$Name, [bool]$Ok, [string]$Detail, [bool]$Gap = $false) {
-    $script:Rows += [ordered]@{ name = $Name; ok = $Ok; gap = $Gap; detail = $Detail }
-    Step "portable $Name -> $Ok$(if ($Gap) { ' (known gap)' }) $Detail"
-}
-function Test-Row([string]$Name, [scriptblock]$Body) {
-    try { $r = & $Body; Add-Row $Name ([bool]$r.ok) ([string]$r.detail) ([bool]$r.gap) }
-    catch { Add-Row $Name $false "exception: $($_.Exception.Message)" }
-}
 function New-Copy([string]$Dir) {
     New-Item $Dir -ItemType Directory -Force | Out-Null
     Copy-Item "$bin\uniinstaller-release.exe" "$Dir\uniinstaller.exe" -Force
@@ -28,9 +19,11 @@ function New-Copy([string]$Dir) {
     New-Item "$Dir\portable" -ItemType File -Force | Out-Null
 }
 # A program with the standard user's token; returns its process id (not waited for: a short program may be gone before it could be looked up).
-function Start-Medium([string]$Exe, [string[]]$ArgList) {
-    $o = (& "$bin\uni-lab.exe" spawn-medium $Exe @ArgList) -join "`n" | ConvertFrom-Json
-    if ($o.elevated) { throw 'the spawned token is elevated' }
+function Start-Medium([string]$Exe, [string[]]$ArgList, [switch]$Window) {
+    $mode = @(if ($Window) { '--window' })
+    $o = (& "$bin\uni-lab.exe" spawn-medium @mode $Exe @ArgList) -join "`n" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or -not $o.pid -or $o.elevated -ne $false -or $o.integrity -ne 8192) { throw 'could not start a non-elevated medium process' }
+    if ($Window) { Step "portable window pid=$($o.pid) integrity=$($o.integrity) elevated=$($o.elevated)" }
     $script:Pids += [int]$o.pid
     return [int]$o.pid
 }
@@ -47,11 +40,6 @@ function Invoke-MediumCmd([string]$Name, [string]$Line, [int]$Seconds = 90) {
     $text = if (Test-Path "$out\$Name.txt") { (Get-Content "$out\$Name.txt" -Raw -ErrorAction SilentlyContinue) } else { '' }
     $code = if ($finished) { [int]((Get-Content "$out\$Name.code" -Raw).Trim()) } else { $null }
     [ordered]@{ finished = $finished; code = $code; text = [string]$text }
-}
-function Get-LabLog([int]$ProcId) {
-    $log = Join-Path ([IO.Path]::GetTempPath()) 'uniinstaller-lab.log'
-    if (-not (Test-Path $log)) { return @() }
-    @(Get-Content $log -ErrorAction SilentlyContinue | Where-Object { $_ -like "pid ${ProcId}:*" })
 }
 
 # The Windows Sandbox image gives Authenticated Users 0x1301bf (DELETE included) on the folder C:\ itself; a real Windows gives them only FILE_ADD_SUBDIRECTORY (0x4)
@@ -131,16 +119,23 @@ function Invoke-Portable {
     # whatever row 1b started
     foreach ($n in 'uniinstaller', 'uni') { Get-Process -Name $n -ErrorAction SilentlyContinue | Where-Object { $_.Path -like 'C:\Port*' -or $_.Path -like 'C:\Users\WDAGUtilityAccount\PortPrivate\*' -or $_.Path -like 'C:\Program Files\PortRO\*' } | Stop-Process -Force -ErrorAction SilentlyContinue }
 
-    # 2. the GUI from the private folder makes portable-data and is not refused
+    # 2. The private copy starts as a normal user and reaches the UI with a private WebView2 profile.
+    $script:WindowReady = $false
     Test-Row '2 private folder: the GUI creates portable-data' {
-        $procId = Start-Medium "$script:Private\uniinstaller.exe" @()
-        Start-Sleep 15
-        $alive = Test-Alive $procId
-        $lines = Get-LabLog $procId
-        Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
-        $made = Test-Path "$script:Private\portable-data" -PathType Container
-        $refused = @($lines | Where-Object { $_ -like '*portable refused*' }).Count
-        [ordered]@{ ok = ($made -and $refused -eq 0); detail = "portable-data=$made refusals=$refused alive after 15 s=$alive" }
+        $folder = Get-GuestWebViewFolder
+        $procId = Start-WithWebView $folder { Start-Medium "$script:Private\uniinstaller.exe" @() -Window }
+        try {
+            $script:WindowReady = Wait-GuestWindow $procId
+            $made = Test-Path "$script:Private\portable-data" -PathType Container
+            $refused = @(Get-LabLog $procId | Where-Object { $_ -like '*portable refused*' }).Count
+            [ordered]@{ ok = ($made -and $refused -eq 0); detail = "portable-data=$made refusals=$refused pid=$procId" }
+        } finally { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }
+    }
+    Test-Row '2b private folder: the page loaded and only the portable profile exists' {
+        $profile = Test-Path "$script:Private\portable-data\webview\EBWebView" -PathType Container
+        $local = Test-Path "$env:LOCALAPPDATA\io.github.takeshilp.uniinstaller"
+        $roaming = Test-Path "$env:APPDATA\io.github.takeshilp.uniinstaller"
+        [ordered]@{ ok = ($script:WindowReady -and $profile -and -not $local -and -not $roaming); detail = "window and app_info=$script:WindowReady EBWebView=$profile LocalAppData=$local AppData=$roaming" }
     }
 
     # 3. the GUI from the read-only folder refuses to start and leaves no portable-data
