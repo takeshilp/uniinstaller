@@ -1,7 +1,7 @@
 # Host driver for the Windows Sandbox lab: builds, stages the guest input, launches one sandbox per scenario, waits, analyses.
 # It never runs an installer, a guest script or uni-lab on this machine, and never deletes anything under target\lab\out.
 # Keep this file ASCII-only.
-param([string[]]$Scenario, [int]$TimeoutMin = 20, [switch]$StopStale, [switch]$VGpu)   # -VGpu: the guest gets the virtual GPU (WebView2 diagnosis only)
+param([string[]]$Scenario, [int]$TimeoutMin = 20, [switch]$StopStale, [switch]$VGpu, [ValidatePattern('\Av[0-9]+\.[0-9]+\.[0-9]+\z')][string]$ReleaseTag)   # -VGpu: the guest gets the virtual GPU (WebView2 diagnosis only)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (-not (Get-Command wsb -ErrorAction SilentlyContinue)) { throw 'wsb.exe (Windows Sandbox CLI) not found: enable Windows Sandbox and update it' }
@@ -56,26 +56,43 @@ function Wait-Guest([string]$Dir) {
 }
 function Escape-Xml([string]$text) { [Security.SecurityElement]::Escape($text) }
 
-$all = @(Get-ChildItem "$PSScriptRoot\scenarios\*.json" | ForEach-Object { $_.BaseName })
-$Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # -File passes "a,b" as one string
-if (-not $Scenario) { $Scenario = $all }
-foreach ($name in $Scenario) { if ($all -notcontains $name) { throw "unknown scenario $name (known: $($all -join ', '))" } }
+# The release-only smoke uses existing public packages. It is never part of a default run.
+if ($PSBoundParameters.ContainsKey('ReleaseTag')) {
+    if ($PSBoundParameters.ContainsKey('Scenario') -or $ReleaseTag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Use -ReleaseTag vX.Y.Z by itself' }
+    $Scenario = @('release-packages')
+    . "$PSScriptRoot\release-packages.ps1"
+} else {
+    $all = @(Get-ChildItem "$PSScriptRoot\scenarios\*.json" | ForEach-Object { $_.BaseName })
+    $Scenario = @($Scenario | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # -File passes "a,b" as one string
+    if (-not $Scenario) { $Scenario = $all }
+    foreach ($name in $Scenario) { if ($all -notcontains $name) { throw "unknown scenario $name (known: $($all -join ', '))" } }
+}
 Assert-NoSandbox
-& "$PSScriptRoot\build.ps1" -OwnSetup:(($Scenario -contains 'own-menu') -or ($Scenario -contains 'portable')) -Managers:(@($Scenario | Where-Object { $_ -in 'managers-probe', 'scoop-app', 'choco-batch' }).Count -gt 0)
+if (-not $ReleaseTag) {
+    & "$PSScriptRoot\build.ps1" -OwnSetup:(($Scenario -contains 'own-menu') -or ($Scenario -contains 'portable')) -Managers:(@($Scenario | Where-Object { $_ -in 'managers-probe', 'scoop-app', 'choco-batch' }).Count -gt 0)
+}
 $run = Join-Path $root "target\lab\out\$(Get-Date -Format yyyyMMdd-HHmmss)"
 $in = Join-Path $run '_in'   # the only folder the guest sees read-only; no host-executed script is ever in it
 New-Item "$in\build" -ItemType Directory -Force | Out-Null
 Copy-Item "$PSScriptRoot\guest" $in -Recurse
-Copy-Item "$root\target\lab\build\*" "$in\build" -Recurse
+if ($ReleaseTag) {
+    $packageScenario = New-ReleaseScenario $ReleaseTag $root "$in\build"
+} else {
+    Copy-Item "$root\target\lab\build\*" "$in\build" -Recurse
+}
 Copy-Item "$PSScriptRoot\.uniinstaller-lab" $in
-Copy-Item "$root\target\lab\build\build.txt" $run
+Copy-Item "$in\build\build.txt" $run
 $exitCode = 1
 try {
     foreach ($name in $Scenario) {
         Assert-NoSandbox
         $dir = Join-Path $run $name
         New-Item $dir -ItemType Directory -Force | Out-Null
-        Copy-Item "$PSScriptRoot\scenarios\$name.json" "$dir\scenario.json"
+        if ($ReleaseTag) {
+            $packageScenario | ConvertTo-Json | Set-Content -LiteralPath "$dir\scenario.json" -Encoding ascii
+        } else {
+            Copy-Item "$PSScriptRoot\scenarios\$name.json" "$dir\scenario.json"
+        }
         $wsb = Join-Path $run "$name.wsb"   # outside every mapped folder
         $xml = @"
 <Configuration>
@@ -115,5 +132,13 @@ try {
     & "$PSScriptRoot\analyze.ps1" -RunDir $run
     $exitCode = $LASTEXITCODE
     $runLock.Dispose()
+}
+if ($ReleaseTag -and $exitCode -eq 0) {
+    # Never accept an empty analysis or a result from a different scenario/version.
+    $result = Get-Content -LiteralPath "$run\_results\release-packages.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($result.verdict -isnot [string] -or $result.verdict -cne 'PASS' -or -not $result.releasePackages -or
+        $result.releaseVersion -isnot [string] -or $result.releaseVersion -cne $packageScenario.version) {
+        throw "No successful package result for $ReleaseTag"
+    }
 }
 exit $exitCode

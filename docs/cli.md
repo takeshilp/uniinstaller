@@ -7,6 +7,9 @@ window's confirmations in a file and a console.
 
 ## Commands
 
+`uni --version` writes one line, `uni X.Y.Z`, and exits 0 without opening either store or contacting the helper.
+In 0.15.0 the version was followed by the usage text. The [package check](lab.md#published-packages) handles both formats.
+
 Use the exact ID returned by `uni list --hidden` for `uni show` and `uni plan`.
 [Side-by-side frameworks](store-frameworks.md) have read-only IDs containing a full package name. A family alone can be ambiguous.
 

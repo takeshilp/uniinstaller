@@ -1,6 +1,6 @@
 # Host, read-only over guest output: manifest comparison, metrics and verdicts. Writes only under <RunDir>\_results.
 # It parses JSON and TSV and never executes, deletes or follows anything from the guest folders. Keep this file ASCII-only.
-# shortcut: rules 32, 45, 47 and 49-52 have focused tests, add synthetic runs for other rules if they change often.
+# shortcut: rules 32, 45, 47 and 49-53 have focused tests, add synthetic runs for other rules if they change often.
 param([Parameter(Mandatory)][string]$RunDir)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\mention-rules.ps1"
@@ -138,10 +138,13 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         return (& $finish)
     }
 
-    # Rule 32 (own installer's Explorer menu) and rule 45 (portable copy). Each scenario is judged on its own guest rows.
+    # Rules 32 (Explorer menu), 45 (portable copy) and 53 (published packages) require all guest steps.
     # Older scenario files did not require a working WebView2 window. Keep their gaps visible when reanalyzing old runs.
-    if ($sc.ownMenu -or $sc.portable) {
-        if ($sc.ownMenu) {
+    if ($sc.ownMenu -or $sc.portable -or $sc.releasePackages) {
+        if ($sc.releasePackages) {
+            $file = 'release-packages.json'; $key = 'releasePackages'
+            $required = 'zip', 'portable', 'setup', 'installed'
+        } elseif ($sc.ownMenu) {
             $file = 'own-menu.json'; $key = 'ownMenu'
             $required = '1', '1a', '1b', '2', '3', '3b', '4', '5', '5a', '5b', '6', '6b'
         } else {
@@ -149,8 +152,16 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
             $required = '0a', '0', '1', '1b', '2', '2b', '3'
         }
         if (-not (Test-Path (& $f $file))) { Add-Reason 'ERROR' "$file is missing"; return (& $finish) }
-        $rows = @((Read-Json (& $f $file)).rows)
-        if ($sc.requireWindow) {
+        $record = Read-Json (& $f $file)
+        $rows = @($record.rows)
+        if ($sc.releasePackages) {
+            # PowerShell coerces a nonempty string to true when a boolean is on the left of -cne.
+            if ($sc.version -isnot [string] -or $sc.version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or
+                $record.version -isnot [string] -or $record.version -cne $sc.version) {
+                Add-Reason 'FAIL' "unexpected release version '$($record.version)', expected '$($sc.version)'"
+            }
+        }
+        if ($sc.requireWindow -or $sc.releasePackages) {
             $ids = @($rows | ForEach-Object { ([string]$_.name -split ' ')[0] })
             if ($ids.Count -ne $required.Count -or @(Compare-Object $required $ids).Count) { Add-Reason 'FAIL' "unexpected or missing steps in $file (got $($ids -join ', '))" }
         } elseif ($sc.portable) {
@@ -159,10 +170,14 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
         }
         $failed = 0
         foreach ($r in $rows) {
-            if (-not $sc.requireWindow -and $r.gap -and -not $r.ok) { $res.gaps += "$($r.name): $($r.detail)" }
+            if (-not $sc.requireWindow -and -not $sc.releasePackages -and $r.gap -and -not $r.ok) { $res.gaps += "$($r.name): $($r.detail)" }
             elseif ($r.ok -isnot [bool] -or -not $r.ok -or $r.gap) { $failed++; Add-Reason 'FAIL' "step '$($r.name)': $($r.detail)" }
         }
         $res[$key] = "$($rows.Count) steps, $failed failed, $($res.gaps.Count) known gaps"
+        if ($sc.releasePackages) {
+            $res['releaseVersion'] = $record.version
+            $res['releasePackages'] = "v$($record.version), $($res[$key])"
+        }
         return (& $finish)
     }
 
@@ -1677,7 +1692,11 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'msiRun', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'managers', 'inno', 'lookalike', 'mentions', 'rescanTrees') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'msiRun', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'releasePackages', 'managers', 'inno', 'lookalike', 'mentions', 'rescanTrees') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    if ($r.Contains('releasePackages')) {
+        $md.Add('')
+        $md.Add('[Versions, binary hashes and visible window checks](../release-packages/release-packages.json) | [Staged package hashes](../build.txt)')
+    }
     if ($cands) {
         $md.Add(''); $md.Add('## Candidates'); $md.Add(''); $md.Add('| id | group | tier | score | blocks | selected | class |'); $md.Add('|---|---|---|---|---|---|---|')
         foreach ($c in $cands) { $md.Add("| ``$($c.nid)`` | $($c.group) | $($c.tier) | $($c.score) | $((@($c.blocks) | ForEach-Object { $_.code }) -join ',') | $($c.selected) | $(& $classOf $c.nid) |") }

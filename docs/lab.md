@@ -57,4 +57,30 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
   `labtrace.exe`. The inventory also covers `LocalLow`.
 - Scenarios, analyzer rules and the measured runs (trace, services and tasks, locked files, registry traces, firewall, store probe, helper restore, restore point, other users, hidden entries, MSI, purge): `docs/lab-scenarios.md` (store probe, helper restore, restore point, other users, guard-junction, signatures and portable: `docs/lab-scenarios-security.md`); Store packages, launchers, startup manager, browser extensions: `docs/lab-scenarios-managers.md`.
 - Rule 46 (`lookalike`, docs/lookalike-names.md): the look-alike folders of an uninstalled program are offered in the guest (`allow_in_guest`), selected by the policy `default+lookalike`, removed and restored; the `otherVendor` and `squashed` rows are Weak and pre-ticked (D1; the blocked rows never are), the `suffix` row is only reported, the folder under a parent named like another listed program and the Epic records folder are blocked, and the controls and their `keep.txt` sentinels survive.
-- Lab shortcuts: see the list below (the ones marked "lab").
+- See [lab shortcuts](shortcuts-lab.md) for known limits.
+
+## Published packages
+
+After a release, place the downloaded `Uniinstaller_X.Y.Z_x64-setup.exe` and `Uniinstaller_X.Y.Z_x64_portable.zip`
+in `target\releases\vX.Y.Z`. For 0.15.0 use
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File lab/lab.ps1 -ReleaseTag v0.15.0
+```
+
+This is a separate manual check. It cannot be combined with `-Scenario` and is excluded from default runs.
+The host needs the GitHub CLI. It reads stable release metadata from `takeshilp/uniinstaller`, checks the tag, unique asset names,
+sizes and SHA-256 digests on the staged copies, and stops before launching Sandbox on a mismatch. The same Cargo package set,
+target and static runtime as the ordinary lab allow the driver to reuse its cache. Only `uni-lab.exe` comes from that build.
+The installer and ZIP stay intact on the host. This command neither publishes files nor verifies the updater signature.
+
+One offline guest checks both hashes again. Rule 53 requires four steps.
+
+1. Unpack only `portable` (empty), `uni.exe` and `uniinstaller.exe`. Check the GUI product version, CLI exit code and first line of `uni --version` against the tag.
+2. Launch the portable window as a standard user and find the visible Settings button through UI Automation. Verify the portable WebView2 profile and absence of installed AppData directories.
+3. Check the installer version, install silently and require exit 0. Verify the installed GUI and CLI versions and identical CLI hashes across packages.
+4. Launch the installed window as a standard user and verify the same visible control and the installed profile.
+
+`target\lab\out\<run>\build.txt` identifies the input files. The summary in `_results\release-packages.md` links to the full guest report.
+A missing step, skipped check, unexpected version or failed start fails the run. The ordinary pre-release lab and the signed update checks remain separate.
+`cargo test -p uni-lab host_rules_require_installed_and_portable_windows` covers staging, version mismatch and incomplete reports without a network or guest.

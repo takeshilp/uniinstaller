@@ -1,6 +1,7 @@
 # Registry mentions — next steps for roadmap 13b
 
-Updated 2026-12-17. The last release in this checkout is 0.14.0. The work below is local development.
+Updated 2026-12-20. [Version 0.15.0](https://github.com/takeshilp/uniinstaller/releases/tag/v0.15.0) includes the reporting and sandbox work below.
+Registry mentions on a real system remain read-only.
 The [measuring protocol](mentions.md#measuring-protocol-before-any-removal-owner) and the owner's decision
 remain prerequisites for system removal. The integrated sandbox review demonstrates how a change would work.
 

@@ -145,6 +145,11 @@ TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$HOME/.tauri/uniinstaller.key.passwor
 npm run tauri build -- --config src-tauri/tauri.release.json     # after cargo build --release -p uni-cli; target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.exe and .sig
 ```
 
+### Checking downloaded release packages
+
+After publishing and verifying the signed update, run the [package check](lab.md#published-packages) with `-ReleaseTag vX.Y.Z`.
+The guest checks versions and visible windows using the actual installer and ZIP in one session. It does not rebuild the GUI or repeat the Rust test suite.
+
 ### Reusing Windows CI on a tag
 
 Every branch push runs `cargo test --workspace --locked --no-fail-fast`. After the tests pass on `main`, CI uploads a one-day Actions artifact containing only a digest. Its name binds the repository, commit, run, attempt, test command, Windows image, Rust and Cargo versions and relevant build and test environment settings. The tagged build computes the same digest on its own runner.

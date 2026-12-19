@@ -18,6 +18,16 @@ fn json(f: &Fx, args: &[&str]) -> Value {
 }
 
 #[test]
+fn the_version_is_one_line_and_needs_no_store() {
+    let empty = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).arg("--version").env("UNIINSTALLER_SANDBOX", empty.path()).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("uni {}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn the_read_only_commands_route_by_id_and_never_create_the_other_store() {
     let f = Fx::new();
     let user = ops::begin(&f.env, NOTES, false).unwrap();

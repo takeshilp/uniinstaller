@@ -92,6 +92,7 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     match cmd {
+        "--version" if args.len() == 1 => println!("uni {}", env!("CARGO_PKG_VERSION")),
         "sandbox-seed" => {
             let dir = sandbox_dir()?;
             let env = sandbox::seed(&dir, "sandbox").map_err(|e| e.0)?;
@@ -352,7 +353,7 @@ fn run() -> Result<(), String> {
             println!("{}", json.map_err(|e| e.to_string())?);
         }
         _ => println!(
-            "uni {}\nusage: uni list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | shared-log check|export|import|list|remove (see docs/shared-logs.md) | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
+            "uni {}\nusage: uni --version | list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | shared-log check|export|import|list|remove (see docs/shared-logs.md) | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
              acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--unblock N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--confirm-lookalike (no longer needed)] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
             env!("CARGO_PKG_VERSION")
         ),

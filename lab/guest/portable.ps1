@@ -18,15 +18,6 @@ function New-Copy([string]$Dir) {
     Copy-Item "$bin\uni.exe" "$Dir\uni.exe" -Force
     New-Item "$Dir\portable" -ItemType File -Force | Out-Null
 }
-# A program with the standard user's token; returns its process id (not waited for: a short program may be gone before it could be looked up).
-function Start-Medium([string]$Exe, [string[]]$ArgList, [switch]$Window) {
-    $mode = @(if ($Window) { '--window' })
-    $o = (& "$bin\uni-lab.exe" spawn-medium @mode $Exe @ArgList) -join "`n" | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or -not $o.pid -or $o.elevated -ne $false -or $o.integrity -ne 8192) { throw 'could not start a non-elevated medium process' }
-    if ($Window) { Step "portable window pid=$($o.pid) integrity=$($o.integrity) elevated=$($o.elevated)" }
-    $script:Pids += [int]$o.pid
-    return [int]$o.pid
-}
 function Test-Alive([int]$ProcId) { [bool](Get-Process -Id $ProcId -ErrorAction SilentlyContinue) }
 # One command line of a medium-token cmd.exe, output and exit code to files (a restricted child has no console of ours).
 function Invoke-MediumCmd([string]$Name, [string]$Line, [int]$Seconds = 90) {

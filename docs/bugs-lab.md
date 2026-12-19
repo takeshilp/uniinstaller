@@ -2,6 +2,19 @@
 
 The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry template: symptom, cause, fix, how it was verified. The findings of single lab scenarios are in `docs/bugs-lab-scenarios.md`.
 
+## Checking published versions and hashes from a test process
+
+- Symptom. Both 0.15.0 CLIs returned 0 but the package check rejected their versions in 20261220-034156.
+  A test report with a boolean version and release metadata with a boolean tag both passed literal comparisons.
+  A direct host fixture run passed while `cargo test -p uni-lab` could not resolve `Get-FileHash`.
+- Cause. In 0.15.0 `--version` fell through to the usage screen, whose first line contained the correct version.
+  When the left operand is a boolean, PowerShell converts the expected nonempty string to true.
+  Windows PowerShell launched as a child of Cargo did not auto-load the utility module function.
+- Fix. Require the exact first line and exit code. The current CLI prints only the version for `--version`.
+  Require strings for release tags and versions before comparing them. Load the utility module from `$PSHOME` in the host staging script.
+- Verification. `cargo test -p uni-cli --test read_stores` exercises the one-line response with no store.
+  `cargo test -p uni-lab` checks staging with inert files. Run 20261220-034358 passed all four checks with the original 0.15.0 packages.
+
 ## Portable WebView2 could not create its sandboxed child processes
 
 - Symptom. Run 20261220-032429 found the correct runtime and created the portable profile. Window creation then
