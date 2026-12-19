@@ -1,5 +1,9 @@
 # Next plan (after release 0.4.1, written 2026-12-05)
 
+> **Historical plan.** For the baseline at 0.15.0, open work and proposed milestones, see
+> [the current proposal](plan-after-0.15.md) and [validation plan](plan-validation.md).
+> Follow the [recorded decisions](roadmap.md) and current project instructions where older sketches differ.
+
 The detailed plan for the open rows of docs/roadmap.md, grouped into releases. It is written so a later session can start any item
 without this conversation: what to build, the design decisions already known, risks (the dev cycle's critic keys), tests, lab, docs and
 the owner's decisions it needs. The roadmap stays the list of record; this file is the how. When an item is done, mark its roadmap row and
