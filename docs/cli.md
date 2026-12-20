@@ -5,6 +5,9 @@ without `--out`, `startup`, `browser`, `orphans`, `mentions`, `provisioned`, `re
 2026-12-12: allowed, with the same plan binding as the window. The CLI is a second client of the same core: it adds no removal logic, only a way to carry the
 window's confirmations in a file and a console.
 
+The [0.17 recovery summary](recovery.md#identity-and-outcomes) is shared by the two history JSON forms, the window
+and the exported report. A store read error is a separate `unavailable` entry. The `--out` token format is unchanged.
+
 ## Commands
 
 `uni --version` writes one line, `uni X.Y.Z`, and exits 0 without opening either store or contacting the helper.

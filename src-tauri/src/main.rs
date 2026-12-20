@@ -21,7 +21,7 @@ use uni_core::model::*;
 use uni_core::mentions::ReviewReport;
 use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, HelperState, Reply, Request};
-use uni_core::ops::Route;
+use uni_core::ops::{Route, recovery::present as mark};
 use uni_core::store::{Other, stores};
 use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, portable, restore_point, settings, sig, startup, trace};
 
@@ -284,13 +284,6 @@ fn own_location() -> Option<portable::Location> {
 /// This exe's `portable-data` folder when a marker sits beside it.
 fn own_portable() -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|e| portable::detect(&e))
-}
-
-/// `protected` is never stored: the GUI sets it from the store the operation was read from.
-fn mark(mut op: Operation, protected: bool) -> Operation {
-    op.protected = protected;
-    op.backup_bytes = ops::backup_bytes(&op);
-    op
 }
 
 /// The install trace in progress: the installer the user picked and, once begun, the session (the "before" snapshot).
@@ -1022,7 +1015,11 @@ async fn open_store_page(env: State<'_, Env>, other: State<'_, Other>, op_id: St
 #[tauri::command]
 async fn export_report(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<PathBuf> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
-    blocking(move || s(ops::export_op(&env, read_op(&env, &other, &op_id)?.0))).await
+    blocking(move || {
+        let (mut op, protected) = read_op(&env, &other, &op_id)?;
+        op.protected = protected;
+        s(ops::export_op(&env, op))
+    }).await
 }
 
 /// The program list the page built (CSV or HTML), written into this process's own `reports\`.
@@ -1421,30 +1418,24 @@ async fn reboot_continuations(env: State<'_, Env>, other: State<'_, Other>) -> R
 /// Restores the items the user chose, each bound to the record it was shown with (the GUI never sends an unbound restore: "restore all" is
 /// every restorable item, chosen).
 #[tauri::command]
-async fn restore(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, items: Vec<SeenItem>) -> Res<Operation> {
+async fn restore(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, protected: bool, items: Vec<SeenItem>) -> Res<Operation> {
     let helper = helper.inner().clone();
     match dest(&env, &other, &op_id)? {
-        Dest::Local(env, protected) => blocking(move || s(ops::restore_items(&env, &op_id, &items)).map(|o| mark(o, protected))).await,
-        Dest::Helper => blocking(move || helper.op(&app, &Request::RestoreItems { op_id, items })).await,
+        Dest::Local(env, actual) if actual == protected => blocking(move || s(ops::restore_items(&env, &op_id, &items)).map(|o| mark(o, protected))).await,
+        Dest::Helper if protected => blocking(move || helper.op(&app, &Request::RestoreItems { op_id, items })).await,
+        _ => Err(ops::RESTORE_CHANGED.into()),
     }
 }
 
 /// What restoring the chosen items drags along (the dialog's list). Read only: it reads the store that holds the operation and whether the
 /// folders and keys exist now, needs no rights and never goes through the helper; `restore` checks the same again where it writes.
 #[tauri::command]
-async fn restore_links(env: State<'_, Env>, other: State<'_, Other>, op_id: String, ids: Vec<String>) -> Res<RestoreLinks> {
-    let (env, other) = (env.inner().clone(), other.inner().clone());
-    blocking(move || {
-        // The `Env` of the store that holds the operation (the user store, the protected store's reader, or the sandbox's `pstore`), never `own`
-        // by assumption.
-        let store = match s(ops::route(&env, &other, &op_id))? {
-            Route::Own => &env,
-            Route::Other | Route::Helper => other.env.as_ref().ok_or("the other store is not available")?,
-        };
-        let op = s(ops::load(store, &op_id))?;
-        Ok(ops::restore_links(store, &op, &ids))
-    })
-    .await
+async fn restore_check(
+    env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>,
+    op_id: String, protected: bool, items: Vec<SeenItem>,
+) -> Res<ops::restore_check::Check> {
+    let (env, other, connected) = (env.inner().clone(), other.inner().clone(), helper.connected());
+    blocking(move || s(ops::restore_check::routed(&env, &other, &op_id, protected, &items, connected))).await
 }
 
 /// Both stores, newest first; an operation of the protected store carries `protected`.
@@ -2211,7 +2202,7 @@ fn main() {
             remind_after_reboot,
             reboot_continuations,
             restore,
-            restore_links,
+            restore_check,
             history,
             startup_list,
             startup_sigs,

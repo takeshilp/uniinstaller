@@ -18,8 +18,9 @@ A sample in the lab cannot stand in for the owner's observation on an independen
 | 9 | Run focused checks, then record results and gaps. | Use the matrix below. Start E-1 and the registry calibration independently when the required environments are available. |
 | 10 | Decide the first actual release contents. | Use the release checks below only on an authorized release. A lab pass cannot grant permission to ship. |
 
-The [0.16 implementation and tests](review.md) cover items 2 through 6. Package publication, independent-machine checks,
-the full D-1 timing baseline and the recovery assessment remain separate.
+The [0.16 implementation and tests](review.md) cover items 2 through 6. The [0.17 recovery checks](recovery.md#checks)
+cover item 8 and the recovery part of item 9. Individual holds remain disabled because older writers can purge a held backup.
+Package publication, independent-machine checks and the full D-1 timing baseline remain separate.
 
 ### A worked review example
 
@@ -44,7 +45,7 @@ Times are milliseconds. A slash separates runs. A p90 is the time by which 90% o
 | MSI subset, 45 programs | Median 607 / 613, p90 785 / 724 | Compare separately. Do not claim that every subgroup reached 600. |
 | First usable window, cold CLI list and three previews | Pending | Measure launch to usable list separately from CLI startup. No absolute cold target until measured. |
 | Filtering and sorting, 500 and 2,000 rows | Pending | Proposed p95 input to paint at most 100 ms on the reference PC, tested over 100 scripted changes per size. |
-| History, 100 and 1,000 operations | Pending | Proposed first interactive page within 500 ms for 1,000 ordinary records. Measure a separate large-record set. Report total completion as well. |
+| History, 100 and 1,000 operations | [Warm page layout](recovery.md#history-rendering) 7.7 and 84.9–85.0 ms, end-to-end pending | Proposed first interactive page within 500 ms for 1,000 ordinary records. Measure a separate large-record set. Report total completion as well. |
 
 1. Capture build, Windows build, hardware class, sources, sample size, background work and mode. Warm each path once.
    Alternate baseline and candidate order over at least ten paired repetitions for a small benchmark.

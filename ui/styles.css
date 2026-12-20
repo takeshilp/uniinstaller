@@ -239,6 +239,23 @@ label.card.row:hover { background: var(--hover); }
 .grow { flex: 1; min-width: 0; }
 .name { font-size: var(--fs-m); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card.row .grow > .muted { font-size: var(--fs-s); }
+#history-tools { margin-bottom: 4px; }
+#history-tools input { padding-right: 12px; }
+.hmeta, .htop, .hbadges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+.hmeta, .htop { justify-content: space-between; }
+.hmeta { min-height: 36px; margin-bottom: 4px; }
+.hmeta .count { margin: 0; }
+.hmeta .link[hidden] { display: none; }
+.hbadges { gap: 4px; }
+.hrow .name { white-space: normal; overflow-wrap: anywhere; }
+.hrow .muted, .hnext { display: block; overflow-wrap: anywhere; margin-top: 3px; }
+.hnext { font-size: var(--fs-s); }
+.hrow .hwarn { color: var(--warn); }
+@media (max-width: 860px) {
+  #history-tools .search { flex-basis: 100%; }
+  #history-tools select { flex: 1 1 170px; min-width: 0; }
+  .hrow .tile { display: none; }
+}
 .sizeval { font-size: var(--fs-m); font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .colsize { width: 88px; flex: none; text-align: right; font-size: var(--fs-s); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .colscope { width: 112px; flex: none; font-size: var(--fs-s); white-space: nowrap; }
@@ -404,8 +421,8 @@ input[type=checkbox]:disabled { opacity: .4; }
 #review-tools { scroll-margin-top: 8px; margin-bottom: 12px; }
 #review-tools .search { flex-basis: 300px; }
 #review-tools input { padding-right: 12px; }
-#review-tools select { color: var(--text); background: var(--input); font: inherit; max-width: 100%; padding: 0 10px; height: 40px; border: 1px solid var(--stroke-strong); border-radius: var(--r-sm); }
-#review-tools option { background: var(--surface2); color: var(--text); }
+#history-tools select, #review-tools select { color: var(--text); background: var(--input); font: inherit; max-width: 100%; padding: 0 10px; height: 40px; border: 1px solid var(--stroke-strong); border-radius: var(--r-sm); }
+#history-tools option, #review-tools option { background: var(--surface2); color: var(--text); }
 .review-scope { flex-basis: 100%; font-size: var(--fs-meta); color: var(--muted); }
 #review-found { color: var(--text); font-weight: 600; margin-right: 12px; }
 .review-child { gap: 12px; }
@@ -482,6 +499,23 @@ input[type=checkbox]:disabled { opacity: .4; }
 .dialog h2 { font: 600 var(--fs-l) var(--font-display); margin: 0 0 12px; }
 .dialog .cmd { background: var(--surface); border: 1px solid var(--stroke); border-radius: var(--r-sm); padding: 12px; margin: 8px 0 12px; word-break: break-all; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--fs-s); }
 .dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; flex-wrap: wrap; }
+.recovery-summary { display: grid; gap: 10px; }
+.recovery-summary .muted, .recovery-facts, .check-record { font-size: var(--fs-s); }
+.recovery-facts, .recovery-step { display: flex; align-items: center; gap: 6px 20px; flex-wrap: wrap; }
+.recovery-step .grow { flex-basis: 200px; }
+.recovery-facts { font-variant-numeric: tabular-nums; color: var(--muted); }
+.recovery-facts b { font-size: var(--fs-m); color: var(--text); margin-left: 3px; }
+.recovery-facts .warn-fact b, .check-group[data-check="conflict"] h3, .check-group[data-check="unavailable"] h3 { color: var(--warn); }
+.check-list { margin-top: 14px; padding: 0 12px; max-height: min(45vh, 400px); overflow: auto; overflow-wrap: anywhere;
+  border: 1px solid var(--stroke); border-radius: var(--r-sm); background: var(--surface); }
+.check-group h3 { margin: 0; padding: 10px 0 6px; position: sticky; top: 0; background: var(--surface); }
+.check-record { padding: 8px 0; border-top: 1px solid var(--stroke); }
+.check-record .muted { margin: 2px 0 4px; }
+@media (max-height: 570px) {
+  .dialog:has(.check-list) { padding: 16px; }
+  .dialog:has(.check-list) .acts { margin-top: 12px; }
+  .check-list { max-height: 36vh; }
+}
 /* two popovers: the settings above the sidebar button, the appearance panel below the palette */
 #popover { position: fixed; z-index: 40; }
 #popover.at-settings { left: 248px; bottom: 8px; width: 360px; }

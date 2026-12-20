@@ -59,7 +59,13 @@ fn the_read_only_commands_route_by_id_and_never_create_the_other_store() {
     assert_eq!(all[0]["op"]["id"], user.id);
     assert_eq!(all[1]["op"]["id"], op.id);
     assert_eq!(all[1]["op"]["protected"], true);
-    assert_eq!(json(&f, &["history", &op.id])["protected"], true);
+    let detail = json(&f, &["history", &op.id]);
+    assert_eq!(detail["protected"], true);
+    assert_eq!(all[1]["op"]["recovery"], detail["recovery"]);
+    assert_eq!(detail["recovery"]["interrupted"], true);
+    assert_eq!(detail["recovery"]["native"], "unknown");
+    assert_eq!(detail["recovery"]["next"], "checkProgram");
+    assert!(!String::from_utf8_lossy(&bytes).contains("recovery"));
     assert_eq!(std::fs::read(&manifest).unwrap(), bytes);
     assert_eq!(ops::history(&f.env).unwrap().len(), 1);
     assert_eq!(ops::history(&protected).unwrap().len(), 1);

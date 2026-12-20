@@ -387,6 +387,7 @@ fn shell_needs_an_absent_file_type() {
         displaced: None,
         no_copy: None,
         unblocked_ms: None,
+        payload_id: None,
         task_folder: None,
     });
     ops::save(&f.env, &stored).unwrap();

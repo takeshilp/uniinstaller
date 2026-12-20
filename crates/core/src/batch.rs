@@ -318,6 +318,7 @@ mod tests {
             protected: false,
             backup_deleted: None,
             backup_bytes: 0,
+            recovery: None,
             removal_started: None,
             links: vec![],
             restore_point: None,

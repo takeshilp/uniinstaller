@@ -256,7 +256,10 @@ pub(crate) fn unchanged(t: &Target, backup: &Ident) -> bool {
 
 /// A list is an edit of one existing variable. It never uses the generic trace revert restore,
 /// which cannot merge an intervening user edit. A hand-lifted list has the same checks.
-pub(crate) fn restore_list(env: &Env, t: &Target, backup: &Ident) -> Option<(RestoreStatus, Option<String>)> {
+pub(crate) fn restore_list_with(
+    env: &Env, t: &Target, backup: &Ident,
+    edit: impl FnOnce(&RegPath, &RegVal, &RegVal) -> std::io::Result<bool>,
+) -> Option<(RestoreStatus, Option<String>)> {
     let Target::RegRevert { key, name, previous } = t else { return None };
     if !env.sandbox || !env.orphans.env_vars.iter().any(|k| k.same(key)) {
         return None;
@@ -265,7 +268,7 @@ pub(crate) fn restore_list(env: &Env, t: &Target, backup: &Ident) -> Option<(Res
         && val.name == *name
         && Unit::from_target(env, t).is_some_and(|u| allowed_key(env, &u, true))
     {
-        return Some(super::places::environment::restore(key, val, previous));
+        return Some(super::places::environment::restore_with(key, val, previous, edit));
     }
     Some((RestoreStatus::Failed, Some("invalid Environment list target or backup".into())))
 }

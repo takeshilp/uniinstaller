@@ -730,7 +730,14 @@ pub fn history(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     let id = one_op(o, "uni history <op-id> [--out <file>]")?;
     let op = ctx.read_op(&id)?;
     let rows = select::restorable(&op);
-    ctx.say(format!("{} ({}): {:?}; {} item(s) can be restored", op.app.display_name, op.id, op.status, rows.len()));
+    ctx.say(format!("{} ({}): {:?}; {} item(s) with a recorded backup to check", op.app.display_name, op.id, op.status, rows.len()));
+    let r = ops::recovery::describe(&op);
+    ctx.say(format!("native: {:?}, exit: {}, last: {:?}, next: {:?}, restart requested: {}, interrupted: {}",
+        r.native, r.exit_code.map_or_else(|| "-".into(), |code| code.to_string()), r.last, r.next, r.restart, r.interrupted));
+    ctx.say(format!("quarantined: {}, settings: {}, permanent: {}, already absent: {}, locked: {}, unknown: {}, restored: {}",
+        r.quarantined, r.captured, r.permanent, r.missing, r.locked, r.unknown, r.restored));
+    ctx.say(format!("skipped: {}, failed: {}, partial restore: {}, remaining: {}, conflicts: {}, missing copies: {}, restore failures: {}, interrupted restores: {}",
+        r.skipped, r.failed, r.partial, r.remaining, r.conflicts, r.lost, r.restore_failed, r.restoring));
     if select::no_copy_items(&op) > 0 {
         ctx.say(select::no_copy_line(select::no_copy_items(&op)));
     }

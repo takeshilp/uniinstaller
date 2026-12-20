@@ -347,7 +347,11 @@ fn run() -> Result<(), String> {
                 std::process::exit(write_command("history", &args[1..]));
             }
             let json = match args.get(1) {
-                Some(id) => serde_json::to_string_pretty(&read_op(&env, id)?),
+                Some(id) => {
+                    let op = read_op(&env, id)?;
+                    let protected = op.protected;
+                    serde_json::to_string_pretty(&ops::recovery::present(op, protected))
+                }
                 None => serde_json::to_string_pretty(&ops::combined_history(&env, &store::other_reader(&env)).map_err(|e| e.0)?),
             };
             println!("{}", json.map_err(|e| e.to_string())?);

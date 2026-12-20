@@ -212,7 +212,8 @@
   if (is('reshintsb', 'reshint', 'rescantraces')) op.verify = { appStillListed: false, reappeared: [], rescanMayFind: 2 };
   if (is('resultfail')) { op.status = 'failed'; op.statusDetail = 'nothing could be removed'; op.items.forEach((i, k) => { i.status = 'failed'; i.detail = ['cannot move C:/Temp/x: Access is denied. (os error 5)', 'The process cannot access the file because it is being used by another process. (os error 32)', 'weird failure in quarantine', 'Не удаётся найти файл. (os error 2)'][k % 4]; i.quarantine = null; }); }
   // per-item restore: an operation with seven items in four groups (a folder with a file and a folder inside it, a service that runs from another folder)
-  const RS = ['rsel0', 'rsel1', 'rsel2', 'rlinks', 'rmixed', 'rintr', 'rpurgeintr', 'rbusy', 'rhist', 'reskeyssb'];
+  const R17 = ['history17', 'recovery17', 'check17', 'check17none', 'history17sb', 'restore17sb', 'late17sb', 'permanent17sb', 'interrupted17sb', 'protected17sb'];
+  const RS = [...R17, 'rsel0', 'rsel1', 'rsel2', 'rlinks', 'rmixed', 'rintr', 'rpurgeintr', 'rbusy', 'rhist', 'reskeyssb'];
   if (is(...RS)) {
     const BS = String.fromCharCode(92), w = (p) => p.split('/').join(BS);
     const it = (id, target, extra) => ({ candidateId: id, target, status: 'removed', detail: null, quarantine: 'q', regBackup: null, restore: null, restoreDetail: null, atMs: 1795000000100 + Number(id), ...extra });
@@ -233,6 +234,26 @@
       ['8', '1', '2', '3'].forEach((id) => { by(id).restore = 'restored'; });
       by('5').restore = 'restored'; by('5').restoreDetail = 'came back with its key';
       by('9').restore = 'conflict'; by('9').restoreDetail = 'something is already at the original location; not overwritten';
+    }
+    if (is(...R17)) {
+      mixed();
+      by('8').restore = 'restored';
+      by('1').restoreMs = 1795000000500;
+      Object.assign(by('2'), { quarantine: null, noCopy: { id: { volume: 1, index: 2 } } });
+      op.items.push(it('77', path(w('C:/Program Files/Blue Notes/old.ini'), 'file'), { status: 'notFound', quarantine: null }));
+      op.recovery = {
+        interrupted: true, partial: true, native: 'finished', exitCode: 0, last: 'restore', next: 'checkRestore',
+        quarantined: 4, captured: 2, restored: 1, remaining: 5, permanent: 1, missing: 1, restoring: 1,
+      };
+      window.__checkHook = (a, c) => {
+        for (const row of c.rows) {
+          if (is('check17none')) Object.assign(row, { state: 'unavailable', reason: 'helper' });
+          else if (row.id === '1') Object.assign(row, { state: 'conflict', reason: 'occupied' });
+          else if (row.id === '3') Object.assign(row, { state: 'unavailable', reason: 'missing' });
+          else if (row.id === '20') Object.assign(row, { state: 'unknown', reason: 'unreadable' });
+        }
+        return c;
+      };
     }
     if (is('rintr', 'rpurgeintr')) {
       mixed();
@@ -269,6 +290,33 @@
     { type: 'ok', op: summary('op-5', 'Fast Zip', 'completed', { backupDeleted: 1796000000000, hasBackup: false }) },
     { type: 'broken', id: 'op-6', path: P + '\\Local\\uniinstaller-data\\operations\\op-6', error: 'bad json' },
   ];
+  if (is(...R17)) {
+    const row = (id, name, status, recovery, extra) => ({ type: 'ok', op: summary(id, name, status, { recovery, ...extra }) });
+    history.splice(0, history.length,
+      row(op.id, 'Blue Notes', op.status, op.recovery, { itemCount: op.items.length }),
+      row('op-2', 'Audio Studio', 'partiallyCompleted', { locked: 2, last: 'cleanup', next: 'checkLocks' },
+        { retentionFromMs: Date.now() - 85 * 86400000 }),
+      row('op-3', 'Cloud Sync Client', 'pendingReboot', { restart: true, last: 'native', next: 'checkRestart' },
+        { protected: true, retentionFromMs: Date.now() - 91 * 86400000 }),
+      row('op-4', 'Portable Tool', 'completed', { permanent: 1, last: 'cleanup', next: 'inspect' },
+        { itemCount: 1, backupBytes: 0, hasBackup: false }),
+      history[5], { type: 'unavailable', protected: true, error: 'Access denied' },
+    );
+    if (is('interrupted17sb')) {
+      Object.assign(op, { status: 'running', statusDetail: null, native: null, plan: null, items: [], verify: null,
+        recovery: { native: 'unknown', interrupted: true, last: 'recorded', next: 'checkProgram' } });
+      Object.assign(history[0].op, { status: op.status, itemCount: 0, backupBytes: 0, hasBackup: false, recovery: op.recovery });
+    }
+    if (is('protected17sb')) {
+      op.protected = true;
+      history[0].op.protected = true;
+      window.__checkHook = (_, result) => ({ ...result, rows: result.rows.map((r) => ({ ...r, state: 'unavailable', reason: 'helper' })) });
+    }
+    if (is('history17sb')) {
+      history[3].op.createdMs = 9e15; // Outside the JS Date range, still a valid Rust u64.
+      history.push(row('op-10', 'First', 'completed', {}), row('op-10', 'Second', 'completed', {}, { protected: true }));
+    }
+  }
   // rows the next start would delete: op-1 is past its period, op-3 is due in 5 days (docs/backups.md)
   if (is('histdue', 'bkupsb')) { history[0].op.retentionFromMs = 1000; history[2].op.retentionFromMs = Date.now() - 85 * 86400000; }
   // backup settings: a mutable stand-in for the two stores' files (backup_settings / backup_settings_set), the same safer-of-two merge as the core
@@ -340,7 +388,7 @@
     list_apps: (a) => (is('listloading') ? never() : is('listerr') ? Promise.reject('Access is denied. (os error 5)')
       : { apps: is('listempty') ? [] : apps.filter((x) => a?.includeHidden || !x.hidden), packagesError: null }),
     app_icon: () => null,
-    history: () => (is('historyloading') ? never() : is('bkupsb') ? new Promise((r) => setTimeout(() => r(history), 400)) : history),
+    history: () => window.__historyHook ? window.__historyHook(history) : (is('historyloading') ? never() : is('bkupsb') ? new Promise((r) => setTimeout(() => r(history), 400)) : history),
     reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
     batch_interrupted: () => (is('bannerbatch', 'bannerstack') ? [{ ...batchRecord, endedMs: null, items: [batchRecord.items[0], { appId: 'HKCU64:a', name: 'Audio Studio' }, { appId: 'HKCU64:c', name: 'Cloud Sync Client' }] }] : []),
     update_check: () => { (window.__calls = window.__calls || []).push({ name: 'update_check' }); return is('bannerupdate', 'bannerstack') ? '0.4.0' : null; },
@@ -353,10 +401,23 @@
     preview_plan: () => (is('previewloading') ? never() : is('bannerros') ? Promise.reject('cannot read the plan: Access is denied. (os error 5)') : is('bannererror') ? Promise.reject('the plan changed since it was shown; look at it again') : plan),
     scan_leftovers: () => op,
     uninstall: () => (is('running', 'runningsb') || window.__holdUninstall ? never() : native()),
-    load_op: () => op,
+    load_op: (a) => {
+      if (window.__loadHook) return window.__loadHook(a, op);
+      if (is(...R17) && a.opId === 'op-4') return { ...op, id: 'op-4', status: 'completed', statusDetail: null, backupBytes: 0,
+        items: [op.items.find((i) => i.candidateId === '2')], recovery: history[3].op.recovery };
+      return op;
+    },
     apply: (a) => { window.__applyArgs = a; return is('applying') ? never() : window.__applyOp ? { ...op, ...window.__applyOp } : op; },
-    restore: (a) => { window.__restoreArgs = a; return is('restoring') ? never() : is('rbusy') ? Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes') : op; },
-    restore_links: () => (is('rlinks') || window.__links ? { needs: [{ from: '1', to: '8' }], uses: [{ from: '20', to: '9' }] } : { needs: [], uses: [] }),
+    restore: (a) => { window.__restoreArgs = a; if (window.__restoreHook) return window.__restoreHook(a); return is('restoring') ? never() : is('rbusy') ? Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes') : op; },
+    restore_check: (a) => {
+      const ids = a.items.map((i) => i.id), linked = is('rlinks') || window.__links;
+      const needs = linked && ids.includes('1') && !ids.includes('8') ? [{ from: '1', to: '8' }] : [];
+      const uses = linked && ids.includes('20') && !ids.includes('9') ? [{ from: '20', to: '9' }] : [];
+      const asked = [...a.items, ...needs.map(({ to }) => ({ id: to, atMs: op.items.find((i) => i.candidateId === to).atMs }))];
+      const rows = asked.map((i) => ({ ...i, state: 'ready', reason: 'clear' }));
+      const result = { needs, uses, rows };
+      return window.__checkHook ? window.__checkHook(a, result) : result;
+    },
     purge_backup: () => op,
     lock_holders: () => [{ candidateId: '1', files: 1, folders: 0, reasons: 0, truncated: false, error: null, holders: [{ pid: 4242, name: 'Blue Notes', image: 'bluenotes.exe', kind: 'mainWindow', block: null }] }],
     helper_start: () => ({ state: 'on', version: '0.3.0' }),
@@ -1162,6 +1223,8 @@
     return { ...result, liftable: result.plan.candidates.filter((r) => r.blocks.length && !r.blocks.some((b) =>
       ['otherVolume', 'nonCanonicalPath'].includes(b.code))).map((r) => r.id) };
   };
+  // Older fixtures predate selective restore. The real backend stamps every record.
+  op.items.forEach((i, k) => { i.atMs ??= op.createdMs + k + 1; });
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
     window: { getCurrentWindow: () => ({ onResized: async () => {}, isMaximized: async () => false, minimize() {}, close() {}, toggleMaximize() {} }) },
@@ -1780,6 +1843,139 @@
       ok('the old rescan hint is gone and Done is primary again', !/повторный поиск может найти/i.test(main()) && btn('home')?.classList.contains('primary'));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
+    if (R17.includes(s) && s.endsWith('sb')) try {
+      const out = window.__out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const one = (sel) => document.querySelector(sel), many = (sel) => [...document.querySelectorAll(sel)];
+      const act = (a) => click('[data-act="' + a + '"]');
+      const dispatch = (target, key, extra) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+      const filter = (id, value) => { const el = one('#' + id); el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); };
+      const rows = () => many('#hlist [data-act="open-op"]').map((el) => el.dataset.id).join();
+      const calls = [], original = window.__TAURI__.core.invoke;
+      window.__TAURI__.core.invoke = async (c, a) => { calls.push({ c, a }); return original(c, a); };
+      const args = (cmd) => calls.filter(({ c }) => c === cmd).map(({ a }) => a);
+      const noWrite = () => !calls.some(({ c }) => ['restore', 'apply', 'retry', 'run_native', 'purge_backup', 'backup_settings_set', 'connect_helper'].includes(c));
+      await click('[data-act="tab"][data-tab="history"]'); await wait(180);
+      if (s === 'history17sb') {
+        ok('only unambiguous records open', rows() === 'op-1,op-2,op-3,op-4' && many('#hlist .iconbtn').length === 2);
+        const opts = { day: 'numeric', month: 'long', year: 'numeric' };
+        const stamp = new Date(1795000000000).toLocaleString('ru-RU', { ...opts, hour: '2-digit', minute: '2-digit' });
+        const due = new Date(history[1].op.retentionFromMs + 90 * 86400000).toLocaleDateString('ru-RU', opts);
+        const rowText = one('#hlist [data-id="op-2"]').textContent;
+        ok('operation timestamp and expiry keep their local formats', rowText.includes(stamp) && rowText.includes(due));
+        ok('a malformed timestamp leaves the row readable', /неизвестно/.test(one('#hlist [data-id="op-4"]').textContent));
+        ok('a store failure is not counted as an operation and totals are marked incomplete', /Операций: 7/.test(one('#hcount').textContent) && /только доступные/.test(one('#hcount').textContent));
+        ok('no reset until filtering', !one('[data-act="history-reset"]').offsetWidth);
+        ok('filter and store have accessible names', many('#history-tools select[aria-label]').length === 2);
+        for (const [k, ids] of Object.entries({ interrupted: 'op-1', locked: 'op-2', restart: 'op-3', expiring: 'op-2,op-3', partial: 'op-1', permanent: 'op-1,op-4', unreadable: '' })) {
+          filter('hfilter', k);
+          ok('history filter ' + k, rows() === ids);
+        }
+        ok('unreadable rows have no restore button', many('#hlist .row').length === 4 && !one('[data-act="restore"]'));
+        filter('hfilter', 'expiring'); filter('hstore', 'protected');
+        ok('expiring protected only, size recalculated', rows() === 'op-3' && /50 МБ/.test(one('#hcount').textContent));
+        ok('protected policy and warning', /Защищённое хранилище/.test(one('#hlist').textContent) && /работы с правами/.test(one('#hlist').textContent));
+        ok('filtering by expiry keeps the selected store warning', /только доступные/.test(one('#hcount').textContent));
+        await type('#hq', 'NoSuchApp');
+        ok('an empty search does not hide a store failure', !rows() && /доступных записей/.test(one('#hlist').textContent) && /только доступные/.test(one('#hcount').textContent));
+        await type('#hq', '');
+        filter('hstore', 'user');
+        ok('expiring user only', rows() === 'op-2' && /90 дней/.test(one('#hlist').textContent));
+        ok('an unreadable protected store does not affect a user-only search', !/только доступные/.test(one('#hcount').textContent));
+        dispatch(document.body, 'Escape'); await wait(80);
+        ok('Escape resets state and store and focuses search', one('#hfilter').value === 'all' && one('#hstore').value === 'all' && document.activeElement === one('#hq'));
+        await type('#hq', 'OP-1'); filter('hfilter', 'partial');
+        ok('number search and filter combine', rows() === 'op-1');
+        dispatch(one('#hq'), 'ArrowDown'); await wait(50);
+        ok('search goes to the first operation with keyboard', document.activeElement?.dataset.id === 'op-1');
+        await act('open-op'); await wait(120);
+        ok('the interrupted result has a safe next step', !!one('[data-act="restore-check"]') && !!one('[data-act="restore-resume"]') && !one('[data-act="scan-op"]'));
+        ok('quarantine, missing, settings and permanent counts stay separate', ['quarantined', 'missing', 'captured', 'permanent'].map((k) => one('[data-fact="' + k + '"] b')?.textContent).join() === '4,1,2,1');
+        ok('last and vendor results are visible without a success badge', /Последний шаг/.test(one('.recovery-summary').textContent) && /код 0/.test(one('.vendor').textContent) && !one('.donemark'));
+        await act('history-back'); await wait(160);
+        ok('return keeps search, filter and row focus', one('#hq').value === 'OP-1' && one('#hfilter').value === 'partial' && document.activeElement?.dataset.id === 'op-1');
+        await act('history-reset');
+        ok('reset clears both', one('#hq').value === '' && one('#hfilter').value === 'all');
+        ok('no implicit writes', noWrite());
+      }
+      if (s === 'interrupted17sb') {
+        await act('open-op'); await wait(160);
+        ok('a missing native result is unknown', /неизвестен/.test(one('.vendor').textContent) && /операция записана/.test(one('.recovery-step').textContent));
+        ok('no native retry, scan or restore without an outcome', !one('[data-act="scan-op"], [data-act="retry"], [data-act="restore"], [data-act="run"]'));
+        await act('history-program'); await wait(200);
+        ok('the next action only opens the program list and searches by name', one('#q')?.value === op.app.displayName && args('list_apps').length > 0 && noWrite());
+      }
+      if (s === 'protected17sb') {
+        await act('open-op'); await wait(120);
+        ok('protected result offers only a check before a helper session', !!one('[data-act="restore-check"]') && !one('[data-act="restore"], [data-act="restore-resume"], [data-act="retry"], [data-act="scan-op"]'));
+        await act('restore-check');
+        ok('the check routes to the protected store without starting a helper', args('restore_check')[0].protected === true && /помощника/.test(one('[data-check="unavailable"]')?.textContent) && !one('[data-act="restore-checked"]') && noWrite());
+        await act('modal-cancel'); await act('res-menu');
+        ok('purge is not offered for a read-only record', !!one('[data-act="export-report"]') && !one('[data-act="purge-ask"]'));
+      }
+      if (s === 'permanent17sb') {
+        await click('[data-act="open-op"][data-id="op-4"]');
+        ok('permanent is visible', one('[data-fact="permanent"] b')?.textContent === '1');
+        ok('no restore, resume, check, selection or purge for permanent only', !one('[data-act^="restore"], [data-act^="rtoggle"], [data-act="purge-ask"]'));
+        await act('res-menu');
+        ok('export remains but purge does not', !!one('[data-act="export-report"]') && !one('[data-act="purge-ask"]'));
+        ok('no requests to touch a permanent item', noWrite() && !args('restore_check').length);
+        dispatch(document.body, 'Escape'); await act('history-back');
+        window.__loadHook = (_, old) => ({ ...old, backupDeleted: 1795000000999,
+          items: old.items.map((i) => ({ ...i, quarantine: null, regBackup: null })), recovery: { ...old.recovery, remaining: 0, last: 'purge', next: 'none' } });
+        await act('open-op');
+        ok('a purged mixed history never shows restored out of zero or any restore action', !/из 0/.test(one('#main .subtitle')?.textContent) && !one('[data-act^="restore"]') && noWrite());
+      }
+      if (s === 'restore17sb') {
+        await act('open-op'); await act('restore-check');
+        ok('choice bound to visible stamps and store only', args('restore_check')[0].protected === false && args('restore_check')[0].items.map((i) => i.id).join() === '1,9,3,5,20' && args('restore_check')[0].items.every((i) => i.atMs === 1795000000100 + Number(i.id)));
+        ok('all four outcomes in a keyboard-scrollable dialog', many('.dialog [data-check]').length === 4 && one('.check-list').tabIndex === 0);
+        ok('checking neither writes nor focuses the confirmation', noWrite() && document.activeElement?.id === 'mcancel');
+        ok('dialog fits viewport', one('.dialog').getBoundingClientRect().bottom <= innerHeight && one('.dialog').scrollWidth <= one('.dialog').clientWidth);
+        await act('restore-recheck');
+        ok('another check still read-only', args('restore_check').length === 2 && noWrite());
+        dispatch(one('#mcancel'), 'Escape'); await wait(80);
+        await act('restore-resume');
+        ok('interrupted file at a taken name offers no restore', !one('[data-act="restore-checked"]') && !!one('[data-check="conflict"]') && noWrite());
+        await act('modal-cancel');
+        await act('restore');
+        ok('Restore all also checks and stops on a mixed set', !!one('[data-act="restore-checked"]') && noWrite());
+        await act('restore-checked');
+        ok('ready subset rechecked before a single restore', args('restore').length === 1 && args('restore')[0].items.map((i) => i.id).join() === '9,5' && args('restore')[0].protected === false && JSON.stringify(args('restore_check').at(-1)) === JSON.stringify(args('restore')[0]));
+        window.__checkHook = (_, result) => { result.rows[0].atMs++; return result; };
+        await act('restore');
+        ok('a stale response cannot substitute the newer stamp', args('restore').length === 1 && !one('.dialog'));
+        window.__checkHook = null;
+        window.__restoreHook = () => Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes');
+        window.__loadHook = (_, op) => ({ ...op, items: op.items.map((i) => i.candidateId === '9' ? { ...i, atMs: i.atMs + 1 } : i) });
+        await tick('9', '5'); await act('restore-sel'); await wait(120);
+        ok('a failed write keeps only choices with unchanged stamps', many('#reslist [data-act="rtoggle"]:checked').map((i) => i.dataset.id).join() === '5');
+      }
+      if (s === 'late17sb') {
+        let reply;
+        window.__historyHook = (list) => new Promise((resolve) => { reply = () => resolve(list.slice(1)); });
+        dispatch(document.body, 'F5'); await wait(60);
+        window.__historyHook = null;
+        dispatch(document.body, 'F5'); await wait(100);
+        reply(); await wait(80);
+        ok('an old history refresh cannot displace the newer one', rows().startsWith('op-1'));
+        window.__loadHook = (_, op) => new Promise((resolve) => { reply = () => resolve(op); });
+        await act('open-op'); filter('hfilter', 'locked'); reply(); await wait(80);
+        ok('changed filter cancels a late open', rows() === 'op-2');
+        window.__loadHook = null;
+        await act('history-reset'); await act('open-op');
+        window.__checkHook = (_, result) => new Promise((resolve) => { reply = () => resolve(result); });
+        await tick('9'); await act('restore-sel'); await tick('5'); reply(); await wait(100);
+        ok('a new choice cancels an outstanding check', noWrite() && many('#reslist [data-act="rtoggle"]:checked').length === 2);
+        await act('restore-sel'); dispatch(document.body, 'Escape'); reply(); await wait(100);
+        ok('Escape cancels the outstanding check', noWrite() && !one('.dialog'));
+        await act('restore-sel'); await act('history-back'); reply(); await wait(120);
+        ok('leaving the result cancels even a ready answer', !!one('#hlist') && !one('.dialog') && noWrite());
+      }
+      ok('no horizontal overflow', one('#main').scrollWidth <= one('#main').clientWidth && document.documentElement.scrollWidth <= innerWidth);
+      const report = document.createElement('pre'); report.id = 'selftest'; report.textContent = out.join('\n'); document.body.append(report);
+    } catch (e) {
+      const report = document.createElement('pre'); report.id = 'selftest'; report.textContent = (window.__out || []).concat('FAIL ' + e.stack).join('\n'); document.body.append(report);
+    }
     if (s === 'reskeyssb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
       const ae = () => document.activeElement; const is_ = (sel) => ae() && ae().matches(sel);
@@ -2877,8 +3073,9 @@
     if (['tracebefore', 'tracerunning', 'tracelaunch', 'tracedone'].includes(s)) await click('[data-act="trace-begin"]');
     if (s === 'tracedone') { await wait(200); await click('[data-act="trace-done"]'); }
     // per-item restore shots
-    if (RS.includes(s) && s !== 'reskeyssb') await click('[data-act="tab"][data-tab="history"]');
-    if (RS.includes(s) && !['rhist', 'reskeyssb'].includes(s)) { await click('[data-act="open-op"]'); await wait(200); }
+    if (RS.includes(s) && !s.endsWith('sb')) await click('[data-act="tab"][data-tab="history"]');
+    if (RS.includes(s) && !s.endsWith('sb') && !['rhist', 'history17'].includes(s)) { await click('[data-act="open-op"]'); await wait(200); }
+    if (s === 'check17' || s === 'check17none') await click('[data-act="restore-check"]');
     if (s === 'rsel1') await tick('1');
     if (s === 'rsel2' || s === 'rbusy') await tick('1', '2');
 

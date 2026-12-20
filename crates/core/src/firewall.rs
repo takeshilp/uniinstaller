@@ -303,40 +303,50 @@ pub fn remove(env: &Env, id: &str, text: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Restores one rule under its original id: `Restored` when the id already holds an equal rule, `Conflict` when it holds another, else a create (the
-/// sandbox writes the value back, the real system asks WMI) that is read back and must equal the backup in normalized form.
-pub fn restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, status: ItemStatus) -> (RestoreStatus, Option<String>) {
-    let (Target::FirewallRule { id }, Ident::Rule { text }) = (target, backup) else { return (RestoreStatus::Failed, Some("backup does not match the target".into())) };
+// Free, supported rules proceed to create. The preview stops here, including when a matching rule already exists.
+pub(crate) fn check_restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, status: ItemStatus) -> Result<Rule, (RestoreStatus, Option<String>)> {
+    let (Target::FirewallRule { id }, Ident::Rule { text }) = (target, backup) else { return Err((RestoreStatus::Failed, Some("backup does not match the target".into()))) };
     let fail = |why: String| (RestoreStatus::Failed, Some(format!("blocked: {why}")));
     // A manifest is user-writable: the backup is judged again, as `restore_system` does for services.
     let rule = match parse(text) {
         Ok(r) => r,
-        Err(f) => return fail(if f == TOO_LONG { f } else { format!("the rule uses {f}") }),
+        Err(f) => return Err(fail(if f == TOO_LONG { f } else { format!("the rule uses {f}") })),
     };
     if let Some(b) = static_problem(env, &rule) {
-        return fail(b.detail);
+        return Err(fail(b.detail));
     }
     let dir = match op.plan.as_ref().map(|p| (&p.install_dir_status, &p.install_dir)) {
         Some((DirStatus::Confirmed {}, Some(d))) => d.clone(),
-        _ => return fail("the operation has no confirmed program folder".into()),
+        _ => return Err(fail("the operation has no confirmed program folder".into())),
     };
     match app_of(&rule) {
         Ok(Some(app)) if hits(&app, &dir, true) => {}
-        _ => return fail("the rule allows a file outside the operation's folder".into()),
+        _ => return Err(fail("the rule allows a file outside the operation's folder".into())),
     }
     if !env.sandbox && !enabled() {
-        return (RestoreStatus::Failed, Some(NOT_ENABLED.into()));
+        return Err((RestoreStatus::Failed, Some(NOT_ENABLED.into())));
     }
     match read_rule(env, id) {
         Ok(Some(now)) => {
-            return match parse(&now) {
+            return Err(match parse(&now) {
                 Ok(n) if n == rule => (RestoreStatus::Restored, (status != ItemStatus::Removed).then(|| NOT_REMOVED.to_string())),
                 _ => (RestoreStatus::Conflict, Some(FW_EXISTS.into())),
-            };
+            });
         }
         Ok(None) => {}
-        Err(e) => return (RestoreStatus::Failed, Some(e.to_string())),
+        Err(e) => return Err((RestoreStatus::Failed, Some(e.to_string()))),
     }
+    Ok(rule)
+}
+
+/// Restores one rule under its original id: `Restored` when the id already holds an equal rule, `Conflict` when it holds another, else a create (the
+/// sandbox writes the value back, the real system asks WMI) that is read back and must equal the backup in normalized form.
+pub fn restore(env: &Env, op: &Operation, target: &Target, backup: &Ident, status: ItemStatus) -> (RestoreStatus, Option<String>) {
+    let rule = match check_restore(env, op, target, backup, status) {
+        Ok(rule) => rule,
+        Err(outcome) => return outcome,
+    };
+    let (Target::FirewallRule { id }, Ident::Rule { text }) = (target, backup) else { return (RestoreStatus::Failed, Some("backup does not match the target".into())) };
     let made = if env.sandbox {
         registry::open(&env.firewall_rules, winreg::enums::KEY_SET_VALUE).and_then(|k| registry::set_string(&k, id, text, false))
     } else {

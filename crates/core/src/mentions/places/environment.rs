@@ -121,7 +121,10 @@ pub fn list_entries(c: &Candidate) -> Option<Vec<String>> {
 
 /// Only restore the whole backup over our own exact edit. Otherwise keep today's order,
 /// spelling and suffix, appending each still-missing original entry at most once.
-pub(in crate::mentions) fn restore(key: &RegPath, before: &RegVal, after: &RegVal) -> (RestoreStatus, Option<String>) {
+pub(in crate::mentions) fn restore_with(
+    key: &RegPath, before: &RegVal, after: &RegVal,
+    edit: impl FnOnce(&RegPath, &RegVal, &RegVal) -> std::io::Result<bool>,
+) -> (RestoreStatus, Option<String>) {
     use RestoreStatus::*;
     let Some(entries) = removed(before, after) else {
         return (Failed, Some("invalid Environment list backup".into()));
@@ -158,7 +161,7 @@ pub(in crate::mentions) fn restore(key: &RegPath, before: &RegVal, after: &RegVa
         }
         (new, Some("put at the end of the list".into()))
     };
-    match registry::edit_value(key, &live, &new) {
+    match edit(key, &live, &new) {
         Ok(true) => (Restored, detail),
         Ok(false) => conflict(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => conflict(),

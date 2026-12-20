@@ -139,9 +139,10 @@ store, the sandbox's `pstore` stand-in). It sits next to `operations\`, inherits
   unelevated side reads that file without the helper. An elevated window writes only the protected file and never the user store's.
 - **Older builds** ignore the file and delete after 90 days: a downgrade with "off" or "365" set deletes sooner. Release text: the stored period applies
   from the first start of 0.5; a downgrade ignores the settings.
-- **History row marks.** `OpSummary.retention_from_ms` (set by `ops::history`, one `metadata` per manifest, never stored) is when a backup starts to
-  age (`retention_from`); the GUI marks a row past due ("скоро удалится", "удалится при следующем запуске", or for a protected row seen without rights
-  "удалится после следующей работы с правами администратора") and one due within 7 days ("удалится после <date>").
+- **History row marks.** [History](recovery.md#retention-and-the-hold-decision) shows each store's effective policy and
+  calculates a date from `OpSummary.retention_from_ms` and its period. Past-due rows and rows due within seven days share
+  the expiring filter. A paused or unknown age has no date. The sweep still recalculates eligibility under the lock.
+  See the [hold decision](recovery.md#retention-and-the-hold-decision) for the downgrade constraint.
 - **Tests.** `settings.rs`: `rank_and_less_safe`, `effective_table` (own Missing, Ok, Corrupt against every other state; catches Corrupt read as the
   default, `min` for `max`, a missing other store read as the default), `read_table` (each Corrupt reason, the floor and the ceiling, 64 KB, a second hard
   link, a symlink where the account may make one, no file text in a reason), `set_is_exact_for_both_stores` (the critic's grid: `set` without

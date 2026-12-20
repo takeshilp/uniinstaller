@@ -3,7 +3,8 @@
 Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github.com/takeshilp/uniinstaller/releases/tag/v0.15.0)
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
-The [0.16 development notes](review.md) distinguish the local changes from the published release.
+See [0.16 review](review.md) and [0.17 recovery](recovery.md) for local development and verification.
+Neither development milestone changes the published baseline.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
 **what do I do if the operation stops halfway?** Make those answers visible before adding more places to search.
@@ -20,7 +21,7 @@ a large one needs a new trust boundary, storage contract or integration. They im
 | --- | --- | --- | --- | --- | --- |
 | A | 0.15.1 or next release | Reliable start and consistent packages | P0 | Small | Local tests and real guest runs |
 | B | 0.16 | Explain each choice and show its consequences | P0 | Medium | Review data exists, presentation gaps observed |
-| C | 0.17 | Find interrupted work and check recovery options | P0 | Large | Existing journals, needs and partial restore |
+| C | 0.17 | Find interrupted work and check recovery options | P0 | Large | [Recovery checks](recovery.md), dates and warnings only for C-3 |
 | D | 0.18 | Faster interaction at scale, same decisions | P1 | Medium | Warm timings and a synthetic UI comparison |
 | E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | Confirmed gap, storage design unproven |
 | F | 0.20 | Compare two inventories and share a private diagnostic summary | P1 | Medium | New proposal |
@@ -104,6 +105,9 @@ a hidden selection is visible in the count, and F5, back, keyboard and narrow-wi
 Use [safety](safety.md), [review fixtures](ui-mocks.md) and the [failure matrix](plan-validation.md#failure-tests).
 
 ## C. Make recovery predictable
+
+[Implementation and checks](recovery.md) cover C-1, C-2 and C-4. C-3 follows the date-and-warning option.
+Earlier writers do not enforce an operation hold.
 
 **C-1. History with next actions.** Add filters for interrupted, locked, restart requested, backup expiring, partially restored,
 permanent, and unreadable. Distinguish user and protected stores. Route each state to the existing safe action with an explanation.

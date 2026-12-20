@@ -1,4 +1,5 @@
 import { S } from './strings.js';
+import { backupWindow, historyMatches, checkedSelection } from './recovery.js';
 import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './review.js';
 
 const T = window.__TAURI__;
@@ -65,8 +66,14 @@ const fmtSize = (b) => {
   while (v >= 1024 && i < S.sizeUnits.length - 1) { v /= 1024; i++; }
   return `${nf.format(i === 0 ? v : Math.round(v * 10) / 10)} ${S.sizeUnits[i]}`;
 };
-const fmtDate = (ms) => new Date(ms).toLocaleString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const longYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : String(v ?? ''); };
+const dayOptions = { day: 'numeric', month: 'long', year: 'numeric' };
+const stampOptions = { ...dayOptions, hour: '2-digit', minute: '2-digit' };
+const fmtDate = (ms, formatter) => {
+  const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return S.unknown;
+  return formatter ? formatter.format(d) : d.toLocaleString('ru-RU', stampOptions);
+};
+const longYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('ru-RU', dayOptions) : String(v ?? ''); };
 const fmtYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? `${m[3]}.${m[2]}.${m[1]}` : esc(v ?? ''); };
 const letter = (name) => esc((name || '?').trim().charAt(0).toUpperCase());
 // Program icons as PNG data URLs by app id (null: none, the letter tile stays), fetched in page order, 4 at a time, after each render.
@@ -135,7 +142,7 @@ const state = {
   view: 'list', tab: 'programs',
   info: null, apps: null, appsError: null, query: '', menuBusy: false, menuError: '',
   details: null, detailsError: null,
-  history: null, historyError: null,
+  history: null, historyError: null, hfilter: 'all', hstore: 'all', fromHistory: null,
   browser: null, browserError: null, bquery: '', bclosed: new Set(), bdel: null, bbusy: false, busage: [],
   startup: null, startupError: null, squery: '', sshowSystem: false, sclosed: new Set(), sbusy: null, sdenied: null, sdel: null, sask: null, sigs: new Map(), sigBusy: false, sigFail: false,
   sort: loadSort(), hquery: '',
@@ -156,12 +163,17 @@ const state = {
   pick: null, batch: null, batchInterrupted: [],
   retention: null,
   bk: null, bkDraft: null, bkMsg: '', bkAsk: null, bkBusy: false,
-  rsel: null, rlinks: null,
+  rsel: null, rlinks: null, checking: null,
   rpWant: false, rpStatus: null, runPhase: null, pointFail: null,
   viaMgr: false, runMgr: null, winget: null, wingetErr: null, wingetBusy: false, wingetAuto: false, upg: null,
 };
 
-function set(patch) { Object.assign(state, patch); render(); }
+function set(patch) {
+  // A slow read must not start a restore after the user changed the selection, left the result or opened a different dialog.
+  if (state.checking && ['op', 'view', 'rsel', 'modal', 'busy', 'helper', 'menu', 'popover'].some((k) => k in patch && patch[k] !== state[k])) state.checking = null;
+  Object.assign(state, patch);
+  render();
+}
 // core errors are English texts; the ones that have a Russian text in S.errors show it, unknown ones show as they are
 // Errors reach the UI as English text of the core (or a localized Windows message). `humanError` gives the sentence the user sees; the raw text
 // stays reachable behind "Подробнее" (`rawOf`). An OS error is told by its number (`(os error N)` of std::io::Error), which is language independent.
@@ -377,16 +389,24 @@ function newReview(plan, op, previous = null) {
   };
   return { review, selected, expanded: new Set(), busage: [] };
 }
-const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
+const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => !i.noCopy && (i.quarantine || i.regBackup) && i.restore !== 'restored'));
 // a folder deleted part-way (PARTLY_DELETED) is back under its own name: scan again, a retry would not help; a no-copy delete stopped under its tomb (inProgress) is finished by the retry
 const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ((['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && i.detail !== 'PARTLY_DELETED') || (i.status === 'inProgress' && i.noCopy)) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
-// Per-item restore (docs/architecture.md): `state.rsel` is {opId, ids}; ids that cannot be restored any more are dropped when it is read.
+// Keep the choice across a refusal only for records with the same store, ID and timestamp.
 // `restoreDone` mirrors ops::restore_done (every item with a backup has an outcome); `interrupted` marks a restore that started and never saved its outcome.
 const restoreDone = (op) => { const b = op.items.filter((i) => i.quarantine || i.regBackup); return b.length > 0 && b.every((i) => i.restore); };
 const interrupted = (op) => (op.backupDeleted ? [] : op.items.filter((i) => i.restoreMs && !i.restore && (i.quarantine || i.regBackup)));
 const restorableNow = (op) => restorable(op).filter((i) => !pkgWaits(op, i));
-const rselOf = (op) => { const ok = new Set(restorableNow(op).map((i) => i.candidateId)); return new Set([...(state.rsel?.opId === op.id ? state.rsel.ids : [])].filter((id) => ok.has(id))); };
-const seen = (ids) => ids.map((id) => ({ id, atMs: state.op.items.find((i) => i.candidateId === id).atMs }));
+const rselOf = (op) => {
+  const sel = state.rsel;
+  if (!sel || sel.opId !== op.id || sel.protected !== !!op.protected) return new Set();
+  const live = new Map(restorableNow(op).map((i) => [i.candidateId, i.atMs]));
+  return new Set(sel.items.filter(({ id, atMs }) => live.has(id) && live.get(id) === atMs).map(({ id }) => id));
+};
+const seen = (ids) => {
+  const stamps = new Map(state.op.items.map((i) => [i.candidateId, i.atMs]));
+  return ids.map((id) => ({ id, atMs: stamps.get(id) }));
+};
 const purgeLeft = (op) => !!op.backupDeleted && op.items.some((i) => i.quarantine || i.regBackup); // a purge that did not finish
 // Locked files: `state.locks` is {opId, loading} | {opId, items} | {opId, error}; the holders come from the core, never from here.
 const lockedPath = (i) => i.target.type === 'path' && ['locked', 'accessDenied'].includes(i.status);
@@ -642,6 +662,9 @@ const packagesErrorLine = () => {
 const wingetLine = () => (state.wingetBusy ? `<p class="muted" role="status">${S.wingetReading}</p>` : state.wingetErr ? strip('info', S.errors[state.wingetErr] || S.wingetFailed, `<button class="btn secondary" data-act="winget-load">${S.retry}</button>`) : '');
 
 const backupNote = (s) => (s.backupDeleted ? (s.hasBackup ? S.purgeUnfinishedShort : S.backupDeletedShort) : s.backupBytes ? S.backupSize(fmtSize(s.backupBytes)) : '');
+const historyFiltered = () => state.hfilter !== 'all' || state.hstore !== 'all' || !!state.hquery;
+const historySelect = (id, label, options) => `<select id="${id}" aria-label="${esc(label)}">${Object.entries(options)
+  .map(([k, v]) => `<option value="${k}" ${k === state[id] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
 function viewHistory() {
   const head = `<div class="head"><div><h1 class="display">${S.historyTitle}</h1><p class="subtitle">${S.historySub}</p></div></div>`;
   let body;
@@ -649,8 +672,10 @@ function viewHistory() {
   else if (!state.history) body = loadingBlock(S.loadingHistory);
   else if (!state.history.length) body = `<div class="card muted">${S.historyEmpty}</div>`;
   else {
-    body = `<div class="search"><label class="sr" for="hq">${S.historySearch}</label>${ic('')}<input id="hq" type="search" autocomplete="off" placeholder="${S.historySearch}" title="${S.tipSearch}" value="${esc(state.hquery)}"></div>
-      <p class="count" id="hcount" role="status"></p><div id="hlist" data-rove="button.card.row, .card.row > .iconbtn" data-before="#hq"></div>`;
+    body = `<div class="toolbar" id="history-tools"><div class="search"><label class="sr" for="hq">${S.historySearch}</label>${ic('')}<input id="hq" type="search" autocomplete="off" placeholder="${S.historySearch}" title="${S.tipSearch}" value="${esc(state.hquery)}"></div>
+      ${historySelect('hfilter', S.historyFilter, S.historyFilters)}${historySelect('hstore', S.historyStore, S.historyStores)}</div>
+      <div class="hmeta"><p class="count" id="hcount" role="status"></p><button class="link" data-act="history-reset" ${historyFiltered() ? '' : 'hidden'}>${S.historyReset}</button></div>
+      <div id="hlist" data-rove="button.card.row, .card.row > .iconbtn" data-before="#hq"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${body}</div>`, bar: '' };
 }
@@ -929,48 +954,82 @@ async function loadBrowserUsage(plan) {
 // the one the core reports for it (`state.bk`); the row's age starts at `retentionFromMs`.
 // shortcut: the mark is computed here from the time the core reported and may differ from the sweep (another instance running, the protected
 // sweep only at the end of a helper session or in an elevated window); upgrade: let the core list what the next sweep would delete.
-function bkDue(op) {
-  const bk = state.bk;
-  if (!bk || op.retentionFromMs == null || !op.hasBackup || op.backupDeleted) return null;
-  const mine = !!op.protected === !!state.info.protected;
-  const eff = (mine ? bk.own : bk.other)?.effective;
-  if (!eff?.autoDelete) return null;
-  const at = op.retentionFromMs + eff.days * DAY_MS;
-  if (Date.now() > at) return { due: true, note: mine ? S.histDueOwn : op.protected ? S.histDueAdmin : S.histDueNormal };
-  return at - Date.now() <= 7 * DAY_MS ? { due: false, note: S.histDueAfter(new Date(at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })) } : null;
+function policyNote(w, day) {
+  if (!w) return '';
+  if (w.unknown) return S.historyRuleUnknown;
+  if (w.off) return S.historyManual;
+  const date = w.at ? fmtDate(w.at, day ?? new Intl.DateTimeFormat('ru-RU', dayOptions)) : '';
+  return [S.historyPolicy(w.days), !date ? S.historyNoDate : w.due ? S.historyExpired(date) : S.histDueAfter(date)].join(' · ');
 }
-const historyRow = (h) => {
-  if (h.type === 'broken') {
-    return `<div class="card row"><span class="tile sm warn">${ic('')}</span>
-      <span class="grow"><div class="name">${esc(h.id)}</div><div class="muted mono">${esc(h.path)}</div></span>
+function stepNote(r) {
+  if (!r) return '';
+  const last = S.historySteps[r.last];
+  return [last && S.historyStep(last), S.recoveryNext[r.next]].filter(Boolean).join(' · ');
+}
+const historyRow = ({ h, due }, stamp, day) => {
+  if (h.type === 'unavailable') {
+    return `<div class="card row hrow"><span class="tile sm warn">${ic('\uE7BA')}</span>
+      <span class="grow"><div class="name">${S.storeName(h.protected)}</div><div class="muted">${S.historyUnavailable}</div></span>
+      <button class="iconbtn" data-act="history-refresh" title="${S.historyRefresh}" aria-label="${S.historyRefresh}">${ic('\uE72C')}</button></div>`;
+  }
+  if (h.type === 'broken' || h.duplicate) {
+    return `<div class="card row hrow"><span class="tile sm warn">${ic('\uE7BA')}</span>
+      <span class="grow"><div class="name">${esc(h.op?.id || h.id)} · ${S.storeName(h.op?.protected ?? h.protected)}</div>
+      <div class="muted">${h.duplicate ? S.historyDuplicate : S.historyBroken}</div>${h.path ? `<div class="muted mono">${esc(h.path)}</div>` : ''}</span>
       ${pill(['danger', S.broken])}
-      <button class="iconbtn" data-act="folder" data-path="${esc(h.path)}" title="${S.openFolder}" aria-label="${S.openFolder}">${ic('')}</button></div>`;
+      ${h.path ? `<button class="iconbtn" data-act="folder" data-path="${esc(h.path)}" title="${S.openFolder}" aria-label="${S.openFolder}">${ic('\uE8B7')}</button>` : ''}</div>`;
   }
   if (h.type === 'upgrade') {
     const u = h.up;
     return `<button class="card row" data-act="open-upgrade" data-id="${esc(u.id)}">
       <span class="tile letter sm">${letter(u.name)}</span>
-      <span class="grow"><div class="name">${esc(u.name)}</div><div class="muted">${esc([fmtDate(u.startedMs), S.histUpgrade(u.fromVersion, u.toVersion)].join(' · '))}</div></span>
+      <span class="grow"><div class="name">${esc(u.name)}</div><div class="muted">${esc([fmtDate(u.startedMs, stamp), S.storeName(false), S.histUpgrade(u.fromVersion, u.toVersion)].join(' · '))}</div></span>
       ${pill(['muted', S.upgradePill])}${pill([u.status === 'done' ? 'accent' : u.status === 'failed' ? 'danger' : 'warn', S.upgradeStatus[u.status] || u.status])}${ic('\uE76C')}</button>`;
   }
-  const op = h.op, due = bkDue(op);
-  return `<button class="card row" data-act="open-op" data-id="${esc(op.id)}">
+  const op = h.op, r = op.recovery;
+  const warning = due?.due ? (due.mine ? S.histDueOwn : op.protected ? S.histDueAdmin : S.histDueNormal) : '';
+  const meta = [fmtDate(op.createdMs, stamp), S.storeName(op.protected), op.provision ? '' : S.objects(op.itemCount),
+    op.backupDeleted ? backupNote(op) : op.backupBytes ? S.historyEstimate(fmtSize(op.backupBytes)) : r?.captured ? S.historySettings : ''];
+  const badges = [
+    r?.interrupted && ['warn', S.historyInterrupted], due?.soon && ['warn', S.histDuePill], op.package && ['muted', S.srcStore], op.provision && ['muted', S.provHistPill],
+    op.forced && ['warn', S.forcedPill], op.uninstallerMissing && ['muted', S.noUninstallerOpPill], op.startup && ['muted', S.startupOpPill],
+    op.browser && ['muted', S.browserOpPill], r?.permanent && ['warn', S.noCopyPill[1]], S.opStatusPill[op.status] || ['muted', op.status],
+  ].filter(Boolean);
+  return `<button class="card row hrow" data-act="open-op" data-id="${esc(op.id)}" title="${esc(op.id)}" data-protected="${!!op.protected}">
     <span class="tile letter sm">${letter(op.appName)}</span>
-    <span class="grow"><div class="name">${esc(op.startup ? S.startupOpName : op.browser ? S.browserOpName : op.appName)}</div>
-      <div class="muted">${esc([fmtDate(op.createdMs), op.provision ? '' : S.objects(op.itemCount), backupNote(op), due?.note].filter(Boolean).join(' · '))}</div></span>
-    ${due?.due ? pill(['warn', S.histDuePill]) : ''}${op.package ? pill(['muted', S.srcStore]) : ''}${op.provision ? pill(['muted', S.provHistPill]) : ''}${op.protected ? pill(['muted', S.protectedPill]) : ''}
-    ${op.forced ? pill(['warn', S.forcedPill]) : ''}${op.uninstallerMissing ? pill(['muted', S.noUninstallerOpPill]) : ''}${op.startup ? pill(['muted', S.startupOpPill]) : ''}${op.browser ? pill(['muted', S.browserOpPill]) : ''}${pill(S.opStatusPill[op.status] || ['muted', op.status])}${ic('')}</button>`;
+    <span class="grow"><span class="htop"><span class="name">${esc(op.startup ? S.startupOpName : op.browser ? S.browserOpName : op.appName)}</span>
+      <span class="hbadges">${badges.map((b) => pill(b)).join('')}</span></span>
+      <span class="muted">${esc(meta.filter(Boolean).join(' · '))}</span>
+      ${due ? `<span class="muted${due.soon ? ' hwarn' : ''}">${esc([policyNote(due, day), warning].filter(Boolean).join(' · '))}</span>` : ''}
+      ${r && (r.interrupted || r.next !== 'none') ? `<span class="hnext">${esc(stepNote(r))}</span>` : ''}</span>${ic('\uE76C')}</button>`;
 };
 
-// The search and the total of the history: a plain filter by program name, the sum counts only backups that still exist.
+// Keep failures visible as separate rows. A duplicate operation ID is never resolved by guessing a store.
 function renderHistoryList() {
   const list = $('#hlist');
   if (!list || !state.history) return;
-  const q = state.hquery.trim().toLowerCase();
-  const rows = state.history.filter((h) => !q || (h.type === 'broken' ? h.id : h.type === 'upgrade' ? h.up.name : h.op.appName).toLowerCase().includes(q));
-  const bytes = state.history.reduce((n, h) => n + (h.type === 'ok' && !h.op.backupDeleted ? h.op.backupBytes || 0 : 0), 0);
-  $('#hcount').textContent = S.historyCount(rows.length) + (bytes ? S.historyTotal(fmtSize(bytes)) : '');
-  list.innerHTML = rows.length ? rows.map(historyRow).join('') : `<div class="card muted">${S.nothingFound}</div>`;
+  const q = state.hquery.trim().toLowerCase(), now = Date.now(), counts = new Map();
+  for (const h of state.history) {
+    const id = h.op?.id || h.id;
+    if (id) counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  const rows = [];
+  let bytes = 0, count = 0, incomplete = false;
+  for (const entry of state.history) {
+    // A name or state filter cannot rule out matches in a store we could not read.
+    if (entry.type === 'unavailable' && historyMatches(entry, '', state.hstore, 'all')) incomplete = true;
+    const h = counts.get(entry.op?.id || entry.id) > 1 ? { ...entry, duplicate: true } : entry;
+    const due = h.op && backupWindow(h.op, state.bk, state.info.protected, now);
+    if (!historyMatches(h, q, state.hstore, state.hfilter, due)) continue;
+    if (h.type !== 'unavailable') count++;
+    if (h.op && !h.op.backupDeleted) bytes += h.op.backupBytes || 0;
+    rows.push({ h, due });
+  }
+  $('#hcount').textContent = S.historyCount(count) + (bytes ? S.historyTotal(fmtSize(bytes)) : '') + (incomplete ? S.historyIncomplete : '');
+  $('[data-act="history-reset"]').hidden = !historyFiltered();
+  // One pair per render avoids two locale lookups per row and picks up time-zone changes on refresh.
+  const stamp = new Intl.DateTimeFormat('ru-RU', stampOptions), day = new Intl.DateTimeFormat('ru-RU', dayOptions);
+  list.innerHTML = rows.length ? rows.map((row) => historyRow(row, stamp, day)).join('') : `<div class="card muted">${incomplete ? S.historyNoMatch : S.nothingFound}</div>`;
   roveApply(list);
 }
 
@@ -2353,9 +2412,36 @@ function pkgStrips2(op) {
   if (l?.left && op.entryAfter === 'gone') out.push(strip('info', S.pkgLeft(l.left), `<button class="btn secondary" data-act="folder" data-path="${esc(l.left)}">${S.showInFolder}</button>`));
   return out.join('');
 }
+function recoveryPanel(op, nRest, nSelected) {
+  const r = op.recovery;
+  const summary = state.history?.find((h) => h.op?.id === op.id && !!h.op.protected === !!op.protected)?.op;
+  const eligible = !op.backupDeleted && restorable(op).length > 0;
+  // A new write moves the age anchor. Never reuse the date from a history row opened before it.
+  const snapshot = state.fromHistory?.snapshot === op && summary?.itemCount === op.items.length && summary.status === op.status
+    && !!summary.backupDeleted === !!op.backupDeleted ? summary : null;
+  const due = eligible && backupWindow(snapshot || { protected: op.protected, hasBackup: true }, state.bk, state.info.protected, Date.now());
+  const policy = [S.storeName(op.protected), eligible && op.backupBytes ? S.historyEstimate(fmtSize(op.backupBytes)) : '',
+    due?.days && !snapshot ? S.historyPolicy(due.days) : policyNote(due)].filter(Boolean);
+  const showDate = due?.days && !snapshot && !inBatch() && !r?.interrupted
+    ? ` <button class="link" data-act="history-date">${S.historyShowDate}</button>` : '';
+  const vendor = r && S.nativeOutcome[r.native];
+  const native = vendor ? [vendor, r.exitCode != null && S.recoveryCode(r.exitCode)].filter(Boolean).join(' · ') : '';
+  const count = (key) => r?.[key] ? `<span class="fact ${['permanent', 'locked', 'failed', 'unknown', 'conflicts', 'lost', 'restoreFailed', 'restoring'].includes(key) ? 'warn-fact' : ''}" data-fact="${key}">${S.recoveryFacts[key]} <b>${r[key].toLocaleString('ru-RU')}</b></span>` : '';
+  const facts = Object.keys(S.recoveryFacts).map(count).join('');
+  const inspect = r?.next === 'checkProgram' && !inBatch() ? `<button class="btn secondary" data-act="history-program" ${dis()}>${S.checkProgram}</button>` : '';
+  const button = nRest ? `<button class="btn secondary" data-act="restore-check" ${dis()} ${state.checking ? 'disabled' : ''}>${nSelected ? S.checkSelected : S.checkRestore}</button>` : '';
+  if (!r && !nRest) return '';
+  return `<section class="card recovery-summary">
+    ${native || r?.restart ? `<div class="vendor">${esc([native, r?.restart && r.native !== 'restart' && S.recoveryRestart].filter(Boolean).join(' · '))}</div>` : ''}
+    ${facts ? `<div class="recovery-facts">${facts}</div>` : ''}
+    <div class="recovery-step"><span class="grow">${esc([r?.partial && r.permanent && S.partialReason, stepNote(r)].filter(Boolean).join(' '))}</span>${inspect}${button}</div>
+    <div class="muted">${esc(policy.join(' · '))}${showDate}${due?.days ? `<br>${S.historyWarning}` : ''}</div>
+    ${state.checking ? `<div role="status">${S.checkProgress}</div>` : ''}
+  </section>`;
+}
 views.result = () => {
-  const op = state.op;
-  const failed = op.items.filter((i) => ['removed', 'notFound', 'reverted'].includes(i.status)).length;
+  const op = state.op, r = op.recovery;
+  const historyBack = fromHistory(op), backAction = historyBack ? 'history-back' : 'home';
   const verify = op.verify;
   const vLines = verify
     ? [verify.appStillListed ? S.verifyListed : S.verifyGone, verify.reappeared.length ? S.verifyReappeared(verify.reappeared.length) : S.verifyClean].slice(op.forced ? 1 : 0) : [];
@@ -2389,29 +2475,36 @@ views.result = () => {
       : `<div class="group-head rhead${ids.length < 2 ? ' nocheck' : ''}">${ids.length < 2 ? '' : `<input type="checkbox" data-act="rtoggle-group" data-group="${g}" ${nSel === ids.length ? 'checked' : ''} ${nSel && nSel < ids.length ? 'data-indet' : ''} aria-label="${title}">`}<h3 class="group-title">${title}</h3></div>`;
     return `<div class="card">${head}${its.map((i) => rowOf(i, lead)).join('')}</div>`;
   }).join('');
-  const nRest = restorableNow(op).length, nRetry = retryable(op).length;
-  const scanLabel = !op.backupDeleted && (['awaitingReview', 'running'].includes(op.status) || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
+  const readOnly = otherStore(op), nRest = restSet.size;
+  const nRetry = readOnly || intr.size ? 0 : retryable(op).length;
+  const needsRestart = op.native?.rebootRequired && state.info.bootMs <= op.native.endedMs;
+  const scanAllowed = !readOnly && !op.backupDeleted && !intr.size && !op.items.some((i) => i.status === 'inProgress')
+    && !op.native?.launchError && !needsRestart && !pkgUnsettled(op);
+  const canCheckRun = op.status === 'running' && (op.native || op.launch?.launcher || r?.native === 'notApplicable');
+  const scanLabel = scanAllowed && (op.status === 'awaitingReview' || canCheckRun || (op.status === 'pendingReboot' && !op.items.length) || op.items.some((i) => i.status === 'changed'));
   // A finished operation can be searched again (docs/restore.md "Rescan"): what the program or Windows left later is found, earlier items stay.
-  const rescan = !scanLabel && !op.backupDeleted && !intr.size && !pkgUnsettled(op) && ['completed', 'completedWithWarnings', 'partiallyCompleted', 'restored', 'partiallyRestored'].includes(op.status);
+  const rescan = !scanLabel && scanAllowed && ['completed', 'completedWithWarnings', 'partiallyCompleted', 'restored', 'partiallyRestored'].includes(op.status);
   // The apply freed rows that were blocked or dangling-to-be (docs/handlers.md, "Rescan hint"): the rescan leads, "Готово" steps back.
   const hint = rescan && op.verify?.rescanMayFind > 0;
   const item = (act, label, cls = '', off = '') => `<button role="menuitem" class="menuitem ${cls}" data-act="${act}" ${dis()} ${off ? `disabled title="${esc(off)}"` : ''}>${label}</button>`;
   const moreMenu = `<div class="menuwrap"><button class="btn secondary" data-act="res-menu" aria-haspopup="menu" aria-expanded="${state.menu === 'result'}" ${dis()}>${S.menuMore} ${ic('\uE70D')}</button>${state.menu === 'result'
-    ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${restorable(op).length || purgeLeft(op) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger', pkgUnsettled(op) ? S.purgeBlocked : '') : ''}</div>` : ''}</div>`;
-  const bar = `<div><div class="lbl">${rsel.size ? S.restoreSelLabel(rsel.size, nRest) : S.canRestore(nRest)}</div></div>
+    ? `<div class="menu up" id="resmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]">${item('export-report', S.exportReport)}${!readOnly && (restorable(op).length || purgeLeft(op)) ? item('purge-ask', purgeLeft(op) ? S.purgeFinish : S.purgeBackup, 'danger', pkgUnsettled(op) ? S.purgeBlocked : '') : ''}</div>` : ''}</div>`;
+  const label = readOnly && nRest ? S.readOnlyBackups : rsel.size ? S.restoreSelLabel(rsel.size, nRest) : S.canRestore(nRest);
+  const bar = `<div><div class="lbl">${label}</div></div>
     <div class="acts">${moreMenu}
     ${nRetry ? `<button class="btn secondary" data-act="retry" ${dis()}>${S.retryFailed}</button>` : ''}
-    ${rsel.size ? `<button class="btn secondary" data-act="restore-sel" ${dis()}>${S.restoreSel}</button>` : ''}
-    ${nRest ? `<button class="btn secondary" data-act="restore" ${dis()}>${S.restoreAll}</button>` : ''}
+    ${!readOnly && rsel.size ? `<button class="btn secondary" data-act="restore-sel" ${dis()} ${state.checking ? 'disabled' : ''}>${S.restoreSel}</button>` : ''}
+    ${!readOnly && nRest ? `<button class="btn secondary" data-act="restore" ${dis()} ${state.checking ? 'disabled' : ''}>${S.restoreAll}</button>` : ''}
     ${rescan ? `<button class="btn ${hint ? 'primary' : 'secondary'}" data-act="scan-op" ${dis()}>${S.rescanLeftovers}</button>` : ''}
     ${scanLabel ? `<button class="btn primary" data-act="scan-op" ${dis()}>${S.searchLeftovers}</button>` : `<button class="btn ${hint ? 'secondary' : 'primary'}" data-act="home">${S.done}</button>`}</div>`;
-  const intrStrip = intr.size ? strip('warn', S.restoreInterrupted, `<button class="btn secondary" data-act="restore-resume" ${dis()}>${S.restoreResume}</button>`) : '';
-  const clean = op.status === 'completed' && op.items.length > 0 && failed === op.items.length;
-  const html = `<div class="col"><button class="link back" data-act="home">${ic('\uE76B')} ${S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}${op.native?.uninstallerMissing ? ` ${pill(['muted', S.noUninstallerOpPill])}` : ''}${pkgBack(op) ? ` ${pill(['accent', S.reinstalledPill])}` : ''}</p>
+  const intrStrip = intr.size ? strip('warn', S.restoreInterrupted, !readOnly && interrupted(op).some((i) => restSet.has(i.candidateId)) ? `<button class="btn secondary" data-act="restore-resume" ${dis()} ${state.checking ? 'disabled' : ''}>${S.restoreResume}</button>` : '') : '';
+  const clean = op.status === 'completed' && op.items.length > 0 && r && !r.restart && !r.interrupted && !r.permanent
+    && r.quarantined + r.captured === op.items.length && !r.restored && !r.conflicts && !r.lost && !r.restoreFailed;
+  const html = `<div class="col"><button class="link back" data-act="${backAction}">${ic('\uE76B')} ${historyBack ? S.historyBack : S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}${op.native?.uninstallerMissing ? ` ${pill(['muted', S.noUninstallerOpPill])}` : ''}${pkgBack(op) ? ` ${pill(['accent', S.reinstalledPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
-    <p class="subtitle">${esc(op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.resultCounts(failed, op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
+    <p class="subtitle">${esc(!op.backupDeleted && op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.objects(op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
-    ${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${locksStrip(op)}${restartStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${folderStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
+    ${recoveryPanel(op, nRest, rsel.size)}${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${readOnly ? '' : locksStrip(op)}${restartStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${folderStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };
 };
 
@@ -2474,7 +2567,9 @@ function bkTotalText() {
   if (!state.history) return S.bkTotalLoading;
   const rows = state.history.filter((h) => h.type === 'ok' && h.op.hasBackup && !h.op.backupDeleted);
   const bytes = rows.reduce((n, h) => n + (h.op.backupBytes || 0), 0);
-  return S.bkTotal(rows.length, bytes ? fmtSize(bytes) : '');
+  const incomplete = state.history.some((h) => h.type === 'unavailable');
+  if (incomplete && !rows.length) return S.historyUnavailable;
+  return S.bkTotal(rows.length, bytes ? fmtSize(bytes) : '') + (incomplete ? S.historyIncomplete : '');
 }
 function fillBkSlots() {
   const t = $('#bktotal'), m = $('#bkmsg');
@@ -2485,11 +2580,13 @@ function fillBkSlots() {
 function bkFocusFallback() {
   ($('#popover input[name=bkdays]:checked:not(:disabled)') || $('#bkauto') || $('#popover button'))?.focus({ preventScroll: true });
 }
+let bkSeq = 0;
 async function bkReload() {
+  const request = ++bkSeq;
   try {
     const bk = await invoke('backup_settings');
-    if (JSON.stringify(bk) !== JSON.stringify(state.bk)) set({ bk });
-  } catch { /* the group stays as it was */ }
+    if (request === bkSeq && JSON.stringify(bk) !== JSON.stringify(state.bk)) set({ bk });
+  } catch { if (request === bkSeq && inHistory()) set({ bk: null }); }
 }
 function bkOpened() {
   state.bkMsg = '';
@@ -2499,7 +2596,7 @@ function bkOpened() {
 // What a save would change at the next start, by the history rows: the rows of both stores that become due and were not (the same safer-of-two rule).
 function bkImpact(ask) {
   const bk = state.bk;
-  if (!state.history) return null;
+  if (!state.history || state.history.some((h) => h.type === 'unavailable')) return null;
   const has = (t) => ask.targets.includes(t);
   const ownFile = bkValue(bk.own), othFile = bk.other ? bkValue(bk.other) : null;
   const ownAfter = has('own') ? ask.want : ownFile, othAfter = has('other') ? ask.want : othFile;
@@ -2678,7 +2775,7 @@ function modalHtml() {
   if (state.modal === 'bk-confirm') {
     const a = state.bkAsk, im = bkImpact(a);
     const turningOn = a.want.autoDelete && a.targets.some((t) => !bkValue(state.bk[t]).autoDelete);
-    const text = !im ? S.bkConfirmUnknown : im.n ? S.bkConfirmDue(im.n, im.bytes ? fmtSize(im.bytes) : '') : im.changed ? S.bkConfirmNone : S.bkConfirmNoChange;
+    const text = !im ? [state.history && S.bkIncomplete, S.bkConfirmUnknown].filter(Boolean).join(' ') : im.n ? S.bkConfirmDue(im.n, im.bytes ? fmtSize(im.bytes) : '') : im.changed ? S.bkConfirmNone : S.bkConfirmNoChange;
     return dialogHtml({ title: esc(S.bkConfirmTitle(turningOn)), body: `<div class="muted">${esc(text)}</div>`, goAct: 'bk-confirm-go', goLabel: S.bkConfirmGo, danger: true });
   }
   if (state.modal === 'startup-svc') {
@@ -2723,6 +2820,31 @@ function modalHtml() {
       title: esc(S.confirmCloseTitle(hs.length)),
       body: `<div class="cmd">${hs.map((h) => esc(`${holderName(h)}${h.image && h.image !== holderName(h) ? ` — ${h.image}` : ''}, PID ${h.pid}`)).join('<br>')}</div><div class="muted">${S.confirmCloseNote}</div>`,
       goAct: 'modal-close-go', goLabel: S.closeGo,
+    });
+  }
+  if (state.modal === 'restore-check') {
+    const { rows, ready, ids, uses, op } = state.rlinks;
+    const records = new Map(op.items.map((i) => [i.candidateId, resultCandidate(op, i)]));
+    const requested = new Set(ids);
+    const group = (kind) => {
+      const groupRows = rows.filter((r) => r.state === kind);
+      if (!groupRows.length) return '';
+      return `<section class="check-group" data-check="${kind}">
+        <h3>${esc(S.checkStates[kind])} · ${groupRows.length}</h3>
+        ${groupRows.map((r) => {
+          const rec = records.get(r.id);
+          const note = [!requested.has(r.id) && S.checkRequired, S.checkReasons[r.reason] || S.checkReasons.unverified].filter(Boolean).join(' · ');
+          return `<div class="check-record"><b>${esc(candName(rec))}</b><div class="muted">${esc(candWhere(rec))}</div><div>${esc(note)}</div></div>`;
+        }).join('')}</section>`;
+    };
+    const optional = uses.length ? `<section class="check-group"><h3>${S.checkOptional}</h3><div class="muted">${S.restoreUsesText}</div>
+      ${uses.map((l) => `<div class="check-record">${esc(candName(records.get(l.from)))} — ${esc(candWhere(records.get(l.to)))}</div>`).join('')}</section>` : '';
+    const body = `<div class="muted">${S.checkOnly}</div>${ready.length ? '' : `<p>${S.checkNone}</p>`}
+      <div class="check-list" tabindex="0" role="region" aria-label="${S.checkTitle}">${['conflict', 'unavailable', 'unknown', 'ready'].map(group).join('')}${optional}</div>`;
+    return dialogHtml({
+      title: S.checkTitle, body, goAct: ready.length ? 'restore-checked' : 'restore-recheck',
+      goLabel: ready.length ? S.checkReturn(ready.length) : S.checkAgain,
+      alt: ready.length ? `<button class="btn secondary" data-act="restore-recheck">${S.checkAgain}</button>` : '',
     });
   }
   if (state.modal === 'restore-links') {
@@ -3239,6 +3361,7 @@ const canNav = () => canLeave() && !(inBatch() && ['outcome', 'review', 'result'
 // The exit side effects of the current view and the state patch that ends it; who and orphans keep their report on purpose.
 function leaveCurrent() {
   switch (state.view) {
+    case 'result': return { fromHistory: null, rsel: null, rlinks: null, checking: null };
     case 'trace':
       if (state.trace?.phase !== 'done') invoke('trace_cancel').catch(() => {});
       return { trace: null };
@@ -3423,9 +3546,26 @@ function upgradeOutcome(up) {
   } });
 }
 
+let historySeq = 0;
+const inHistory = () => state.view === 'list' && state.tab === 'history';
+const fromHistory = (op) => !inBatch() && state.fromHistory?.id === op.id && state.fromHistory.protected === !!op.protected;
 async function loadHistory() {
+  const request = ++historySeq;
+  const anchor = state.fromHistory;
+  if (inHistory()) { ++openSeq; bkReload(); }
   set({ history: null, historyError: null });
-  try { set({ history: await invoke('history') }); } catch (e) { set({ historyError: String(e) }); }
+  try {
+    const history = await invoke('history');
+    if (request !== historySeq) return;
+    set({ history });
+    if (anchor && inHistory() && anchor === state.fromHistory) {
+      state.fromHistory = null;
+      const row = [...document.querySelectorAll('#hlist [data-act="open-op"]')].find((el) => el.dataset.id === anchor.id && el.dataset.protected === String(anchor.protected));
+      $('#main').scrollTop = anchor.top;
+      (row || $('#hq'))?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: 'nearest' });
+    }
+  } catch (e) { if (request === historySeq) set({ historyError: String(e) }); }
 }
 
 // Select a program into the panel. `reveal` is for a program found elsewhere (a window answer, a trace, a forced removal): the filters that would
@@ -3609,37 +3749,55 @@ async function runOp(cmd, args, kind) {
 // Restore goes through the items as they were shown (`seen`): the core refuses when the operation changed since, or when a needed folder or key
 // is missing from the request. After a refusal the operation is read again so the screen shows what is true, and the error stays.
 async function restoreRun(ids) {
-  const opId = state.op.id, prev = state.view, items = seen(ids);
+  const opId = state.op.id, wasProtected = !!state.op.protected, prev = state.view, items = seen(ids);
   set({ modal: null, rlinks: null, busy: true, view: 'working', working: { title: S.workTitle.restore, sub: S.workSub(state.op.app.displayName, items.length) } });
   try {
-    const op = await invoke('restore', { opId, items });
+    const op = await invoke('restore', { opId, protected: wasProtected, items });
     set({ op, plan: op.plan, view: 'result', busy: false, closeInfo: null, working: null, rsel: null });
     loadLocks(op);
   } catch (e) {
     const error = errText(e);
-    try { const op = await invoke('load_op', { opId }); set({ op, plan: op.plan, view: 'result', busy: false, working: null, error }); loadLocks(op); }
+    try {
+      const op = await invoke('load_op', { opId });
+      if (op.id !== opId || !!op.protected !== wasProtected) return set({ view: prev, busy: false, working: null, rsel: null, error: S.checkChanged });
+      set({ op, plan: op.plan, view: 'result', busy: false, working: null, error });
+      loadLocks(op);
+    }
     catch { set({ view: prev, busy: false, working: null, error }); }
   }
 }
-// What the chosen items drag along is asked first (a read-only call); nothing to add restores at once.
-async function restoreAsk(ids) {
+// A preview never calls restore. A requested restore also checks first. Any new dependency needs fresh consent.
+async function restoreAsk(ids, preview = false, declined = []) {
+  const op = state.op;
+  if (state.view !== 'result' || state.busy || state.checking || !ids.length) return;
+  const eligible = new Set(restorableNow(op).map((i) => i.candidateId));
+  if (ids.some((id) => !eligible.has(id))) return set({ error: S.checkChanged, modal: null, rlinks: null });
+  const items = seen(ids), checking = {};
+  set({ checking, modal: null, rlinks: null });
   try {
-    const l = await invoke('restore_links', { opId: state.op.id, ids });
-    if (!l.needs.length && !l.uses.length) restoreRun(ids); else set({ modal: 'restore-links', rlinks: { ids, needs: l.needs, uses: l.uses } });
-  } catch (e) { fail(e); }
+    const result = await invoke('restore_check', { opId: op.id, protected: !!op.protected, items });
+    if (state.checking !== checking || state.op !== op) return;
+    const check = checkedSelection(op, ids, result);
+    if (!check) return set({ checking: null, error: S.checkChanged });
+    if (preview || check.rows.some((r) => r.state !== 'ready')) return set({ checking: null, modal: 'restore-check', rlinks: check });
+    if (check.needs.length || check.uses.some((l) => !declined.includes(l.to))) return set({ checking: null, modal: 'restore-links', rlinks: check });
+    state.checking = null;
+    return restoreRun(ids);
+  } catch (e) {
+    if (state.checking === checking) set({ checking: null, error: errText(e) });
+  }
 }
-// "With them": the chosen items, their needed folders and keys and (when asked) the folders their services and tasks run from. An added item can need
-// a folder or key of its own, so the links are asked again until nothing new comes up.
-async function restoreWithLinks(withUses) {
-  const { ids, needs, uses } = state.rlinks, all = new Set([...ids, ...needs.map((l) => l.to), ...(withUses ? uses.map((l) => l.to) : [])]);
-  try {
-    for (let n = 0; n < 4; n++) {
-      const more = (await invoke('restore_links', { opId: state.op.id, ids: [...all] })).needs.map((l) => l.to).filter((id) => !all.has(id));
-      if (!more.length) break;
-      more.forEach((id) => all.add(id));
-    }
-  } catch (e) { set({ modal: null, rlinks: null }); fail(e); return; }
-  restoreRun([...all]);
+function restoreWithLinks(withUses) {
+  const { op, ids, needs, uses } = state.rlinks;
+  if (state.op !== op) return set({ modal: null, rlinks: null, error: S.checkChanged });
+  const optional = uses.map((l) => l.to);
+  const all = new Set([...ids, ...needs.map((l) => l.to), ...(withUses ? optional : [])]);
+  restoreAsk([...all], false, withUses ? [] : optional);
+}
+function checkedAction(preview) {
+  const c = state.rlinks;
+  if (!c || state.op !== c.op) return set({ modal: null, rlinks: null, error: S.checkChanged });
+  restoreAsk(preview ? c.ids : c.ready, preview);
 }
 // Registers the removed package again while Windows still stores it; with the data, the kept folder comes back by swap (docs/store-apps.md, D10).
 async function pkgReinstall(withData) {
@@ -3655,7 +3813,7 @@ async function pkgReinstall(withData) {
     catch { set({ view: 'result', busy: false, working: null, error }); }
   }
 }
-const setRsel = (ids, on) => { const s = rselOf(state.op); ids.forEach((id) => (on ? s.add(id) : s.delete(id))); set({ rsel: { opId: state.op.id, ids: s } }); };
+const setRsel = (ids, on) => { const s = rselOf(state.op); ids.forEach((id) => (on ? s.add(id) : s.delete(id))); set({ rsel: { opId: state.op.id, protected: !!state.op.protected, items: seen([...s]) } }); };
 const restorableIn = (g) => restorableNow(state.op).filter((i) => itemGroup(state.op, i) === g).map((i) => i.candidateId);
 
 // Who holds the files of the locked items. An answer (or an error) that is not the latest request, or is for another operation, is dropped.
@@ -3895,7 +4053,8 @@ const actions = {
     if (!u) return;
     try { await navigator.clipboard.writeText(u); set({ toast: { text: S.copied } }); } catch { set({ toast: { text: S.copyManual } }); }
   },
-  home: () => set({ ...leaveCurrent(), view: 'list', tab: 'programs', popover: false }),
+  home: () => state.view === 'result' && fromHistory(state.op) ? actions['history-back']()
+    : set({ ...leaveCurrent(), view: 'list', tab: 'programs', popover: false, fromHistory: null }),
   tab: (el) => {
     const tab = el.dataset.tab;
     if (!leave()) return;
@@ -3928,13 +4087,36 @@ const actions = {
   'open-upgrade': async (el) => {
     try { upgradeOutcome(await invoke('upgrade_record', { id: el.dataset.id })); } catch (e) { fail(e); }
   },
+  'history-date': () => {
+    const { id, protected: protectedStore } = state.op;
+    if (!leave()) return;
+    set({ view: 'list', tab: 'history', hquery: id, hfilter: 'all', hstore: protectedStore ? 'protected' : 'user' });
+    loadHistory();
+  },
+  'history-program': () => {
+    const query = state.op.app.displayName;
+    if (!leave()) return;
+    topList();
+    set({ view: 'list', tab: 'programs', source: 'all', query, fromHistory: null, rsel: null, rlinks: null });
+    loadApps();
+  },
+  'history-refresh': () => loadHistory(),
+  'history-reset': () => { ++openSeq; set({ hquery: '', hfilter: 'all', hstore: 'all' }); $('#hq')?.focus(); },
+  'history-back': () => { set({ view: 'list', tab: 'history', rsel: null, rlinks: null, menu: false }); loadHistory(); },
   'open-op': async (el) => {
-    const seq = ++openSeq;
+    const seq = ++openSeq, id = el.dataset.id, expected = el.dataset.protected === 'true';
+    const current = () => seq === openSeq && inHistory() && !state.modal && !state.busy;
     try {
-      const op = await invoke('load_op', { opId: el.dataset.id });
-      if (seq === openSeq && isProvOp(op)) await showProv(op);
-      else if (seq === openSeq) { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
-    } catch (e) { if (seq === openSeq) fail(e); }
+      const op = await invoke('load_op', { opId: id });
+      if (!current()) return;
+      if (op.id !== id || !!op.protected !== expected) return set({ error: S.checkChanged });
+      if (isProvOp(op)) await showProv(op);
+      else {
+        const fromHistory = { id, protected: expected, top: $('#main').scrollTop, snapshot: op };
+        set({ op, plan: op.plan, view: 'result', fromHistory, closeInfo: null, rsel: null, rlinks: null, locks: null });
+        loadLocks(op);
+      }
+    } catch (e) { if (current()) fail(e); }
   },
   folder: (el) => invoke('open_in_explorer', { path: el.dataset.path }).catch(() => {}),
   grant: async () => {
@@ -4005,8 +4187,8 @@ const actions = {
   'shared-export-open': (el) => sharedExportOpen(el.dataset.id),
   'shx-tick': (el) => { const n = new Set(state.shx.ticked); if (el.checked) n.add(el.dataset.id); else n.delete(el.dataset.id); set({ shx: { ...state.shx, ticked: n } }); },
   'shared-export-go': () => sharedExportGo(),
-  'modal-cancel': () => set({ modal: null }),
-  'modal-cancel-overlay': (el, e) => { if (e.target === el) set({ modal: null }); },
+  'modal-cancel': () => set({ modal: null, rlinks: null }),
+  'modal-cancel-overlay': (el, e) => { if (e.target === el) set({ modal: null, rlinks: null }); },
   'modal-run': () => startUninstall(),
   'modal-leftovers': () => startLeftovers(),
   'iw-tick': (el) => {
@@ -4089,9 +4271,15 @@ const actions = {
     if (op.status === 'pendingReboot' && !op.items.length) { set({ continuations: rest, op }); scanOp(op.id); }
     else { set({ continuations: rest, op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); }
   },
-  restore: () => restoreRun(restorableNow(state.op).map((i) => i.candidateId)),
+  restore: () => restoreAsk(restorableNow(state.op).map((i) => i.candidateId)),
+  'restore-check': () => {
+    const sel = rselOf(state.op);
+    restoreAsk(sel.size ? [...sel] : restorableNow(state.op).map((i) => i.candidateId), true);
+  },
+  'restore-recheck': () => checkedAction(true),
+  'restore-checked': () => checkedAction(false),
   'restore-sel': () => restoreAsk([...rselOf(state.op)]),
-  'restore-resume': () => restoreAsk(interrupted(state.op).map((i) => i.candidateId)),
+  'restore-resume': () => restoreAsk(interrupted(state.op).filter((i) => !pkgWaits(state.op, i)).map((i) => i.candidateId)),
   'rlinks-all': () => restoreWithLinks(true),
   'rlinks-only': () => restoreWithLinks(false),
   rtoggle: (el) => setRsel([el.dataset.id], el.checked),
@@ -4190,6 +4378,12 @@ document.addEventListener('click', (e) => {
 
 // the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
 document.addEventListener('change', (e) => {
+  if (['hfilter', 'hstore'].includes(e.target.id)) {
+    ++openSeq;
+    state[e.target.id] = e.target.value;
+    renderHistoryList();
+    $('#main').scrollTop = 0;
+  }
   if (e.target.id === 'rfilter') reviewFilter(state.review.query, e.target.value);
   if (e.target.name === 'theme') { setThemePref(e.target.value); renderPopover(); } // the page behind keeps its selection, scroll and work: only the panel is redrawn
   if (e.target.id === 'glassr') setGlassPct(e.target.value, true);
@@ -4208,7 +4402,7 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'rq' && !e.isComposing) reviewFilter(e.target.value, state.review.filter);
   if (e.target.id === 'glassr') { setGlassPct(e.target.value, false); const t = S.glassPct(e.target.value); $('#glassv').textContent = t; e.target.setAttribute('aria-valuetext', t); }
   if (e.target.id === 'q') { state.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
-  if (e.target.id === 'hq') { state.hquery = e.target.value; renderHistoryList(); }
+  if (e.target.id === 'hq') { ++openSeq; state.hquery = e.target.value; renderHistoryList(); }
   if (e.target.id === 'sq') { state.squery = e.target.value; renderStartupList(); }
   if (e.target.id === 'bq') { state.bquery = e.target.value; renderBrowserList(); }
   if (e.target.id === 'whopath' && state.who) state.who.path = e.target.value;
@@ -4269,6 +4463,7 @@ function goBack() {
   const v = state.view;
   if (v === 'list' || !canLeave()) return false;
   if (inBatch() && ['outcome', 'review', 'result'].includes(v)) actions['batch-show']();
+  else if (v === 'result' && fromHistory(state.op)) actions['history-back']();
   else if (v === 'batch') actions[state.batch.phase === 'confirm' ? 'batch-back' : 'batch-home']();
   else if (v === 'force') actions['force-cancel']();
   else if (v === 'finder') actions['finder-cancel']();
@@ -4278,12 +4473,14 @@ function goBack() {
 }
 
 function escapeKey(e) {
-  if (state.modal) return set({ modal: null });
+  if (state.checking) return set({ checking: null });
+  if (state.modal) return set({ modal: null, rlinks: null });
   if (state.menu) { const k = state.menu; set({ menu: false }); return $({ tools: '#moremenu', source: '#srcmenu', sort: '#sortmenu', result: '[data-act="res-menu"]' }[k])?.focus(); }
   if (state.popover) return set({ popover: false });
   if (state.view === 'result' && rselOf(state.op).size) return set({ rsel: null });
   const box = searchBox();
   if (box?.value) return setSearch(box, '');
+  if (inHistory() && historyFiltered()) return actions['history-reset']();
   if (state.view === 'review' && filteringReview()) return actions['review-reset']();
   if (state.view === 'list' && state.pick) return actions['pick-cancel']();
   if (editable(e.target)) return e.target.blur(); // a form field is only left, the typed text is not thrown away by the next Escape

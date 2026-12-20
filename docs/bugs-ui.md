@@ -2,6 +2,19 @@
 
 The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, how it was verified.
 
+## Filtering hid an unreadable history store (2026-12-20)
+- **Symptom.** The expiring filter and a name search could show apparently complete totals or an empty result after a read failure.
+- **Cause.** The warning depended on the error row surviving the state and text filters.
+- **Fix.** Derive coverage from the selected stores before matching text and states. An empty search names the limitation.
+- **Verified.** `history17sb` reproduced both cases and checks that switching to the readable store clears the warning.
+
+## Already missing objects were counted as removed (2026-12-20)
+- **Symptom.** A completed operation could show that every object had been removed even if a path was already absent.
+- **Cause.** The result counter grouped `notFound` with `removed` and `reverted` and reused that count for the success mark.
+- **Fix.** The window, history and report use the core's separate removal and restore facts. Already missing objects
+  have their own count and cannot contribute to the success mark.
+- **Verified.** `report_history_and_journal_agree_on_mixed_outcomes_without_counting_a_missing_file` and `history17sb`.
+
 ## A delayed result refresh could replace the plan after F5 (2026-12-20)
 - **Symptom.** The review showed fresh IDs but submitted the previous plan time. The core would refuse that stale request.
 - **Cause.** The startup retention sweep refreshed a result by operation ID alone. A rescan preserves the ID and replaces the plan.

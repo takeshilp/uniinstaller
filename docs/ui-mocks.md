@@ -2,6 +2,9 @@
 
 What each feature's harness mock holds and what its self-test checks (split from `docs/ui.md` on 2026-12-16, which was past 40 KB). Screenshots, the harness commands, the UI style and the redesign notes are in `docs/ui.md`.
 
+The [0.17 recovery fixtures](recovery.md#checks) cover history filters, both store identities, missed and late responses,
+mixed and permanent outcomes, an interrupted native run and refusal to restore through an unavailable helper.
+
 The [0.16 review fixtures and commands](review.md#checks) cover the summary, grouped selections, filters, rights, confirmations
 and rescan changes. The same section lists natural sorting, delayed icon responses and the minimum-window keyboard test.
 

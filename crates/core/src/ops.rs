@@ -35,6 +35,8 @@ mod manager_run;
 pub use manager_run::*;
 mod leftovers;
 pub use leftovers::*;
+pub mod recovery;
+pub mod restore_check;
 
 // shortcut: `OP_LOCK` is per process and `lock_op`'s file lock is per operation: a window that holds an operation's lock longer than
 // `OP_BUSY_WAIT` (an uninstaller run, a Restart Manager shutdown) makes another window answer `OP_BUSY` instead of waiting; what stays
@@ -187,6 +189,15 @@ pub fn load_routed(own: &Env, other: &crate::store::Other, op_id: &str) -> Resul
 // quarantine, or restore by copy plus inherit.
 pub fn save(env: &Env, op: &Operation) -> Result<()> {
     valid_op_id(&op.id)?;
+    // Display projections must never survive a round trip through a journal.
+    let mut stored;
+    let op = if op.recovery.is_some() || op.protected || op.backup_bytes != 0 {
+        stored = op.clone();
+        stored.protected = false;
+        stored.backup_bytes = 0;
+        stored.recovery = None;
+        &stored
+    } else { op };
     let dir = op_dir(env, &op.id);
     fs::create_dir_all(&dir)?;
     let tmp = dir.join("manifest.json.tmp");
@@ -453,14 +464,19 @@ pub fn export_plan(env: &Env, plan: &Plan) -> Result<PathBuf> {
 
 /// `data_dir\reports\<op>.json`, registry backups and payloads stripped.
 pub fn export_report(env: &Env, op_id: &str) -> Result<PathBuf> {
-    export_op(env, load(env, op_id)?)
+    let mut op = load(env, op_id)?;
+    op.protected = env.protected;
+    export_op(env, op)
 }
 
 /// `export_report` for an operation loaded from another store (the protected one): the report goes into `env`'s own `reports\`.
-pub fn export_op(env: &Env, mut op: Operation) -> Result<PathBuf> {
+pub fn export_op(env: &Env, op: Operation) -> Result<PathBuf> {
     let op_id = op.id.clone();
     valid_op_id(&op_id)?;
+    let protected = op.protected;
+    let mut op = recovery::present(op, protected);
     for i in &mut op.items {
+        i.payload_id = None;
         i.reg_backup = None;
         strip_target(&mut i.target);
     }
@@ -646,6 +662,7 @@ fn create_with(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forc
         protected: false,
         backup_deleted: None,
         backup_bytes: 0,
+        recovery: None,
         links: vec![],
         restore_point: None,
         startup: None,
@@ -1351,6 +1368,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             displaced: None,
             no_copy: None,
             unblocked_ms: None,
+            payload_id: None,
             task_folder: None,
         };
         // Revalidate right before acting; fail closed.
@@ -1450,6 +1468,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 fs::create_dir_all(&qdir)?;
                 let name = path.file_name().map(|n| safe_file_name(&n.to_string_lossy())).unwrap_or_default();
                 rec.quarantine = Some(quarantine_slot(&qdir, &op.items, op.items.len(), &name)?);
+                rec.payload_id = path_id(&ident);
                 rec.size = Some(c.size);
             }
             Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => rec.reg_backup = Some(ident.clone()),
@@ -1505,6 +1524,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                     rec.reg_backup = None;
                     rec.unblocked_ms = None;
                 }
+                rec.payload_id = None;
                 rec.quarantine = None; // nothing was moved
                 rec.no_copy = None; // nothing was deleted
             }
@@ -1535,6 +1555,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 rec.status = io_status(&e);
                 rec.detail = Some(e.to_string());
                 if matches!(c.target, Target::Path { .. }) {
+                    rec.payload_id = None;
                     rec.quarantine = None; // nothing was moved
                     rec.no_copy = None; // nothing was deleted: the rename or the open failed first
                 }
@@ -1863,6 +1884,7 @@ fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> 
     }
     for i in &mut op.items {
         i.quarantine = None;
+        i.payload_id = None;
         i.displaced = None;
         i.reg_backup = None;
         strip_target(&mut i.target);
@@ -1967,7 +1989,7 @@ pub const RESTORED_WITH_KEY: &str = "came back with its key";
 
 /// Whether the record lists a quarantine payload or a registry, service or task backup.
 fn backed_up(i: &ItemRecord) -> bool {
-    i.quarantine.is_some() || i.reg_backup.is_some()
+    i.no_copy.is_none() && (i.quarantine.is_some() || i.reg_backup.is_some())
 }
 
 /// Restore order: paths shallow first (a folder before the files inside it), then keys shallow first, then values and reverts, then services
@@ -2007,6 +2029,48 @@ pub fn restore(env: &Env, op_id: &str) -> Result<Operation> {
     restore_locked(env, op, sel, true)
 }
 
+fn restore_together(op: &Operation, idx: usize) -> Option<String> {
+    op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == op.items[idx].candidate_id)).and_then(|c| c.together.clone())
+}
+
+// Both the read-only preview and the locked write bind the choice to the same records.
+fn restore_selection(op: &Operation, items: &[SeenItem]) -> Result<Vec<usize>> {
+    if items.is_empty() {
+        return Err(Error(RESTORE_NONE.into()));
+    }
+    use std::collections::{HashMap, HashSet};
+    let mut index = HashMap::with_capacity(op.items.len());
+    for (idx, record) in op.items.iter().enumerate() {
+        if index.insert(record.candidate_id.as_str(), idx).is_some() {
+            return Err(Error(RESTORE_CHANGED.into()));
+        }
+    }
+    let mut picked = HashSet::new();
+    let mut sel = Vec::new();
+    for s in items {
+        let Some(&idx) = index.get(s.id.as_str()).filter(|&&i| backed_up(&op.items[i])) else {
+            return Err(Error(RESTORE_UNKNOWN.into()));
+        };
+        if op.items[idx].at_ms != s.at_ms {
+            return Err(Error(RESTORE_CHANGED.into()));
+        }
+        if picked.insert(idx) {
+            sel.push(idx);
+        }
+    }
+    // A Chocolatey record comes back whole. Do not lose the request order or silently choose between duplicate IDs.
+    let groups: HashSet<_> = sel.iter().filter_map(|&i| restore_together(op, i)).collect();
+    if !groups.is_empty() {
+        for (i, item) in op.items.iter().enumerate() {
+            if backed_up(item) && !picked.contains(&i) && restore_together(op, i).is_some_and(|g| groups.contains(&g)) {
+                sel.push(i);
+            }
+        }
+    }
+    sel.retain(|&i| op.items[i].restore != Some(RestoreStatus::Restored));
+    Ok(sel)
+}
+
 /// Restores the chosen items, as they were shown: each is sent with the record's `at_ms`, and the whole call is refused when any record changed
 /// since, when an id is unknown or has no backup, or when a chosen item needs a container that is absent now and not chosen (`restore_links`).
 /// An item that is already `Restored` is skipped, so a replayed request does nothing. Nothing is saved by a refusal.
@@ -2016,40 +2080,7 @@ pub fn restore_items(env: &Env, op_id: &str, items: &[SeenItem]) -> Result<Opera
     let _g = lock_op(env, op_id)?;
     let op = load_generic(env, op_id)?;
     not_purged(&op)?;
-    if items.is_empty() {
-        return Err(Error(RESTORE_NONE.into()));
-    }
-    let mut seen: Vec<&SeenItem> = Vec::new();
-    for s in items {
-        match seen.iter().find(|x| x.id == s.id) {
-            // the same item sent twice with two versions of the record: one of them is stale
-            Some(x) if x.at_ms != s.at_ms => return Err(Error(RESTORE_CHANGED.into())),
-            Some(_) => {}
-            None => seen.push(s),
-        }
-        if seen.len() > op.items.len() {
-            return Err(Error(RESTORE_UNKNOWN.into()));
-        }
-    }
-    let mut sel: Vec<usize> = Vec::new();
-    for s in &seen {
-        let Some(idx) = op.items.iter().position(|i| i.candidate_id == s.id).filter(|&i| backed_up(&op.items[i])) else {
-            return Err(Error(RESTORE_UNKNOWN.into()));
-        };
-        if op.items[idx].at_ms != s.at_ms {
-            return Err(Error(RESTORE_CHANGED.into()));
-        }
-        sel.push(idx);
-    }
-    // the Chocolatey record comes back whole: the other items of a chosen item's group are taken too
-    let group_of = |idx: usize| op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == op.items[idx].candidate_id)).and_then(|c| c.together.clone());
-    let groups: Vec<String> = sel.iter().filter_map(|&i| group_of(i)).collect();
-    for (i, item) in op.items.iter().enumerate() {
-        if backed_up(item) && !sel.contains(&i) && group_of(i).is_some_and(|g| groups.contains(&g)) {
-            sel.push(i);
-        }
-    }
-    sel.retain(|&i| op.items[i].restore != Some(RestoreStatus::Restored));
+    let sel = restore_selection(&op, items)?;
     if sel.is_empty() {
         return Ok(op);
     }
@@ -2084,6 +2115,51 @@ fn restore_group(env: &Env, op: &Operation, id: &str, path: &Path) -> Group {
 }
 
 /// Puts one item back: the checks and the write of its kind, shared by every restore. None: the record lists no backup of its kind.
+// A later rescan can describe a new file under the old name. Only the plan that preceded this item can attest its ID.
+fn recorded_id(op: &Operation, item: &ItemRecord) -> Option<FileId> {
+    let plan = op.plan.as_ref().filter(|p| p.created_ms <= item.at_ms)?;
+    let candidate = plan.candidates.iter().find(|c| c.id == item.candidate_id && c.target == item.target)?;
+    path_id(&candidate.ident)
+}
+
+fn original_matches(op: &Operation, item: &ItemRecord, path: &Path) -> Option<bool> {
+    let expected = item.payload_id.or_else(|| recorded_id(op, item))?;
+    paths::file_id(path).ok().map(|now| now == expected)
+}
+
+const PAYLOAD_CHANGED: &str = "the quarantined object has changed";
+
+// An old plan is not a receipt for the object stored in quarantine (including a migrated backup).
+// shortcut: older writers omit payload_id. Check the kind on old records, require an item ID once those writers retire.
+fn payload_problem(item: &ItemRecord, q: &Path) -> Option<&'static str> {
+    let Target::Path { kind, .. } = item.target else { return Some(PAYLOAD_CHANGED) };
+    match crate::scan::path_kind(q) {
+        Some(actual) if actual != kind => return Some(PAYLOAD_CHANGED),
+        None => return Some(CANNOT_LOOK_BACKUP),
+        _ => {}
+    }
+    if let Some(expected) = item.payload_id {
+        match paths::file_id(q) {
+            Err(_) => return Some(CANNOT_LOOK_BACKUP),
+            Ok(now) if now != expected => return Some(PAYLOAD_CHANGED),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn absent_payload(op: &Operation, item: &ItemRecord, path: &Path) -> (RestoreStatus, Option<String>) {
+    match paths::look_link(path) {
+        paths::Look::File | paths::Look::Dir => match original_matches(op, item, path) {
+            Some(true) => (RestoreStatus::Restored, Some("was not moved".into())),
+            Some(false) => (RestoreStatus::Conflict, Some("target exists".into())),
+            None => (RestoreStatus::Failed, Some(CANNOT_LOOK_ORIGINAL.into())),
+        },
+        paths::Look::Absent => (RestoreStatus::Missing, Some("no payload and nothing at the original location".into())),
+        paths::Look::Unknown => (RestoreStatus::Failed, Some(CANNOT_LOOK_ORIGINAL.into())),
+    }
+}
+
 fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir: Option<&Path>) -> Option<(RestoreStatus, Option<String>)> {
     let item = op.items[idx].clone();
     match &item.target {
@@ -2095,6 +2171,8 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
                 if matches!(ql, paths::Look::File | paths::Look::Dir) {
                     if !is_inside(q, q_root) || !q.parent().is_some_and(is_canonical) {
                         Some((RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into())))
+                    } else if let Some(why) = payload_problem(&item, q) {
+                        Some((RestoreStatus::Failed, Some(why.into())))
                     } else if let Some(why) = restore_block(env, path, group, install_dir, Some(op), item.unblocked_ms.is_some()) {
                         Some((RestoreStatus::Failed, Some(why)))
                     } else {
@@ -2104,11 +2182,7 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
                     Some((RestoreStatus::Failed, Some(CANNOT_LOOK_BACKUP.into())))
                 } else {
                     // the payload is certainly not there: "was not moved" needs the original certainly there, "missing" needs both certainly gone
-                    match paths::look_link(path) {
-                        paths::Look::File | paths::Look::Dir => Some((RestoreStatus::Restored, Some("was not moved".into()))),
-                        paths::Look::Absent => Some((RestoreStatus::Missing, Some("no payload and nothing at the original location".into()))),
-                        paths::Look::Unknown => Some((RestoreStatus::Failed, Some(CANNOT_LOOK_ORIGINAL.into()))),
-                    }
+                    Some(absent_payload(op, &item, path))
                 }
             }
         },
@@ -2117,7 +2191,7 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
         t => match &item.reg_backup {
             None => None,
             Some(backup) => {
-                if let Some(result) = crate::mentions::review::restore_list(env, t, backup) {
+                if let Some(result) = crate::mentions::review::restore_list_with(env, t, backup, registry::edit_value) {
                     return Some(result);
                 }
                 // a lifted key or value (`ItemRecord.unblocked_ms`) was removed past exactly these blocks; the backup is the user's own capture
@@ -2147,7 +2221,7 @@ fn recover_interrupted(op: &mut Operation) {
             let (Target::Path { path, .. }, Some(q)) = (&i.target, &i.quarantine) else { return false };
             restore_interrupted(i)
                 && paths::look_link(q) == paths::Look::Absent
-                && op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == i.candidate_id)).and_then(|c| path_id(&c.ident)).is_some_and(|id| paths::file_id(path).is_ok_and(|now| now == id))
+                && original_matches(op, i, path) == Some(true)
         })
         .collect();
     for n in settled {
@@ -2256,6 +2330,11 @@ fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> R
 // shortcut whose target is still in quarantine is not flagged (its target is not stored); upgrade: store a shortcut's target at scan time
 // and add a `uses` link.
 pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks {
+    links_for(env, op, ids, false)
+}
+
+// The preview needs edges between chosen records too: a parent that cannot come back blocks its children.
+fn links_for(env: &Env, op: &Operation, ids: &[String], include_chosen: bool) -> RestoreLinks {
     let open = |i: &ItemRecord| backed_up(i) && i.restore != Some(RestoreStatus::Restored);
     let by_id = |id: &str| op.items.iter().find(|i| i.candidate_id == id && open(i));
     let mut chosen: Vec<&ItemRecord> = Vec::new();
@@ -2266,7 +2345,8 @@ pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks 
             chosen.push(i);
         }
     }
-    let is_chosen = |i: &ItemRecord| chosen.iter().any(|c| c.candidate_id == i.candidate_id);
+    let chosen_ids: std::collections::HashSet<_> = chosen.iter().map(|c| c.candidate_id.as_str()).collect();
+    let is_chosen = |i: &ItemRecord| chosen_ids.contains(i.candidate_id.as_str());
     // The containers that are gone now.
     let absent: Vec<&ItemRecord> = op
         .items
@@ -2291,10 +2371,12 @@ pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks 
     let mut work: Vec<&ItemRecord> = chosen.clone();
     while let Some(x) = work.pop() {
         for y in absent.iter().filter(|y| y.candidate_id != x.candidate_id && holds(y, x)) {
+            if include_chosen || !is_chosen(y) {
+                out.needs.push(Link { from: x.candidate_id.clone(), to: y.candidate_id.clone() });
+            }
             if is_chosen(y) {
                 continue;
             }
-            out.needs.push(Link { from: x.candidate_id.clone(), to: y.candidate_id.clone() });
             if !needed.iter().any(|n| n.candidate_id == y.candidate_id) {
                 needed.push(y);
                 work.push(y);
@@ -2330,27 +2412,38 @@ pub fn restore_links(env: &Env, op: &Operation, ids: &[String]) -> RestoreLinks 
 // shortcut: a service restored while its program file is still in quarantine skips the TrustedInstaller owner check (`program_protected` checks
 // only an existing file); not reachable from user-writable data (an elevated restore reads only the protected store, and a user-store
 // operation cannot create a service without rights); upgrade: keep the owner SID in the backup and check it at restore.
-fn restore_system(env: &Env, t: &Target, backup: &Ident, folder: Option<&TaskFolder>) -> (RestoreStatus, Option<String>) {
-    let blocked = |bs: Vec<Block>| (RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&bs))));
+fn system_restore_block(env: &Env, t: &Target, backup: &Ident) -> Option<String> {
+    let blocked = |bs: Vec<Block>| Some(format!("blocked: {}", first_block(&bs)));
     match (t, backup) {
         (Target::Service { name }, Ident::Service { node, .. }) => {
             if !node.name.eq_ignore_ascii_case(name) {
-                return (RestoreStatus::Failed, Some("blocked: the backup is of another service".into()));
+                return Some("blocked: the backup is of another service".into());
             }
             let s = sysobj::svc_of_node(name, node, &env.folders.windows_dir);
             let bs = service_blocks(&s, &[], program_protected(env, &sysobj::service_binary(&s, &env.folders.system_dir)));
             if !bs.is_empty() {
                 return blocked(bs);
             }
-            sysobj::recreate_service(env, name, node)
+            None
         }
-        (Target::Task { path }, Ident::Task { xml, actions, enabled }) => {
+        (Target::Task { path }, Ident::Task { actions, enabled, .. }) => {
             let bs = task_blocks(&sysobj::Task { path: path.clone(), actions: actions.clone(), dirs: vec![], other: 0, enabled: *enabled, info: Default::default() });
             if !bs.is_empty() {
                 return blocked(bs);
             }
-            sysobj::recreate_task(env, path, xml, actions, *enabled, folder)
+            None
         }
+        _ => Some("backup does not match the target".into()),
+    }
+}
+
+fn restore_system(env: &Env, t: &Target, backup: &Ident, folder: Option<&TaskFolder>) -> (RestoreStatus, Option<String>) {
+    if let Some(reason) = system_restore_block(env, t, backup) {
+        return (RestoreStatus::Failed, Some(reason));
+    }
+    match (t, backup) {
+        (Target::Service { name }, Ident::Service { node, .. }) => sysobj::recreate_service(env, name, node),
+        (Target::Task { path }, Ident::Task { xml, actions, enabled }) => sysobj::recreate_task(env, path, xml, actions, *enabled, folder),
         _ => (RestoreStatus::Failed, Some("backup does not match the target".into())),
     }
 }
@@ -2527,6 +2620,7 @@ pub fn summary(op: &Operation) -> OpSummary {
         app_name: op.app.display_name.clone(),
         status: op.status,
         item_count: op.items.len(),
+        recovery: Some(recovery::describe(op)),
         forced: op.forced.is_some(),
         continue_after_reboot: op.continue_after_reboot,
         protected: op.protected,
@@ -2549,7 +2643,20 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
     let mut out: Vec<(u64, HistoryEntry)> = Vec::new();
     // no `ops` folder yet: no operations, but upgrade records may exist
     // an unreadable folder is an error, not an empty history
-    for e in paths::read_dir_opt(&ops_dir(env))?.into_iter().flatten().flatten() {
+    let entries = match fs::read_dir(ops_dir(env)) {
+        Ok(rd) => Some(rd),
+        // The general scan helper also treats an invalid directory as absent. Here it is a visible store failure.
+        Err(e) if matches!(e.raw_os_error(), Some(2 | 3)) && paths::look_link(&env.data_dir) != paths::Look::File => None,
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries.into_iter().flatten() {
+        let e = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                out.push((u64::MAX, HistoryEntry::Unavailable { protected: env.protected, error: e.to_string() }));
+                continue;
+            }
+        };
         let id = e.file_name().to_string_lossy().to_string();
         // a folder that cannot be looked at is still listed (as a broken row), never hidden
         if valid_op_id(&id).is_err() || paths::look(&e.path()) == paths::Look::File {
@@ -2563,7 +2670,7 @@ pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
                 row.retention_from_ms = manifest_written_ms(env, &id).and_then(|w| retention_from(&op, w));
                 out.push((op.created_ms, HistoryEntry::Ok { op: row }));
             }
-            Err(err) => out.push((num, HistoryEntry::Broken { id, path: manifest_path(env, &e.file_name().to_string_lossy()), error: err.0 })),
+            Err(err) => out.push((num, HistoryEntry::Broken { id, path: manifest_path(env, &e.file_name().to_string_lossy()), error: err.0, protected: env.protected })),
         }
     }
     // winget upgrade records (docs/package-managers.md) live in the user store only
@@ -2580,6 +2687,7 @@ fn history_key(h: &HistoryEntry) -> u64 {
         HistoryEntry::Ok { op } => op.created_ms,
         HistoryEntry::Broken { id, .. } => id.get(3..).and_then(|n| n.parse().ok()).unwrap_or(0),
         HistoryEntry::Upgrade { up } => up.started_ms,
+        HistoryEntry::Unavailable { .. } => u64::MAX,
     }
 }
 
@@ -2587,8 +2695,10 @@ fn marked_history(env: &Env, protected: bool) -> Result<Vec<HistoryEntry>> {
     Ok(history(env)?
         .into_iter()
         .map(|mut h| {
-            if let HistoryEntry::Ok { op } = &mut h {
-                op.protected = protected;
+            match &mut h {
+                HistoryEntry::Ok { op } => op.protected = protected,
+                HistoryEntry::Broken { protected: p, .. } | HistoryEntry::Unavailable { protected: p, .. } => *p = protected,
+                _ => {}
             }
             h
         })
@@ -2597,9 +2707,14 @@ fn marked_history(env: &Env, protected: bool) -> Result<Vec<HistoryEntry>> {
 
 /// The same read-only history for the window and the plain CLI, including broken records.
 pub fn combined_history(own: &Env, other: &crate::store::Other) -> Result<Vec<HistoryEntry>> {
-    let mut all = marked_history(own, own.protected)?;
+    // A read failure in one store must not hide the other store or appear to be an empty history.
+    let read = |env: &Env, protected| marked_history(env, protected)
+        .unwrap_or_else(|e| vec![HistoryEntry::Unavailable { protected, error: e.0 }]);
+    let mut all = read(own, own.protected);
     if let Some(e) = &other.env {
-        all.extend(marked_history(e, other.protected)?);
+        all.extend(read(e, other.protected));
+    } else {
+        all.push(HistoryEntry::Unavailable { protected: !own.protected, error: "the other store is not available".into() });
     }
     all.sort_by_key(|h| std::cmp::Reverse(history_key(h)));
     Ok(all)
@@ -2612,7 +2727,7 @@ mod tests {
     /// A broken manifest sorts by the number in its id, a readable one by its creation time.
     #[test]
     fn history_sort_key() {
-        let broken = |id: &str| HistoryEntry::Broken { id: id.into(), path: PathBuf::new(), error: String::new() };
+        let broken = |id: &str| HistoryEntry::Broken { id: id.into(), path: PathBuf::new(), error: String::new(), protected: false };
         assert_eq!(history_key(&broken("op-1700")), 1700);
         assert_eq!(history_key(&broken("x")), 0);
     }
@@ -2784,6 +2899,7 @@ mod tests {
             displaced: None,
             no_copy: None,
             unblocked_ms: None,
+            payload_id: None,
             task_folder: None,
         }
     }
@@ -2799,6 +2915,7 @@ mod tests {
             protected: false,
             backup_deleted: None,
             backup_bytes: 0,
+            recovery: None,
             removal_started: None,
             links: vec![],
             restore_point: None,

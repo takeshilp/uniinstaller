@@ -3,6 +3,8 @@
 Roadmap item 2a (owner, 2026-12-04): restore single items of an operation, on the result screen and in History's operation view, not only the whole operation.
 Built in slices on the branch `claude/per-item-restore`: the per-operation lock, the model and statuses, the core, the helper request and Tauri commands, the GUI, the lab.
 
+For the 0.17 history filters, preflight, actual outcomes and retention decision, see [Recovery](recovery.md).
+
 ## Rules
 - **The call is bound to what the user saw.** `ops::restore_items(env, op_id, &[SeenItem { id, at_ms }])`. The core refuses the whole call with `RESTORE_CHANGED` when any stored record's `at_ms` differs (also when one id is
   sent twice with two stamps). `apply` makes `at_ms` strictly grow (`max(now, old + 1)`), so a replaced record cannot keep its stamp. `RESTORE_NONE` (empty list), `RESTORE_UNKNOWN` (not in the operation, or no backup).
@@ -16,26 +18,29 @@ Built in slices on the branch `claude/per-item-restore`: the per-operation lock,
 - **`Restored` is final.** `restore` (all, unbound: lab, tests, `Request::Restore`) and `restore_items` skip it. Removing a restored item again needs a new operation.
 - **Settled with a key.** After a key is restored, open value and key items inside it that compare equal to their backup become `Restored` ("came back with its key"), by comparison only.
 - **Interrupted restore.** An item with `restore_ms` set, no `restore` and a backup. `recover_interrupted` (read only; at the start of `restore_locked` and in `purge_loaded`) settles a path item as `Restored` ("restored before an
-  interruption") only when its payload is gone and the object at the original path has the FileId the plan's candidate recorded. Registry, service and task items settle when they are restored again.
+  interruption") only when its payload is gone and the object at the original path has the saved payload ID or a matching ID from a legacy plan that predates the item. Registry, service and task items settle when they are restored again.
 - **Status.** A mixed operation is `PartiallyRestored` with `SOME_RESTORED`; `restore_done(op)` (every item with a backup has an outcome) gates `close_and_retry`, `remind_after_reboot(on)` and the GUI's locks strip.
   The restart marker is kept in a mixed operation (restoring some items does not cancel the request to retry the locked ones after a restart) and cleared only when `restore_done` holds after a restore.
 - **No-copy items.** A path deleted without a copy (`ItemRecord.noCopy`, docs/no-copy.md) has no backup: it is in no restore list, and `restore_done` ignores it. When everything else is restored the operation is `PartiallyRestored` with `NO_COPY_LEFT` (never `Restored`); an operation of only such items offers no restore at all (`uni restore` exits 2 with "N item(s) were deleted without a backup and cannot be restored", `uni history` prints the same line). They never age out a backup (`retention_from` needs a restorable item).
-- **Locking.** Every entry point takes the per-operation lock (docs/architecture.md "Storage"); a second window or helper gets `OP_BUSY` after 2 s.
-- **Helper.** `Request::RestoreItems { op_id, items }` (additive, `PROTO` stays 1, `deny_unknown_fields`: ids and stamps only); Tauri `restore(op_id, items)` and the read-only `restore_links(op_id, ids)` use the store that holds the
-  operation. Threat model (docs/elevation.md): the helper restores only what its own store's record lists, bound to a stamp it also checks.
+- **Locking.** Every restore write takes the per-operation lock. A second writer gets `OP_BUSY` after 2 seconds.
+  The read-only check does not create a lock file or settle an interrupted operation.
+- **Helper.** `Request::RestoreItems { op_id, items }` still carries IDs and stamps only. Tauri `restore` and `restore_check`
+  both take `op_id`, `protected` and `items`. A changed store or an ambiguous ID is refused.
+  Only the write may call the helper. It checks stamps in its own protected store as described in [elevation](elevation.md).
 
 ## GUI (`ui/app.js`, `ui/strings.js`, `ui/styles.css`)
-- State: `state.rsel = { opId, ids }`, read through `rselOf(op)` (ids that cannot be restored any more are dropped, another operation gives an empty set); `restoreDone(op)` and `interrupted(op)` mirror the core;
+- The selection stores `{ opId, protected, items }`. `rselOf(op)` drops a different store, operation, changed timestamp or ineligible item; `restoreDone(op)` and `interrupted(op)` mirror the core;
   `seen(ids)` binds ids to the shown records' `atMs`.
 - Rows: with two or more restorable items each restorable row has a checkbox (`data-act="rtoggle"`) and the other rows keep its place (`.chkgap`); a group with two or more restorable rows has a tri-state head box
   (`rtoggle-group`, `data-indet`). The whole list is one roving Tab stop (`#reslist`, `data-rove`): arrows, Home, End, PgUp, PgDn; Space toggles (the browser's own checkbox behaviour); Ctrl+A ticks every restorable row of the group
   the focus is in; Esc clears the choice first (before going back). An interrupted row shows the pill "ПРЕРВАНО".
-- Bar: "Выбрано: K из N" (or "Можно вернуть: N"), "Вернуть выбранное" when K > 0, then "Восстановить всё" (also bound: `restoreRun` with every restorable id). The subtitle counts restored items against items with a backup,
-  followed by the detail. At 900 px the bar holds all five buttons (measured in the harness), so the retry button stays in it.
-- `restore-sel` and `restore-resume` ask `restore_links` first. No links: restore at once. Links: the dialog "Вернуть связанные объекты?" lists the needed folders and keys and the folders services and tasks run from; primary
-  "Вернуть вместе с ними (n)" (chosen + needs + uses, asking again until nothing new comes up), secondary "Только выбранное (n)" (chosen + needs; shown only when there are uses), "Отмена". Focus goes to the primary button
-  (restore never overwrites). Esc closes the dialog and keeps the choice.
-- After a refusal (`RESTORE_CHANGED`, `RESTORE_NEEDS`, `OP_BUSY`, any other) the operation is read again with `load_op` and the error stays in the banner; the choice is kept.
+- The bar distinguishes a selection from the full set of recorded backups. The subtitle counts records marked restored.
+  The [recovery panel](recovery.md#identity-and-outcomes) separates removal results, current problems and the next step.
+- `restore-check` only inspects the selection. `restore`, `restore-sel`, `restore-resume` and `pkg-restore-data` check first.
+  A mixed answer lets the user recheck or explicitly choose the ready subset. Required containers and optional executable
+  links still use the related-items dialog. Escape preserves the user's selection when dismissing either dialog.
+- If the write refuses the selection, the operation is read again with `load_op` and the error stays in the banner.
+  A stale read cannot submit new records on behalf of an old choice.
 - Interrupted strip: "Возврат был прерван ..." and "Продолжить возврат" (hidden after a purge). Purge dialog: "Уже возвращённые объекты останутся на месте." for a mixed operation, a warning for an interrupted one.
 - Gates in the GUI use `restoreDone(op)` (the locks strip and `loadLocks`), not the status text.
 - An item removed without a copy (`noCopy`, a leftover on another local NTFS drive; docs/no-copy.md) shows the result pill "УДАЛЕНО БЕЗ КОПИИ" and has no restore box: there is nothing to restore. A lifted blocked row that was deleted with a copy is an ordinary restorable row.

@@ -616,31 +616,41 @@ fn differs(a: &RegNode, b: &RegNode) -> Vec<String> {
     out
 }
 
+// Read-only. Only a free name allows creation. Existing objects and failed probes are final outcomes.
+pub(crate) fn check_service_restore(env: &Env, name: &str, node: &RegNode) -> std::result::Result<(), Restored> {
+    let fail = |m: String| (RestoreStatus::Failed, Some(m));
+    if let Err(e) = check_name(name) {
+        return Err(fail(e.to_string()));
+    }
+    let key = env.services.child(name);
+    match registry::open(&key, KEY_READ) {
+        Ok(k) => {
+            if read_dword(&k, "DeleteFlag") == Some(1) {
+                return Err(fail("the removed service is still marked for deletion; restart Windows and restore again".into()));
+            }
+            return Err(match registry::capture(&key) {
+                Ok(now) if &now == node => (RestoreStatus::Restored, None),
+                Ok(_) => (RestoreStatus::Conflict, Some("a service with this name exists again; it was not changed".into())),
+                Err(e) => fail(e.to_string()),
+            });
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(e.to_string())),
+    }
+    Ok(())
+}
+
 /// Recreates a service from its key backup: `CreateServiceW` for the fields the SCM owns, then the key's values and subkeys are merged
 /// back (existing values are kept, so the exact bytes land), then the key is compared with the backup. Nothing is started.
 // shortcut: restore sets only the CreateServiceW fields and delayed start through the API; the other values (description, failure
 // actions, triggers, parameters, security descriptor) are written into the key and apply at the latest after a restart. Account
 // passwords are not restored.
 pub fn recreate_service(env: &Env, name: &str, node: &RegNode) -> Restored {
+    if let Err(outcome) = check_service_restore(env, name, node) {
+        return outcome;
+    }
     let fail = |m: String| (RestoreStatus::Failed, Some(m));
-    if let Err(e) = check_name(name) {
-        return fail(e.to_string());
-    }
     let key = env.services.child(name);
-    match registry::open(&key, KEY_READ) {
-        Ok(k) => {
-            if read_dword(&k, "DeleteFlag") == Some(1) {
-                return fail("the removed service is still marked for deletion; restart Windows and restore again".into());
-            }
-            return match registry::capture(&key) {
-                Ok(now) if &now == node => (RestoreStatus::Restored, None),
-                Ok(_) => (RestoreStatus::Conflict, Some("a service with this name exists again; it was not changed".into())),
-                Err(e) => fail(e.to_string()),
-            };
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return fail(e.to_string()),
-    }
     let made = if env.sandbox {
         Ok(())
     } else {
@@ -685,22 +695,31 @@ fn first_diff(a: &str, b: &str) -> String {
 /// The detail of a restored task whose folder came back with the default permissions.
 pub const FOLDER_DACL_NOTE: &str = "the task folder was created again with default permissions, not the ones it had";
 
+// Read-only. Only a free name allows creation. Existing objects and failed probes are final outcomes.
+pub(crate) fn check_task_restore(env: &Env, path: &str, xml: &str) -> std::result::Result<(), Restored> {
+    let fail = |m: String| (RestoreStatus::Failed, Some(m));
+    if let Err(e) = check_path(path) {
+        return Err(fail(e.to_string()));
+    }
+    match task(env, path) {
+        Ok(Some((_, live))) if live == xml => return Err((RestoreStatus::Restored, None)),
+        Ok(Some(_)) => return Err((RestoreStatus::Conflict, Some("a task with this name exists again; it was not changed".into()))),
+        Ok(None) => {}
+        Err(e) => return Err(fail(e.to_string())),
+    }
+    Ok(())
+}
+
 /// Recreates a task from its backup XML through `RegisterTask` (the XML is registered as it is). A task that ran with a stored
 /// password cannot be recreated. The live definition is compared with the backup afterwards. A missing folder is created again with the DACL the apply
 /// recorded (`folder`, only when it is the task's own parent); when that DACL is refused the folder gets the default one and the detail says so.
 // shortcut: tasks with a stored password cannot be recreated, a task's security descriptor is not backed up, and a recreated folder's owner is not restored
 // (the creator owns it; setting another owner needs a privilege); upgrade: back up the task's descriptor, and the folder's owner if a measured case needs it.
 pub fn recreate_task(env: &Env, path: &str, xml: &str, actions: &[String], enabled: bool, folder: Option<&TaskFolder>) -> Restored {
+    if let Err(outcome) = check_task_restore(env, path, xml) {
+        return outcome;
+    }
     let fail = |m: String| (RestoreStatus::Failed, Some(m));
-    if let Err(e) = check_path(path) {
-        return fail(e.to_string());
-    }
-    match task(env, path) {
-        Ok(Some((_, live))) if live == xml => return (RestoreStatus::Restored, None),
-        Ok(Some(_)) => return (RestoreStatus::Conflict, Some("a task with this name exists again; it was not changed".into())),
-        Ok(None) => {}
-        Err(e) => return fail(e.to_string()),
-    }
     let conflict = || (RestoreStatus::Conflict, Some("a task with this name exists again; it was not changed".into()));
     let parent = path.rsplit_once('\\').map_or("", |(p, _)| p);
     let folder = folder.filter(|f| f.path.eq_ignore_ascii_case(parent));

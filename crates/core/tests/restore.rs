@@ -2,6 +2,8 @@
 //! Per-item restore (`ops::restore_items`, `ops::restore_links`) on the fixture sandbox. Synthetic records are added to a real applied
 //! operation and saved with `ops::save`; nothing here touches the real system.
 mod common;
+#[path = "restore/recovery.rs"]
+mod recovery;
 use common::Fixture;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
@@ -76,6 +78,7 @@ fn rec(target: Target, quarantine: Option<PathBuf>, backup: Option<Ident>, at: u
         displaced: None,
         no_copy: None,
         unblocked_ms: None,
+        payload_id: None,
         task_folder: None,
     }
 }
@@ -573,6 +576,15 @@ fn restore_cost_of_300_items() {
         .collect();
     let op = with_items(&f, base, extra);
     let all: Vec<SeenItem> = op.items.iter().filter(|i| i.candidate_id.contains("many")).map(|i| SeenItem { id: i.candidate_id.clone(), at_ms: i.at_ms }).collect();
+    let before = manifest_bytes(&f, &op);
+    let other = uni_core::store::other_reader(&f.env);
+    let t = std::time::Instant::now();
+    let preview = ops::restore_check::routed(&f.env, &other, &op.id, false, &all, false).unwrap();
+    eprintln!("restore_check of {} items: {:?}", all.len(), t.elapsed());
+    assert_eq!(preview.rows.len(), all.len());
+    assert!(preview.rows.iter().all(|r| r.state == ops::restore_check::State::Ready));
+    assert_eq!(manifest_bytes(&f, &op), before);
+    assert!(!dir.exists());
     let t = std::time::Instant::now();
     let r = ops::restore_items(&f.env, &op.id, &all).unwrap();
     eprintln!("restore_items of {} items: {:?} (manifest {} bytes)", all.len(), t.elapsed(), manifest_bytes(&f, &op).len());

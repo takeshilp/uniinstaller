@@ -2,6 +2,28 @@
 
 Uninstall runs, applying removals, locked files, restore and the store. Entry template: symptom, cause, fix, how it was verified.
 
+## A restart request disappeared when the program was still listed (2026-12-20)
+- **Symptom.** A run with exit code 3010 and an entry still present was missing from the restart filter.
+- **Cause.** The filter inferred the restart request from the main outcome, which already reported the installed entry.
+- **Fix.** Read the restart flag and vendor code independently. Keep the next step focused on checking the program.
+- **Verified.** `restart_and_native_outcomes_follow_the_operation_not_unrelated_pending_renames` reproduced the missing
+  flag. It now covers the combined case, an unrelated rename and a later scan that clears the restart reminder.
+
+## Missing payload and a new file under the old name (2026-12-20)
+- **Symptom.** After a restore interruption, a retry could report success for a different file.
+- **Cause.** The fallback treated any existing destination as proof that the original was never moved. A newer scan
+  could also supply the replacement's identity.
+- **Fix.** Save the moved object's ID in its item. A missing payload can settle only on positive evidence.
+  A newer plan cannot attest the original. Legacy copies still support the older manifest and its recorded kind.
+- **Verified.** `tests/restore/recovery.rs` covers missing and replaced payloads, a new destination, stale scans and
+  unchanged bytes during checks. `stage1_manifest_loads_and_restores` exercises a legacy 0.1.1 backup.
+
+## A failed store could look empty or hide the other store (2026-12-20)
+- **Symptom.** An invalid operations directory could leave no visible warning. Another read error could suppress the whole list.
+- **Cause.** The scan helper classed an invalid directory as absent and the two reads shared a single error return.
+- **Fix.** Treat a genuinely absent directory as empty, report failed reads per store and keep the readable rows.
+- **Verified.** `an_unreadable_store_and_a_broken_manifest_do_not_hide_readable_history` and `history17sb`.
+
 ## A Steam batch test hung the whole launcher test binary (fixed sleep against the process-wide `ops::lock`)
 - Symptom: `cargo test --workspace` sometimes never finished: `a_queue_of_steam_games_waits_on_each_library` ran for 25+ minutes and every other `tests/launcher.rs` test reported "running for over 60 seconds"; alone the file passed in 16 s.
 - Cause: the test thread removed the first game acf after a fixed 800 ms, assuming the queue had begun it. `ops::lock` is process-wide, so under a full run another launcher test holding it delayed `begin` past 800 ms; the game was gone before `begin`, the queue stopped, and the thread waited forever (unbounded loop) for a second operation that never came.

@@ -230,6 +230,7 @@ fn keep_step(env: &Env, op: &mut Operation, family: &str) -> Result<bool> {
         displaced: None,
         no_copy: None,
         unblocked_ms: None,
+        payload_id: Some(id),
         task_folder: None,
     });
     save(env, op)?;
@@ -309,15 +310,15 @@ fn restore_data_item(env: &Env, op: &mut Operation, idx: usize) -> (RestoreStatu
         paths::Look::File | paths::Look::Dir => {}
         paths::Look::Unknown => return (RestoreStatus::Failed, Some(super::CANNOT_LOOK_BACKUP.into()), false),
         paths::Look::Absent => {
-            return match paths::look_link(path) {
-                paths::Look::File | paths::Look::Dir => (RestoreStatus::Restored, Some("was not moved".into()), false),
-                paths::Look::Absent => (RestoreStatus::Missing, Some("no payload and nothing at the original location".into()), false),
-                paths::Look::Unknown => (RestoreStatus::Failed, Some(super::CANNOT_LOOK_ORIGINAL.into()), false),
-            };
+            let (status, detail) = super::absent_payload(op, &item, path);
+            return (status, detail, false);
         }
     }
     if !is_inside(q, &q_root) || !q.parent().is_some_and(is_canonical) {
         return (RestoreStatus::Failed, Some("blocked: quarantine path is outside this operation".into()), false);
+    }
+    if let Some(why) = super::payload_problem(&item, q) {
+        return (RestoreStatus::Failed, Some(why.into()), false);
     }
     if let Some(why) = restore_block(env, path, Group::Package, None, None, false) {
         return (RestoreStatus::Failed, Some(why), false);

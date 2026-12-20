@@ -1063,6 +1063,9 @@ pub struct ItemRecord {
     pub status: ItemStatus,
     pub detail: Option<String>,
     pub quarantine: Option<PathBuf>,
+    /// The exact object passed to move_checked. Independent of a later scan. Absent in older journals and redacted reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_id: Option<FileId>,
     /// The scan size of the payload moved to `quarantine` (what deleting the backup frees). Absent on other items and in older records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
@@ -1232,6 +1235,9 @@ pub struct Operation {
     /// Set only by the GUI after loading (`ops::backup_bytes`), like `protected`: never read from or written to a manifest.
     #[serde(default, skip_deserializing, skip_serializing_if = "is_zero")]
     pub backup_bytes: u64,
+    /// Recomputed from the journal for a display or an export. Never trusted on input.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Box<crate::ops::recovery::Recovery>>,
     /// Only on an operation that deletes broken startup entries (docs/startup.md): the ids that were offered. Absent otherwise, so other manifests
     /// stay byte-identical; an older build drops it at its next save, so `ops::is_startup_op` also reads the app id (`startup:<ms>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1741,6 +1747,8 @@ pub struct OpSummary {
     pub app_name: String,
     pub status: OpStatus,
     pub item_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Box<crate::ops::recovery::Recovery>>,
     pub forced: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_after_reboot: Option<u64>,
@@ -1793,7 +1801,8 @@ pub struct Retained {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HistoryEntry {
     Ok { op: OpSummary },
-    Broken { id: String, path: PathBuf, error: String },
+    Broken { id: String, path: PathBuf, error: String, #[serde(default)] protected: bool },
+    Unavailable { protected: bool, error: String },
     /// A winget upgrade record (docs/package-managers.md): appended; the GUI is the only consumer.
     Upgrade { up: UpgradeSummary },
 }
