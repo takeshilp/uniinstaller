@@ -948,9 +948,27 @@ pub fn folder_size(dir: &Path) -> Option<u64> {
 
 /// The installed size of each package (id, bytes) for the ones that can be read; run lazily after the list is shown.
 pub fn sizes(apps: &[InstalledApp]) -> Vec<(String, u64)> {
-    apps.iter()
-        .filter_map(|a| Some((a.id.clone(), folder_size(a.package.as_ref()?.installed_path.as_deref()?)?)))
-        .collect()
+    sizes_while_current(apps, &std::sync::atomic::AtomicBool::new(false)).expect("a local size read cannot be cancelled")
+}
+
+pub fn sizes_while_current(apps: &[InstalledApp], stop: &std::sync::atomic::AtomicBool) -> Result<Vec<(String, u64)>> {
+    sizes_with(apps, stop, folder_size)
+}
+
+// Each folder walk is bounded. Only identical full names and installed paths in this request share a read.
+fn sizes_with(apps: &[InstalledApp], stop: &std::sync::atomic::AtomicBool, mut measure: impl FnMut(&Path) -> Option<u64>) -> Result<Vec<(String, u64)>> {
+    let mut measured = std::collections::HashMap::new();
+    let mut rows = Vec::new();
+    for app in apps {
+        crate::read_checkpoint(stop)?;
+        let Some(pkg) = &app.package else { continue };
+        let Some(dir) = &pkg.installed_path else { continue };
+        if let Some(size) = *measured.entry((&pkg.full_name, dir.as_os_str())).or_insert_with(|| measure(dir)) {
+            rows.push((app.id.clone(), size));
+        }
+    }
+    crate::read_checkpoint(stop)?;
+    Ok(rows)
 }
 
 /// The size of the package's data folder, when it exists.
@@ -1258,6 +1276,36 @@ mod tests {
 
     const FAM: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe";
     const FULL: &str = "Microsoft.WindowsCalculator_11.2502.2.0_x64__8wekyb3d8bbwe";
+
+    #[test]
+    fn size_reads_share_only_identical_inputs_and_drop_partial_answers_on_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut a = to_app(&Raw { full_name: FULL.into(), family: FAM.into(), name: "Microsoft.WindowsCalculator".into(), version: "11.2502.2.0".into(), arch: "x64".into(), ..Default::default() }).unwrap();
+        a.package.as_mut().unwrap().installed_path = Some(r"C:\Synthetic".into());
+        let mut b = a.clone();
+        b.id = "second".into();
+        let mut moved = b.clone();
+        moved.package.as_mut().unwrap().installed_path = Some(r"D:\Synthetic".into());
+        let mut updated = b.clone();
+        updated.package.as_mut().unwrap().full_name.push('2');
+        let apps = [a, b, moved, updated];
+        let stop = AtomicBool::new(false);
+        for _ in 0..2 {
+            let mut visits = 0;
+            let rows = sizes_with(&apps, &stop, |_| { visits += 1; Some(visits) }).unwrap();
+            assert_eq!(rows.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [1, 1, 2, 3]);
+            assert_eq!(visits, 3);
+        }
+        let mut calls = 0;
+        let r = sizes_with(&apps, &stop, |_| {
+            calls += 1;
+            stop.store(true, Ordering::Relaxed);
+            Some(42)
+        });
+        assert_eq!(r.unwrap_err().0, "READ_CANCELLED");
+        assert_eq!(calls, 1);
+        assert!(sizes_with(&apps, &stop, |_| panic!("a cancelled walk started")).is_err());
+    }
 
     #[test]
     fn mta_work_overlaps_the_caller_and_keeps_its_result_on_failure() {

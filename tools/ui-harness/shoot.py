@@ -3,8 +3,8 @@
 # The page is bundled into one classic script: modules did not finish before the headless screenshot.
 # Env: THEME=dark|light|glass, DSF (device scale factor, default 1), ALPHA (glass transparency percent, 10..65), BACKDROP=1 (the core reports a Mica backdrop;
 # the page paints a stand-in under the transparent root, STANDIN=<css colour>), EDGE_FLAGS (e.g. --force-high-contrast), VT (virtual time budget, ms).
-import os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
-from common import HERE, UI, WORK, EDGE
+import os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.parse
+from common import HERE, WORK, EDGE, bundle
 
 out = pathlib.Path(sys.argv[1])
 out = out if out.is_absolute() else WORK / out
@@ -14,18 +14,7 @@ out.parent.mkdir(parents=True, exist_ok=True)
 run = WORK / ('run-' + out.name)
 shutil.rmtree(run, ignore_errors=True)
 run.mkdir(parents=True)
-for f in ['styles.css', 'index.html']:
-    shutil.copy(UI / f, run / f)
-read = lambda p: p.read_text(encoding='utf-8')
-strings = re.sub(r'^export ', '', read(UI / 'strings.js'), flags=re.M)
-review = re.sub(r'^export ', '', read(UI / 'review.js'), flags=re.M)
-recovery = re.sub(r'^export ', '', read(UI / 'recovery.js'), flags=re.M)
-app = re.sub(r'^import [^\n]*\n', '', read(UI / 'app.js'), flags=re.M)
-(run / 'bundle.js').write_text('\n'.join([read(HERE / 'mock.js'), strings, ';(() => {', review, recovery, app, '})();', '']), encoding='utf-8')
-tag = '<script type="module" src="app.js"></script>'
-html = read(run / 'index.html')
-assert tag in html, 'index.html no longer loads app.js as a module: update shoot.py'
-(run / 'index.html').write_text(html.replace(tag, '<script src="bundle.js"></script>'), encoding='utf-8')
+bundle(run, (HERE / 'mock.js').read_text(encoding='utf-8'))
 theme = ''.join(f'&{q}=' + urllib.parse.quote(os.environ[k]) for k, q in (('THEME', 'theme'), ('ALPHA', 'alpha'), ('BACKDROP', 'backdrop'), ('STANDIN', 'standin')) if os.environ.get(k))
 for shot in shots:
     png = out.parent / f'{out.name}-{shot}.png'

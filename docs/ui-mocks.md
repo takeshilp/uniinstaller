@@ -2,6 +2,11 @@
 
 What each feature's harness mock holds and what its self-test checks (split from `docs/ui.md` on 2026-12-16, which was past 40 KB). Screenshots, the harness commands, the UI style and the redesign notes are in `docs/ui.md`.
 
+The [0.18 tests](performance.md#checks) use `programs18sb` for a 2,009-row list, scroll, keyboard navigation,
+icon order and selection, `sizes18sb` for delayed size batches, aliases, sort changes and F5,
+`reads18sb` for overlapping reads, cancelled previews and late exports, and `history18sb`
+for 1,000 history rows, a duplicate ID across batches, two kinds of read failure, filtering and keyboard return.
+
 The [0.17 recovery fixtures](recovery.md#checks) cover history filters, both store identities, missed and late responses,
 mixed and permanent outcomes, an interrupted native run and refusal to restore through an unavailable helper.
 

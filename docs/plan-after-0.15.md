@@ -3,8 +3,8 @@
 Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github.com/takeshilp/uniinstaller/releases/tag/v0.15.0)
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
-See [0.16 review](review.md) and [0.17 recovery](recovery.md) for local development and verification.
-Neither development milestone changes the published baseline.
+See [0.16 review](review.md), [0.17 recovery](recovery.md) and [0.18 performance](performance.md) for local development
+and verification. These development milestones leave the published baseline unchanged.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
 **what do I do if the operation stops halfway?** Make those answers visible before adding more places to search.
@@ -22,7 +22,7 @@ a large one needs a new trust boundary, storage contract or integration. They im
 | A | 0.15.1 or next release | Reliable start and consistent packages | P0 | Small | Local tests and real guest runs |
 | B | 0.16 | Explain each choice and show its consequences | P0 | Medium | Review data exists, presentation gaps observed |
 | C | 0.17 | Find interrupted work and check recovery options | P0 | Large | [Recovery checks](recovery.md), dates and warnings only for C-3 |
-| D | 0.18 | Faster interaction at scale, same decisions | P1 | Medium | Warm timings and a synthetic UI comparison |
+| D | 0.18 | Faster interaction at scale, same decisions | P1 | Medium | [Local measurements and remaining checks](performance.md) |
 | E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | Confirmed gap, storage design unproven |
 | F | 0.20 | Compare two inventories and share a private diagnostic summary | P1 | Medium | New proposal |
 | G | 0.21 | Predict and resume a batch safely | P1 | Medium | Stop rules and records exist |
@@ -131,12 +131,15 @@ offers only valid choices, preserves original backups and has no implicit writes
 
 ## D. Optimize measured delays
 
+The [local implementation](performance.md) covers program rows, icons, cancellation and history. The event log is a
+test fixture only. A reboot-cold observation and a second physical machine remain separate checks.
+
 **D-1. Separate startup from scanning.** Record launch to first usable list, keyboard-to-paint delay, preview, review,
 MSI subset, history and cancellation separately in a local test build. Include cold and warm runs.
 Report percentiles, CPU, peak memory and the number of items. No background telemetry. Start with the [existing baseline](plan-validation.md#performance).
 
-**D-2. Reduce list work.** `ui/app.js` currently sorts and rebuilds list markup. The [sorting experiment](plan-validation.md#list-sorting-experiment)
-supports testing a single reusable collator alongside B-1, before the wider 0.18 work. Measure comparison cost, string normalization,
+**D-2. Reduce list work.** The 0.17 list sorted and rebuilt markup on each input. The [sorting experiment](plan-validation.md#list-sorting-experiment)
+led to one reusable collator alongside B-1. Measure comparison cost, string normalization,
 row creation, layout, icon work and lazy sizes. Try per-list normalized search keys separately from the collator change.
 Then patch visible rows and prioritize visible icons. Consider rendering a window of rows only if the simpler approach misses the budget.
 Preserve scroll, focus, selection, screen reader position, keyboard navigation and stale-response guards.
@@ -278,7 +281,8 @@ A release decision is separate from preparing this plan.
 
 ## Next work
 
-The [0.16 review](review.md) implements B-1 through B-4 and the [overview](../README.md) covers A-3.
-The reusable comparator and indexed icon updates cover part of D-2. The full input-to-paint target and D-1 remain open.
-The next feature is the read-only recovery assessment in C-1. Retain the release and owner checks in the
-[validation plan](plan-validation.md#first-work-queue).
+The [overview](../README.md) covers A-3. See [review](review.md) for B, [recovery](recovery.md) for C and
+[performance](performance.md) for D. Repeat D-1 after a normal reboot and on a second machine. Check physical
+display latency and screen reader behavior interactively. Keep the existing journal format.
+Start E-1 with the two-volume boundary and a read-only probe in a disposable VM. Retain the release and
+owner checks in the [validation plan](plan-validation.md#first-work-queue).

@@ -141,8 +141,17 @@ pub fn list_apps(env: &Env, include_hidden: bool) -> Result<Vec<InstalledApp>> {
 
 /// A failed package read keeps the other rows visible. A second read could give a different answer.
 pub fn list_with_status(env: &Env, include_hidden: bool) -> Result<AppList> {
+    list_while_current(env, include_hidden, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// Let Windows finish the current read. A superseded refresh skips the remaining package and manager enrichment.
+pub fn list_while_current(env: &Env, include_hidden: bool, stop: &std::sync::atomic::AtomicBool) -> Result<AppList> {
+    crate::read_checkpoint(stop)?;
     let (programs, packages) = crate::msix::read_alongside(env, || list_programs(env, include_hidden));
-    Ok(combine_sources(env, include_hidden, programs?, packages))
+    crate::read_checkpoint(stop)?;
+    let list = combine_sources(env, include_hidden, programs?, packages);
+    crate::read_checkpoint(stop)?;
+    Ok(list)
 }
 
 fn combine_sources(env: &Env, include_hidden: bool, mut apps: Vec<InstalledApp>, packages: Result<crate::msix::PackageRead>) -> AppList {

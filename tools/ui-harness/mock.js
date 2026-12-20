@@ -20,6 +20,9 @@
   const apps = [app('a', 'Audio Studio', 'Northwind Audio', '4.2.1', 812000, false), app('b', 'Blue Notes', 'Contoso', '1.8', 96500, true), app('c', 'Cloud Sync Client', 'Fabrikam Inc.', '23.4.0.12', 340200, false), app('d', 'Diagram Maker Professional Edition', 'Adventure Works', '2025.1', 1523000, false), app('e', 'Fast Zip', 'Tailspin', '7.0', 5400, true), app('f', 'Game Launcher', 'Litware', '3.11.2', null, true), app('g', 'Media Converter', 'Proseware', '5.5', 224800, false), app('h', 'Photo Viewer', 'Contoso', '10.2', 61000, true), app('i', 'Runtime Component', 'Fabrikam Inc.', '14.40', 25000, false, 'systemComponent'), app('j', 'Video Editor', 'Northwind Audio', '18.0.3', 2890000, false)];
   if (is('exportsb')) apps.push(app('x', '=HYPERLINK("http://e")', '@evil', '<b>1"2</b>', 2048, true));
   if (is('many', 'keyssb', 'smallkeyssb', 'looksb', 'progsb', 'panelnarrowsb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
+  if (is('programs18sb', 'programs18')) {
+    for (let i = 0; i < 2000; i++) apps.push(app('p' + i, 'Utility ' + (i + 1), 'Vendor ' + (i % 7), '2', i, true));
+  }
   if (is('sort16sb')) ['Ёлка 10', 'Елка 2', 'Ёлка 02', 'Елка 2', 'ABC 12', 'abc 3', 'АБВ', 'абв'].forEach((name, i) => {
     apps.push({ ...app('sort' + i, name, 'Test', '1', [0, 0, null, 25][i % 4], true), installDate: ['20251101', '20261012', null][i % 3] });
   });
@@ -290,6 +293,15 @@
     { type: 'ok', op: summary('op-5', 'Fast Zip', 'completed', { backupDeleted: 1796000000000, hasBackup: false }) },
     { type: 'broken', id: 'op-6', path: P + '\\Local\\uniinstaller-data\\operations\\op-6', error: 'bad json' },
   ];
+  if (is('history18sb')) {
+    const broken = history[5];
+    history.splice(0, history.length, ...Array.from({ length: 1000 }, (_, i) => ({
+      type: 'ok', op: summary('op-' + (1000 - i), i === 999 ? 'Needle' : 'Item ' + i, 'completed', { protected: i % 8 === 0 }),
+    })));
+    history[750] = { ...broken, id: 'op-broken' };
+    history[850] = { type: 'ok', op: { ...history[0].op, protected: false } };
+    history[900] = { type: 'unavailable', protected: true, error: 'Access denied' };
+  }
   if (is(...R17)) {
     const row = (id, name, status, recovery, extra) => ({ type: 'ok', op: summary(id, name, status, { recovery, ...extra }) });
     history.splice(0, history.length,
@@ -370,7 +382,7 @@
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     window_theme: (a) => { window.__themeCalls.push(a.theme); return null; },
-    app_info: () => ({ version: '0.3.0', sandbox: mentRows || /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
+    app_info: () => ({ readPage: 1, version: '0.3.0', sandbox: mentRows || /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
     // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
     explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
     explorer_menu_set: (a) => { mn.calls.push({ name: 'explorer_menu_set', on: a.on }); if (mn.fail) return Promise.reject(mn.fail); mn.menu.state = a.on ? 'on' : 'off'; return JSON.parse(JSON.stringify(mn.menu)); },
@@ -1205,7 +1217,45 @@
       handlers.load_op = () => new Promise((resolve) => { fixture.oldResult = () => resolve(old); });
     }
   }
-  if (is('icons16sb')) {
+  if (is('sizes18sb')) {
+    const pending = window.__sizes18 = [];
+    let version = 0;
+    handlers.list_apps = () => {
+      version++;
+      const apps = Array.from({ length: 48 }, (_, i) => {
+        const name = 'App' + (i === 47 ? 0 : i);
+        return { ...app('size' + i, 'Store ' + i, 'Contoso', String(version), null, true),
+          package: { fullName: name + '_' + version, installedPath: 'C:\\Mock\\' + name, signature: 'store' } };
+      });
+      return { apps, packagesError: null };
+    };
+    handlers.package_sizes = ({ ids, read }) => new Promise((resolve) => {
+      pending.push({ ids, read, complete: (mb) => resolve(ids.map((id) => [id, mb * 1048576])) });
+    });
+  }
+  if (is('reads18sb')) {
+    const calls = [], previews = [], histories = [], exports = [];
+    const hold = (queue) => new Promise((resolve, reject) => queue.push({ resolve, reject }));
+    handlers.preview_plan = () => hold(previews);
+    handlers.history = () => hold(histories);
+    handlers.export_plan = () => hold(exports);
+    handlers.load_op = ({ opId }) => ({ ...op, id: opId });
+    handlers.export_report = () => hold(exports);
+    handlers.list_apps = () => ({ apps: [...apps, { ...app('pkg18', 'Slow', 'Slow', '1', null, true),
+      package: { fullName: 'Synthetic_v1', installedPath: 'C:\\Mock', signature: 'store' } }], packagesError: null });
+    handlers.package_sizes = () => [];
+    handlers.preview_cancel = () => null;
+    window.__reads18 = { calls, previews, histories, exports };
+    for (const name of ['list_apps', 'preview_plan', 'preview_cancel', 'app_icon', 'package_sizes', 'dead_entries', 'history',
+      'export_plan', 'export_report', 'run_native', 'apply', 'restore', 'scan_leftovers', 'connect_helper']) {
+      const read = handlers[name];
+      handlers[name] = (args) => { calls.push({ name, args }); return read?.(args); };
+    }
+  }
+  if (is('programs18sb')) {
+    handlers.dead_entries = () => new Promise((resolve) => { window.__dead18 = resolve; });
+  }
+  if (is('icons16sb', 'programs18sb')) {
     const f = window.__icons16 = { calls: [], waiting: new Map(), peak: 0 };
     handlers.app_icon = ({ id }) => new Promise((resolve) => {
       f.calls.push(id);
@@ -1243,11 +1293,234 @@
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {
     await wait(250);
-    if (is('icons16sb', 'sort16sb', 'smallkeyssb')) {
+    if (s === 'sizes18sb') {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const pending = window.__sizes18;
+      const sizes = () => [...document.querySelectorAll('#list .colsize')].map((e) => e.textContent.trim()).filter(Boolean);
+      const refresh = async () => {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true }));
+        await wait(100);
+      };
+      const sort = async (key) => { await click('[data-act=sort-menu]'); await click('[data-act=sort][data-key=' + key + ']'); };
+      try {
+        const list = q('#list'), rect = list.getBoundingClientRect(), first = pending[0];
+        const shown = [...list.querySelectorAll('.prow')].filter((el) => el.getBoundingClientRect().top < rect.bottom)
+          .map((el) => el.dataset.id);
+        ok('only one walk in flight, visible packages and their exact alias first', pending.length === 1 && first.read.seq === 1
+          && first.ids.length === shown.length + 1 && [...shown, 'HKCU64:size47'].every((id) => first.ids.includes(id)));
+        q('#q').focus();
+        first.complete(1); await wait(100);
+        const rest = pending[1];
+        ok('first sizes are usable before the last walk finishes', sizes().length === first.ids.length && document.activeElement === q('#q'));
+        ok('the rest uses the same generation and each ID occurs once', rest.read.seq === first.read.seq
+          && new Set([...first.ids, ...rest.ids]).size === 48 && first.ids.length + rest.ids.length === 48);
+        await refresh();
+        rest.complete(2); await wait(80);
+        ok('an updated package accepts no old size, even from a late batch', pending.length === 3 && !sizes().length);
+        await sort('size');
+        pending[2].complete(3); await wait(80);
+        ok('switching to size order holds partial answers', pending[3].read.seq === 2 && !sizes().length);
+        await click('[data-act=tab][data-tab=history]'); await wait(120);
+        const search = q('#hq'); search.focus();
+        pending[3].complete(4); await wait(120);
+        ok('the final answer does not redraw another screen', search === q('#hq') && document.activeElement === search);
+        await click('[data-act=tab][data-tab=programs]'); await wait(120);
+        ok('both size batches survive navigation', sizes().length === 48 && sizes().some((s) => s.startsWith('3'))
+          && sizes().some((s) => s.startsWith('4')));
+        await refresh();
+        ok('a size sort requests all rows once', pending.length === 5 && pending[4].ids.length === 48 && !sizes().length);
+        pending[4].complete(5); await wait(100);
+        ok('a fresh size sort has all values', sizes().length === 48 && sizes().every((s) => s.startsWith('5')));
+        await sort('name'); await refresh(); await refresh();
+        pending[5].complete(6); await wait(80);
+        ok('superseding the first batch never queues its remainder', pending.length === 7 && pending[6].read.seq === 5 && !sizes().length);
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
+    if (s === 'history18sb') {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const total = (selector) => document.querySelectorAll('#hlist ' + selector).length;
+      const search = (value) => {
+        q('#hq').value = value;
+        q('#hq').dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      try {
+        await click('[data-act=tab][data-tab=history]'); await wait(350);
+        ok('every row is retained across batches', total('.row') === 1000 && total('[data-act="open-op"]') === 996
+          && !q('#hlist[aria-busy]') && total('[tabindex="0"]') === 1);
+        search('Needle'); search('');
+        ok('the first batch is actionable before rendering finishes', !!q('#hlist[aria-busy=true]') && total('.row') > 0
+          && total('.row') < 1000 && !!q('#hlist [data-id=op-999]'));
+        ok('even the first batch accounts for later duplicates and store errors', !q('#hlist [data-id=op-1000]')
+          && /999/.test(q('#hcount').textContent) && /только доступные/.test(q('#hcount').textContent));
+        search('Needle'); await wait(250);
+        ok('a new search invalidates old batches', total('.row') === 1 && !!q('#hlist [data-id=op-1]') && !q('#hlist[aria-busy]'));
+        search('');
+        q('#hlist [data-act="open-op"]').focus();
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        ok('ArrowDown within the batch keeps later work asynchronous', document.activeElement.dataset.id === 'op-998'
+          && !!q('#hlist[aria-busy]') && total('.row') < 1000);
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+        ok('End reaches the true last action during a load', document.activeElement.dataset.id === 'op-1'
+          && !q('#hlist[aria-busy]') && total('.row') === 1000 && total('[tabindex="0"]') === 1);
+        document.activeElement.click(); await wait(150);
+        await click('[data-act=history-back]'); await wait(200);
+        ok('return restores focus and deep scroll', document.activeElement.dataset.id === 'op-1'
+          && q('#main').scrollTop > q('#main').clientHeight && total('.row') === 1000);
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true }));
+        await wait(300);
+        ok('history F5 restores the same deep operation after the loading screen', document.activeElement.dataset.id === 'op-1'
+          && q('#main').scrollTop > q('#main').clientHeight && total('[tabindex="0"]') === 1);
+        search('Needle');
+        q('#hq').focus(); q('#hq').setSelectionRange(1, 4);
+        q('#hq').dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true, cancelable: true })); await wait(200);
+        ok('history F5 keeps search and the caret range', document.activeElement === q('#hq') && q('#hq').value === 'Needle'
+          && q('#hq').selectionStart === 1 && q('#hq').selectionEnd === 4 && total('.row') === 1);
+        search('');
+        q('#hfilter').value = 'unreadable';
+        q('#hfilter').dispatchEvent(new Event('change', { bubbles: true })); await wait(200);
+        ok('a filter interrupts the append and keeps all four warnings', total('.row') === 4 && total('[data-act=folder]') === 1
+          && total('[data-act=history-refresh]') === 1 && total('[data-act=open-op]') === 0);
+        q('[data-act=history-reset]').click();
+        await click('[data-act=tab][data-tab=programs]'); await wait(200);
+        ok('leaving history stops pending batches', !!q('#list') && !q('#hlist'));
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
+    if (s === 'reads18sb') {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      const { calls, previews, histories, exports } = window.__reads18;
+      const reads = (name) => calls.filter((c) => c.name === name).map((c) => c.args?.read);
+      try {
+        const first = reads('list_apps')[0];
+        ok('only the initial generation starts markers, icons and package sizes', first?.page === 1 && first.seq === 1
+          && ['dead_entries', 'package_sizes', 'app_icon'].every((name) => reads(name).length && reads(name).every((r) => r.page === 1 && r.seq === 1)));
+        key('F5'); await wait(140);
+        ok('refresh binds both lazy reads to the latest list', ['list_apps', 'dead_entries', 'package_sizes'].every((name) => reads(name).map((r) => r.seq).join() === '1,2'));
+        await openB();
+        q('[data-act=preview]').focus(); await click('[data-act=preview]');
+        ok('only a dry run presents a cancel action', !!q('[data-act=preview-cancel]') && !q('[data-act=stop-wait]'));
+        key('Escape'); await wait(80);
+        ok('Escape cancels exactly the current request and returns focus', reads('preview_cancel')[0]?.seq === reads('preview_plan')[0]?.seq
+          && document.activeElement === q('[data-act=preview]'));
+        await click('[data-act=preview]');
+        previews[0].resolve(plan); await wait(80);
+        ok('late first plan cannot replace the second spinner', !!q('[data-act=preview-cancel]') && !q('#revlist'));
+        await click('[data-act=preview-cancel]');
+        await click('[data-act=preview]');
+        previews[1].reject('late error'); await wait(80);
+        ok('a stale error never closes a newer request', previews.length === 3 && !!q('[data-act=preview-cancel]') && !q('.dialog'));
+        previews[2].resolve(plan); await wait(120);
+        ok('only the requested plan opens', !!q('#revlist') && !q('[data-act=preview-cancel]') && reads('preview_cancel').length === 2);
+        q('[data-act=export-json]').click(); q('[data-act=export-json]').click();
+        ok('repeated export of the same view has one writer', exports.length === 1);
+        await click('[data-act=back-card]');
+        exports[0].reject('late export error'); await wait(120);
+        ok('a late export error leaves the current card alone', !!q('[data-act=preview]') && !q('.dialog'));
+        await click('[data-act=preview]');
+        previews[3].resolve({ ...plan }); await wait(100);
+        ok('a fresh preview is open before navigating directly to history', !!q('#revlist'));
+        await click('[data-act=tab][data-tab=history]');
+        await click('[data-act=settings]');
+        ok('settings join the current history read', histories.length === 1);
+        key('Escape'); await wait(100); key('F5'); await wait(100);
+        ok('an explicit refresh is a distinct read', histories.length === 2 && reads('history')[1].seq > reads('history')[0].seq);
+        histories[1].resolve([{ type: 'ok', op: summary('op-99', 'Newest', 'completed') }]); await wait(100);
+        histories[0].resolve([]); await wait(120);
+        ok('late empty history cannot replace the refreshed list', !!q('#hlist [data-id="op-99"]'));
+        await click('[data-act=open-op]'); await wait(100);
+        await click('[data-act=res-menu]'); await click('[data-act=export-report]');
+        const reports = calls.filter((c) => c.name === 'export_report');
+        ok('a result opened from history exports that operation even after a preview', reports.length === 1
+          && reports[0].args.opId === 'op-99' && calls.filter((c) => c.name === 'export_plan').length === 1 && exports.length === 2);
+        await click('[data-act=history-back]'); await wait(100);
+        histories[2].resolve([{ type: 'ok', op: summary('op-99', 'Newest', 'completed') }]); await wait(100);
+        exports[1].resolve('late-report-18.json'); await wait(100);
+        ok('a late export success leaves the new screen alone', !document.body.textContent.includes('late-report-18.json')
+          && !!q('#hlist [data-id="op-99"]'));
+        ok('preview controls never issue an operation or request rights',
+          !calls.some((c) => ['run_native', 'apply', 'restore', 'scan_leftovers', 'connect_helper'].includes(c.name)));
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
+    if (is('icons16sb', 'sort16sb', 'smallkeyssb', 'programs18sb')) {
       const out = [], ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
       const q = (sel) => document.querySelector(sel), rows = () => [...document.querySelectorAll('#list .prow')];
       const key = (k, extra) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
       try {
+        if (s === 'programs18sb') {
+          const list = q('#list'), full = rows(), icons = window.__icons16;
+          const oneStop = () => {
+            const controls = [...document.querySelectorAll('#list [data-act]')].filter((el) => !el.disabled && el.tabIndex >= 0);
+            return controls.length === 1 && controls[0].getAttribute('tabindex') === '0';
+          };
+          const idAt = (i) => full[i].dataset.id;
+          const inside = (el) => {
+            const r = el.getBoundingClientRect(), box = list.getBoundingClientRect();
+            return r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && r.width > 0;
+          };
+          ok('all program controls are available with one tab stop', full.length > 2000 && oneStop());
+          ok('every row has space even before scrolling', list.scrollHeight === full.length * full[0].offsetHeight);
+          const target = 1320;
+          list.scrollTop = target * full[0].offsetHeight;
+          list.dispatchEvent(new Event('scroll')); await wait(120);
+          const scroll = list.scrollTop;
+          ok('large scroll matches the correct visible program', inside(full[target]) && Math.abs(scroll - target * 72) < 1);
+          icons.waiting.get(icons.calls[0])(null); await wait(120);
+          ok('scroll sends the next icon read to the viewport', icons.calls[4] === idAt(target) && icons.peak === 4);
+          full[target].focus({ preventScroll: true });
+          window.__dead18([[idAt(target + 2), 'C:\\mock\\gone.exe']]); await wait(120);
+          ok('metadata only changes its own row', rows()[target] === full[target] && rows()[target + 2].querySelector('.deadmark') && !full[target + 2].isConnected);
+          ok('metadata keeps focus and scroll', document.activeElement === full[target] && q('#list').scrollTop === scroll && oneStop());
+          key('End'); await wait(100);
+          ok('End reaches the final program across deferred blocks', document.activeElement === full.at(-1) && inside(full.at(-1)));
+          key('Home'); await wait(100);
+          ok('Home returns to the first program', document.activeElement === full[0] && inside(full[0]) && oneStop());
+          key('ArrowUp');
+          ok('ArrowUp reaches search', document.activeElement === q('#q'));
+          await type('#q', 'Utility 2000');
+          ok('search reuses the matching row and resets scroll', rows().length === 1 && rows()[0] === full.find((el) => el.dataset.id === 'HKCU64:p1999') && q('#list').scrollTop === 0);
+          await type('#q', 'no match 18');
+          ok('empty results leave no stale controls', !rows().length && !!q('[data-act=reset-filters]'));
+          await type('#q', 'Utility 2000');
+          ok('same search works after no matches', rows().length === 1 && oneStop());
+          await type('#q', '');
+          await click('[data-act=pick-start]');
+          const pick = (i) => q('#list [data-act=pick][data-id="' + idAt(i) + '"]');
+          pick(target).click(); pick(target + 1).click();
+          ok('two selected rows keep their order', pick(target).checked && pick(target + 1).checked && pick(target + 1).nextElementSibling.textContent.startsWith('2'));
+          pick(target).click();
+          ok('deselection refreshes the remaining order', !pick(target).checked && pick(target + 1).nextElementSibling.textContent.startsWith('1') && oneStop());
+          await click('[data-act=pick-cancel]');
+          ok('leaving selection restores every button', rows().length === full.length && !q('#list input') && oneStop());
+          rows()[target].focus();
+          const before = q('#list').scrollTop;
+          key('F5'); key('F5'); await wait(250);
+          ok('two refreshes restore the focused program and scroll', document.activeElement.dataset.id === idAt(target)
+            && before > 0 && Math.abs(q('#list').scrollTop - before) < 2 && oneStop());
+          await type('#q', 'Utility');
+          q('#q').focus(); q('#q').setSelectionRange(2, 5);
+          key('F5'); await wait(200);
+          ok('F5 restores search focus and its range', document.activeElement === q('#q') && q('#q').value === 'Utility'
+            && q('#q').selectionStart === 2 && q('#q').selectionEnd === 5);
+          key('F5'); q('[data-act=reload]').focus(); await wait(200);
+          ok('a refresh never steals focus moved to another control', document.activeElement === q('[data-act=reload]'));
+          const gone = rows()[40];
+          gone.focus();
+          const index = apps.findIndex((a) => a.id === gone.dataset.id);
+          if (index < 0) throw new Error('row absent in fixture');
+          apps.splice(index, 1);
+          key('F5'); await wait(200);
+          ok('a vanished program falls back to search without selecting its neighbor', !rows().some((r) => r.dataset.id === gone.dataset.id)
+            && document.activeElement === q('#q') && oneStop());
+        }
         if (s === 'icons16sb') {
           const f = window.__icons16, png = document.createElement('canvas').toDataURL();
           const done = async (id, url) => { f.waiting.get(id)(url); await wait(60); };
@@ -1262,11 +1535,20 @@
           await done('HKCU64:j', null);
           ok('no icon leaves the letter', q('#list .letter')?.textContent === 'V');
           await type('#q', 'Blue Notes'); await openB(); await wait(200);
-          ok('a row and its open panel share a read', document.querySelectorAll('[data-icon="HKCU64:b"]').length === 2);
+          const wide = matchMedia('(min-width: 800px)').matches;
+          if (wide) ok('a row and its open panel share a read', document.querySelectorAll('[data-icon="HKCU64:b"]').length === 2);
+          else ok('the focused panel replaces the list and keeps just its own tile',
+            !q('#list') && q('#panel [data-icon="HKCU64:b"]') && document.querySelectorAll('[data-icon="HKCU64:b"]').length === 1);
           await done('HKCU64:b', png); await done('HKCU64:c', null); await done('HKCU64:d', null);
-          ok('both tiles ignore the pre-F5 result and wait for one new read', !q('#list .appicon') && !q('#panel .appicon') && f.waiting.size === 1 && f.calls[6] === 'HKCU64:b');
+          ok('all live tiles ignore the pre-F5 result and wait for one new read', !q('#list .appicon') && !q('#panel .appicon') && f.waiting.size === 1 && f.calls[6] === 'HKCU64:b');
           await done('HKCU64:b', png);
-          ok('only the two current tiles change', q('#list .appicon') && q('#panel .appicon') && !f.waiting.size && f.calls.length === 7);
+          if (wide) ok('only the two current tiles change', q('#list .appicon') && q('#panel .appicon') && !f.waiting.size && f.calls.length === 7);
+          else {
+            ok('only the focused tile changes', !q('#list') && q('#panel .appicon') && !f.waiting.size && f.calls.length === 7);
+            await click('[data-act=home]');
+            ok('return restores the filtered row and reuses the panel icon', rows().length === 1
+              && q('#list [data-id="HKCU64:b"] .appicon') && !f.waiting.size && f.calls.length === 7);
+          }
           await type('#q', '');
           for (let i = 0; i < apps.length && f.waiting.size; i++) await done(f.waiting.keys().next().value, null);
           ok('a redraw uses successes and misses from the cache', q('#list [data-id="HKCU64:a"] img') && q('#list [data-id="HKCU64:j"] .letter') && !f.waiting.size);

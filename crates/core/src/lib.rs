@@ -58,6 +58,11 @@ pub struct Error(pub String);
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Read-only jobs discard the entire result when superseded. No writer consults a UI cancellation flag.
+pub(crate) fn read_checkpoint(stop: &std::sync::atomic::AtomicBool) -> Result<()> {
+    if stop.load(std::sync::atomic::Ordering::Relaxed) { Err(Error("READ_CANCELLED".into())) } else { Ok(()) }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)

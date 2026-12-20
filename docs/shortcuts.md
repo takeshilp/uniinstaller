@@ -37,8 +37,14 @@ Index of the files (each has the same format: one bullet per area, one `// short
   The check bounds overlapping directory comparisons to 4,096 entries per item. Require per-item IDs after retiring
   old writers and add cancellation before increasing the comparison budget.
 - Per-item restore (`ops.rs`, docs/restore.md, one comment per item in the code): needs cover containment only (folder, key) and uses cover service and task program files only; only path items of an interrupted restore are settled from the disk; a restored item is final for its operation; a holder of the operation lock for more than 2 s makes the other window answer `OP_BUSY`; the unbound restore-all stays for the lab and `Request::Restore`; a service restored while its program file is still in quarantine skips the owner check; every save rewrites the whole manifest.
-- History (`ops.rs`): every manifest is read in full so that unreadable ones are listed as Broken; a light parse if History gets slow.
-- Journal size (`ops.rs`): every save rewrites the whole manifest, plan and Windows Installer list included; keep the static plan in its own file if large applies get slow.
+- [History](performance.md#history) (`ops/history.rs`). Every manifest still goes through the full decoder. The pool bounds
+  concurrent reads. Revisit indexing if larger histories miss the budget and corrupt records can still be detected.
+- [Read cancellation](performance.md#read-requests) (`ops.rs`, `src-tauri/src/read_job.rs`). A Windows call or a scan
+  already in progress can finish after the UI returns. Split long reads further if measured waits for a new preview justify it.
+- [Program viewport](performance.md#programs) (`ui/programs.js`). The placeholder and icon priority assume a shared
+  row height. Measure the blocks if the program list gains variable-height rows.
+- [Journal size](performance.md#journals) (`ops.rs`). Each save rewrites the full plan and Windows Installer list. The event
+  experiment is confined to tests pending compatibility, migration, crash, disk-full and retention checks.
 - Secrets at rest (`ops.rs`): manifests hold registry backups in clear text.
 - Signing key (docs): password next to the key; build scripts see both.
 - Over-the-shoulder elevation (`env.rs`): a different admin account uses that account's own stores (its `%LOCALAPPDATA%` and its SID folder), history looks empty.

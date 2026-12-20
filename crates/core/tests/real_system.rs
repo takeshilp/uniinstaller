@@ -69,7 +69,8 @@ fn preview_digest_rejects_errors() {
 /// Read-only: writes the dry run of every listed program to the file named by `UNI_PREVIEW_DUMP`, one line per candidate (tier, score,
 /// preselection, blocks) plus one for the install folder. Diff two dumps to see what a rule change does to real data:
 /// `UNI_PREVIEW_HIDDEN=1` adds the hidden entries. Set `UNI_PREVIEW_DIGEST=1` instead of
-/// `UNI_PREVIEW_DUMP` to compare SHA-256 and counts without writing a file.
+/// `UNI_PREVIEW_DUMP` to compare SHA-256 and counts without writing a file. Digest mode also covers the
+/// ordered evidence, targets and rights bits with a separate digest, keeping the historical byte stream intact.
 /// `UNI_PREVIEW_DUMP=<file> cargo test -p uni-core --test real_system real_system_preview_dump -- --ignored --nocapture`.
 #[test]
 #[ignore = "reads the real registry and file system"]
@@ -101,6 +102,7 @@ fn real_system_preview_dump() {
     let review = std::env::var_os("UNI_PREVIEW_REVIEW").is_some();
     let dump = || {
         let mut lines = Vec::new();
+        let mut evidence = Vec::new();
         let mut errors = 0;
         for a in &apps {
             let mut runs = vec![("", ops::preview(&env, &a.id))];
@@ -117,6 +119,14 @@ fn real_system_preview_dump() {
                     Ok(p) => {
                         lines.push(format!("{id}\tDIR\t{:?}", p.install_dir_status));
                         for c in &p.candidates {
+                            if out.is_none() {
+                                // Keep this aggregate in memory only. Exclude timestamps, live file sizes and backup payloads.
+                                serde_json::to_writer(&mut evidence, &(
+                                    &id, &c.id, &c.group, &c.target, &c.evidence, &c.blocks,
+                                    c.score, &c.tier, c.selected, &c.together, c.needs_rights, c.no_copy,
+                                )).unwrap();
+                                evidence.push(b'\n');
+                            }
                             let mut b: Vec<String> = c.blocks.iter().map(|b| format!("{:?}: {}", b.code, b.detail)).collect();
                             b.sort();
                             lines.push(format!("{id}\t{}\t{:?}\t{}\t{}\t{}", c.id, c.tier, c.score, c.selected, b.join(" | ")));
@@ -140,6 +150,9 @@ fn real_system_preview_dump() {
                     }
                 }
             }
+        }
+        if out.is_none() && errors == 0 {
+            println!("evidence {} bytes, SHA-256 {}", evidence.len(), preview_digest(&evidence));
         }
         (lines, errors)
     };
@@ -663,6 +676,65 @@ fn real_system_icons() {
         cache.len()
     );
     assert!(hits > 0);
+}
+
+/// Time the deferred work separately from the visible list. Only aggregate counts and timings leave this process.
+#[test]
+#[ignore = "reads visible icon resources as data and walks installed package folders"]
+fn real_system_deferred_reads() {
+    use uni_core::msix;
+    let env = Env::system().unwrap();
+    let apps = list_apps(&env, false).unwrap();
+    let packages: Vec<_> = apps.iter().filter(|a| a.package.is_some() && a.estimated_size_kb.is_none()).cloned().collect();
+    let mut samples: [Vec<f64>; 5] = Default::default();
+    for pass in 0..11 {
+        let mut sources = HashMap::new();
+        let mut hits = 0;
+        // A fresh cache per run. This measures resource cost serially, independent of the four IPC slots.
+        let start = Instant::now();
+        let mut first = None;
+        for (i, app) in apps.iter().enumerate() {
+            let found = if app.package.is_some() {
+                msix::logo_png(app).is_some()
+            } else {
+                icon::source(app, &env).is_some_and(|src| {
+                    *sources.entry(src.clone()).or_insert_with(|| icon::extract(&src.0, src.1).is_some())
+                })
+            };
+            hits += usize::from(found);
+            if i == 7 { first = Some(start.elapsed()); }
+        }
+        let all = start.elapsed();
+        let together = || {
+            let t = Instant::now();
+            let rows = msix::sizes(&packages);
+            (rows, t.elapsed())
+        };
+        let split = || {
+            let t = Instant::now();
+            let (page, rest) = packages.split_at(packages.len().min(8));
+            let mut rows = msix::sizes(page);
+            let early = t.elapsed();
+            rows.extend(msix::sizes(rest));
+            (rows, early, t.elapsed())
+        };
+        let ((sizes, walks), (two, page, total)) = if pass % 2 == 0 { (together(), split()) } else {
+            let batch = split();
+            (together(), batch)
+        };
+        assert!(sizes == two, "package sizes changed between the two reads");
+        if pass == 0 {
+            println!("deferred visible={} icons={hits} requested_sizes={} readable_sizes={}", apps.len(), packages.len(), sizes.len());
+        } else {
+            for (v, elapsed) in samples.iter_mut().zip([first.unwrap_or(all), all, walks, page, total]) {
+                v.push(elapsed.as_secs_f64() * 1e3);
+            }
+        }
+    }
+    for (name, mut v) in ["first_eight_icons", "all_icons", "sizes", "first_eight_sizes", "both_batches"].into_iter().zip(samples) {
+        v.sort_by(f64::total_cmp);
+        println!("deferred {name} n={} median_ms={:.2} p90_ms={:.2} max_ms={:.2}", v.len(), v[4], v[8], v[9]);
+    }
 }
 
 /// Read-only: the real machine's services and scheduled tasks as the leftover scan sees them. Prints the elevation, the service type

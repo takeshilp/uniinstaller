@@ -1,4 +1,5 @@
 import { S } from './strings.js';
+import { programOrder, programRows, visiblePrograms, sameInstallation, sizeBatches } from './programs.js';
 import { backupWindow, historyMatches, checkedSelection } from './recovery.js';
 import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './review.js';
 
@@ -76,12 +77,12 @@ const fmtDate = (ms, formatter) => {
 const longYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('ru-RU', dayOptions) : String(v ?? ''); };
 const fmtYmd = (v) => { const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v ?? '')); return m ? `${m[3]}.${m[2]}.${m[1]}` : esc(v ?? ''); };
 const letter = (name) => esc((name || '?').trim().charAt(0).toUpperCase());
-// Program icons as PNG data URLs by app id (null: none, the letter tile stays), fetched in page order, 4 at a time, after each render.
+// Program icons as PNG data URLs by app id (null: none, the letter tile stays). Selected and visible rows go first.
 // History rows keep the letter: the program may be gone.
 const icons = new Map();
 const iconPending = new Set();
 const iconTargets = new Map();
-let iconQueue = [];
+let iconQueue = [], iconOrderDirty = false;
 const appTile = (a, size) => {
   const url = icons.get(a.id);
   return url ? `<span class="tile ${size}"><img class="appicon" src="${esc(url)}" alt=""></span>`
@@ -92,29 +93,44 @@ function loadIcons() {
   iconTargets.clear();
   document.querySelectorAll('[data-icon]').forEach((el) => {
     const id = el.dataset.icon;
-    if (icons.has(id)) return;
+    if (icons.has(id)) {
+      // A detached search result can reappear after its icon arrived.
+      showIcon(el, id, icons.get(id));
+      return;
+    }
     if (!iconTargets.has(id)) iconTargets.set(id, []);
     iconTargets.get(id).push(el);
   });
-  iconQueue = [...iconTargets.keys()].filter((id) => !iconPending.has(id)).reverse();
+  iconOrderDirty = true;
   pumpIcons();
 }
+function showIcon(el, id, url) {
+  if (!url || !el.isConnected || el.dataset.icon !== id) return;
+  el.classList.remove('letter');
+  el.removeAttribute('data-icon');
+  el.innerHTML = `<img class="appicon" src="${esc(url)}" alt="">`;
+}
+function queueIcons() {
+  const priority = new Set([state.appId, ...visiblePrograms($('#list'))]);
+  const ids = [...priority, ...[...iconTargets.keys()].filter((id) => !priority.has(id))];
+  iconQueue = ids.filter((id) => iconTargets.has(id) && !iconPending.has(id)).reverse();
+  iconOrderDirty = false;
+}
 function pumpIcons() {
+  // During F5 an open panel can still contain the previous app. Its replacement list has no native ticket yet.
+  if (!state.apps) return;
+  // A fast scroll needs only one reorder when the next slot opens, even before the next animation frame.
+  if (iconOrderDirty && iconPending.size < 4) queueIcons();
   while (iconPending.size < 4 && iconQueue.length) {
     const id = iconQueue.pop(), request = listRequest;
     iconPending.add(id);
-    invoke('app_icon', { id }).catch(() => null).then((url) => {
+    invoke('app_icon', { id, read: readKey(request) }).catch(() => null).then((url) => {
       iconPending.delete(id);
       if (request !== listRequest) {
-        if (iconTargets.has(id)) iconQueue.push(id);
+        if (iconTargets.has(id)) iconOrderDirty = true;
       } else {
         icons.set(id, url);
-        if (url) for (const el of iconTargets.get(id) || []) {
-          if (!el.isConnected || el.dataset.icon !== id) continue;
-          el.classList.remove('letter');
-          el.removeAttribute('data-icon');
-          el.innerHTML = `<img class="appicon" src="${esc(url)}" alt="">`;
-        }
+        for (const el of iconTargets.get(id) || []) showIcon(el, id, url);
         iconTargets.delete(id);
       }
       pumpIcons();
@@ -146,7 +162,7 @@ const state = {
   browser: null, browserError: null, bquery: '', bclosed: new Set(), bdel: null, bbusy: false, busage: [],
   startup: null, startupError: null, squery: '', sshowSystem: false, sclosed: new Set(), sbusy: null, sdenied: null, sdel: null, sask: null, sigs: new Map(), sigBusy: false, sigFail: false,
   sort: loadSort(), hquery: '',
-  appId: null, plan: null, preview: false, op: null,
+  appId: null, plan: null, preview: false, previewJob: null, op: null,
   selected: new Set(), expanded: new Set(), review: null,
   busy: false, menu: false, techOpen: false, keysOpen: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
@@ -1005,7 +1021,29 @@ const historyRow = ({ h, due }, stamp, day) => {
 };
 
 // Keep failures visible as separate rows. A duplicate operation ID is never resolved by guessing a store.
-function renderHistoryList() {
+// The count, duplicate IDs and coverage always come from the complete response. Only the DOM work is split.
+let historyBatch = null;
+function stopHistoryBatch() {
+  if (historyBatch) clearTimeout(historyBatch.timer);
+  historyBatch = null;
+}
+function appendHistory(batch, finish = false) {
+  if (historyBatch !== batch || !batch.list.isConnected) return;
+  const { list, rows, stamp, day } = batch;
+  const end = finish ? rows.length : Math.min(rows.length, batch.at + 96);
+  list.insertAdjacentHTML('beforeend', rows.slice(batch.at, end).map((row) => historyRow(row, stamp, day)).join(''));
+  batch.at = end;
+  roveApply(list);
+  if (end < rows.length) {
+    list.setAttribute('aria-busy', 'true');
+    batch.timer = setTimeout(() => appendHistory(batch), 0);
+  } else {
+    list.removeAttribute('aria-busy');
+    stopHistoryBatch();
+  }
+}
+function renderHistoryList(restorePosition = false) {
+  stopHistoryBatch();
   const list = $('#hlist');
   if (!list || !state.history) return;
   const q = state.hquery.trim().toLowerCase(), now = Date.now(), counts = new Map();
@@ -1029,8 +1067,14 @@ function renderHistoryList() {
   $('[data-act="history-reset"]').hidden = !historyFiltered();
   // One pair per render avoids two locale lookups per row and picks up time-zone changes on refresh.
   const stamp = new Intl.DateTimeFormat('ru-RU', stampOptions), day = new Intl.DateTimeFormat('ru-RU', dayOptions);
-  list.innerHTML = rows.length ? rows.map((row) => historyRow(row, stamp, day)).join('') : `<div class="card muted">${incomplete ? S.historyNoMatch : S.nothingFound}</div>`;
-  roveApply(list);
+  list.removeAttribute('aria-busy');
+  if (!rows.length) {
+    list.innerHTML = `<div class="card muted">${incomplete ? S.historyNoMatch : S.nothingFound}</div>`;
+    return;
+  }
+  list.replaceChildren();
+  historyBatch = { list, rows, stamp, day, at: 0 };
+  appendHistory(historyBatch, restorePosition || !!state.fromHistory || rows.length <= 160);
 }
 
 // Constructing the same locale comparison inside the sort loop dominates filtering long program lists.
@@ -1048,7 +1092,6 @@ const sortApps = (apps) => {
     return m * c || (key === 'name' ? 0 : byName(a, b));
   });
 };
-const sameInstallation = (a, b) => a?.fullName === b?.fullName && a?.installedPath === b?.installedPath;
 // A program's size in bytes: the registry's estimate, or the installed size of a package once `package_sizes` answered.
 // shortcut: lazy package sizes last for the session per family, full name and path. Invalidate sooner if installs change in place without updating.
 function sizeBytes(a) {
@@ -1063,7 +1106,9 @@ const listPublisher = (a) => [...frameworkFields(a), a.publisher || S.unknown].j
 const exactFramework = (a) => a?.package?.framework && a.id === 'msix:' + a.package.fullName;
 function filtered() {
   const q = state.query.trim().toLowerCase();
-  return sortApps((state.apps || []).filter(inSource).filter((a) => !q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)
+  if (!state.apps) return [];
+  const ordered = programOrder(state.apps, state.sort, state.pkgSizes, sortApps);
+  return ordered.filter((a) => inSource(a) && (!q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)
     || (a.package?.framework && [a.displayName, ...frameworkFields(a), a.package.fullName].join(' ').toLowerCase().includes(q))));
 }
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
@@ -1095,7 +1140,7 @@ let listTop = 0;
 const topList = () => { listTop = 0; const l = document.getElementById('list'); if (l) l.scrollTop = 0; };
 const panelTops = {};
 document.addEventListener('scroll', (e) => {
-  if (e.target.id === 'list') listTop = e.target.scrollTop;
+  if (e.target.id === 'list') { listTop = e.target.scrollTop; if (iconQueue.length) iconOrderDirty = true; }
   else if (e.target.classList?.contains('pscroll') && state.appId) panelTops[state.appId] = e.target.scrollTop;
 }, true);
 const progRow = (a) => `
@@ -1113,8 +1158,8 @@ function renderList(refreshIcons = true) {
   $('#count').textContent = text;
   const badge = $('#cbadge');
   if (badge) { badge.textContent = nf.format(apps.length); badge.title = text; }
-  list.innerHTML = state.pick && apps.length ? apps.map(pickRow).join('') : apps.length ? apps.map(progRow).join('')
-    : `<div class="empty">${S.noMatch}${state.query || state.source !== 'all' ? `<br><button class="btn secondary" data-act="reset-filters">${S.resetFilters}</button>` : ''}</div>`;
+  programRows(list, apps, state, sizeBytes, state.pick ? pickRow : progRow);
+  if (!apps.length) list.innerHTML = `<div class="empty">${S.noMatch}${state.query || state.source !== 'all' ? `<br><button class="btn secondary" data-act="reset-filters">${S.resetFilters}</button>` : ''}</div>`;
   roveApply(list);
   list.scrollTop = listTop;
   if (refreshIcons) loadIcons();
@@ -1269,7 +1314,8 @@ const pkgTech = (a, row) => {
     p.installerUri ? `<dt>${S.kInstallerUri}</dt><dd><span class="mono">${esc(p.installerUri)}</span><button class="btn secondary" data-act="pkg-copy-uri">${S.copyText}</button></dd>` : ''].join('\n      ');
 };
 
-views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.loading)}</h1></div>`, bar: '' });
+views.loading = () => ({ html: `<div class="center"><div class="spinner"></div><h1 class="display">${esc(state.loading)}</h1>
+  ${state.previewJob ? `<button class="btn secondary" data-act="preview-cancel" aria-keyshortcuts="Escape">${S.previewCancel}</button>` : ''}</div>`, bar: '' });
 
 // The wait for Windows to make the point (bounded at 10 minutes in the core): no Back and no "stop", like every wait that holds a step.
 const pointRunningView = () => ({
@@ -2591,7 +2637,8 @@ async function bkReload() {
 function bkOpened() {
   state.bkMsg = '';
   bkReload();
-  if (!state.history) invoke('history').then((history) => { if (!state.history) set({ history }); }).catch(() => {});
+  // The settings total can join the active history read. An explicit refresh always starts a new one.
+  if (!state.history && !historyPending) loadHistory();
 }
 // What a save would change at the next start, by the history rows: the rows of both stores that become due and were not (the same safer-of-two rule).
 function bkImpact(ask) {
@@ -3149,10 +3196,10 @@ const pickBar = () => {
 // A selection row is a label around its checkbox (no data-act on the label itself, or one click would fire twice).
 // Why a row cannot be ticked, or '': a program needs an uninstall command; a package is blocked when it is a framework or a part of Windows.
 const pickOff = (a) => (provOnly(a) ? S.pkgReasons.PROV_ONLY : a.package ? (a.hidden === 'framework' ? S.pkgReasons.PKG_FRAMEWORK : a.hidden === 'systemPackage' ? S.pkgReasons.PKG_SYSTEM : '') : a.uninstallString ? '' : S.pickNoCommand);
-const pickRow = (a) => `
+const pickRow = (a, order) => `
   <label class="prow" ${pickOff(a) ? `title="${esc(pickOff(a))}"` : ''}>
-    <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${state.pick.has(a.id) ? 'checked' : ''} ${pickOff(a) ? 'disabled' : ''}>
-    <span class="ordbadge ${state.pick.has(a.id) ? '' : 'off'}">${state.pick.has(a.id) ? `${[...state.pick].indexOf(a.id) + 1}<span class="sr"> ${S.orderOf}</span>` : ''}</span>
+    <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${order ? 'checked' : ''} ${pickOff(a) ? 'disabled' : ''}>
+    <span class="ordbadge ${order ? '' : 'off'}">${order ? `${order}<span class="sr"> ${S.orderOf}</span>` : ''}</span>
     ${appTile(a, 'sm')}
     <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span><span class="pub">${esc(listPublisher(a))}</span></span>
     <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span></label>`;
@@ -3317,7 +3364,7 @@ const withBatchBack = (v) => {
 for (const k of ['outcome', 'review', 'result']) { const f = views[k]; views[k] = () => withBatchBack(f()); }
 
 // ---------- rendering ----------
-// A redraw replaces every node, so the focused control is remembered by what it is (its root, id or data-* attributes, and its place among the matches)
+// A redraw can replace the focused node. Remember the control by its root, id or data-* attributes and its place among the matches
 // and found again afterwards; the caret of a text field comes back with it.
 const attrEsc = (v) => String(v).replace(/["\\]/g, '\\$&');
 function focusKey(el) {
@@ -3403,6 +3450,7 @@ wideMq.addEventListener('change', () => render());
 
 let shownScreen, lastView;
 function render() {
+  stopHistoryBatch();
   mentionsGuard();
   // A failed apply returns to the same selection. All other departures can release the index and its old plan rows.
   if (state.review && state.view !== 'review' && state.view !== 'working') {
@@ -3422,10 +3470,13 @@ function render() {
   const same = screen === shownScreen, first = shownScreen === undefined;
   const top = same ? main.scrollTop : 0;
   shownScreen = screen;
+  const restoreHistory = top > 0 || !!document.activeElement?.closest?.('#hlist');
   const l0 = document.getElementById('list');
   if (l0) listTop = l0.scrollTop;
   main.className = v.cls || '';
   main.innerHTML = v.html;
+  // Keep the live row cache across changes to the panel, theme and lazy metadata.
+  if (l0) main.querySelector('#list')?.replaceWith(l0);
   main.scrollTop = top;
   const bar = $('#bar');
   bar.hidden = !v.bar;
@@ -3434,7 +3485,12 @@ function render() {
   $('#modepill').innerHTML = state.info?.sandbox ? `<span class="pill warn">${S.sandboxPill}</span>`
     : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
-  if (['list', 'card'].includes(state.view)) { renderList(false); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); if (state.tab === 'browser') renderBrowserList(); }
+  if (['list', 'card'].includes(state.view)) {
+    renderList(false);
+    if (state.tab === 'history') { renderHistoryList(restoreHistory); main.scrollTop = top; }
+    if (state.tab === 'startup') renderStartupList();
+    if (state.tab === 'browser') renderBrowserList();
+  }
   const ps = $('#panel .pscroll');
   if (ps) ps.scrollTop = panelTops[state.appId] || 0;
   roveAll();
@@ -3454,12 +3510,13 @@ function render() {
 
 // ---------- actions ----------
 // F5 can overlap another refresh with the same filter. Only the newest request owns the list and its extra reads.
+const readKey = (seq) => ({ page: state.info.readPage, seq });
 let listRequest = 0;
 async function loadApps() {
   const hidden = state.showHidden, request = ++listRequest;
   set({ apps: null, appsError: null, packagesError: null, deadEntries: {} });
   try {
-    const { apps, packagesError } = await invoke('list_apps', { includeHidden: hidden });
+    const { apps, packagesError } = await invoke('list_apps', { includeHidden: hidden, read: readKey(request) });
     if (request !== listRequest || hidden !== state.showHidden) return;
     Object.assign(state, { apps, packagesError });
     dropStale();
@@ -3475,21 +3532,33 @@ async function loadApps() {
 
 // Read missing uninstaller markers and installed sizes only after showing the rows.
 async function loadPackageExtras(apps, request) {
-  invoke('dead_entries').then((got) => {
-    if (request === listRequest) set({ deadEntries: Object.fromEntries(got || []) });
+  const read = readKey(request);
+  // Late list metadata must not replace a focused control on an unrelated screen.
+  const redraw = () => { if (state.tab === 'programs' && ['list', 'card'].includes(state.view)) render(); };
+  invoke('dead_entries', { read }).then((got) => {
+    if (request !== listRequest || !got?.length) return;
+    state.deadEntries = Object.fromEntries(got);
+    redraw();
   }).catch(() => { /* no marker */ });
   const pending = new Map(apps.filter((a) => a.package && sizeBytes(a) == null).map((a) => [a.id, a.package]));
   if (!pending.size) return;
-  try {
-    const got = await invoke('package_sizes', { ids: [...pending.keys()] });
+  const batches = sizeBatches(pending, [state.appId, ...visiblePrograms($('#list'))], state.sort.key === 'size');
+  let updates = {};
+  for (const ids of batches) {
+    const got = await invoke('package_sizes', { ids, read }).catch(() => []); // missing sizes stay unknown
     if (request !== listRequest) return;
-    const sizes = { ...state.pkgSizes };
     for (const [id, bytes] of got || []) {
       const pkg = pending.get(id);
-      if (pkg) sizes[id] = { fullName: pkg.fullName, installedPath: pkg.installedPath, bytes };
+      if (pkg) updates[id] = { fullName: pkg.fullName, installedPath: pkg.installedPath, bytes };
     }
-    set({ pkgSizes: sizes });
-  } catch { /* sizes stay unknown */ }
+    // The user can change sort order during the first walk. Avoid two reshuffles of the list.
+    if (ids !== batches.at(-1) && state.sort.key === 'size') continue;
+    if (Object.keys(updates).length) {
+      state.pkgSizes = { ...state.pkgSizes, ...updates };
+      updates = {};
+      redraw();
+    }
+  }
 }
 
 // The card of a package: who runs it now and how big its data folder is (read only).
@@ -3546,16 +3615,17 @@ function upgradeOutcome(up) {
   } });
 }
 
-let historySeq = 0;
+let historySeq = 0, historyPending = false;
 const inHistory = () => state.view === 'list' && state.tab === 'history';
 const fromHistory = (op) => !inBatch() && state.fromHistory?.id === op.id && state.fromHistory.protected === !!op.protected;
 async function loadHistory() {
   const request = ++historySeq;
+  historyPending = true;
   const anchor = state.fromHistory;
   if (inHistory()) { ++openSeq; bkReload(); }
   set({ history: null, historyError: null });
   try {
-    const history = await invoke('history');
+    const history = await invoke('history', { read: readKey(request) });
     if (request !== historySeq) return;
     set({ history });
     if (anchor && inHistory() && anchor === state.fromHistory) {
@@ -3566,6 +3636,37 @@ async function loadHistory() {
       row?.scrollIntoView({ block: 'nearest' });
     }
   } catch (e) { if (request === historySeq) set({ historyError: String(e) }); }
+  finally { if (request === historySeq) historyPending = false; }
+}
+
+// F5 removes the list and search during the read. Carry the original key across repeated F5s, never across a change of focus or screen.
+let refreshFocus = null;
+async function refreshListFromKeyboard() {
+  const tab = state.tab;
+  if (tab === 'startup') return loadStartup();
+  if (tab === 'browser') return loadBrowser();
+  const history = tab === 'history', el = document.activeElement;
+  const row = !!el.closest(history ? '#hlist' : '#list');
+  const box = history ? '#main' : '#list';
+  const saved = row || el.matches(history ? '#hq, #hfilter, #hstore' : '#q')
+    ? { key: focusKey(el), top: $(box)?.scrollTop, row }
+    : el === document.body && refreshFocus?.tab === tab ? refreshFocus.saved : null;
+  const job = refreshFocus = { tab, saved };
+  const read = history ? loadHistory() : loadApps();
+  const request = history ? historySeq : listRequest;
+  await read;
+  if (job !== refreshFocus) return;
+  refreshFocus = null;
+  if (!saved || request !== (history ? historySeq : listRequest) || state.view !== 'list' || state.tab !== tab
+    || state.modal || state.popover || document.activeElement !== document.body) return;
+  if (history && historyBatch) {
+    const missing = saved.row && saved.key && !$(`#hlist ${saved.key.sel}`);
+    if (saved.top || missing) appendHistory(historyBatch, true);
+  }
+  const viewport = $(box);
+  if (viewport) viewport.scrollTop = saved.top;
+  if (!refocus(saved.key)) $(history ? '#hq' : '#q')?.focus({ preventScroll: true });
+  else if (saved.row) document.activeElement.scrollIntoView({ block: 'nearest' });
 }
 
 // Select a program into the panel. `reveal` is for a program found elsewhere (a window answer, a trace, a forced removal): the filters that would
@@ -3598,15 +3699,28 @@ async function openCard(id, via = null, reveal = false) {
 }
 
 let reviewRequest = 0;
+function cancelPreview() {
+  const job = state.previewJob;
+  if (!job || state.view !== 'loading') return;
+  ++reviewRequest;
+  invoke('preview_cancel', { read: job.read }).catch(() => {}); // Never wait on Windows to leave the read-only preview.
+  set({ previewJob: null, view: job.back, busy: false, loading: null });
+  if (job.focus) refocus(job.focus);
+}
 async function doPreview() {
-  const seq = ++reviewRequest, id = state.appId;
-  set({ view: 'loading', loading: S.previewLoading(state.details?.app.displayName || state.op?.app.displayName || ''), busy: true });
+  if (state.busy) return;
+  const id = state.appId;
+  const job = { read: readKey(++reviewRequest), back: state.view, focus: focusKey(document.activeElement) };
+  const current = () => state.previewJob === job && reviewRequest === job.read.seq && state.view === 'loading' && state.appId === id;
+  set({ view: 'loading', previewJob: job, loading: S.previewLoading(state.details?.app.displayName || state.op?.app.displayName || ''), busy: true });
   try {
-    const plan = await invoke('preview_plan', { id });
-    if (seq !== reviewRequest || state.view !== 'loading' || id !== state.appId) return;
-    set({ view: 'review', plan, preview: true, op: null, busy: false, loading: null, ...newReview(plan, null) });
+    const plan = await invoke('preview_plan', { id, read: job.read });
+    if (!current()) return;
+    set({ view: 'review', plan, preview: true, previewJob: null, op: null, busy: false, loading: null, ...newReview(plan, null) });
     loadBrowserUsage(plan);
-  } catch (e) { if (seq === reviewRequest && state.view === 'loading') set({ view: 'card', busy: false, loading: null, error: errText(e) }); }
+  } catch (e) {
+    if (current()) set({ view: job.back, previewJob: null, busy: false, loading: null, error: errText(e) });
+  }
 }
 
 let timer;
@@ -3966,11 +4080,18 @@ async function exportList(format) {
   } catch (e) { fail(e); }
 }
 
+// An explicit export can finish after navigation. Never start the same export twice or redirect a later screen on error.
+const exporting = new WeakSet();
 async function exportJson() {
+  const screen = state.view, preview = screen === 'review' && state.preview, snapshot = preview ? state.plan : state.op;
+  if (!snapshot || exporting.has(snapshot)) return;
+  exporting.add(snapshot);
+  const current = () => state.view === screen && (preview ? state.preview && state.plan === snapshot : state.op === snapshot);
   try {
-    const path = state.preview ? await invoke('export_plan', { id: state.appId }) : await invoke('export_report', { opId: state.op.id });
-    set({ toast: { text: path, path } });
-  } catch (e) { fail(e); }
+    const path = preview ? await invoke('export_plan', { id: state.appId }) : await invoke('export_report', { opId: snapshot.id });
+    if (current()) set({ toast: { text: path, path } });
+  } catch (e) { if (current()) fail(e); }
+  finally { exporting.delete(snapshot); }
 }
 
 function reviewTick(choice, yes) {
@@ -4127,6 +4248,7 @@ const actions = {
   },
   drop: () => invoke('helper_stop').then((h) => set({ helper: h })).catch(fail),
   preview: () => doPreview(),
+  'preview-cancel': () => cancelPreview(),
   'trace-open': () => { if (leave()) traceOpen(); },
   'export-csv': () => exportList('csv'),
   'export-html': () => exportList('html'),
@@ -4418,11 +4540,16 @@ document.addEventListener('input', (e) => {
 // items, `data-before` the field above it (the arrow up from the first item goes there, the arrow down from the field comes back).
 const roveCur = {};
 const roveKey = (el) => `${el.dataset.act}:${el.dataset.id ?? el.dataset.group ?? el.dataset.path ?? ''}`;
-const roveItems = (box) => [...box.querySelectorAll(box.dataset.rove)].filter((el) => !el.disabled && el.offsetParent !== null);
+// Programs and History only contain matching rows. Reading offsetParent there would force layout of every block.
+const roveItems = (box) => [...box.querySelectorAll(box.dataset.rove)].filter((el) =>
+  !el.disabled && (box.id === 'list' || box.id === 'hlist' || el.offsetParent !== null));
 function roveApply(box) {
   const items = roveItems(box);
   const cur = items.find((el) => roveKey(el) === roveCur[box.id]) || items[0];
-  items.forEach((el) => { el.tabIndex = el === cur ? 0 : -1; });
+  items.forEach((el) => {
+    const index = el === cur ? 0 : -1;
+    if (index === 0 || el.tabIndex !== index) el.tabIndex = index;
+  });
 }
 const roveAll = () => document.querySelectorAll('[data-rove]').forEach(roveApply);
 document.addEventListener('focusin', (e) => {
@@ -4432,12 +4559,18 @@ document.addEventListener('focusin', (e) => {
 function roveKeydown(e) {
   const box = e.target.closest?.('[data-rove]');
   if (!box) return false;
-  const items = roveItems(box), i = items.indexOf(e.target);
+  let items = roveItems(box);
+  const i = items.indexOf(e.target);
   if (i < 0) return false;
   const page = Math.max(1, Math.floor($('#main').clientHeight / (e.target.offsetHeight + 8)) - 1);
-  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1, PageDown: i + page, PageUp: i - page }[e.key];
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: Infinity, PageDown: i + page, PageUp: i - page }[e.key];
   if (to === undefined) return false;
   e.preventDefault();
+  // Only a jump past the rendered portion needs the rest of the history synchronously.
+  if (to >= items.length && historyBatch?.list === box) {
+    appendHistory(historyBatch, true);
+    items = roveItems(box);
+  }
   if (to < 0 && box.dataset.before && e.key === 'ArrowUp') $(box.dataset.before)?.focus();
   else items[Math.min(Math.max(to, 0), items.length - 1)].focus();
   return true;
@@ -4473,6 +4606,7 @@ function goBack() {
 }
 
 function escapeKey(e) {
+  if (state.previewJob) return cancelPreview();
   if (state.checking) return set({ checking: null });
   if (state.modal) return set({ modal: null, rlinks: null });
   if (state.menu) { const k = state.menu; set({ menu: false }); return $({ tools: '#moremenu', source: '#srcmenu', sort: '#sortmenu', result: '[data-act="res-menu"]' }[k])?.focus(); }
@@ -4503,7 +4637,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F5' || (e.ctrlKey && !e.altKey && ['r', 'f'].includes(e.key.toLowerCase()))) {
     e.preventDefault();
     const box = searchBox();
-    if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : state.tab === 'startup' ? loadStartup : state.tab === 'browser' ? loadBrowser : loadApps)();
+    if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') refreshListFromKeyboard();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'review' && !state.preview) actions['scan-op']();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }

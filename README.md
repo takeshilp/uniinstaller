@@ -8,6 +8,7 @@ The app also supports install tracing, removal by path, sequential batch uninsta
 The Russian interface supports the keyboard and Windows light, dark and contrast themes.
 The [0.16 development build](docs/review.md) adds a recovery summary, searchable reasons and a comparison after rescanning.
 The [0.17 development build](docs/recovery.md) adds history filters, backup dates and a read-only check before restore.
+The [0.18 development build](docs/performance.md) speeds up large lists and lets you cancel a preview with Escape.
 
 ## Safety model
 - The program's uninstaller and the cleanup are separate decisions. [Unblocked leftovers](docs/safety.md) normally start

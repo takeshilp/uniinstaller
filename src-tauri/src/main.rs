@@ -3,6 +3,7 @@
 mod finder;
 mod mention_slot;
 mod picker;
+mod read_job;
 mod watchdog;
 
 use serde::Serialize;
@@ -434,6 +435,7 @@ struct TraceBegun {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppInfo {
+    read_page: u64,
     version: String,
     elevated: bool,
     sandbox: bool,
@@ -535,10 +537,11 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 }
 
 #[tauri::command]
-fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, pending: State<finder::OpenPending>, portable: State<Portable>) -> AppInfo {
+fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, pending: State<finder::OpenPending>, portable: State<Portable>) -> AppInfo {
     lab_log("frontend requested app_info");
     let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
     AppInfo {
+        read_page: reads.new_page(),
         version: env!("CARGO_PKG_VERSION").into(),
         elevated: elevation::is_elevated(),
         sandbox: env.sandbox,
@@ -556,20 +559,25 @@ fn app_info(env: State<Env>, other: State<Other>, err: State<StoreError>, backdr
 }
 
 #[tauri::command]
-async fn list_apps(env: State<'_, Env>, icons: State<'_, IconSlot>, include_hidden: bool) -> Res<inventory::AppList> {
-    let generation = icons.get().start_list();
+async fn list_apps(env: State<'_, Env>, icons: State<'_, IconSlot>, reads: State<'_, read_job::Reads>, read: read_job::Key, include_hidden: bool) -> Res<inventory::AppList> {
+    let (ticket, generation) = {
+        let mut slot = icons.get();
+        (reads.list.begin(read)?, slot.start_list())
+    };
     let env = env.inner().clone();
-    let list = blocking(move || s(inventory::list_with_status(&env, include_hidden))).await?;
+    let list = ticket.run(&reads.inventories, move |stop| s(inventory::list_while_current(&env, include_hidden, stop))).await?;
     icons.get().remember_list(generation, &list.apps);
     Ok(list)
 }
 
 /// The program's icon as a PNG data URL, or None (the UI keeps the letter tile). Read-only: icon resources are read as data.
 #[tauri::command]
-async fn app_icon(env: State<'_, Env>, icons: State<'_, IconSlot>, id: String) -> Res<Option<String>> {
+async fn app_icon(env: State<'_, Env>, icons: State<'_, IconSlot>, reads: State<'_, read_job::Reads>, read: read_job::Key, id: String) -> Res<Option<String>> {
+    let ticket = reads.list.follow(read)?;
     let env = env.inner().clone();
     let icons = icons.inner().clone();
     blocking(move || {
+        ticket.check()?;
         let Some(app) = icons.get().apps.get(&id).cloned() else { return Ok(None) };
         if app.package.is_some() {
             // a package's logo: a PNG inside its folder, read as an image only (`msix::logo_png`)
@@ -588,14 +596,14 @@ async fn app_icon(env: State<'_, Env>, icons: State<'_, IconSlot>, id: String) -
 
 /// The installed size of the listed packages by id (read only, lazy: the UI asks after the list is shown). Unreadable ones are left out.
 #[tauri::command]
-async fn package_sizes(icons: State<'_, IconSlot>, ids: Vec<String>) -> Res<Vec<(String, u64)>> {
+async fn package_sizes(icons: State<'_, IconSlot>, reads: State<'_, read_job::Reads>, read: read_job::Key, ids: Vec<String>) -> Res<Vec<(String, u64)>> {
     let icons = icons.inner().clone();
-    blocking(move || {
+    reads.list.follow(read)?.run(&reads.sizes, move |stop| {
         let apps: Vec<InstalledApp> = {
             let icons = icons.get();
             ids.iter().filter_map(|i| icons.apps.get(i)).filter(|a| a.package.is_some()).cloned().collect()
         };
-        Ok(uni_core::msix::sizes(&apps))
+        s(uni_core::msix::sizes_while_current(&apps, stop))
     })
     .await
 }
@@ -717,9 +725,14 @@ async fn shared_export_save(app: AppHandle, env: State<'_, Env>, trace_id: Strin
 }
 
 #[tauri::command]
-async fn preview_plan(env: State<'_, Env>, id: String) -> Res<Plan> {
+async fn preview_plan(env: State<'_, Env>, reads: State<'_, read_job::Reads>, read: read_job::Key, id: String) -> Res<Plan> {
     let env = env.inner().clone();
-    blocking(move || s(ops::preview(&env, &id))).await
+    reads.preview.begin(read)?.run(&reads.previews, move |stop| s(ops::preview_while_current(&env, &id, stop))).await
+}
+
+#[tauri::command]
+fn preview_cancel(reads: State<read_job::Reads>, read: read_job::Key) {
+    reads.preview.cancel(read);
 }
 
 /// Re-runs the dry run and writes it to disk (the UI never sends a plan back, so no large ids lose precision in JS).
@@ -1131,10 +1144,12 @@ async fn leftovers_only(app: AppHandle, env: State<'_, Env>, helper: State<'_, H
 
 /// The programs whose uninstaller file is gone, `(id, path)`, for the list marker (read only, lazy: the UI asks after the list is shown).
 #[tauri::command]
-async fn dead_entries(env: State<'_, Env>) -> Res<Vec<(String, String)>> {
+async fn dead_entries(env: State<'_, Env>, reads: State<'_, read_job::Reads>, read: read_job::Key) -> Res<Vec<(String, String)>> {
     let env = env.inner().clone();
-    blocking(move || {
+    reads.list.follow(read)?.run(&reads.markers, move |stop| {
+        // This verdict needs all registry programs, including hidden entries. Never substitute visible rows.
         let all = s(inventory::list_programs(&env, true))?;
+        if stop.load(Ordering::Relaxed) { return Err("READ_CANCELLED".into()); }
         Ok(ops::uninstallers_gone(&env, &all).into_iter().map(|(id, p)| (id, p.display().to_string())).collect())
     })
     .await
@@ -1440,9 +1455,9 @@ async fn restore_check(
 
 /// Both stores, newest first; an operation of the protected store carries `protected`.
 #[tauri::command]
-async fn history(env: State<'_, Env>, other: State<'_, Other>) -> Res<Vec<HistoryEntry>> {
+async fn history(env: State<'_, Env>, other: State<'_, Other>, reads: State<'_, read_job::Reads>, read: read_job::Key) -> Res<Vec<HistoryEntry>> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
-    blocking(move || s(ops::combined_history(&env, &other))).await
+    reads.history.begin(read)?.run(&reads.histories, move |stop| s(ops::combined_history_while_current(&env, &other, stop))).await
 }
 
 /// The raw command line for `explorer.exe`. Trust boundary: the path comes from the registry or the disk and goes into a raw command line
@@ -2098,6 +2113,7 @@ fn main() {
         .manage(MentionSlot::default())
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
+        .manage(read_job::Reads::default())
         .manage(Backdrop(AtomicBool::new(false)))
         // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
         .on_webview_event(finder::on_drop)
@@ -2161,6 +2177,7 @@ fn main() {
             shared_export_preview,
             shared_export_save,
             preview_plan,
+            preview_cancel,
             export_plan,
             export_report,
             export_list,

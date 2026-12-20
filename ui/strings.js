@@ -252,6 +252,7 @@ export const S = {
   // running
   waitingTitle: 'Ждём деинсталлятор',
   waitingTitleFor: (name) => `Ждём деинсталлятор «${name}»`,
+  previewCancel: 'Отменить предпросмотр',
   previewLoading: (name) => `Ищем остатки${name ? ` «${name}»` : ''}…`,
   scanLoading: (name) => `Ищем остатки${name ? ` «${name}»` : ''}…`,
   workTitle: { apply: 'Убираем выбранное', restore: 'Возвращаем на место', retry: 'Повторяем' },
@@ -764,6 +765,7 @@ export const S = {
   storeError: (e) => `Защищённая папка недоступна (${e}). С правами администратора удаление и восстановление отключены.`,
   // fixed English errors of the core (and of main.rs), keyed by the exact text
   errors: {
+    READ_CANCELLED: 'Чтение отменено. Повторите запрос, если данные ещё нужны.',
     'more than one registered version of a package family': 'Установлено несколько версий пакета. Обновите список и выберите нужную версию.',
     UNINSTALLER_PRESENT: 'Деинсталлятор программы снова на месте или диск недоступен. Откройте карточку ещё раз.',
     LEFTOVERS_CHANGED: 'Путь деинсталлятора изменился с тех пор, как его показали. Откройте карточку ещё раз.',

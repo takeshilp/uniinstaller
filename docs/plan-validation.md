@@ -20,7 +20,8 @@ A sample in the lab cannot stand in for the owner's observation on an independen
 
 The [0.16 implementation and tests](review.md) cover items 2 through 6. The [0.17 recovery checks](recovery.md#checks)
 cover item 8 and the recovery part of item 9. Individual holds remain disabled because older writers can purge a held backup.
-Package publication, independent-machine checks and the full D-1 timing baseline remain separate.
+The [0.18 timings](performance.md) cover local measurements for item 7. Package publication, independent-machine
+checks and a genuinely cold system remain separate.
 
 ### A worked review example
 
@@ -32,6 +33,9 @@ plan cannot authorize the replacement. No restored item may be counted for that 
 Repeat with a failed Store read and verify that the existing incomplete-inventory rule clears defaults.
 
 ## Performance
+
+The table below gives the starting point. See [0.18 measurements](performance.md) for the later comparisons, sample
+counts and the limits of a hidden window and a restricted CPU mask.
 
 Measured on one Windows 11 computer in release mode. Historical medians are from two **warm** runs on 2026-12-17.
 Times are milliseconds. A slash separates runs. A p90 is the time by which 90% of the requests finished.
@@ -94,8 +98,8 @@ Reproduction notes for a disposable harness following [the bundler](../tools/ui-
    of which 40 keep all rows. Use the nearest-rank p95. Compare each language's accents, number sorting, ties, unknown sizes,
    equal dates, selection and keyboard focus separately before shipping.
 
-The [development build](review.md#webview2-measurements) uses the tested comparator. Measure the remaining layout and paint costs
-before deciding whether to virtualize the list.
+The [development build](review.md#webview2-measurements) uses the tested comparator. The [0.18 timing page](performance.md#webview2-results)
+includes layout and frame timing. The current measurements support keeping all matching controls in the DOM.
 
 ## Registry mentions
 

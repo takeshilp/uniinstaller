@@ -450,6 +450,17 @@ pub(crate) struct Prefetch {
     lookalikes: Option<std::thread::JoinHandle<Vec<crate::lookalike::Entry>>>,
 }
 
+impl Prefetch {
+    /// Keep a cancelled dry run's worker permit until the Windows reads it already started have finished.
+    pub(crate) fn finish_preview(self) {
+        debug_assert!(self.live.is_none() && self.mentions.is_none());
+        if let Some(worker) = self.tasks { let _ = worker.join(); }
+        if let Some((_, worker)) = self.refs { let _ = worker.join(); }
+        if let Some(worker) = self.links { let _ = worker.join(); }
+        if let Some(worker) = self.lookalikes { let _ = worker.join(); }
+    }
+}
+
 /// Starts the prefetch for a scan of `app`: the tasks and shortcuts when the scan can have a folder to look into (the guess below, or a forced target), the
 /// references for the guessed folder, the Windows Installer registrations when the operation has a manifest.
 // shortcut: the folder is guessed before the gates run (a package's root, else `anchor_candidate`, never for a launcher game or a forced target), so a

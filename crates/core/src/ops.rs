@@ -17,9 +17,12 @@ use crate::{Error, Result, now_ms};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
+mod history;
+use history::history_while_current;
 mod broken;
 pub use broken::*;
 mod browser;
@@ -212,7 +215,11 @@ pub fn save(env: &Env, op: &Operation) -> Result<()> {
 pub fn load(env: &Env, op_id: &str) -> Result<Operation> {
     valid_op_id(op_id)?;
     let text = fs::read_to_string(manifest_path(env, op_id))?;
-    let op: Operation = serde_json::from_str(&text)?;
+    parse_manifest(op_id, &text)
+}
+
+fn parse_manifest(op_id: &str, text: &str) -> Result<Operation> {
+    let op: Operation = serde_json::from_str(text)?;
     if op.id != op_id {
         return Err(Error("manifest id does not match its folder".into()));
     }
@@ -386,12 +393,33 @@ pub(crate) fn plan_blocked(c: &Candidate) -> bool {
 
 /// Dry run, read-only.
 pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
+    preview_while_current(env, app_id, &AtomicBool::new(false))
+}
+
+/// Only used for a dry run. The review and all writes always finish their journal protocol.
+// shortcut: a running Windows call or scan drains before its slot is reused. Split the scan if measured cancellation stalls.
+pub fn preview_while_current(env: &Env, app_id: &str, stop: &AtomicBool) -> Result<Plan> {
+    crate::read_checkpoint(stop)?;
     let d = describe(env, app_id)?;
+    crate::read_checkpoint(stop)?;
     // the reads that do not depend on the other programs start now and run while `others` reads the package list (docs/research-results.md, section 12)
     let pre = crate::scan::prefetch(env, &d.app, d.launch.as_ref(), None, None);
-    let (others, unread) = others(env, &d.app)?;
-    let tr = trace::find_for(env, &d.app, false);
+    let reads = || {
+        let others = others(env, &d.app)?;
+        crate::read_checkpoint(stop)?;
+        let trace = trace::find_for(env, &d.app, false);
+        crate::read_checkpoint(stop)?;
+        Ok((others, trace))
+    };
+    let ((others, unread), tr) = match reads() {
+        Ok(reads) => reads,
+        Err(e) => {
+            pre.finish_preview();
+            return Err(e);
+        }
+    };
     let mut plan = crate::scan::scan_pre(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None, None, &[], &[], &[], pre, false)?;
+    crate::read_checkpoint(stop)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     Ok(plan)
@@ -1938,7 +1966,11 @@ pub(crate) fn retention_due(op: &Operation, written_ms: u64, now: u64, period_ms
 
 /// The manifest's last write time in ms; `None` when it cannot be read (the sweep then deletes nothing: fail closed).
 fn manifest_written_ms(env: &Env, id: &str) -> Option<u64> {
-    let t = fs::metadata(manifest_path(env, id)).and_then(|m| m.modified()).ok()?;
+    modified_ms(&fs::metadata(manifest_path(env, id)).ok()?)
+}
+
+fn modified_ms(metadata: &fs::Metadata) -> Option<u64> {
+    let t = metadata.modified().ok()?;
     t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
 }
 
@@ -2640,45 +2672,7 @@ pub fn summary(op: &Operation) -> OpSummary {
 // shortcut: History reads every manifest in full (5.4 ms for a 3 MB one, well under 0.1 ms for a typical one, measured 2026-12-03) so that an
 // unreadable one is listed as Broken; a light parse is 3x faster but would list some unreadable manifests as normal rows.
 pub fn history(env: &Env) -> Result<Vec<HistoryEntry>> {
-    let mut out: Vec<(u64, HistoryEntry)> = Vec::new();
-    // no `ops` folder yet: no operations, but upgrade records may exist
-    // an unreadable folder is an error, not an empty history
-    let entries = match fs::read_dir(ops_dir(env)) {
-        Ok(rd) => Some(rd),
-        // The general scan helper also treats an invalid directory as absent. Here it is a visible store failure.
-        Err(e) if matches!(e.raw_os_error(), Some(2 | 3)) && paths::look_link(&env.data_dir) != paths::Look::File => None,
-        Err(e) => return Err(e.into()),
-    };
-    for entry in entries.into_iter().flatten() {
-        let e = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                out.push((u64::MAX, HistoryEntry::Unavailable { protected: env.protected, error: e.to_string() }));
-                continue;
-            }
-        };
-        let id = e.file_name().to_string_lossy().to_string();
-        // a folder that cannot be looked at is still listed (as a broken row), never hidden
-        if valid_op_id(&id).is_err() || paths::look(&e.path()) == paths::Look::File {
-            continue;
-        }
-        let num: u64 = id[3..].parse().unwrap_or(0);
-        match load(env, &id) {
-            Ok(op) => {
-                // one more `metadata` per manifest: when the backup starts to age (the GUI marks rows that the next sweep deletes)
-                let mut row = summary(&op);
-                row.retention_from_ms = manifest_written_ms(env, &id).and_then(|w| retention_from(&op, w));
-                out.push((op.created_ms, HistoryEntry::Ok { op: row }));
-            }
-            Err(err) => out.push((num, HistoryEntry::Broken { id, path: manifest_path(env, &e.file_name().to_string_lossy()), error: err.0, protected: env.protected })),
-        }
-    }
-    // winget upgrade records (docs/package-managers.md) live in the user store only
-    if !env.protected {
-        out.extend(crate::manager::winget::upgrades(env).into_iter().map(|u| (u.started_ms, HistoryEntry::Upgrade { up: u })));
-    }
-    out.sort_by_key(|x| std::cmp::Reverse(x.0));
-    Ok(out.into_iter().map(|x| x.1).collect())
+    history_while_current(env, &AtomicBool::new(false))
 }
 
 /// Newest first: an operation by its creation time, a broken manifest by the number in its id.
@@ -2691,8 +2685,8 @@ fn history_key(h: &HistoryEntry) -> u64 {
     }
 }
 
-fn marked_history(env: &Env, protected: bool) -> Result<Vec<HistoryEntry>> {
-    Ok(history(env)?
+fn marked_history(env: &Env, protected: bool, stop: &AtomicBool) -> Result<Vec<HistoryEntry>> {
+    Ok(history_while_current(env, stop)?
         .into_iter()
         .map(|mut h| {
             match &mut h {
@@ -2707,16 +2701,22 @@ fn marked_history(env: &Env, protected: bool) -> Result<Vec<HistoryEntry>> {
 
 /// The same read-only history for the window and the plain CLI, including broken records.
 pub fn combined_history(own: &Env, other: &crate::store::Other) -> Result<Vec<HistoryEntry>> {
+    combined_history_while_current(own, other, &AtomicBool::new(false))
+}
+
+pub fn combined_history_while_current(own: &Env, other: &crate::store::Other, stop: &AtomicBool) -> Result<Vec<HistoryEntry>> {
     // A read failure in one store must not hide the other store or appear to be an empty history.
-    let read = |env: &Env, protected| marked_history(env, protected)
+    let read = |env: &Env, protected| marked_history(env, protected, stop)
         .unwrap_or_else(|e| vec![HistoryEntry::Unavailable { protected, error: e.0 }]);
     let mut all = read(own, own.protected);
+    crate::read_checkpoint(stop)?;
     if let Some(e) = &other.env {
         all.extend(read(e, other.protected));
     } else {
         all.push(HistoryEntry::Unavailable { protected: !own.protected, error: "the other store is not available".into() });
     }
     all.sort_by_key(|h| std::cmp::Reverse(history_key(h)));
+    crate::read_checkpoint(stop)?;
     Ok(all)
 }
 

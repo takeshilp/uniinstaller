@@ -45,6 +45,8 @@ every 50 ms for 2 s and then fail with `OP_BUSY`; the sweep skips a busy operati
 History is a list of summaries (`OpSummary`: id, date, program name, status, item count, forced, restart marker). Every manifest is still read in full, so an unreadable one is shown as `Broken`
 (5.4 ms for a 3 MB manifest, well under 0.1 ms for a typical one; a light parse is 3x faster but would list some unreadable manifests as normal rows). The GUI reads one operation in full when it is opened
 (`load_op`, from the store that holds it, no rights needed); the restart banner loads only the operations whose restart marker is set.
+The [0.18 reader](performance.md#history) decodes ordinary manifests in a bounded pool and serializes large decodes.
+Read cancellation is separate from all operation locks, confirmations and journal commits.
 Journal cost (`apply`, 300 candidates, 3,500 Windows Installer paths, a save is the whole pretty-printed manifest with `sync_all` and a rename; measured 2026-12-03, release build):
 two saves per acted item took 2.8 s and 661 MB written (1 in 30 candidates a registry key), one save per acted item (now) 1.3 s and 330 MB; the floor is one fsynced save, 2.7 ms.
 Restore cost (`ops::restore_items`, 300 items in one operation, a 313 KB manifest, release build, `restore_cost_of_300_items`): 291 ms for the call; every outcome is `Restored`, so it is two saves (the intent save and the final one).

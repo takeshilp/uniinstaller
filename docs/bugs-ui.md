@@ -2,6 +2,40 @@
 
 The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, how it was verified.
 
+## F5 could drop keyboard focus in Programs and History (2026-12-20)
+- **Symptom.** Refreshing from a row or the search field left focus on the document. Deep history rows also lost their scroll position.
+- **Cause.** The loading view removed the active control. The next redraw had no key or text selection to restore.
+- **Fix.** Carry the key, selection and scroll offset through consecutive keyboard refreshes. Only the current request
+  on the same screen may restore them, and only while focus is still on the document. Fall back to the search field if the row is gone.
+- **Verification.** `programs18sb` and `history18sb` failed for two quick refreshes, the selected search range
+  and the last of 1,000 operations before the fix. All three pass, along with moving focus during the read.
+
+## Export from History could use a previous preview (2026-12-20)
+- **Symptom.** Open a preview, go directly to History, open a completed operation and export its report. The request
+  could ask for a fresh plan for the previously selected program instead of the displayed operation's report.
+- **Cause.** The export action chose a command from a preview flag that could outlive the review screen.
+- **Fix.** Only a preview displayed in the review can export a plan. The result uses its operation ID. Ignore a
+  duplicate click for the same object and show completion or failure only while that object is still displayed.
+- **Verification.** `reads18sb` records the command and ID and holds both a failure and a success across navigation.
+  Restoring the old command choice in a disposable copy failed exactly the report assertion.
+
+## A scrolled list requested more icons from the old viewport (2026-12-20)
+- **Symptom.** With four reads in flight, the next request could still be for a row at the top after a long scroll.
+- **Cause.** The queue followed document order. An initial fix that reordered it on an animation frame still lost a race
+  when a pending reply arrived first.
+- **Fix.** Mark the queue dirty on scroll. When a slot opens, put the active program and visible rows ahead of the other
+  IDs. A read belongs to one inventory. A result for a temporarily detached row can be used again in that inventory.
+- **Verification.** `programs18sb` holds all slots, scrolls and releases just one. `icons16sb` filters and refreshes with
+  outstanding reads. Both check request order and the four-read limit. Below 800 px the panel replaces the list,
+  so the test also verifies that returning to the filtered row reuses the panel icon.
+
+## Backup settings could issue a second history request (2026-12-20)
+- **Symptom.** Opening settings while history was still loading could start a second full read of both stores.
+- **Cause.** An unrequested history and a pending one both had a null result.
+- **Fix.** Settings use the pending request. Explicit refresh still takes precedence, and only its generation can clear
+  the pending flag or update the table.
+- **Verification.** `reads18sb` holds the first response through settings, starts F5 and returns the old empty result last.
+
 ## Filtering hid an unreadable history store (2026-12-20)
 - **Symptom.** The expiring filter and a name search could show apparently complete totals or an empty result after a read failure.
 - **Cause.** The warning depended on the error row surviving the state and text filters.
