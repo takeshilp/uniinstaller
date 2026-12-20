@@ -194,6 +194,32 @@ fn a_block_that_was_not_shown_is_not_lifted() {
 }
 
 #[test]
+fn review_offers_only_permitted_manual_lifts() {
+    let f = Fixture::new();
+    let mut op = scanned(&f);
+    let rows = &mut op.plan.as_mut().unwrap().candidates;
+    assert!(rows.len() >= 3);
+    blocked(&mut rows[0], vec![block(BlockCode::OutsideAllowedZone, "review")]);
+    blocked(&mut rows[1], vec![block(BlockCode::NonCanonicalPath, "alias")]);
+    blocked(&mut rows[2], vec![block(BlockCode::SharedWithOtherApp, "other"), block(BlockCode::OtherVolume, "volume")]);
+    let ids = [rows[0].id.clone(), rows[1].id.clone(), rows[2].id.clone()];
+    let before = op.plan.clone();
+    let offer = uni_core::review::liftable(&op);
+    assert!(offer.contains(&ids[0]));
+    assert!(!offer.contains(&ids[1]) && !offer.contains(&ids[2]));
+    assert_eq!(op.plan, before);
+    for id in [
+        format!("{}example", ops::STARTUP_ID),
+        format!("{}example", uni_core::browser::MANAGER_ID),
+        format!("{}example", ops::PROV_ID),
+        uni_core::msix::app_id("Contoso.App_8wekyb3d8bbwe"),
+    ] {
+        op.app.id = id;
+        assert!(uni_core::review::liftable(&op).is_empty(), "{}", op.app.id);
+    }
+}
+
+#[test]
 fn never_lifted() {
     let f = Fixture::new();
     let op = scanned(&f);

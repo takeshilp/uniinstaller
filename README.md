@@ -1,31 +1,32 @@
 # Uniinstaller
 
-A safe Windows uninstaller. It runs a program's own uninstaller, waits for its whole process tree, then shows what is left behind
-(files, shortcuts, autorun and registry entries, settings) with the evidence for each item. You review and tick what to remove.
-Everything removed goes to a quarantine with a structured registry backup, so it can be restored from the history.
+Uniinstaller runs a Windows program's own uninstaller, waits for its process tree, then shows the remaining files, shortcuts,
+settings, registry entries, services and tasks. Review the selection before confirming cleanup. The native uninstaller's
+own changes are outside Uniinstaller's backup.
 
-Included: native uninstall, conservative leftover review (files, shortcuts, registry, settings, Windows services and scheduled tasks),
-install tracing, forced removal by path, hidden programs on request, program icons, and locked files (it shows which programs hold them
-and, after your confirmation, closes those window programs through Restart Manager and retries; it can also remind you after a restart),
-batch uninstall (one confirmation for several programs, their uninstallers one at a time, leftovers reviewed per program),
-Store and MSIX apps (listed next to programs; removed by Windows with the app's data kept in the backup first, reinstall from the Store),
-Windows Installer evidence, dangling file-type command shells (per user and machine-wide), restore of a whole operation or of single items,
-deleting an operation's backup by hand or automatically after 90 days, and two report-only views: other users' leftovers and
-"who references this file". The interface follows the Windows light or dark theme and accent, works fully from the keyboard and supports
-contrast themes.
-Not included yet: removing other users' leftovers, provisioned (all-users) Store packages; see `docs/roadmap.md`.
+The app also supports install tracing, removal by path, sequential batch uninstall, locked-file retries and Store apps.
+The Russian interface supports the keyboard and Windows light, dark and contrast themes.
+The [0.16 development build](docs/review.md) adds a recovery summary, searchable reasons and a comparison after rescanning.
 
 ## Safety model
-- Nothing is removed without your confirmation; the uninstaller itself is started only after a confirmation dialog.
-- Hard blocks that can never be overridden: protected folders (Windows, Program Files roots, user profile folders, Documents and other
-  user folders, OneDrive), registry keys outside fixed shapes, anything that belongs to another installed program, aliased paths
-  (junctions, 8.3 names), anything that cannot be verified, files on another drive.
-- Evidence scoring decides what is preselected. Files from the install folder and the "settings and data" group are never preselected.
-- Every item is revalidated immediately before it is touched and journalled before it is changed; an interrupted run can be restored.
-- Restore never overwrites existing files or values.
+- The program's uninstaller and the cleanup are separate decisions. [Unblocked leftovers](docs/safety.md) normally start
+  selected, including weak matches, install files and user data. Check the names and paths. Distant trace-only matches and
+  vendor values without a verified link start unchecked. A blocked Chocolatey record stays unchecked as a unit.
+  An unreadable Store or Chocolatey inventory clears all defaults. The window disables actions without the required rights.
+- Some blocks can be lifted individually with explicit confirmation. The core rechecks the plan, identity and live restrictions.
+  A new block, a changed identity, a noncanonical path, a junction or an unsupported volume can still prevent cleanup.
+  Uniinstaller protects its own stores. [Other users' profiles](docs/profiles.md) are report-only.
+- Same-volume files go to quarantine and still occupy disk space. Registry and system changes have structured backups.
+  Restore from History while a [backup](docs/backups.md) remains available. The default retention is 90 days and is configurable.
+  **Files on another local NTFS volume can be [deleted permanently](docs/no-copy.md)** after a separate confirmation.
+- [Current-user Store removal](docs/store-apps.md) and [changing provisioning for new users](docs/provisioned.md) are separate.
+  Reversing a provisioning change depends on Windows retaining the necessary package files.
 
 ## Install
-Download the installer (`Uniinstaller_<version>_x64-setup.exe`) from the Releases page of this repository. It installs per user and updates itself from GitHub Releases.
+Choose the per-user installer or the portable ZIP from [Releases](https://github.com/takeshilp/uniinstaller/releases).
+The installed app checks for updates. Update a [portable copy](docs/portable.md) manually. Its UI settings live beside the
+executable in `portable-data`. Operation history, journals and backups stay on this PC and are shared with an installed copy
+under the same account.
 
 ## Build from source
 ```bash

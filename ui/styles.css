@@ -373,6 +373,74 @@ input[type=checkbox]:disabled { opacity: .4; }
 .child .t { overflow-wrap: anywhere; }
 .child .s { color: var(--muted); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .child.weakrow .t { color: var(--muted); }
+
+/* Review: counts describe the entire selection. The toolbar scopes only the rows below it. */
+.review-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.review-nav .back, .review-heading .ident { margin: 0; }
+.review-heading.head { align-items: center; margin-bottom: 12px; }
+.review-heading.head > .ident { flex: 1 1 220px; overflow-wrap: anywhere; }
+.review-heading .eyebrow { font-weight: 400; margin: 2px 0 0; }
+.review-heading .big { font-size: var(--fs-l); }
+.review-heading .count { text-align: right; margin: 4px 0 0; }
+.review-heading ~ .strip { margin-bottom: 8px; }
+.group-count { font-size: var(--fs-meta); margin-left: 6px; color: var(--muted); font-weight: 400; white-space: nowrap; }
+.review-technical { margin: 4px 0; }
+.review-technical summary { cursor: pointer; color: var(--link); }
+.review-technical .mono { margin-top: 6px; }
+.review-summary, .review-diff { margin-bottom: 12px; font-size: var(--fs-meta); }
+.review-summary { border-block: 1px solid var(--stroke); padding: 6px 0; }
+.review-line, .review-flags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; font-variant-numeric: tabular-nums; }
+.review-line b { margin-left: 4px; font-size: var(--fs-name); font-weight: 600; }
+.review-line .link { margin-left: auto; }
+.review-line .ic, .reason-toggle .ic, .review-diff .ic { font-size: var(--fs-s); }
+.review-flags { color: var(--muted); gap: 2px 16px; padding: 2px 0 4px; }
+#review-info p, .review-diff p, .review-reasons p { margin: 4px 0; }
+#review-info { color: var(--muted); }
+.review-diff { background: var(--info-soft); border-left: 3px solid var(--info); border-radius: var(--r-sm); padding: 8px 16px; overflow-wrap: anywhere; }
+.review-diff .link { margin-right: 12px; font-weight: 600; }
+#review-delta { user-select: text; }
+#review-delta h3 { font-size: var(--fs-meta); margin: 12px 0 4px; }
+#review-delta ul { margin: 0; padding-left: 20px; }
+#review-tools { scroll-margin-top: 8px; margin-bottom: 12px; }
+#review-tools .search { flex-basis: 300px; }
+#review-tools input { padding-right: 12px; }
+#review-tools select { color: var(--text); background: var(--input); font: inherit; max-width: 100%; padding: 0 10px; height: 40px; border: 1px solid var(--stroke-strong); border-radius: var(--r-sm); }
+#review-tools option { background: var(--surface2); color: var(--text); }
+.review-scope { flex-basis: 100%; font-size: var(--fs-meta); color: var(--muted); }
+#review-found { color: var(--text); font-weight: 600; margin-right: 12px; }
+.review-child { gap: 12px; }
+.review-child .sizeval { font-size: var(--fs-meta); }
+.reason-toggle { font-size: var(--fs-meta); gap: 6px; min-height: 36px; }
+.review-reasons { background: var(--bg); border: 1px solid var(--stroke); border-radius: var(--r-sm); margin: 0 0 8px 32px; padding: 8px 16px; font-size: var(--fs-meta); overflow-wrap: anywhere; user-select: text; }
+.review-reasons dl { margin: 0; }
+.review-reasons dl > div { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 4px 12px; padding: 4px 0; }
+.review-reasons dt { color: var(--muted); }
+.review-reasons dd { margin: 0; white-space: pre-line; }
+.review-reasons strong { display: block; font-weight: 600; margin: 8px 0; }
+.review-reasons strong:not(:first-child) { border-top: 1px solid var(--stroke); padding-top: 12px; }
+.review-summary .risk, .review-diff .risk, #bar .review-bar .risk { color: var(--danger); font-weight: 600; }
+@media (max-height: 720px) {
+  .review-nav { margin: 0 0 4px; }
+  .review-heading.head, .review-summary, #review-tools { margin-bottom: 8px; }
+  .review-summary { padding: 2px 0; }
+  .review-flags { padding-top: 0; }
+  .review-heading ~ .strip { padding: 6px 12px; gap: 4px 8px; font-size: var(--fs-meta); }
+  .review-heading ~ .strip > .btn { padding: 6px 10px; min-height: 32px; }
+  #revlist > .card { padding-block: 10px; }
+  #revlist > .card > .children { margin-block: 10px -10px; }
+}
+@media (max-width: 880px) {
+  #review-tools .search { flex-basis: 160px; }
+  #review-tools .btn { padding-inline: 10px; }
+  #revlist .group-toggle > .grow { flex-basis: 170px; }
+  .review-child { flex-wrap: wrap; gap: 4px 8px; }
+  .review-child .grow { flex-basis: 200px; }
+  .review-child .sizeval { white-space: normal; }
+  .review-line { gap: 4px 12px; }
+  .review-reasons { margin-left: 0; padding: 8px 12px; }
+  .review-reasons dl > div { grid-template-columns: 1fr; }
+  #bar .review-bar .tot { font-size: var(--fs-name); }
+}
 /* result: a restorable row has a checkbox, the others keep its place; the group head of a result is a plain title with its tick */
 /* mentions in the registry (docs/mentions.md): a report, one button per key opens its entries */
 .spinner.sm { display: inline-block; width: 14px; height: 14px; border-width: 2px; vertical-align: -2px; }

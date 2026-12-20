@@ -37,6 +37,7 @@ pub mod registry;
 pub mod restore_point;
 pub mod rm;
 pub mod sandbox;
+pub mod review;
 pub mod safety;
 pub mod settings;
 pub mod shared;

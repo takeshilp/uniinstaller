@@ -18,6 +18,9 @@ A sample in the lab cannot stand in for the owner's observation on an independen
 | 9 | Run focused checks, then record results and gaps. | Use the matrix below. Start E-1 and the registry calibration independently when the required environments are available. |
 | 10 | Decide the first actual release contents. | Use the release checks below only on an authorized release. A lab pass cannot grant permission to ship. |
 
+The [0.16 implementation and tests](review.md) cover items 2 through 6. Package publication, independent-machine checks,
+the full D-1 timing baseline and the recovery assessment remain separate.
+
 ### A worked review example
 
 A fixture has five choices. A folder and a two-part package record are selected with a backup. A second-volume file is
@@ -74,7 +77,8 @@ The timer starts just before dispatching the search field's input event and ends
 to force layout. This is synchronous input handling plus layout, excluding final paint, backend reads and native window startup.
 It cannot establish the input-to-paint goal. The 2,000-row full-list medians fell by 38.3% and 38.9%.
 The reused comparator won all 160 full-list pairs. The rendered list markup matched in all 400 timed pairs,
-including queries with no hits. Validate on a real WebView2 and additional language and sort fixtures before adoption.
+including queries with no hits. The [0.16 follow-up](review.md#webview2-measurements) repeats the comparison in WebView2,
+checks additional languages, sort keys, ties and missing values, and measures icon callbacks separately.
 
 Reproduction notes for a disposable harness following [the bundler](../tools/ui-harness/shoot.py):
 
@@ -89,7 +93,8 @@ Reproduction notes for a disposable harness following [the bundler](../tools/ui-
    of which 40 keep all rows. Use the nearest-rank p95. Compare each language's accents, number sorting, ties, unknown sizes,
    equal dates, selection and keyboard focus separately before shipping.
 
-This makes D-2 a candidate for an early, isolated optimization alongside B-1. Test it before investing in list virtualization.
+The [development build](review.md#webview2-measurements) uses the tested comparator. Measure the remaining layout and paint costs
+before deciding whether to virtualize the list.
 
 ## Registry mentions
 

@@ -1308,13 +1308,31 @@ async fn batch_close(env: State<'_, Env>, id: String) -> Res<Batch> {
     blocking(move || s(batch::close(&env, &id))).await
 }
 
+/// Display-only data. Neither the persisted operation nor the helper's protocol contains these fields.
+#[derive(Serialize)]
+struct ReviewReply {
+    #[serde(flatten)]
+    op: Operation,
+    liftable: Vec<String>,
+    changes: Option<uni_core::review::Changes>,
+}
+
 #[tauri::command]
-async fn scan_leftovers(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String) -> Res<Operation> {
+async fn scan_leftovers(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, op_id: String, previous_ms: Option<u64>) -> Res<ReviewReply> {
+    let dest = dest(&env, &other, &op_id)?;
+    let (own, other) = (env.inner().clone(), other.inner().clone());
     let helper = helper.inner().clone();
-    match dest(&env, &other, &op_id)? {
-        Dest::Local(env, protected) => blocking(move || s(ops::scan_leftovers(&env, &op_id)).map(|o| mark(o, protected))).await,
-        Dest::Helper => blocking(move || helper.op(&app, &Request::Scan { op_id })).await,
-    }
+    blocking(move || {
+        // Only an explicit rescan asks to compare. A missing or superseded snapshot cannot describe what the user saw.
+        let before = previous_ms.and_then(|ms| read_op(&own, &other, &op_id).ok()?.0.plan.filter(|p| p.created_ms == ms));
+        let op = match dest {
+            Dest::Local(env, protected) => mark(s(ops::scan_leftovers(&env, &op_id))?, protected),
+            Dest::Helper => helper.op(&app, &Request::Scan { op_id })?,
+        };
+        let liftable = uni_core::review::liftable(&op);
+        let changes = before.as_ref().zip(op.plan.as_ref()).and_then(|(a, b)| uni_core::review::compare(a, b));
+        Ok(ReviewReply { op, liftable, changes })
+    }).await
 }
 
 /// `plan_ms` is the creation time of the plan the user saw: a plan that was replaced in the meantime is refused. `unblock` is the blocked rows the user

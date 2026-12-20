@@ -11,14 +11,18 @@
   const shotName = new URLSearchParams(location.search).get('shot') || 'list';
   const mentRows = shotName.startsWith('mentrows');
   const msiRun = ['msirun', 'msirunself'].includes(shotName);
-  const reviewShot = mentRows || msiRun || shotName.startsWith('mentions');
+  const review16 = shotName.startsWith('review16');
+  const reviewShot = mentRows || msiRun || review16 || shotName.startsWith('mentions');
   const is = (...names) => names.includes(shotName) || (reviewShot && names.includes('reviewop'));
   const never = () => new Promise(() => {});
   const P = 'C:\\Users\\user\\AppData';
   const app = (i, name, pub, ver, kb, perUser, hidden) => ({ id: 'HKCU64:' + i, displayName: name, publisher: pub, displayVersion: ver, installDate: '20261012', estimatedSizeKb: kb, perUser, hidden: hidden || null, sources: [{ hive: 'hkcu', view: 64, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + i }], installLocation: 'C:\\Program Files\\' + name, displayIcon: null, uninstallString: '"C:\\Program Files\\' + name + '\\unins000.exe"', quietUninstallString: null, productCode: null });
   const apps = [app('a', 'Audio Studio', 'Northwind Audio', '4.2.1', 812000, false), app('b', 'Blue Notes', 'Contoso', '1.8', 96500, true), app('c', 'Cloud Sync Client', 'Fabrikam Inc.', '23.4.0.12', 340200, false), app('d', 'Diagram Maker Professional Edition', 'Adventure Works', '2025.1', 1523000, false), app('e', 'Fast Zip', 'Tailspin', '7.0', 5400, true), app('f', 'Game Launcher', 'Litware', '3.11.2', null, true), app('g', 'Media Converter', 'Proseware', '5.5', 224800, false), app('h', 'Photo Viewer', 'Contoso', '10.2', 61000, true), app('i', 'Runtime Component', 'Fabrikam Inc.', '14.40', 25000, false, 'systemComponent'), app('j', 'Video Editor', 'Northwind Audio', '18.0.3', 2890000, false)];
   if (is('exportsb')) apps.push(app('x', '=HYPERLINK("http://e")', '@evil', '<b>1"2</b>', 2048, true));
-  if (is('many', 'keyssb', 'looksb', 'progsb', 'panelnarrowsb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
+  if (is('many', 'keyssb', 'smallkeyssb', 'looksb', 'progsb', 'panelnarrowsb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
+  if (is('sort16sb')) ['Ёлка 10', 'Елка 2', 'Ёлка 02', 'Елка 2', 'ABC 12', 'abc 3', 'АБВ', 'абв'].forEach((name, i) => {
+    apps.push({ ...app('sort' + i, name, 'Test', '1', [0, 0, null, 25][i % 4], true), installDate: ['20251101', '20261012', null][i % 3] });
+  });
 
   // STEAM-APP: a Steam game is the card's program in the steam* shots (test data only: "Sandbox Game", C:\Sandbox\...)
   const isSteam = shotName.startsWith('steam');
@@ -69,7 +73,7 @@
   // PROV-MOCK-END
   const ev = (code, points) => ({ code, points, detail: '' });
   // D1 (docs/safety.md): the scan pre-ticks every row that is not blocked, whatever its tier; the `selected` argument is kept for the old call sites and ignored.
-  const c = (id, group, target, tier, score, size, selected, evidence, ident) => ({ id, group, target, tier, score, size, selected: tier !== 'blocked', blocks: [], evidence, ident: ident || null });
+  const c = (id, group, target, tier, score, size, selected, evidence, ident) => ({ id, group, target, tier, score, size, selected: tier !== 'blocked', blocks: [], evidence, ident: ident || (target.type === 'path' ? { type: target.kind } : null) });
   const path = (p, kind) => ({ type: 'path', path: p, kind });
   const key = (p, hive) => ({ hive: hive || 'hkcu', view: 64, path: p });
   const u16 = (s) => { const b = []; for (const ch of s + '\0') { const n = ch.charCodeAt(0); b.push(n & 255, n >> 8); } return b; };
@@ -1076,7 +1080,88 @@
       dead_entries: () => ++t.dead === 1 ? new Promise((resolve) => { t.oldDead = () => resolve([[apps[1].id, 'C:\\Missing.exe']]); }) : [],
     });
   }
+  // Review 0.16. IDs are intentionally interleaved. The second member alone matches a search for ".chocolatey".
+  if (review16) {
+    const file = (id, p, extra = {}) => ({ ...c(id, 'programFiles', path(p, 'dir'), 'review', 55, 1048576, true, [ev('inInstallDir', 55)]), ...extra });
+    const pack = { group: 'data', together: 'choco:notes' };
+    const blocked = { tier: 'blocked', selected: false, blocks: [{ code: 'sharedWithOtherApp', detail: 'inside another app\'s install dir C:\\Other\\Writer <em>Pro</em>\u202e' }] };
+    const doc = file('docs', 'C:\\Users\\user\\AppData\\Roaming\\Blue Notes\\Photos', { group: 'data', evidence: [ev('exactName', 20), ev('userDataLikely', -50)], size: 8388608 });
+    const lib = file('lib', 'C:\\ProgramData\\chocolatey\\lib\\blue-notes', pack);
+    const disk = file('disk', 'D:\\Games\\Blue Notes\\cache', { noCopy: true, size: 14680064 });
+    const meta = file('meta', 'C:\\ProgramData\\chocolatey\\.chocolatey\\blue-notes.1.2', pack);
+    const far = file('far', 'C:\\Tools\\logs', { tier: 'weak', evidence: [ev('traceCreated', 20)], selected: false });
+    const shared = file('shared', 'C:\\Other\\Writer\\Blue Notes', blocked);
+    const rows = [doc, lib, disk, meta, far, shared];
+    const reg = c('reg', 'registry', { type: 'regValue', key: key('Software\\Studio\\Blue Notes'), name: 'Theme' }, 'review', 40, 0, true, [ev('exactName', 40)]);
+    const task = c('task', 'services', { type: 'task', path: '\\Blue\\Update' }, 'review', 60, 0, true, [ev('refersToInstallDir', 60)], { type: 'task', actions: ['C:\\Tools\\Blue.exe'], enabled: true });
+    const revert = c('value', 'revert', { type: 'regRevert', key: key('Software\\Studio'), name: 'Folder', previous: sz('Folder', 'old') },
+      'review', 60, 0, true, [ev('traceModified', 60)], { type: 'value', val: sz('Folder', 'new') });
+    const second = [{ ...doc, ...blocked }, lib, { ...meta, target: path('D:\\Chocolatey\\.chocolatey\\blue-notes.1.2', 'dir'), noCopy: true },
+      { ...far, ident: { type: 'none' } }, shared, reg, task, revert];
+    const fixture = window.__review16 = { scans: [], rows, second, apply: [], hold: false };
+    Object.assign(plan, { candidates: rows, trace: null, references: null, otherUsers: [], mentionIds: [], installDir: 'C:\\Tools\\Blue Notes' });
+    handlers.scan_leftovers = async (args) => {
+      fixture.scans.push(args);
+      const step = fixture.scans.length;
+      if (fixture.hold) await new Promise((resolve) => { fixture.release = resolve; });
+      const round = step === 1 && is('review16rights', 'review16rightsself') ? 2 : step;
+      const current = round === 1 ? rows : second;
+      const next = { ...plan, createdMs: plan.createdMs + step, candidates: current };
+      if (round === 2) Object.assign(next, { installDir: null, installDirStatus: { type: 'notSet' } });
+      if (round === 3) Object.assign(next, { managersUnread: 'failed', candidates: current.map((x) => ({ ...x, selected: false })) });
+      if (round === 4) Object.assign(next, { packagesUnread: 'failed', candidates: current.map((x) => ({ ...x, selected: false })) });
+      if (round === 5) next.createdMs = args.previousMs;
+      const changes = step === 2 ? { beforeMs: plan.createdMs + 1, rootChanged: true, incomplete: false,
+        added: ['reg', 'task', 'value'], gone: ['disk'], changed: ['meta', 'far'], blocked: ['docs'], replaced: ['docs'] } : null;
+      return { ...op, plan: next, changes, liftable: round < 3 ? ['shared'] : [] };
+    };
+    handlers.apply = (args) => { fixture.apply.push(args); return never(); };
+    if (is('review16empty', 'review16emptysb')) {
+      handlers.scan_leftovers = (args) => {
+        const n = fixture.scans.push(args), incomplete = n === 3;
+        const fresh = { ...plan, createdMs: plan.createdMs + n, candidates: n === 4 ? rows : [], saves: ['C:\\Sandbox\\unrelated.sav'] };
+        if (incomplete) fresh.managersUnread = 'failed';
+        const ids = rows.map((r) => r.id);
+        const changes = n === 1 ? null : { beforeMs: plan.createdMs + n - 1, rootChanged: false, incomplete: n === 3 || n === 4,
+          added: n === 4 ? ids : [], gone: n === 5 ? ids : [], changed: [], blocked: [], replaced: [] };
+        return { ...op, plan: fresh, changes, liftable: undefined };
+      };
+    }
+    if (is('review16largesb')) {
+      const many = Array.from({ length: 1000 }, (_, i) => file('f' + i, 'C:\\Apps\\Blue Notes\\cache-' + String(i).padStart(4, '0')));
+      handlers.scan_leftovers = () => ({ ...op, plan: { ...plan, candidates: many }, liftable: [] });
+    }
+    if (is('review16latesb')) {
+      handlers.scan_leftovers = (args) => {
+        const n = fixture.scans.push(args);
+        return { ...op, plan: { ...plan, createdMs: plan.createdMs + n, candidates: n === 1 ? [doc] : [reg] }, liftable: [] };
+      };
+      const old = { ...op, plan: { ...plan, createdMs: plan.createdMs + 1, candidates: [doc] } };
+      handlers.apply = (args) => fixture.apply.push(args) === 1 ? old : never();
+      handlers.retention_run = () => new Promise((resolve) => {
+        fixture.notify = () => resolve({ purged: [], failed: [{ id: op.id, name: op.app.displayName, bytes: 42 }] });
+      });
+      handlers.load_op = () => new Promise((resolve) => { fixture.oldResult = () => resolve(old); });
+    }
+  }
+  if (is('icons16sb')) {
+    const f = window.__icons16 = { calls: [], waiting: new Map(), peak: 0 };
+    handlers.app_icon = ({ id }) => new Promise((resolve) => {
+      f.calls.push(id);
+      if (f.waiting.has(id)) throw new Error('duplicate in-flight icon ' + id);
+      f.waiting.set(id, (url) => { f.waiting.delete(id); resolve(url); });
+      f.peak = Math.max(f.peak, f.waiting.size);
+    });
+  }
   window.__op = op; window.__plan = plan;
+  // The real scan replies with the core's list. Tests can pass a narrower list or omit permission explicitly.
+  const scanReply = handlers.scan_leftovers;
+  handlers.scan_leftovers = async (args) => {
+    const result = await scanReply(args);
+    if (!result?.plan || 'liftable' in result) return result;
+    return { ...result, liftable: result.plan.candidates.filter((r) => r.blocks.length && !r.blocks.some((b) =>
+      ['otherVolume', 'nonCanonicalPath'].includes(b.code))).map((r) => r.id) };
+  };
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
     window: { getCurrentWindow: () => ({ onResized: async () => {}, isMaximized: async () => false, minimize() {}, close() {}, toggleMaximize() {} }) },
@@ -1095,6 +1180,68 @@
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {
     await wait(250);
+    if (is('icons16sb', 'sort16sb', 'smallkeyssb')) {
+      const out = [], ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const q = (sel) => document.querySelector(sel), rows = () => [...document.querySelectorAll('#list .prow')];
+      const key = (k, extra) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+      try {
+        if (s === 'icons16sb') {
+          const f = window.__icons16, png = document.createElement('canvas').toDataURL();
+          const done = async (id, url) => { f.waiting.get(id)(url); await wait(60); };
+          const detached = q('[data-icon="HKCU64:a"]');
+          ok('four reads in page order, even after the extra list render', f.waiting.size === 4 && f.calls.join() === rows().slice(0, 4).map((r) => r.dataset.id).join());
+          await type('#q', 'Video Editor');
+          await done('HKCU64:a', png);
+          ok('search drops old queued rows and skips detached tiles', f.calls[4] === 'HKCU64:j' && !detached.isConnected && !detached.querySelector('img') && !q('#list img'));
+          key('F5'); await wait(150);
+          await done('HKCU64:j', png);
+          ok('F5 discards the old response and requests the visible id again', !q('#list .appicon') && f.calls.slice(4).join() === 'HKCU64:j,HKCU64:j');
+          await done('HKCU64:j', null);
+          ok('no icon leaves the letter', q('#list .letter')?.textContent === 'V');
+          await type('#q', 'Blue Notes'); await openB(); await wait(200);
+          ok('a row and its open panel share a read', document.querySelectorAll('[data-icon="HKCU64:b"]').length === 2);
+          await done('HKCU64:b', png); await done('HKCU64:c', null); await done('HKCU64:d', null);
+          ok('both tiles ignore the pre-F5 result and wait for one new read', !q('#list .appicon') && !q('#panel .appicon') && f.waiting.size === 1 && f.calls[6] === 'HKCU64:b');
+          await done('HKCU64:b', png);
+          ok('only the two current tiles change', q('#list .appicon') && q('#panel .appicon') && !f.waiting.size && f.calls.length === 7);
+          await type('#q', '');
+          for (let i = 0; i < apps.length && f.waiting.size; i++) await done(f.waiting.keys().next().value, null);
+          ok('a redraw uses successes and misses from the cache', q('#list [data-id="HKCU64:a"] img') && q('#list [data-id="HKCU64:j"] .letter') && !f.waiting.size);
+          const current = f.calls.slice(5);
+          ok('at most four concurrent requests and no duplicates within a generation', f.peak === 4 && current.length === rows().length - 1 && new Set(current).size === current.length);
+        }
+        if (s === 'sort16sb') {
+          // Compare the rendered sequence of ids to the original per-comparison implementation, including stable ties.
+          for (const field of ['name', 'size', 'date']) for (const dir of field === 'name' ? [1, -1] : [-1, 1]) {
+            if (field !== 'name' || dir === -1) { await click('[data-act="sort-menu"]'); await click('[data-act="sort"][data-key="' + field + '"]'); }
+            const name = (a, b) => a.displayName.localeCompare(b.displayName, 'ru', { numeric: true, sensitivity: 'base' });
+            const prop = field === 'size' ? 'estimatedSizeKb' : 'installDate';
+            const ref = apps.filter((a) => !a.hidden).sort((a, b) => {
+              if (field === 'name') return dir * name(a, b);
+              const x = a[prop], y = b[prop];
+              if (x == null || y == null) return x == y ? name(a, b) : x == null ? 1 : -1;
+              return x === y ? name(a, b) : dir * (x < y ? -1 : 1);
+            });
+            ok(field + ' ' + dir + ' retains Russian natural order, ties and missing values', rows().map((a) => a.dataset.id).join() === ref.map((a) => a.id).join());
+          }
+        }
+        if (s === 'smallkeyssb') {
+          rows()[0].focus(); key('PageDown');
+          const ix = rows().indexOf(document.activeElement);
+          ok('PageDown advances within the short viewport', ix > 0 && ix < rows().length - 1 && document.activeElement.tabIndex === 0);
+          key('PageUp'); ok('PageUp returns to the first row', document.activeElement === rows()[0]);
+          q('#list [data-id="HKCU64:b"]').focus(); key('Delete'); await wait(400);
+          ok('Delete asks about the focused program', q('.dialog h2')?.textContent.includes('Blue Notes'));
+          key('Escape'); await wait(150);
+          ok('Escape keeps the narrow detail view', !q('.dialog') && !q('#list') && q('#ptitle')?.textContent.includes('Blue Notes'));
+          key('ArrowLeft', { altKey: true }); await wait(200);
+          ok('Alt+Left restores focus on the same row', !q('#panel') && document.activeElement === q('#list [data-id="HKCU64:b"]'));
+          key('f', { ctrlKey: true }); ok('Ctrl+F is back on the program list', document.activeElement === q('#q'));
+        }
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
     if (s === 'focussb') try {
       const out = window.__out = []; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
       const ae = () => document.activeElement;
@@ -2376,6 +2523,189 @@
     if (s === 'running' || s === 'runningsb') { await wait(200); emit('native-progress', [{ pid: 1, image: 'unins000.exe' }, { pid: 2, image: 'au_.exe' }]); }
     if (['previewloading', 'bannererror', 'bannerros', 'lookalikesb', 'lookalikereviewsb', 'review', 'reviewall', 'reviewallnarrow', 'reviewempty', 'reviewwarn', 'reviewbrowsersb', 'blocked', 'rights'].includes(s)) await click('[data-act="preview"]');
     if (s === 'review') await click('[data-act="expand"][data-group="shortcuts"]');
+    if (review16) {
+      const out = [], f = window.__review16;
+      const ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (s) => document.querySelector(s), all = (s) => [...document.querySelectorAll(s)];
+      const text = (s) => q(s)?.textContent || '';
+      const el = (act, id) => q(`[data-act="${act}"]${id ? `[data-id="${id}"]` : ''}`);
+      const box = (id) => el('toggle', id);
+      const keydown = (k, extra = {}) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: k, ...extra }));
+      const filter = (name) => {
+        const field = q('#rfilter'); field.focus(); field.value = name;
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const group = (name) => q(`[data-act="toggle-group"][data-group="${name}"]`);
+      const fits = () => ['#review-tools', '#main', '#bar', 'body'].every((s) => !q(s) || q(s).scrollWidth <= q(s).clientWidth + 1);
+      const expand = (name) => q(`.group-toggle[data-group="${name}"]`).click();
+      const clickBtn = (name, id) => { const b = el(name, id); if (!b || b.disabled) throw Error('missing ' + name + ' ' + id); b.focus(); b.click(); };
+      const finish = () => {
+        const result = document.createElement('pre'); result.id = 'selftest'; result.textContent = out.join('\n');
+        document.body.append(result);
+      };
+      try {
+        await wait(300);
+        if (is('review16sb')) return;
+        if (is('review16empty', 'review16emptysb')) {
+          if (is('review16empty')) return;
+          ok('empty review has one visible rescan and no apply', el('scan-op')?.offsetHeight > 0 && all('[data-act=scan-op]').length === 1 && !el('apply') && !q('#rq'));
+          ok('empty review has a completion heading instead of an empty count', text('h1.big') === 'Поиск завершён');
+          await click('[data-act="scan-op"]');
+          ok('unchanged empty plans do not imply a deletion', /изменений не найдено/.test(text('.review-diff')) && !el('review-changes'));
+          keydown('F5'); await wait(150);
+          ok('an incomplete empty comparison qualifies the result', /Проверена часть данных/.test(text('h1.big')) && /поисков был неполным/.test(text('.review-diff')) && /проверенных местах/.test(text('#revlist')) && !el('apply'));
+          await click('[data-act="scan-op"]'); clickBtn('review-changes');
+          ok('returning rows appear in the comparison and the new review only', all('#review-delta li').length === 6 && !q('#review-delta input') && /3 из 5/.test(text('h1.big')));
+          filter('blocked');
+          ok('missing permission data never enables a blocked choice', box('shared').disabled && !box('shared').checked);
+          await click('[data-act="scan-op"]'); clickBtn('review-changes');
+          ok('gone rows keep their labels only and the report stays read-only', all('#review-delta li').length === 6 && text('#review-delta').includes('Photos') && !el('apply') && !q('#revlist input') && !f.apply.length && fits());
+          return finish();
+        }
+        if (is('review16largesb')) {
+          await type('#rq', 'cache-000');
+          ok('ten matching rows in a thousand entries', all('[data-act=toggle]').length === 10 && text('#review-found').includes('990'));
+          group('programFiles').click();
+          ok('a filtered group changes ten rows only', !q('#revlist input:checked') && text('#bar .tot').includes('990'));
+          clickBtn('apply');
+          ok('all remaining rows are inspectable at once', all('[data-act=toggle]:checked').length === 990 && !f.apply.length && !box('f9') && box('f999').checked && fits());
+          clickBtn('apply'); await wait(60);
+          ok('only the inspected IDs are sent in plan order', f.apply.length === 1 && f.apply[0].ids.length === 990 && f.apply[0].ids.every((id, i) => id === 'f' + (i + 10)));
+          return finish();
+        }
+        if (is('review16latesb')) {
+          clickBtn('apply'); await wait(120);
+          f.notify(); await wait(120);
+          ok('the result has a pending refresh from the startup sweep', !!el('scan-op') && !!f.oldResult);
+          await click('[data-act="scan-op"]');
+          f.oldResult(); await wait(120);
+          filter('selected');
+          ok('a late read of the same operation cannot replace the rescanned plan', box('reg')?.checked && !box('docs') && !q('[data-group="data"]'));
+          clickBtn('apply'); await wait(100);
+          ok('the next action uses the fresh plan version with its own IDs', f.apply[1]?.planMs === plan.createdMs + 2 && f.apply[1].ids.join() === 'reg');
+          return finish();
+        }
+        if (is('review16rights', 'review16rightsself')) {
+          filter('rights');
+          if (is('review16rights')) return;
+          ok('a task without rights stays visible but cannot be selected', box('task').disabled && !box('task').checked && group('services').disabled && all('[data-act=toggle]').length === 1);
+          clickBtn('reason', 'task');
+          ok('the explanation identifies missing rights and no action', /без необходимых прав/.test(text('.review-reasons')) && /нельзя выбрать/.test(text('.review-reasons')) && fits());
+          keydown('a', { ctrlKey: true }); clickBtn('apply');
+          ok('no group or key adds a disabled task to the selection', !box('task') && all('[data-act=toggle]:checked').length === 3 && !q('.dialog') && !f.apply.length);
+          return finish();
+        }
+        if (is('review16detailssb')) {
+          expand('programFiles'); clickBtn('reason', 'shared');
+          q('#grp-programFiles').scrollIntoView({ block: 'center' }); return;
+        }
+        if (is('review16hiddensb')) { await type('#rq', 'photos'); return; }
+        if (is('review16diffsb', 'review16mixedsb')) {
+          await click('[data-act="scan-op"]');
+          if (is('review16diffsb')) { clickBtn('review-changes'); q('.review-diff').scrollIntoView({ block: 'start' }); }
+          else { filter('permanent'); clickBtn('reason', 'lib'); q('#review-tools').scrollIntoView({ block: 'start' }); }
+          return;
+        }
+        ok('five choices, three selected, one package choice for two IDs', text('h1.big').includes('3 из 5') && text('[data-method=quarantine] b') === '2' && text('[data-method=permanent] b') === '1' && text('[data-method=backup] b') === '0');
+        ok('summary fits the work area', fits() && q('#bar').getBoundingClientRect().bottom <= innerHeight);
+        clickBtn('summary-info');
+        ok('scope excludes native changes and explains occupied space', /деинсталлятора/.test(text('#review-info')) && /занимают место/.test(text('#review-info')));
+        clickBtn('summary-info');
+        keydown('f', { ctrlKey: true });
+        ok('Ctrl+F goes to search', document.activeElement.id === 'rq');
+        await type('#rq', '.ChocoLatey');
+        ok('a match on the second member shows the whole record', !!box('lib')?.checked && !box('meta') && /lib\\blue-notes/.test(text('#grp-data')) && all('[data-act=toggle]').length === 1);
+        ok('query and caret survive the redraw', document.activeElement.id === 'rq' && q('#rq').selectionStart === q('#rq').value.length);
+        ok('two selected choices stay hidden, permanent warning stays visible', text('#review-found').includes('Скрыто выбранных · 2') && /Без копии · 1/.test(text('#bar')));
+        group('data').click();
+        ok('group unchecks only the visible choice', !box('lib').checked && text('h1.big').includes('2 из 5'));
+        group('data').focus(); keydown('a', { ctrlKey: true });
+        ok('Ctrl+A selects only the visible choice', box('lib').checked && text('h1.big').includes('3 из 5'));
+        await type('#rq', 'photos');
+        ok('search does not lose selection', box('docs').checked && text('#bar').includes('3 из 5'));
+        clickBtn('apply');
+        ok('hidden choices are shown before any confirmation', q('#rfilter').value === 'selected' && !q('#rq').value && !q('.dialog') && !f.apply.length && all('[data-act=toggle]:checked').length === 3);
+        clickBtn('toggle', 'docs');
+        ok('unchecking the last match restores keyboard focus within the review', !box('docs') && !!document.activeElement.closest('#revlist') && text('h1.big').includes('2 из 5'));
+        filter('data');
+        ok('data filter includes the grouped record', !!box('lib') && !!box('docs') && !box('disk'));
+        clickBtn('toggle', 'docs');
+        filter('permanent');
+        ok('permanent filter', !!box('disk') && !box('docs') && !box('lib'));
+        await type('#rq', 'absent');
+        ok('empty results keep the entire selection', !!q('#review-empty') && text('h1.big').includes('3 из 5') && fits());
+        keydown('Escape');
+        ok('Escape clears the query first', !!box('disk') && q('#rfilter').value === 'permanent');
+        keydown('Escape');
+        ok('then Escape clears the filter', q('#rfilter').value === 'all' && !!q('#revlist'));
+        filter('blocked');
+        ok('a manually liftable block is off by default, group disabled', !box('shared').disabled && !box('shared').checked && group('programFiles').disabled);
+        box('shared').focus(); keydown('ArrowRight');
+        const why = el('reason', 'shared');
+        ok('keyboard opens reasons, keeps focus and connects the accessible description', why.getAttribute('aria-expanded') === 'true' && document.activeElement === box('shared') && !!document.getElementById(why.getAttribute('aria-controls')) && !!document.getElementById(box('shared').getAttribute('aria-describedby')));
+        ok('the conflicting path is escaped and bidi is marked', /Writer <em>Pro<\/em>⟨U\+202E⟩/.test(text('.review-reasons')) && !q('.review-reasons em'));
+        ok('a competing owner and the rule weight are explained without percentages', /папке другой программы/.test(text('.review-reasons')) && /55 баллов/.test(text('.review-reasons')) && !text('.review-reasons').includes('%'));
+        ok('the details explain the manual override and the recovery method', /вручную/.test(text('.review-reasons')) && /карантин/.test(text('.review-reasons')) && fits());
+        keydown('ArrowLeft');
+        ok('Left closes the disclosure', !q('.review-reasons'));
+        clickBtn('reason', 'shared');
+        ok('touch target and a single Tab stop in the review', el('reason', 'shared').offsetHeight >= 32 && all('#revlist [tabindex="0"]').length === 1);
+        clickBtn('toggle', 'shared'); filter('lifted');
+        ok('manual filter and notes follow the actual selection', box('shared').checked && /снятие блокировки/.test(text('.review-reasons')));
+        clickBtn('review-reset'); expand('programFiles');
+        group('programFiles').focus(); keydown('a', { ctrlKey: true });
+        ok('group action cannot select the unchecked far trace', !box('far').checked);
+        if (is('review16applysb')) {
+          clickBtn('apply'); await wait(100);
+          ok('the risky dialog still starts on cancel', !!q('#riskylist') && document.activeElement.id === 'mcancel');
+          keydown('F5');
+          ok('F5 cannot rescan from the dialog', f.scans.length === 1);
+          clickBtn('modal-risky-go'); await wait(120);
+          const a = f.apply[0];
+          ok('exact plan, four choices, five IDs, one override', f.apply.length === 1 && a.planMs === plan.createdMs + 1 && a.ids.join() === 'docs,lib,disk,meta,shared' && a.unblock.join() === 'shared');
+        } else {
+          f.hold = true; keydown('F5'); await wait(70); keydown('F5'); await wait(80);
+          ok('only one rescan can own the busy screen, bound to the displayed plan', f.scans.length === 2 && f.scans[1].previousMs === plan.createdMs + 1 && !q('#revlist'));
+          f.hold = false; f.release(); await wait(160);
+          ok('all old choices, lifts and filters are discarded', q('#rfilter').value === 'all' && !q('.review-reasons') && !q('[data-act=toggle]'));
+          clickBtn('review-changes');
+          ok('new, gone, changed, blocked, replaced, root removed, never selectable', all('#review-delta li').length === 7 && /Другой объект/.test(text('#review-delta')) && /Games/.test(text('#review-delta')) && /папка установки/.test(text('.review-diff')) && !q('#review-delta input'));
+          filter('blocked');
+          ok('old lift is gone and the core can deny a lift of the same block kind', !box('shared').checked && !box('shared').disabled && box('docs').disabled);
+          clickBtn('reason', 'docs');
+          ok('details on disabled rows are reachable', /нельзя выбрать/.test(text('.review-reasons')) && document.activeElement === el('reason', 'docs'));
+          filter('rights');
+          ok('rights filter keeps the task', !!box('task')?.checked && !box('lib'));
+          filter('permanent'); clickBtn('reason', 'lib');
+          ok('mixed record has two methods and contributes once', /карантин/.test(text('.review-reasons')) && /навсегда/.test(text('.review-reasons')) && text('[data-method=permanent] b') === '1' && text('[data-method=quarantine] b') === '0');
+          filter('all'); await type('#rq', 'hkcu\\software\\studio\\blue notes');
+          ok('registry key search', !!box('reg')?.checked && !box('lib'));
+          await type('#rq', 'logs'); clickBtn('toggle', 'far');
+          ok('unknown file size is not displayed as zero', /Размер неизвестен/.test(text('.review-summary')) && !/0 Б/.test(text('#grp-programFiles')));
+          clickBtn('toggle', 'far'); clickBtn('review-reset');
+          if (is('review16resetsb')) {
+            await click('[data-act="scan-op"]');
+            ok('missing prior snapshot and missing manager are explicit, defaults cleared', /Сравнить результаты/.test(text('#main')) && /список Chocolatey/.test(text('#main')) && el('apply').disabled);
+            await click('[data-act="scan-op"]');
+            ok('unreadable Store clears defaults', /Store/.test(text('#main')) && el('apply').disabled);
+            await click('[data-act="scan-op"]');
+            ok('a stale response cannot become a review or a new selection', !q('#revlist') && !el('apply') && !f.apply.length && /устарели/.test(text('#banner')));
+          } else {
+            clickBtn('apply'); await wait(100);
+            ok('mixed record explains the per-folder confirmation', /учитывается отдельно/.test(text('.dialog')) && /без копии: 1/.test(text('.dialog')) && !f.apply.length);
+            clickBtn('modal-risky-go'); await wait(100);
+            ok('system confirmation follows no-copy', !!el('modal-system-go') && !f.apply.length);
+            clickBtn('modal-system-go'); await wait(100);
+            ok('revert confirmation still follows the system one', !!el('modal-revert-go') && !f.apply.length);
+            clickBtn('modal-revert-go'); await wait(120);
+            const a = f.apply[0];
+            ok('fresh binding, no carried lift and both mixed members', f.apply.length === 1 && a.planMs === plan.createdMs + 2 && a.ids.join() === 'lib,meta,reg,task,value' && !a.unblock.length);
+          }
+        }
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      finish();
+      return;
+    }
     // docs/lookalike-names.md: the look-alike card and the "your files" card, report only
     if (s === 'lookalikereviewsb') { await wait(300); document.querySelector('#lookalikes').scrollIntoView({ block: 'center' }); await wait(100); }
     if (s === 'lookalikesb') try {

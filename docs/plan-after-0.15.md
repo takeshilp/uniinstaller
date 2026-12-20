@@ -3,6 +3,7 @@
 Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github.com/takeshilp/uniinstaller/releases/tag/v0.15.0)
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
+The [0.16 development notes](review.md) distinguish the local changes from the published release.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
 **what do I do if the operation stops halfway?** Make those answers visible before adding more places to search.
@@ -39,7 +40,7 @@ C supplies shared recovery states to E and G. F, H and J can ship independently.
 - **New product ideas.** B-1, B-3 and B-4 introduce a consequence summary, visibility of hidden choices and a rescan comparison.
   C-1 to C-4 connect existing journals to next actions, restore checks, individual holds and an outcome summary.
   F-1 to F-3 introduce manual inventory differences, named views and an export with private details excluded by default.
-- **Extensions to existing work.** B-2 develops a [known UI limit](shortcuts-gui.md). The measured comparator experiment
+- **Extensions to existing work.** B-2 makes [row explanations](review.md) available without hovering. The measured comparator experiment
   in D-2, a renewed batch plan in G-3 and a version-bound update prompt in K-1 extend existing features.
 - **Previous roadmap.** A carries local changes. D continues rows 12 and 15. E is row 3f-7. G and H cover open parts of 3b to 3e,
   J covers 3f-2 through 3f-6 and K continues release verification. Rows 13b, 3n and 3o remain conditional.
@@ -271,9 +272,9 @@ inconsistent package, broken upgrade or regression in a safety test. Record each
 After an authorized publication, verify the visible assets and updater feed and check both downloaded packages.
 A release decision is separate from preparing this plan.
 
-## Start with one change
+## Next work
 
-Build B-1 first while the patch awaits a release decision. Use a fixture with one grouped record, one permanent item,
-one unchecked far trace, a blocked item, a hidden selected item and an unavailable source. Exercise the incomplete-inventory
-case separately, since it clears defaults. Verify counts against the actual IDs sent to apply. Then implement B-2 and B-3.
-The [first work queue](plan-validation.md#first-work-queue) gives a concrete order and the matching evidence.
+The [0.16 review](review.md) implements B-1 through B-4 and the [overview](../README.md) covers A-3.
+The reusable comparator and indexed icon updates cover part of D-2. The full input-to-paint target and D-1 remain open.
+The next feature is the read-only recovery assessment in C-1. Retain the release and owner checks in the
+[validation plan](plan-validation.md#first-work-queue).

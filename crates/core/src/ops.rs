@@ -364,6 +364,15 @@ pub fn is_provision_op(op: &Operation) -> bool {
     op.provision.is_some() || op.app.id.starts_with(provision::PROV_ID)
 }
 
+/// Only ordinary and forced removals accept manual overrides. The same gate drives the review and apply.
+pub(crate) fn allows_lifts(op: &Operation) -> bool {
+    !(is_startup_op(op) || is_browser_op(op) || is_package_op(op) || is_provision_op(op))
+}
+
+pub(crate) fn plan_blocked(c: &Candidate) -> bool {
+    !c.blocks.is_empty() || c.tier == Tier::Blocked
+}
+
 /// Dry run, read-only.
 pub fn preview(env: &Env, app_id: &str) -> Result<Plan> {
     let d = describe(env, app_id)?;
@@ -1249,7 +1258,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         return Err(Error(PLAN_CHANGED.into()));
     }
     // Only an ordinary or forced removal may lift a block: the managers' operations have their own dialogs and rules.
-    if !unblock.is_empty() && (is_startup_op(&op) || is_browser_op(&op) || is_package_op(&op) || is_provision_op(&op)) {
+    if !unblock.is_empty() && !allows_lifts(&op) {
         return Err(Error(UNBLOCK_KIND.into()));
     }
     let explicit: Vec<&str> = if seen.is_some() { unblock.iter().filter(|u| candidate_ids.contains(u)).map(String::as_str).collect() } else { vec![] };
@@ -1287,7 +1296,6 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     });
     // A blocked row is lifted by this call's explicit list, or by an earlier accepted lift of this very plan that the record keeps (a retry, a
     // close-and-retry); a rescan makes a newer plan and lapses it.
-    let plan_blocked = |c: &Candidate| !c.blocks.is_empty() || c.tier == Tier::Blocked;
     let lifted_ids: Vec<&str> = plan
         .candidates
         .iter()

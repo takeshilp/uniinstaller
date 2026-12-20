@@ -1,4 +1,5 @@
 import { S } from './strings.js';
+import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './review.js';
 
 const T = window.__TAURI__;
 // An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
@@ -71,35 +72,45 @@ const letter = (name) => esc((name || '?').trim().charAt(0).toUpperCase());
 // Program icons as PNG data URLs by app id (null: none, the letter tile stays), fetched in page order, 4 at a time, after each render.
 // History rows keep the letter: the program may be gone.
 const icons = new Map();
-const iconQueue = [];
 const iconPending = new Set();
-let iconsRunning = 0;
+const iconTargets = new Map();
+let iconQueue = [];
 const appTile = (a, size) => {
   const url = icons.get(a.id);
   return url ? `<span class="tile ${size}"><img class="appicon" src="${esc(url)}" alt=""></span>`
     : `<span class="tile letter ${size}" data-icon="${esc(a.id)}">${letter(a.displayName)}</span>`;
 };
 function loadIcons() {
+  // Index only the current DOM. A new search can replace rows while their four reads are still in flight.
+  iconTargets.clear();
   document.querySelectorAll('[data-icon]').forEach((el) => {
     const id = el.dataset.icon;
-    if (!icons.has(id) && !iconPending.has(id)) { iconPending.add(id); iconQueue.push(id); }
+    if (icons.has(id)) return;
+    if (!iconTargets.has(id)) iconTargets.set(id, []);
+    iconTargets.get(id).push(el);
   });
-  while (iconsRunning < 4 && iconQueue.length) {
-    const id = iconQueue.shift();
-    iconsRunning++;
+  iconQueue = [...iconTargets.keys()].filter((id) => !iconPending.has(id)).reverse();
+  pumpIcons();
+}
+function pumpIcons() {
+  while (iconPending.size < 4 && iconQueue.length) {
+    const id = iconQueue.pop(), request = listRequest;
+    iconPending.add(id);
     invoke('app_icon', { id }).catch(() => null).then((url) => {
-      icons.set(id, url);
       iconPending.delete(id);
-      iconsRunning--;
-      if (url) {
-        document.querySelectorAll('[data-icon]').forEach((el) => {
-          if (el.dataset.icon !== id) return;
+      if (request !== listRequest) {
+        if (iconTargets.has(id)) iconQueue.push(id);
+      } else {
+        icons.set(id, url);
+        if (url) for (const el of iconTargets.get(id) || []) {
+          if (!el.isConnected || el.dataset.icon !== id) continue;
           el.classList.remove('letter');
           el.removeAttribute('data-icon');
           el.innerHTML = `<img class="appicon" src="${esc(url)}" alt="">`;
-        });
+        }
+        iconTargets.delete(id);
       }
-      loadIcons();
+      pumpIcons();
     });
   }
 }
@@ -129,7 +140,7 @@ const state = {
   startup: null, startupError: null, squery: '', sshowSystem: false, sclosed: new Set(), sbusy: null, sdenied: null, sdel: null, sask: null, sigs: new Map(), sigBusy: false, sigFail: false,
   sort: loadSort(), hquery: '',
   appId: null, plan: null, preview: false, op: null,
-  selected: new Set(), expanded: new Set(),
+  selected: new Set(), expanded: new Set(), review: null,
   busy: false, menu: false, techOpen: false, keysOpen: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
   update: null, updating: false,
@@ -315,22 +326,57 @@ const candNeedsRights = (c) => needsRights(c.target) || !!c.needsRights;
 const noRightsRow = (c, op = state.op) => !!op && candNeedsRights(c) && rightsMissing(op);
 // Blocked rows are ticked only by hand (docs/safety.md "Lifting a block by hand").
 const isBlocked = (c) => c.blocks.length > 0 || c.tier === 'blocked';
-// Blocks no lift passes: the path does not name the object it seems to, or it lies on a drive that is no local NTFS volume. The core refuses them again (and its own files, and
-// anything outside a sandbox) at apply and answers with a row status.
-// shortcut: mirrors `safety::can_lift` (like `needsRights` mirrors the CLI's rule); roadmap item 2 (interface overhaul) can move both into the core.
-const liftable = (c) => !c.blocks.some((b) => ['nonCanonicalPath', 'otherVolume'].includes(b.code));
-// A row can be ticked: a rights row this window cannot change never; a blocked row only when a lift may pass it (a record: every member).
-const tickable = (c) => !noRightsRow(c) && (!isBlocked(c) || liftable(c));
-const okAlone = (c) => !isBlocked(c) && !noRightsRow(c);
-// The Chocolatey record of a package is one choice (docs/package-managers.md): its parts are ticked, applied and restored together.
-const togetherOf = (c) => (c.together ? (state.plan?.candidates || []).filter((x) => x.together === c.together) : [c]);
+// A scan supplies an allow-list for its own operation only. No list (including a preview) means no overrides.
+const tickable = (c) => !noRightsRow(c) && (!isBlocked(c) || state.review.liftable.has(c.id));
 // Only an untied vendor value starts unchecked among the unblocked K5 rows.
 const manualMention = (c) => c.target.type === 'regValue' && !c.selected && !isBlocked(c) && state.plan?.mentionIds?.includes(c.id);
 // A group can clear a manual choice. Neither the group checkbox nor Ctrl+A can add one.
-const groupable = (c) => okAlone(c) && togetherOf(c).every(okAlone) && (!manualMention(c) || state.selected.has(c.id));
-const groupOf = (g) => (state.plan?.candidates || []).filter((c) => c.group === g);
-const selectedCands = () => (state.plan?.candidates || []).filter((c) => state.selected.has(c.id) && tickable(c));
-const initialSelection = (plan, op = null) => new Set(plan.candidates.filter((c) => c.selected && !isBlocked(c) && !noRightsRow(c, op)).map((c) => c.id));
+const manualTrace = (c) => !c.selected && !isBlocked(c) && c.evidence.some((e) => e.code === 'traceCreated');
+const groupable = (choice) => choice.every((c) => !isBlocked(c) && !noRightsRow(c) && (!(manualMention(c) || manualTrace(c)) || state.selected.has(c.id)));
+const reviewFlags = {
+  tickable, lifted: isBlocked, rights: candNeedsRights, system: (c) => isSystem(c.target), revert: isRevert,
+  data: (c) => c.group === 'data' || c.evidence.some((e) => e.code === 'userDataLikely'),
+};
+const choiceChecked = (choice) => choice.every((c) => state.selected.has(c.id) && tickable(c));
+function matchesReview(choice, checked) {
+  const { query, filter } = state.review;
+  if (filter === 'selected' && !checked) return false;
+  if (filter === 'lifted' && !(checked && choice.some(isBlocked))) return false;
+  if (filter === 'blocked' && !choice.some(isBlocked)) return false;
+  if (filter === 'permanent' && !choice.some((c) => c.noCopy)) return false;
+  if (filter === 'rights' && !choice.some(candNeedsRights)) return false;
+  if (filter === 'data' && !choice.some(reviewFlags.data)) return false;
+  const q = query.trim().toLowerCase();
+  return !q || choice.some((c) => {
+    const t = c.target;
+    // A trace or list edit may have a shorter display name than the actual registry key.
+    const place = isRegistry(c) ? [t.key.hive, t.key.path, t.name].filter(Boolean).join('\\') : t.path || t.name || t.id;
+    return [place, candWhere(c), candName(c)].some((s) => s?.toLowerCase().includes(q));
+  });
+}
+const reviewNow = () => reviewSelection(state.review.index, state.selected, reviewFlags, matchesReview);
+const selectedCands = () => reviewNow().rows;
+const filteringReview = () => state.review.filter !== 'all' || !!state.review.query.trim();
+function newReview(plan, op, previous = null) {
+  const index = reviewChoices(plan.candidates);
+  const selected = new Set();
+  if (op && !plan.packagesUnread && !plan.managersUnread) {
+    for (const choice of index.choices) {
+      if (choice.every((c) => c.selected && !isBlocked(c) && !noRightsRow(c, op))) {
+        for (const c of choice) selected.add(c.id);
+      }
+    }
+  }
+  const changes = previous && op?.changes?.beforeMs === previous.createdMs ? op.changes : null;
+  // Keep only the labels needed for disappeared targets, never the old selection or registry backups.
+  const gone = new Set(changes?.gone);
+  const removed = previous?.candidates.filter((c) => gone.has(c.id)).map(candWhere) || [];
+  const review = {
+    index, liftable: new Set(op?.liftable), query: '', filter: 'all', reasons: new Set(), collapsed: new Set(),
+    compared: !!previous, changes, removed, changesOpen: false, summaryOpen: false,
+  };
+  return { review, selected, expanded: new Set(), busage: [] };
+}
 const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored'));
 // a folder deleted part-way (PARTLY_DELETED) is back under its own name: scan again, a retry would not help; a no-copy delete stopped under its tomb (inProgress) is finished by the retry
 const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ((['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && i.detail !== 'PARTLY_DELETED') || (i.status === 'inProgress' && i.noCopy)) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
@@ -928,17 +974,19 @@ function renderHistoryList() {
   roveApply(list);
 }
 
+// Constructing the same locale comparison inside the sort loop dominates filtering long program lists.
+const nameCollator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
 // Missing values (no size, no date) go last in both directions; equal values fall back to the name.
 const sortApps = (apps) => {
   const { key, dir } = state.sort, m = dir === 'asc' ? 1 : -1;
   const val = { name: (a) => a.displayName, size: (a) => sizeBytes(a), date: (a) => a.installDate || null }[key];
-  const byName = (a, b) => a.displayName.localeCompare(b.displayName, 'ru', { numeric: true, sensitivity: 'base' });
+  const byName = (a, b) => nameCollator.compare(a.displayName, b.displayName);
   return [...apps].sort((a, b) => {
     const x = val(a), y = val(b);
     if (x == null || x === '') return y == null || y === '' ? byName(a, b) : 1;
     if (y == null || y === '') return -1;
     const c = key === 'name' ? byName(a, b) : x < y ? -1 : x > y ? 1 : 0;
-    return m * c || byName(a, b);
+    return m * c || (key === 'name' ? 0 : byName(a, b));
   });
 };
 const sameInstallation = (a, b) => a?.fullName === b?.fullName && a?.installedPath === b?.installedPath;
@@ -998,7 +1046,7 @@ const progRow = (a) => `
         <span class="pub">${deadMark(a)}${esc(listPublisher(a))}</span></span>
       <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span>${ic('\uE76C')}
     </button>`;
-function renderList() {
+function renderList(refreshIcons = true) {
   const list = $('#list');
   if (!list) return;
   const apps = filtered();
@@ -1010,7 +1058,7 @@ function renderList() {
     : `<div class="empty">${S.noMatch}${state.query || state.source !== 'all' ? `<br><button class="btn secondary" data-act="reset-filters">${S.resetFilters}</button>` : ''}</div>`;
   roveApply(list);
   list.scrollTop = listTop;
-  loadIcons();
+  if (refreshIcons) loadIcons();
 }
 // A refreshed family can point to a different build or folder. Old details and actions must leave with the old row.
 function staleSelection() {
@@ -1740,30 +1788,36 @@ function groupStatus(open, text, safe = false) {
     <span class="ic chev" aria-hidden="true">${open ? '\uE70E' : '\uE70D'}</span></span>`;
 }
 
-function reviewGroupCard(g) {
-  const cands = groupOf(g);
-  if (!cands.length) return '';
-  const toggleable = cands.filter(groupable);
-  const nSel = toggleable.filter((c) => state.selected.has(c.id)).length;
-  const allSafe = cands.filter((c) => c.blocks.length === 0).every((c) => c.tier === 'safe' && !manualMention(c)) && cands.some((c) => c.blocks.length === 0);
-  const open = state.expanded.has(g);
+const inReviewGroup = (choices, g) => choices.filter(([c]) => c.group === g);
+const sizeText = ({ bytes, unknown }) => unknown ? (bytes ? S.reviewPartialSize(fmtSize(bytes)) : S.reviewUnknownSize) : fmtSize(bytes);
+
+function reviewGroupCard(g, visible) {
+  const choices = inReviewGroup(visible, g);
+  if (!choices.length) return '';
+  const cands = choices.flat();
+  const toggleable = choices.filter(groupable);
+  const nSel = toggleable.filter(choiceChecked).length;
+  const allSafe = cands.every((c) => !isBlocked(c) && c.tier === 'safe' && !c.noCopy && !manualMention(c) && !manualTrace(c));
+  const open = filteringReview() ? !state.review.collapsed.has(g) : state.expanded.has(g);
   const [title, defaultDesc] = S.groups[g];
   const desc = (integratedMentions(state.plan) && S.mentionGroupDesc[g]) || defaultDesc;
-  const size = cands.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
+  const size = reviewSize(cands);
+  const scope = filteringReview() ? S.reviewGroupScope(title) : title;
+  const checkedCount = choices.filter(choiceChecked).length;
   const checked = toggleable.length && nSel === toggleable.length;
   const indet = nSel > 0 && nSel < toggleable.length;
   // a preview selects nothing, so it has no checkboxes at all (a ticked but disabled box looked like a choice)
   const head = `<div class="group-head${state.preview ? ' nocheck prev' : ''}">
-    ${state.preview ? '' : `<input type="checkbox" data-act="toggle-group" data-group="${g}" ${checked ? 'checked' : ''} ${indet ? 'data-indet' : ''} ${!toggleable.length ? 'disabled' : ''} aria-label="${esc(title)}">`}
+    ${state.preview ? '' : `<input type="checkbox" data-act="toggle-group" data-group="${g}" ${checked ? 'checked' : ''} ${indet ? 'data-indet' : ''} ${!toggleable.length ? 'disabled' : ''} aria-label="${esc(scope)}">`}
     <h3 class="group-title"><button title="${esc(desc)}" class="group-toggle" data-act="expand" data-group="${g}" aria-expanded="${open}"${open ? ` aria-controls="grp-${g}"` : ''} aria-labelledby="gt-${g}">
     <span class="tile ${allSafe ? '' : 'warn'}">${ic(S.groupIcon[g])}</span>
-    <span class="grow"><span class="gname" id="gt-${g}">${esc(title)}</span></span>
-    <span class="sizeval">${size ? fmtSize(size) : esc(S.objects(cands.length))}</span>
+    <span class="grow"><span class="gname" id="gt-${g}">${esc(title)}${state.preview ? '' : ` <span class="group-count" title="${S.reviewCount(checkedCount, choices.length)}">${S.reviewGroupCount(checkedCount, choices.length)}</span>`}</span></span>
+    <span class="sizeval" ${size.bytes || size.unknown ? `title="${S.reviewGroupSize}"` : ''}>${esc(size.bytes || size.unknown ? sizeText(size) : S.objects(choices.length))}</span>
     ${groupStatus(open, allSafe ? S.badgeSafe : S.badgeCall, allSafe)}</button></h3></div>`;
   let kids = '';
   if (open) {
-    const sorted = [...cands.filter((c) => c.tier !== 'weak'), ...cands.filter((c) => c.tier === 'weak')];
-    kids = `<div class="children" id="grp-${g}">${sorted.map(childRow).join('')}</div>`;
+    const sorted = [...choices.filter(([c]) => c.tier !== 'weak'), ...choices.filter(([c]) => c.tier === 'weak')];
+    kids = `<div class="children" id="grp-${g}">${sorted.map((choice, i) => childRow(choice, `rd-${g}-${i}`)).join('')}</div>`;
   }
   return `<div class="card">${head}${kids}</div>`;
 }
@@ -1771,41 +1825,77 @@ function reviewGroupCard(g) {
 // At most one status pill. The manual registry hint comes after all existing risk warnings.
 function rowPill(c, tg) {
   const p = tg.some(isBlocked) ? ['danger', S.pillBlocked]
-    : candNeedsRights(c) && rightsMissing(state.op) ? ['muted', S.needsRightsPill]
+    : tg.some(candNeedsRights) && rightsMissing(state.op) ? ['muted', S.needsRightsPill]
       : tg.some((x) => x.noCopy) ? ['warn', S.pillNoCopy]
         : tg.some((x) => x.evidence.some((e) => e.code === 'userDataLikely')) ? ['warn', S.pillUserData]
-          : manualMention(c) ? ['warn', S.pillManualMention] : null;
+          : manualMention(c) || manualTrace(c) ? ['warn', S.pillManualMention] : null;
   return p ? ` ${pill(p)}` : '';
 }
 
 const mentionWait = (c, b) => b.code === 'appStillInstalled' && b.path && state.plan?.mentionIds?.includes(c.id);
 const blockLabel = (c, b) => mentionWait(c, b) ? S.mentionWaiting(visRaw(b.path)) : S.blockCode[b.code] || b.code;
 
-function childRow(c) {
-  const tg = togetherOf(c);
-  if (c.together && tg[0].id !== c.id) return ''; // the other parts of the record are in its one row
-  const best = [...c.evidence].sort((a, b) => b.points - a.points)[0];
-  const tip = [...c.evidence.map((e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`), S.score(c.score)].join('\n');
+const evidenceLine = (e) => `${evText(e.code)} (${e.points > 0 ? '+' : ''}${e.points})`;
+function reviewBlockDetail(raw) {
+  if (!raw) return '';
+  if (typeof S.statusDetail[raw] === 'string') return S.statusDetail[raw];
+  for (const [prefix, label] of Object.entries(S.reviewBlockDetails)) {
+    if (raw.startsWith(prefix)) return `${label} ${visRaw(raw.slice(prefix.length))}`;
+  }
+  return '';
+}
+function rowReasons(c) {
   // a folder named like the program (docs/lookalike-names.md): the rule that named it, and the data warning, instead of "weak match"
   const lk = c.group === 'lookalike' ? c.evidence.find((e) => e.code === 'lookalike') : null;
   const why = lk ? [S.lookalikeRule[lk.detail] || S.lookalikeRule.unknown, ...(c.evidence.some((e) => e.code === 'userDataLikely') ? [S.lookalikeData] : [])].join(' · ')
     : c.tier === 'weak' ? S.weakMatch : [...c.evidence].sort((a, b) => b.points - a.points).map((e) => evText(e.code)).join(' · ');
-  const blockWhy = c.blocks.filter((b) => !mentionWait(c, b)).map((b) => { const d = b.detail && (S.statusDetail[b.detail] || b.detail); return d && d !== S.blockCode[b.code] ? d : ''; }).filter(Boolean).join('; ');
+  const details = c.blocks.filter((b) => !mentionWait(c, b) && b.detail);
+  const blockWhy = details.map((b) => { const d = reviewBlockDetail(b.detail); return d !== S.blockCode[b.code] ? d : ''; }).filter(Boolean).join('; ');
   const blocked = c.blocks.length ? S.blocked(c.blocks.map((b) => blockLabel(c, b)).join('; ')) + (blockWhy ? ` — ${blockWhy}` : '') : '';
-  const folder = c.target.type === 'path'
-    ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" tabindex="-1" title="${S.showInFolder} (Enter)" aria-label="${S.showInFolder}">${ic('')}</button>` : '';
   const was = isRevert(c) ? S.wasNow(fmtVal(c.target.previous), fmtVal(c.ident?.val)) : '';
   const sys = isSystem(c.target) ? sysLines(c.target, c.ident).state : '';
   const bnote = c.group === 'browser' ? S.browserRowNote : c.group === 'policies' ? S.policiesRowNote : '';
-  // shortcut: the reasons of a row (evidence, block, revert, service state) sit in its tooltip and a hidden description, not inline; upgrade: a per-row disclosure if a tooltip is too hidden for touch
-  const untied = manualMention(c) ? S.mentionUntied : '';
-  const reasons = [blocked, untied, was, sys, bnote, why].filter(Boolean);
-  const rid = `rd-${String(c.id).replace(/[^\w-]/g, '_')}`;
-  return `<div class="child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc([...reasons, tip].join('\n'))}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}" aria-describedby="${rid}"` : ''}>
-    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}" aria-describedby="${rid}" ${state.selected.has(c.id) ? 'checked' : ''} ${tg.every(tickable) ? '' : 'disabled'}>`}
-    <span class="grow"><div class="t">${esc(c.together ? S.chocoRecord(tg.length) : candName(c))}${rowPill(c, tg)}</div><div class="s">${c.together ? tg.map((x) => esc(candWhere(x))).join('<br>') : esc(candWhere(c))}</div>
-      <span class="sr" id="${rid}">${esc(reasons.join('. '))}</span></span>
-    <span class="sizeval muted">${c.target.type === 'path' ? fmtSize(c.size) : ''}</span>${folder}</div>`;
+  const untied = manualMention(c) ? S.mentionUntied : manualTrace(c) ? S.reviewTrace : '';
+  const rights = candNeedsRights(c) ? (noRightsRow(c) ? S.reviewNoRights : S.reviewRights) : '';
+  const checks = [blocked, untied, rights, was, sys, bnote].filter(Boolean);
+  const evidence = [...(lk ? [why] : []), ...c.evidence.map(evidenceLine), S.score(c.score)];
+  const raw = [...details.filter((b) => !reviewBlockDetail(b.detail)).map((b) => b.detail), ...c.evidence.filter((e) => e.code !== 'lookalike').map((e) => e.detail)].filter(Boolean);
+  return { checks, evidence, raw, brief: [...checks, why].filter(Boolean) };
+}
+
+function reasonPanel(tg, facts, rid) {
+  const possible = tg.every(tickable);
+  const line = (k, text) => `<div><dt>${k}</dt><dd>${esc(visRaw(text))}</dd></div>`;
+  const parts = tg.map((c, i) => {
+    const { checks, evidence, raw } = facts[i];
+    const method = !state.preview && !possible ? S.reviewNoAction : S.reviewMethodsText[recoveryMethod(c)];
+    return `${c.together ? `<strong>${esc(visRaw(candWhere(c)))}</strong>` : ''}<dl>
+      ${line(S.reviewEvidence, evidence.join(' · '))}
+      ${checks.length ? line(S.reviewChecks, checks.join('\n')) : ''}
+      ${line(S.reviewRecovery, method)}</dl>
+      ${raw.length ? `<details class="review-technical"><summary data-act="technical" data-id="${esc(c.id)}">${S.reviewTechnical}</summary><div class="mono pre">${esc(visRaw(raw.join('\n')))}</div></details>` : ''}`;
+  });
+  const notes = [];
+  if (state.preview) notes.push(S.reviewPreviewOnly);
+  if (tg.length > 1) notes.push(possible || state.preview ? S.reviewOnlyTogether : S.reviewExcluded);
+  if (!state.preview && possible && tg.some(isBlocked)) notes.push(choiceChecked(tg) ? S.reviewOverride : S.reviewManual);
+  return `<div class="review-reasons" id="${rid}-more">${parts.join('')}${notes.map((n) => `<p>${esc(n)}</p>`).join('')}</div>`;
+}
+
+function childRow(tg, rid) {
+  const c = tg[0], facts = tg.map(rowReasons), open = state.review.reasons.has(c.id);
+  const name = c.together ? S.chocoRecord(tg.length) : visRaw(candName(c));
+  const reasons = facts.flatMap((f) => f.brief).map(visRaw);
+  const tip = [...reasons, ...facts.flatMap((f) => [...f.evidence, ...f.raw.map(visRaw)])].join('\n');
+  const folder = c.target.type === 'path'
+    ? `<button class="iconbtn" data-act="folder" data-path="${esc(c.target.path)}" tabindex="-1" title="${S.showInFolder} (Enter)" aria-label="${S.showInFolder}">${ic('')}</button>` : '';
+  return `<div class="child review-child ${c.tier === 'weak' ? 'weakrow' : ''}" title="${esc(tip)}" ${state.preview ? `tabindex="-1" data-act="row" data-id="${esc(c.id)}" aria-describedby="${rid}"` : ''}>
+    ${state.preview ? '' : `<input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" aria-label="${esc(name)}" aria-describedby="${rid}" ${choiceChecked(tg) ? 'checked' : ''} ${tg.every(tickable) ? '' : 'disabled'}>`}
+    <div class="grow"><div class="t">${esc(name)}${rowPill(c, tg)}</div><div class="s">${tg.map((x) => esc(visRaw(candWhere(x)))).join('<br>')}</div>
+      <span class="sr" id="${rid}">${esc(reasons.join('. '))}</span></div>
+    <span class="sizeval muted">${c.target.type === 'path' ? esc(sizeText(reviewSize(tg))) : ''}</span>${folder}
+    <button class="link reason-toggle" data-act="reason" data-id="${esc(c.id)}" aria-label="${esc(S.reviewReasonFor(name))}" aria-expanded="${open}" ${open ? `aria-controls="${rid}-more"` : ''}>${S.reviewReason}${ic(open ? '\uE70E' : '\uE70D')}</button>
+    </div>${open ? reasonPanel(tg, facts, rid) : ''}`;
 }
 
 // Other users' leftovers (docs/profiles.md): a report only, so no checkbox and no folder button anywhere in the card.
@@ -1980,7 +2070,7 @@ function referencesCard(plan) {
 
 // Mentions in the registry (docs/mentions.md): a report only, so no checkbox and no folder button anywhere in the card. Started once per review (`startMentions`) and
 // cancelled from one place (`mentionsGuard`, the first thing `render` does). Its data-group names are `mentions` and `mentions-<group>`, never a candidate group
-// (Ctrl+A in a card ticks `groupOf(data-group)`).
+// (Ctrl+A only acts on a visible candidate group).
 // shortcut: reports are available only in the review. Add history if a saved snapshot is ever stored with an operation.
 const MENT_GROUPS = ['program', 'installer', 'windows', 'other'];
 const MENT_ENTRIES_MAX = 50;
@@ -2111,17 +2201,70 @@ function mentionsCard(plan) {
   return `<div class="card">${head}<div class="children" id="grp-mentions">${groups}${notesMore(notes)}${actions}</div></div>`;
 }
 
+function reviewSummary({ counts, size, chosen }) {
+  const open = state.review.summaryOpen;
+  const totals = Object.entries(S.reviewMethods).map(([k, label]) =>
+    `<span data-method="${k}" class="${k === 'permanent' && counts[k] ? 'risk' : ''}">${label} <b>${counts[k]}</b></span>`);
+  const notes = Object.entries(S.reviewRisks).filter(([k]) => counts[k]).map(([k, label]) => S.reviewRiskCount(label, counts[k]));
+  if (size.unknown) notes.push(S.reviewUnknown(size.unknown));
+  const info = [S.reviewScope, ...(counts.quarantine ? [S.reviewSpace] : []), S.reviewBackup];
+  if (chosen.some((choice) => choice.length > 1)) info.push(S.reviewMixed);
+  return `<section class="review-summary" aria-label="${S.selected}">
+    <div class="review-line">${totals.join('')}
+      <button class="link" data-act="summary-info" aria-expanded="${open}" ${open ? 'aria-controls="review-info"' : ''}>${S.reviewSummary}${ic(open ? '\uE70E' : '\uE70D')}</button>
+    </div>
+    ${notes.length ? `<div class="review-flags">${notes.map((n) => `<span>${esc(n)}</span>`).join('')}</div>` : ''}
+    ${open ? `<div id="review-info">${info.map((n) => `<p>${n}</p>`).join('')}</div>` : ''}
+  </section>`;
+}
+
+function reviewChanges() {
+  const { compared, changes: d, changesOpen: open, removed, index } = state.review;
+  if (!compared) return '';
+  if (!d) return strip('info', S.reviewCompareLost);
+  const kinds = Object.keys(S.reviewDiffKinds).filter((k) => d[k].length);
+  const summary = kinds.map((k) => S.reviewRiskCount(S.reviewDiffKinds[k], d[k].length)).join('  ·  ');
+  const replaced = new Set(d.replaced);
+  const sections = !open ? '' : kinds.map((k) => {
+    const labels = k === 'gone' ? removed : d[k].map((id) => {
+      const c = index.byId.get(id)?.find((x) => x.id === id);
+      return `${c ? candWhere(c) : id}${replaced.has(id) ? ` — ${S.reviewNewFile}` : ''}`;
+    });
+    return `<h3>${S.reviewDiffKinds[k]}</h3><ul>${labels.map((s) => `<li>${esc(visRaw(s))}</li>`).join('')}</ul>`;
+  }).join('');
+  return `<section class="review-diff">
+    ${kinds.length ? `<button class="link" data-act="review-changes" aria-expanded="${open}" ${open ? 'aria-controls="review-delta"' : ''}>${S.reviewDiff}${ic(open ? '\uE70E' : '\uE70D')}</button> <span>${esc(summary)}</span>` : S.reviewNoDiff}
+    ${d.rootChanged ? `<p>${S.reviewRootChanged}</p>` : ''}
+    ${d.incomplete ? `<p class="risk">${S.reviewComparePartial}</p>` : ''}
+    <p class="muted">${S.reviewResetNote}</p>
+    ${open ? `<div id="review-delta">${sections}</div>` : ''}
+  </section>`;
+}
+
+function reviewToolbar({ visible, hidden }) {
+  const { query, filter, index } = state.review;
+  const options = Object.entries(S.reviewFilters).filter(([k]) => !state.preview || !['selected', 'lifted'].includes(k));
+  const result = [S.reviewFound(visible.length, index.choices.length), ...(hidden ? [S.reviewHidden(hidden)] : [])];
+  const active = filteringReview();
+  return `<div id="review-tools" class="toolbar">
+    <div class="search">${ic('\uE721')}<input id="rq" type="search" autocomplete="off" spellcheck="false" aria-label="${S.reviewQuery}" placeholder="${S.reviewPlaceholder}" value="${esc(query)}" aria-controls="revlist"></div>
+    <select id="rfilter" aria-label="${S.reviewFilter}" aria-controls="revlist">${options.map(([k, label]) => `<option value="${k}" ${k === filter ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    ${active ? `<button class="link" data-act="review-reset">${S.reviewReset}</button>` : ''}
+    ${!state.preview && filter !== 'selected' ? `<button class="btn secondary" data-act="selected-only" ${!state.selected.size ? 'disabled' : ''}>${S.reviewInspect}</button>` : ''}
+    ${active ? `<div class="review-scope"><span id="review-found">${esc(result.join(' · '))}</span> ${!state.preview ? S.reviewVisible : ''}</div>` : ''}
+  </div>`;
+}
+
 // The uninstaller of the program that was previewed can be started from the preview (its card is loaded, the command is usable).
 const canRunFromPreview = () => !!state.details && state.details.app.id === state.appId && !state.details.launchError;
 views.review = () => {
   const plan = state.plan, op = state.op;
-  const total = plan.candidates.filter((c) => c.blocks.length === 0).reduce((s, c) => s + c.size, 0);
-  const eyebrow = state.preview ? S.previewEyebrow : isPkgOp(op) ? S.pkgRemovedEyebrow(op.app.displayName) : op.forced ? S.forceEyebrow(op.app.displayName, op.native?.exitCode) : op.launch?.launcher ? S.steamRemovedEyebrow(op.app.displayName) : S.removedEyebrow(op.app.displayName, op.native?.exitCode);
+  const current = reviewNow(), total = state.review.index.choices.length;
+  const eyebrow = state.preview ? S.previewEyebrow : isPkgOp(op) ? S.pkgRemovedEyebrow : op.forced ? S.forceEyebrow(op.native?.exitCode) : op.launch?.launcher ? S.steamRemovedEyebrow : S.removedEyebrow(op.native?.exitCode);
   const strips = [];
   if (!state.preview && plan.mentionsCut) {
     const why = S.registryCutReasons[plan.mentionsCut] || S.registryCutReasons.failed;
-    const again = plan.candidates.length ? '' : `<button class="btn secondary" data-act="scan-op" ${dis()}>${S.scanAgain}</button>`;
-    strips.push(`<div class="strip warn" role="status" title="${esc(why)}"><span>${esc(S.registryIncomplete)}<span class="sr"> ${esc(why)}</span></span>${again}</div>`);
+    strips.push(`<div class="strip warn" role="status" title="${esc(why)}"><span>${esc(S.registryIncomplete)}<span class="sr"> ${esc(why)}</span></span></div>`);
   }
   if (plan.stillRunning?.length) strips.push(strip('warn', S.stillRunning(plan.stillRunning.join(', '))));
   if (plan.installDirStatus.type === 'rejected') {
@@ -2138,8 +2281,11 @@ views.review = () => {
   if (op && !state.preview) strips.push(restartStrip(op));
   if (state.busage?.length) strips.push(strip('info', S.browserUsage(state.busage)));
   if (plan.packagesUnread) strips.push(strip('warn', S.packagesUnread));
-  const nNoCopy = plan.candidates.filter((c) => c.noCopy).length;
-  if (nNoCopy && !state.preview) strips.push(strip('info', S.noCopyStrip(nNoCopy)));
+  if (plan.managersUnread) strips.push(strip('warn', S.managersUnread));
+  if (current.counts.permanent) {
+    const grouped = current.chosen.some((choice) => choice.length > 1 && choice.some((c) => c.noCopy));
+    strips.push(strip('warn', grouped ? S.reviewGroupedRisk : S.noCopyStrip(current.counts.permanent)));
+  }
   const tu = plan.trace;
   if (tu) {
     const when = fmtDate(tu.createdMs);
@@ -2149,31 +2295,35 @@ views.review = () => {
       strips.push(strip('warn', S.traceNotUsed(when, S.distrust[tu.distrust] || tu.distrust)));
     }
   }
-  const sel = selectedCands();
-  const regN = sel.filter(isRegistry).length;
-  const selSize = sel.reduce((s, c) => s + c.size, 0);
+  const { rows: sel, chosen, size, visible, hidden, counts } = current;
+  const n = chosen.length, regN = sel.filter(isRegistry).length;
   const registryOnly = !state.preview && integratedMentions(plan) && plan.candidates.length > 0 && plan.candidates.every(isRegistry);
-  const amount = registryOnly ? S.registryRecords(regN) : fmtSize(selSize);
-  const summary = registryOnly ? S.registryFound(plan.candidates.length) : S.ofFound(fmtSize(total), sel.length);
-  const bigLine = state.preview
-    ? `<h1 class="big">${fmtSize(total)}<small>${S.leftovers}</small></h1>`
-    : `<h1 class="big">${esc(amount)}<small>${S.toRemove}</small></h1><p class="count" style="margin:4px 0 0">${esc(summary)}</p>`;
+  const amount = registryOnly ? S.registryRecords(regN) : S.reviewCount(n, total);
+  const summary = registryOnly ? S.registryFound(total) : sel.some((c) => c.target.type === 'path') ? S.reviewFiles(sizeText(size)) : '';
+  const incomplete = plan.mentionsCut || plan.packagesUnread || plan.managersUnread;
+  const previewFiles = state.preview ? plan.candidates.filter((c) => c.target.type === 'path' && !isBlocked(c)) : [];
+  const title = !total ? (incomplete ? S.reviewPartialTitle : S.reviewDoneTitle) : state.preview ? S.reviewTotal(total) : amount;
+  const subtitle = previewFiles.length ? S.reviewFiles(sizeText(reviewSize(previewFiles))) : summary;
+  const bigLine = `<h1 class="big">${esc(title)}</h1>${subtitle ? `<p class="count">${esc(subtitle)}</p>` : ''}`;
   const who = state.preview ? state.details?.app : op?.app; // the identity line: the program the preview or the removal is about
-  const head = `<div class="head"><div>${who ? `<div class="ident">${appTile(who, 'sm')}<span>${esc(who.displayName)}</span></div>` : ''}<p class="eyebrow">${esc(eyebrow)}</p>
-    ${bigLine}
-</div>
-    <button class="link" data-act="export-json">${S.exportJson}</button></div>`;
-  const groups = GROUPS.map(reviewGroupCard).join('');
-  const body = `<div id="revlist" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .mrow">${(plan.candidates.length ? groups : `<div class="card"><h3>${plan.mentionsCut ? S.noCheckedLeftovers : S.noLeftovers}</h3>
-    <div style="margin-top:14px"><button class="btn primary" data-act="home">${S.done}</button></div></div>`) + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + lookalikeCard(plan) + sharedCard() + savesCard(plan)}</div>`;
-  const sysN = sel.filter((c) => isSystem(c.target)).length;
+  const head = `<div class="head review-heading"><div class="ident">${who ? appTile(who, 'sm') : ''}
+    <div>${who ? `<span>${esc(visRaw(who.displayName))}</span>` : ''}<p class="eyebrow">${esc(eyebrow)}</p></div></div>
+    <div>${bigLine}</div></div>`;
+  const groups = GROUPS.map((g) => reviewGroupCard(g, visible)).join('') || `<p class="muted" id="review-empty">${S.reviewEmpty}</p>`;
+  const controls = reviewChanges() + (total ? (state.preview ? '' : reviewSummary(current)) + reviewToolbar(current) : '');
+  const rescan = state.preview ? '' : `<button class="btn secondary" data-act="scan-op" title="${S.reviewScanTip}" ${dis()}>${S.scanAgain}</button>`;
+  const content = total ? groups : `<div class="card"><h3>${incomplete ? S.noCheckedLeftovers : S.noLeftovers}</h3>
+    <div class="review-line" style="margin-top:14px">${rescan}<button class="btn primary" data-act="home">${S.done}</button></div></div>`;
+  const body = `${controls}<div id="revlist" data-before="#rq" data-rove=".group-head input[data-act=toggle-group], .group-toggle, .child input[data-act=toggle], .child[data-act=row], .reason-toggle, .review-technical summary, .mrow">${content + otherUsersCard(plan) + referencesCard(plan) + mentionsCard(plan) + lookalikeCard(plan) + sharedCard() + savesCard(plan)}</div>`;
+  const warnings = [hidden && S.reviewHidden(hidden), counts.permanent && S.reviewNoCopyCount(counts.permanent)].filter(Boolean);
   const bar = state.preview
     ? `<div></div><div class="acts"><button class="btn secondary" data-act="back-card">${S.back}</button>
        ${canRunFromPreview() ? `<button class="btn primary" data-act="preview-run" ${dis()}>${S.runUninstaller}</button>` : ''}</div>`
-    : `<div><div class="lbl">${S.selected}</div><div class="tot">${esc(amount)}${regN && !registryOnly ? `<small>· ${S.registryRecords(regN)}</small>` : ''}${sysN ? `<small>· ${S.systemObjects(sysN)}</small>` : ''}</div></div>
-       <div class="acts"><button class="btn secondary" data-act="scan-op" ${dis()}>${S.scanAgain}</button>
-       <button class="btn primary" data-act="apply" ${dis()} ${sel.length ? '' : 'disabled'}>${ic('')} ${S.deleteSelected}</button></div>`;
-  return { html: `<div class="col"><button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button>${strips.join('')}${head}${body}</div>`, bar: plan.candidates.length || state.preview ? bar : '' };
+    : `<div class="review-bar"><div class="tot">${esc(amount)}</div><div class="lbl${warnings.length ? ' risk' : ''}">${esc(warnings.join(' · ') || summary)}</div></div>
+       <div class="acts">${rescan}
+       <button class="btn primary" data-act="apply" ${dis()} ${sel.length ? '' : 'disabled'}>${hidden ? S.reviewSelected(n) : ic('') + ' ' + S.deleteSelected}</button></div>`;
+  const nav = `<div class="review-nav"><button class="link back" data-act="home">${ic('')} ${S.allPrograms}</button><button class="link" data-act="export-json">${S.exportJson}</button></div>`;
+  return { html: `<div class="col">${nav}${head}${strips.join('')}${body}</div>`, bar: plan.candidates.length || state.preview ? bar : '' };
 };
 
 // A removed package is back: Windows registers its family again for this user (live read, so an app installed by hand counts too).
@@ -2554,8 +2704,9 @@ function modalHtml() {
     const sel = selectedCands(), nc = sel.filter((c) => c.noCopy), bl = sel.filter(isBlocked);
     const data = nc.filter((c) => c.evidence.some((e) => e.code === 'userDataLikely')).length;
     const why = (c) => `${candName(c)} — ${[...new Set(c.blocks.map((b) => blockLabel(c, b)))].join('; ') || S.pillBlocked}`;
-    const body = `${nc.length ? `<p>${esc(S.riskyNoCopy(nc.length, fmtSize(nc.reduce((n, c) => n + c.size, 0))))}${data ? `<br>${esc(S.riskyData(data))}` : ''}</p>` : ''}
-      ${bl.length ? `<p>${esc(S.riskyBlocked(bl.length))}</p><div class="cmd" id="riskylist">${bl.slice(0, 10).map((c) => esc(why(c))).join('<br>')}${bl.length > 10 ? `<br>${esc(S.riskyMore(bl.length - 10))}` : ''}</div>` : ''}`;
+    const grouped = [...nc, ...bl].some((c) => c.together);
+    const body = `${grouped ? `<p>${S.reviewRiskParts}</p>` : ''}${nc.length ? `<p>${esc(S.riskyNoCopy(nc.length, sizeText(reviewSize(nc))))}${data ? `<br>${esc(S.riskyData(data))}` : ''}</p>` : ''}
+      ${bl.length ? `<p>${esc(S.riskyBlocked(bl.length))}</p><div class="cmd" id="riskylist">${bl.slice(0, 10).map((c) => esc(visRaw(why(c)))).join('<br>')}${bl.length > 10 ? `<br>${esc(S.riskyMore(bl.length - 10))}` : ''}</div>` : ''}`;
     return dialogHtml({ title: esc(S.riskyTitle), body, goAct: 'modal-risky-go', goLabel: S.riskyGo, danger: true });
   }
   if (state.modal === 'system') {
@@ -3130,6 +3281,11 @@ wideMq.addEventListener('change', () => render());
 let shownScreen, lastView;
 function render() {
   mentionsGuard();
+  // A failed apply returns to the same selection. All other departures can release the index and its old plan rows.
+  if (state.review && state.view !== 'review' && state.view !== 'working') {
+    state.review = null;
+    state.selected.clear();
+  }
   // one list-and-panel screen: a program that is opened lands on Programs, side by side when the window is wide, as the focused view below 800 px
   if (state.view === 'card') { state.tab = 'programs'; if (wide()) state.view = 'list'; }
   const fromCard = lastView === 'card' && state.view === 'list';
@@ -3155,7 +3311,7 @@ function render() {
   $('#modepill').innerHTML = state.info?.sandbox ? `<span class="pill warn">${S.sandboxPill}</span>`
     : state.info?.elevated ? `<span class="pill muted">${S.adminPill}</span>`
     : helperOn() ? `<span class="pill muted">${S.helperPill}</span>` : '';
-  if (['list', 'card'].includes(state.view)) { renderList(); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); if (state.tab === 'browser') renderBrowserList(); }
+  if (['list', 'card'].includes(state.view)) { renderList(false); if (state.tab === 'history') renderHistoryList(); if (state.tab === 'startup') renderStartupList(); if (state.tab === 'browser') renderBrowserList(); }
   const ps = $('#panel .pscroll');
   if (ps) ps.scrollTop = panelTops[state.appId] || 0;
   roveAll();
@@ -3301,13 +3457,16 @@ async function openCard(id, via = null, reveal = false) {
   } catch (e) { if (state.appId === id && request === cardRequest) set({ detailsError: errText(e) }); }
 }
 
+let reviewRequest = 0;
 async function doPreview() {
+  const seq = ++reviewRequest, id = state.appId;
   set({ view: 'loading', loading: S.previewLoading(state.details?.app.displayName || state.op?.app.displayName || ''), busy: true });
   try {
-    const plan = await invoke('preview_plan', { id: state.appId });
-    set({ view: 'review', plan, preview: true, op: null, busy: false, loading: null, selected: initialSelection(plan), expanded: new Set(), busage: [] });
+    const plan = await invoke('preview_plan', { id });
+    if (seq !== reviewRequest || state.view !== 'loading' || id !== state.appId) return;
+    set({ view: 'review', plan, preview: true, op: null, busy: false, loading: null, ...newReview(plan, null) });
     loadBrowserUsage(plan);
-  } catch (e) { set({ view: 'card', busy: false, loading: null, error: errText(e) }); }
+  } catch (e) { if (seq === reviewRequest && state.view === 'loading') set({ view: 'card', busy: false, loading: null, error: errText(e) }); }
 }
 
 let timer;
@@ -3420,14 +3579,18 @@ function pkgOutcome(op) {
   return o;
 }
 
-async function scanOp(opId, stay = false) {
+async function scanOp(opId, stay = false, previous = null) {
+  const seq = ++reviewRequest;
   set({ view: 'loading', loading: S.scanLoading(state.op?.app.displayName || ''), busy: true });
   try {
-    const op = await invoke('scan_leftovers', { opId });
-    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, selected: initialSelection(op.plan, op), expanded: new Set(), busage: [] });
+    const op = await invoke('scan_leftovers', { opId, ...(previous ? { previousMs: previous.createdMs } : {}) });
+    if (seq !== reviewRequest || state.view !== 'loading') return;
+    if (op.id !== opId || !op.plan || (previous && (op.plan.appId !== previous.appId || op.plan.createdMs <= previous.createdMs))) throw S.reviewStale;
+    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, ...newReview(op.plan, op, previous) });
     loadBrowserUsage(op.plan);
     startMentions(op);
   } catch (e) {
+    if (seq !== reviewRequest || state.view !== 'loading') return;
     const still = stay && /^(the program is still installed|the uninstaller has not run yet)$/.test(String(e));
     set({ view: stay ? 'outcome' : state.op ? 'result' : 'list', busy: false, loading: null, error: still ? S.steamStillListed : errText(e) });
   }
@@ -3540,8 +3703,11 @@ async function remind(on) {
 
 // `unblock` is every ticked row the scan blocked (members of a Chocolatey record are ticked together): the core lifts exactly the blocks shown, bound to this plan.
 function applySelected() {
-  const sel = selectedCands();
-  return runOp('apply', { opId: state.op.id, ids: sel.map((c) => c.id), planMs: state.op.plan.createdMs, unblock: sel.filter(isBlocked).map((c) => c.id) }, 'apply');
+  if (state.view !== 'review' || state.preview || state.busy) return;
+  if (state.plan !== state.op?.plan || state.review.index.rows !== state.plan.candidates) return set({ error: S.reviewStale });
+  const { ids, unblock, hidden } = reviewNow();
+  if (!ids.length || hidden) return;
+  return runOp('apply', { opId: state.op.id, ids, planMs: state.plan.createdMs, unblock }, 'apply');
 }
 // The questions before "Удалить выбранное", in this order: rows that are blocked or deleted without a copy, services and tasks, values put back.
 const needsRisky = () => selectedCands().some((c) => isBlocked(c) || c.noCopy);
@@ -3649,11 +3815,37 @@ async function exportJson() {
   } catch (e) { fail(e); }
 }
 
-function toggleGroup(g) {
-  const cands = groupOf(g).filter(groupable);
-  const all = cands.every((c) => state.selected.has(c.id));
-  cands.forEach((c) => (all ? state.selected.delete(c.id) : state.selected.add(c.id)));
+function reviewTick(choice, yes) {
+  for (const c of choice) {
+    if (yes) state.selected.add(c.id);
+    else state.selected.delete(c.id);
+  }
+}
+function redrawChoice() {
+  const old = document.activeElement?.closest?.('#revlist .card')?.querySelector('.group-toggle')?.dataset.group;
   render();
+  // An unchecked row may have left the filtered set. Keep keyboard focus in the review.
+  if (old && document.activeElement === document.body) {
+    ($(`#revlist .group-toggle[data-group="${CSS.escape(old)}"]`) || $('#revlist .group-toggle') || $('#rfilter'))?.focus();
+  }
+  announce([$('#bar .tot')?.textContent, $('#bar .risk')?.textContent].filter(Boolean).join('. '));
+}
+function toggleGroup(g, select = false) {
+  if (state.preview || !GROUPS.includes(g)) return;
+  const choices = inReviewGroup(reviewNow().visible, g).filter(groupable);
+  const yes = select || !choices.every(choiceChecked);
+  for (const choice of choices) reviewTick(choice, yes);
+  redrawChoice();
+}
+function reviewFilter(query, filter, focus = false) {
+  Object.assign(state.review, { query, filter, collapsed: new Set() });
+  render();
+  if (focus) {
+    const field = filter === 'selected' ? $('#rfilter') : $('#rq');
+    field?.focus({ preventScroll: true });
+    $('#review-tools')?.scrollIntoView({ block: 'start' });
+  }
+  announce($('#review-found')?.textContent || S.reviewTotal(state.review.index.choices.length));
 }
 
 let openSeq = 0; // only the latest open of an operation is shown
@@ -3833,7 +4025,8 @@ const actions = {
   expand: (el, e) => {
     if (e.target.closest('input')) return;
     const g = el.dataset.group;
-    if (state.expanded.has(g)) state.expanded.delete(g); else state.expanded.add(g);
+    const flags = GROUPS.includes(g) && state.view === 'review' && filteringReview() ? state.review.collapsed : state.expanded;
+    if (flags.has(g)) flags.delete(g); else flags.add(g);
     render();
   },
   'mention-group': (el) => { const id = el.dataset.id; if (state.mopen.has(id)) state.mopen.delete(id); else state.mopen.add(id); render(); },
@@ -3841,17 +4034,30 @@ const actions = {
   'mention-again': () => startMentions(state.op, true),
   'mention-export': () => saveMentions(),
   toggle: (el) => {
-    const c = (state.plan?.candidates || []).find((x) => x.id === el.dataset.id);
-    for (const x of c ? togetherOf(c) : [{ id: el.dataset.id }]) { if (el.checked) state.selected.add(x.id); else state.selected.delete(x.id); }
+    const choice = state.review.index.byId.get(el.dataset.id);
+    if (!choice || state.preview || !choice.every(tickable)) return;
+    reviewTick(choice, el.checked);
+    redrawChoice();
+  },
+  reason: (el) => {
+    const id = el.dataset.id, open = state.review.reasons;
+    if (open.has(id)) open.delete(id); else open.add(id);
     render();
   },
+  'summary-info': () => { state.review.summaryOpen = !state.review.summaryOpen; render(); },
+  'review-changes': () => { state.review.changesOpen = !state.review.changesOpen; render(); },
+  'review-reset': () => reviewFilter('', 'all', true),
+  'selected-only': () => reviewFilter('', 'selected', true),
   'toggle-group': (el) => toggleGroup(el.dataset.group),
   'export-json': () => exportJson(),
   'export-report': () => exportJson(),
-  'scan-op': () => scanOp(state.op.id),
+  'scan-op': () => scanOp(state.op.id, false, ['review', 'result'].includes(state.view) ? state.op.plan : null),
   // Steam may still be deleting: the same search as "scan-op", but a game still in the library keeps this screen and says so (the core refuses the search).
   'launcher-recheck': () => scanOp(state.op.id, true),
-  apply: () => (needsRisky() ? set({ modal: 'risky' }) : afterRisky()),
+  apply: () => {
+    if (reviewNow().hidden) return actions['selected-only']();
+    if (needsRisky()) set({ modal: 'risky' }); else afterRisky();
+  },
   'modal-risky-go': () => afterRisky(),
   'modal-system-go': () => { if (selectedCands().some(isRevert)) set({ modal: 'revert' }); else { set({ modal: null }); applySelected(); } },
   'modal-revert-go': () => { set({ modal: null }); applySelected(); },
@@ -3984,6 +4190,7 @@ document.addEventListener('click', (e) => {
 
 // the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'rfilter') reviewFilter(state.review.query, e.target.value);
   if (e.target.name === 'theme') { setThemePref(e.target.value); renderPopover(); } // the page behind keeps its selection, scroll and work: only the panel is redrawn
   if (e.target.id === 'glassr') setGlassPct(e.target.value, true);
   if (e.target.id === 'menuon') menuSet(e.target.checked);
@@ -3998,6 +4205,7 @@ document.addEventListener('change', (e) => {
 document.addEventListener('toggle', (e) => { if (e.target.id === 'keysd') state.keysOpen = e.target.open; }, true);
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'rq' && !e.isComposing) reviewFilter(e.target.value, state.review.filter);
   if (e.target.id === 'glassr') { setGlassPct(e.target.value, false); const t = S.glassPct(e.target.value); $('#glassv').textContent = t; e.target.setAttribute('aria-valuetext', t); }
   if (e.target.id === 'q') { state.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
   if (e.target.id === 'hq') { state.hquery = e.target.value; renderHistoryList(); }
@@ -4053,7 +4261,7 @@ function trapTab(e) {
 }
 
 const editable = (el) => !!el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select, [contenteditable]');
-const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : state.tab === 'startup' ? $('#sq') : state.tab === 'browser' ? $('#bq') : $('#q')) : null);
+const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : state.tab === 'startup' ? $('#sq') : state.tab === 'browser' ? $('#bq') : $('#q')) : state.view === 'review' ? $('#rq') : null);
 const setSearch = (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
 
 // One step back: what the "back" link of the screen does. Screens that are waiting for something or hold unsaved work do not go back by key.
@@ -4076,6 +4284,7 @@ function escapeKey(e) {
   if (state.view === 'result' && rselOf(state.op).size) return set({ rsel: null });
   const box = searchBox();
   if (box?.value) return setSearch(box, '');
+  if (state.view === 'review' && filteringReview()) return actions['review-reset']();
   if (state.view === 'list' && state.pick) return actions['pick-cancel']();
   if (editable(e.target)) return e.target.blur(); // a form field is only left, the typed text is not thrown away by the next Escape
   return goBack();
@@ -4098,6 +4307,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     const box = searchBox();
     if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') (state.tab === 'history' ? loadHistory : state.tab === 'startup' ? loadStartup : state.tab === 'browser' ? loadBrowser : loadApps)();
+    else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'review' && !state.preview) actions['scan-op']();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }
     return;
@@ -4112,7 +4322,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'whopath' && state.who && !state.who.busy) { e.preventDefault(); whoFind(); return; }
   const box = searchBox();
   if (box && e.target === box && e.key === 'ArrowDown') {
-    const list = $({ q: '#list', sq: '#slist' }[box.id] || '#hlist');
+    const list = $({ q: '#list', sq: '#slist', rq: '#revlist' }[box.id] || '#hlist');
     const first = list && (roveItems(list).find((el) => el.tabIndex === 0) || roveItems(list)[0]);
     if (first) { e.preventDefault(); first.focus(); }
     return;
@@ -4122,10 +4332,15 @@ document.addEventListener('keydown', (e) => {
   const t = e.target;
   // review: Right opens a group and Left closes it, Ctrl+A ticks the group selection, Enter on a row shows its file
   if (state.view === 'review') {
-    if (t.matches?.('.group-toggle') && ((e.key === 'ArrowRight' && t.getAttribute('aria-expanded') === 'false') || (e.key === 'ArrowLeft' && t.getAttribute('aria-expanded') === 'true'))) { e.preventDefault(); t.click(); return; }
+    if (t.matches?.('.group-toggle, .reason-toggle') && ((e.key === 'ArrowRight' && t.getAttribute('aria-expanded') === 'false') || (e.key === 'ArrowLeft' && t.getAttribute('aria-expanded') === 'true'))) { e.preventDefault(); t.click(); return; }
+    if (t.matches?.('.child input[data-act=toggle], .child[data-act=row]') && ['ArrowRight', 'ArrowLeft'].includes(e.key)) {
+      const why = t.closest('.child').querySelector('.reason-toggle');
+      if (why && (why.getAttribute('aria-expanded') === 'true') === (e.key === 'ArrowLeft')) { e.preventDefault(); why.click(); }
+      return;
+    }
     if (e.ctrlKey && e.key.toLowerCase() === 'a' && !state.preview) {
       const g = t.closest?.('.card')?.querySelector('.group-toggle')?.dataset.group;
-      if (g) { e.preventDefault(); groupOf(g).filter(groupable).forEach((c) => state.selected.add(c.id)); render(); }
+      if (g) { e.preventDefault(); toggleGroup(g, true); }
       return;
     }
     if (e.key === 'Enter' && t.matches?.('.child input[data-act=toggle], .child[data-act=row]')) { e.preventDefault(); t.closest('.child').querySelector('[data-act=folder]')?.click(); return; }
@@ -4225,9 +4440,14 @@ appWindow.onResized?.(async () => {
     set({ retention: r });
     if (state.view === 'list' && state.tab === 'history') loadHistory();
     // the open result screen shows a purged operation the way the purge action leaves it
-    const id = state.view === 'result' ? state.op?.id : null;
-    if (id && [...r.purged, ...r.failed].some((s) => s.id === id)) {
-      invoke('load_op', { opId: id }).then((op) => { if (state.op?.id === id) { set({ op, plan: op.plan }); loadLocks(op); } }).catch(() => {});
+    const shown = state.view === 'result' ? state.op : null;
+    if (shown && [...r.purged, ...r.failed].some((s) => s.id === shown.id)) {
+      invoke('load_op', { opId: shown.id }).then((op) => {
+        // A rescan keeps the operation ID but owns a newer plan and a different set of choices.
+        if (state.view !== 'result' || state.op !== shown) return;
+        set({ op, plan: op.plan });
+        loadLocks(op);
+      }).catch(() => {});
     }
   }).catch(() => {});
 })();

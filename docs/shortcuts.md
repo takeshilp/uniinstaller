@@ -11,7 +11,7 @@ Index of the files (each has the same format: one bullet per area, one `// short
 - `docs/shortcuts-force.md`: forced removal and the window finder.
 - `docs/shortcuts-system.md`: services and tasks, the startup manager, package managers, provisioned packages, Windows components.
 - `docs/shortcuts-reports.md`: orphans, signatures, registry mentions, shared install logs.
-- `docs/shortcuts-gui.md`: the window, themes, icons, the Explorer menu, the portable copy, lifting blocks and row reasons in the GUI.
+- `docs/shortcuts-gui.md`: the window, themes, icons, the Explorer menu and the portable copy.
 - `docs/shortcuts-lab.md`: the Windows Sandbox lab, its analyzer and the WOW64 test plumbing.
 
 - Elevation (`elevation.rs`, `helper.rs`, `main.rs`): an elevated process works only on the protected store and treats user-store operations as read-only; the GUI never elevates itself, "Выдать права администратора" starts one elevated helper (the same exe with `--helper`) that serves the GUI over a named pipe. The trust root is the per-user install folder (same-user malware can elevate itself), upgrade to a per-machine install with Authenticode.

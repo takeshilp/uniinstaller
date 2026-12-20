@@ -2,6 +2,34 @@
 
 The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, how it was verified.
 
+## A delayed result refresh could replace the plan after F5 (2026-12-20)
+- **Symptom.** The review showed fresh IDs but submitted the previous plan time. The core would refuse that stale request.
+- **Cause.** The startup retention sweep refreshed a result by operation ID alone. A rescan preserves the ID and replaces the plan.
+- **Fix.** Accept the read only while the same result object is still displayed. Verify that the selection index belongs to the
+  current plan before submitting it.
+- **Verification.** `review16latesb` holds the old read until after a rescan of the same operation. The timestamp assertion failed
+  before the fix. Both the exact new timestamp and the new registry value ID now pass.
+
+## A fresh icon queue revisited the whole list for every reply (2026-12-20)
+- **Symptom.** With 2,000 letter tiles, even a batch of instant misses visited 4,002,000 DOM elements in WebView2.
+- **Cause.** Each reply called `loadIcons`, which queried every pending tile. A successful read walked the same list again to find its targets.
+- **Fix.** Index current tiles by program ID once per redraw. Rebuild the remaining queue from the new DOM, keep up to four pending reads,
+  and only fill current, connected tiles. Discard replies from before an inventory refresh.
+- **Verification.** `icons16sb` holds responses through search, F5 and opening a panel. The [same WebView2 fixture](review.md#webview2-measurements)
+  now visits 2,000 elements once and renders the expected number of images.
+
+## Missing explanation when Chocolatey could not be read (2026-12-20)
+- **Symptom.** After a failed inventory read, the scan could show every choice unchecked without explaining the missing source.
+- **Cause.** `ops::note_unread` clears defaults for either inventory. The review only checked `packagesUnread`.
+- **Fix.** Report `managersUnread` too, preserve the empty selection and mark an incomplete comparison.
+- **Verification.** `review16resetsb` checks both failed inventories and a stale plan. The Rust comparison test covers a missing manager.
+
+## The wide keyboard test assumed a side panel at minimum size (2026-12-20)
+- **Symptom.** Forcing `keyssb` to 720 by 496 failed its page-length and open-card assertions, including on the unchanged development baseline.
+- **Cause.** A short viewport fits fewer rows and below 800 px the card replaces the list with a focused detail view.
+- **Fix.** Keep the wide test at its normal size. Exercise the small work area independently in `smallkeyssb`.
+- **Verification.** PageDown, PageUp, Delete, Escape, Alt+Left and Ctrl+F pass at 720 by 496. `panelnarrowsb` also checks the scroll position.
+
 ## Black window when the app is started from an agent shell
 - Symptom: release 0.1.1 started with `Start-Process` from the Claude Code PowerShell tool showed an all-black window with no title bar or
   buttons; no `msedgewebview2.exe` child stayed alive.

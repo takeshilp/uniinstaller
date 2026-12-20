@@ -18,8 +18,9 @@ for f in ['styles.css', 'index.html']:
     shutil.copy(UI / f, run / f)
 read = lambda p: p.read_text(encoding='utf-8')
 strings = re.sub(r'^export ', '', read(UI / 'strings.js'), flags=re.M)
+review = re.sub(r'^export ', '', read(UI / 'review.js'), flags=re.M)
 app = re.sub(r'^import [^\n]*\n', '', read(UI / 'app.js'), flags=re.M)
-(run / 'bundle.js').write_text('\n'.join([read(HERE / 'mock.js'), strings, ';(() => {', app, '})();', '']), encoding='utf-8')
+(run / 'bundle.js').write_text('\n'.join([read(HERE / 'mock.js'), strings, ';(() => {', review, app, '})();', '']), encoding='utf-8')
 tag = '<script type="module" src="app.js"></script>'
 html = read(run / 'index.html')
 assert tag in html, 'index.html no longer loads app.js as a module: update shoot.py'
