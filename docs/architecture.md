@@ -36,6 +36,9 @@ task whose program file lies in a path item that stays removed). Everything abou
 The GUI never sends a plan back to Rust (ids and file indices would lose precision in JS); it sends candidate ids.
 
 ## Storage
+[Manual snapshots](snapshots.md) use a separate `snapshots` directory in the active data store. The four
+`snapshot_*` commands never use operation manifests, restore links, selection tickets or the helper.
+
 The [secondary quarantine module](volume-quarantine.md) handles fixed NTFS drives outside the store volume.
 It journals a slot in the same manifest, flushes each move's outcome immediately and keeps the payload on its own drive.
 The following layout describes the primary store.

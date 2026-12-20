@@ -10,7 +10,7 @@ Index of the files (each has the same format: one bullet per area, one `// short
   launchers, look-alike folders, browser extensions, who references, other users).
 - `docs/shortcuts-force.md`: forced removal and the window finder.
 - `docs/shortcuts-system.md`: services and tasks, the startup manager, package managers, provisioned packages, Windows components.
-- `docs/shortcuts-reports.md`: orphans, signatures, registry mentions, shared install logs.
+- `docs/shortcuts-reports.md`: manual program snapshots, orphans, signatures, registry mentions, shared install logs.
 - `docs/shortcuts-gui.md`: the window, themes, icons, the Explorer menu and the portable copy.
 - `docs/shortcuts-lab.md`: the Windows Sandbox lab, its analyzer and the WOW64 test plumbing.
 

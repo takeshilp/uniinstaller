@@ -24,7 +24,7 @@ use uni_core::native::RunOptions;
 use uni_core::helper::{self, Client, HelperState, Reply, Request};
 use uni_core::ops::{Route, recovery::present as mark};
 use uni_core::store::{Other, stores};
-use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, portable, restore_point, settings, sig, startup, trace};
+use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory, now_ms, open, ops, paths, portable, restore_point, settings, sig, snapshots, startup, trace};
 
 struct StopFlag(Arc<AtomicBool>);
 
@@ -568,6 +568,40 @@ async fn list_apps(env: State<'_, Env>, icons: State<'_, IconSlot>, reads: State
     let list = ticket.run(&reads.inventories, move |stop| s(inventory::list_while_current(&env, include_hidden, stop))).await?;
     icons.get().remember_list(generation, &list.apps);
     Ok(list)
+}
+
+// Manual inventories belong to this window's store only. The client can name saved summaries,
+// never a destination, an installation identity or a candidate. No request goes through the helper.
+#[tauri::command]
+async fn snapshot_list(env: State<'_, Env>) -> Res<Vec<snapshots::Summary>> {
+    let env = env.inner().clone();
+    blocking(move || s(snapshots::list(&env))).await
+}
+
+#[tauri::command]
+async fn snapshot_create(env: State<'_, Env>, reads: State<'_, read_job::Reads>) -> Res<snapshots::Summary> {
+    let env = env.inner().clone();
+    let permit = reads.inventories.clone().acquire_owned().await.map_err(|_| snapshots::STORAGE)?;
+    blocking(move || {
+        let _hold = permit;
+        s(snapshots::create(&env))
+    }).await
+}
+
+#[tauri::command]
+async fn snapshot_inspect(env: State<'_, Env>, reads: State<'_, read_job::Reads>, before: String, after: Option<String>) -> Res<snapshots::Comparison> {
+    let env = env.inner().clone();
+    let permit = reads.histories.clone().acquire_owned().await.map_err(|_| snapshots::STORAGE)?;
+    blocking(move || {
+        let _hold = permit;
+        s(snapshots::inspect(&env, &before, after.as_deref()))
+    }).await
+}
+
+#[tauri::command]
+async fn snapshot_remove(env: State<'_, Env>, id: String) -> Res<()> {
+    let env = env.inner().clone();
+    blocking(move || s(snapshots::remove(&env, &id))).await
 }
 
 /// The program's icon as a PNG data URL, or None (the UI keeps the letter tile). Read-only: icon resources are read as data.
@@ -2161,6 +2195,10 @@ fn main() {
             app_info,
             window_theme,
             list_apps,
+            snapshot_list,
+            snapshot_create,
+            snapshot_inspect,
+            snapshot_remove,
             app_icon,
             package_sizes,
             dead_entries,

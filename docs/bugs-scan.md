@@ -232,3 +232,9 @@ Finding leftovers, judging them, forced removal scans and reading other profiles
 - Cause. A shell-only assertion predated MuiCache, whole file types and selection rule D1.
 - Fix. Check each [supported shape](references.md#reference-coverage), its missing file and its selection. Reject unknown edits.
 - Verified. Two runs stopped on MuiCache before the change. Fixtures reject a selected blocked shell, a foreign key, a live target and an orphan extension.
+
+## A missing inventory source looked like program removals (2026-12-20)
+- Symptom. Comparing the [manual snapshots](snapshots.md) showed two missing programs when the synthetic Store returned nothing and a registry display name had the wrong value type.
+- Cause. A successful empty package enumeration was accepted as complete. A malformed display name was treated like an absent field.
+- Fix. Mark a Store reply with no packages before visibility filtering as unavailable. Mark unreadable registrations as partial. Compare only complete sources and retain each affected source's status in both directions.
+- Verified. `empty_store_reply_and_invalid_registry_names_do_not_count_as_disappearances` reproduced both false changes before the fix and passed afterward. The 5,000-package test preserves an independent update. A successful read of only hidden packages still gives a known empty list.

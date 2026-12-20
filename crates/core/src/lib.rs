@@ -43,6 +43,7 @@ pub mod settings;
 pub mod shared;
 pub mod sig;
 pub mod shortcuts;
+pub mod snapshots;
 pub mod startup;
 pub mod store;
 pub mod volume;

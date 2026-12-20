@@ -353,8 +353,12 @@ fn raw_from_key(full: &str, k: &winreg::RegKey) -> Raw {
 
 fn read_stand_in(root: &crate::model::RegPath) -> Result<Vec<Raw>> {
     let Ok(rk) = registry::open(root, KEY_READ) else { return Ok(vec![]) };
+    stand_in_entries(&rk)
+}
+
+fn stand_in_entries(rk: &winreg::RegKey) -> Result<Vec<Raw>> {
     let mut out = Vec::new();
-    let mut names: Vec<String> = rk.enum_keys().flatten().collect();
+    let mut names = rk.enum_keys().collect::<std::io::Result<Vec<_>>>()?;
     names.sort_by_key(|n| n.to_lowercase());
     for name in names {
         // An unreadable key is an error, not an empty list: a scan that cannot read the packages must say so (`ops::others`).
@@ -375,6 +379,7 @@ fn read_stand_in(root: &crate::model::RegPath) -> Result<Vec<Raw>> {
 enum Fields {
     Ownership,
     List,
+    Snapshot,
     Card,
 }
 
@@ -498,12 +503,28 @@ mod live {
         // its entries are read when its own card is opened (`detail`). Measured: the entries of every package cost about 450 ms of 1.7 s.
         let other_reason = framework || optional || stub || !external_path.is_empty() || sig == Some(PackageSignature::System);
         let (entries_known, app_ids) = match (detail || (display && !other_reason)).then(|| p.GetAppListEntries()) {
-            Some(Ok(v)) => (
-                true,
-                v.into_iter().filter_map(|e| e.AppUserModelId().ok()).map(|a| a.to_string()).filter_map(|a| a.split_once('!').map(|x| x.1.to_string())).collect(),
-            ),
+            Some(Ok(v)) => {
+                let expected = (fields == Fields::Snapshot).then(|| v.Size().ok());
+                let ids: Vec<_> = v.into_iter().filter_map(|e| e.AppUserModelId().ok()).map(|a| a.to_string())
+                    .filter_map(|a| a.split_once('!').map(|x| x.1.to_string())).collect();
+                // Invalid raw records are counted by finish(). A failed visibility read or a truncated
+                // iterator must not turn a visible package into an apparently absent one in a snapshot.
+                if expected.is_some_and(|n| n != Some(ids.len() as u32)) { return Raw::default(); }
+                (true, ids)
+            }
+            Some(Err(_)) if fields == Fields::Snapshot => return Raw::default(),
             _ => (false, vec![]),
         };
+        if fields == Fields::Snapshot {
+            if sig.is_none() { return Raw::default(); }
+            return Raw {
+                full_name: full, family: idt(|i| i.FamilyName()), name: idt(|i| i.Name()),
+                display_name: text(p.DisplayName()), version, arch, signature: sig, framework, optional, stub,
+                installed_path: text(p.InstalledPath()), external_path, app_ids, entries_known,
+                resource: p.IsResourcePackage().unwrap_or(false), bundle: p.IsBundle().unwrap_or(false),
+                ..Raw::default()
+            };
+        }
         // shortcut: dependencies and the App Installer source are read for one package (its card, `find_app`), not for the whole list (about 620 ms of 1.7 s); dependents are computed when a removal is confirmed.
         let depends_on = if detail {
             p.Dependencies().map(|d| d.into_iter().filter_map(|x| x.Id().ok()).map(|i| text(i.FullName())).collect()).unwrap_or_default()
@@ -571,7 +592,19 @@ mod live {
 
     pub(super) fn all(fields: Fields) -> Result<Vec<Raw>> {
         let m = manager()?;
-        let list: Vec<Package> = m.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main | PackageTypes::Framework | PackageTypes::Optional)?.into_iter().collect();
+        let packages = m.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main | PackageTypes::Framework | PackageTypes::Optional)?;
+        let list: Vec<Package> = if fields == Fields::Snapshot {
+            // Keep iteration errors distinct from end-of-list. Losing the tail would invent removals.
+            let iter = packages.First()?;
+            let mut rows = Vec::new();
+            while iter.HasCurrent()? {
+                rows.push(iter.Current()?);
+                iter.MoveNext()?;
+            }
+            rows
+        } else {
+            packages.into_iter().collect()
+        };
         // shortcut: the property reads of one package are independent calls to the deployment service, so the list is read by up to `THREADS` worker threads (each in the MTA); upgrade: none needed unless the measurement in docs/store-apps.md regresses.
         read_ordered(&list, |p| raw_of(p, fields))
     }
@@ -699,6 +732,15 @@ fn finish(raws: Vec<Raw>) -> PackageRead {
 /// Every package of the current user the program list knows, validated, sorted by name, hidden kinds included (the caller filters).
 pub fn read(env: &Env) -> Result<PackageRead> {
     read_alongside(env, || ()).1
+}
+
+/// Manual snapshot only. A missing sandbox provider must never fall back to the real machine.
+pub(crate) fn snapshot_read(env: &Env) -> Result<PackageRead> {
+    let raws = match stand_in(env)? {
+        Some(root) => stand_in_entries(&registry::open(root, KEY_READ)?)?,
+        None => on_mta(|| live::all(Fields::Snapshot))??,
+    };
+    Ok(finish(raws))
 }
 
 /// Read the registry list on the caller, even when the package source cannot be opened.

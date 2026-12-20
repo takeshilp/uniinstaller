@@ -2,6 +2,7 @@ import { S } from './strings.js';
 import { programOrder, programRows, visiblePrograms, sameInstallation, sizeBatches } from './programs.js';
 import { backupWindow, historyMatches, checkedSelection, hasBackup } from './recovery.js';
 import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './review.js';
+import { createSnapshotTool } from './snapshots.js';
 
 const T = window.__TAURI__;
 // An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
@@ -172,7 +173,7 @@ const state = {
   source: 'all', pkgSizes: {}, deadEntries: {}, packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null, prov: null,
   mentions: null, mopen: new Set(['g:program']),
-  force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
+  snapshots: null, force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
   sh: null, shAsk: null, shx: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
@@ -2829,6 +2830,7 @@ const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '',
   <button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
 
 function modalHtml() {
+  if (state.modal === 'snapshots-remove') return snapshotsTool.modal();
   if (state.modal === 'bk-confirm') {
     const a = state.bkAsk, im = bkImpact(a);
     const turningOn = a.want.autoDelete && a.targets.some((t) => !bkValue(state.bk[t]).autoDelete);
@@ -3422,6 +3424,7 @@ function leaveCurrent() {
     case 'trace':
       if (state.trace?.phase !== 'done') invoke('trace_cancel').catch(() => {});
       return { trace: null };
+    case 'snapshots': return { snapshots: null };
     case 'force': return { force: null };
     case 'finder': return { finder: null, busy: false };
     case 'batch': return state.batch?.phase === 'confirm' ? { batch: null } : state.batch?.phase === 'done' ? { batch: null, pick: null } : {};
@@ -3434,7 +3437,7 @@ function leave() {
   Object.assign(state, leaveCurrent(), { popover: false, menu: false });
   return true;
 }
-const navCurrent = () => (['trace', 'force', 'orphans', 'finder'].includes(state.view) ? state.view : state.view === 'who' ? 'more' : state.tab);
+const navCurrent = () => (['trace', 'force', 'orphans', 'finder'].includes(state.view) ? state.view : ['who', 'snapshots'].includes(state.view) ? 'more' : state.tab);
 function renderSidebar() {
   const rail = railMq.matches, off = !canNav(), cur = navCurrent();
   const btn = (act, glyph, label, key, attrs = '') => {
@@ -3444,7 +3447,7 @@ function renderSidebar() {
   const open = state.menu === 'tools';
   const mi = (act, glyph, label, off2 = '') => `<button role="menuitem" class="menuitem" data-act="${act}" ${off2}>${ic(glyph)} ${label}</button>`;
   const noList = state.apps ? '' : 'disabled';
-  const menu = open ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]:not(:disabled)">${mi('who-open', '\uE721', S.whoStart)}${mi('finder-list', '\uE8A1', S.finderMenuList)}${mi('export-csv', '\uE74E', S.exportCsv, noList)}${mi('export-html', '\uE74E', S.exportHtml, noList)}</div>` : '';
+  const menu = open ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]:not(:disabled)">${mi('who-open', '\uE721', S.whoStart)}${mi('finder-list', '\uE8A1', S.finderMenuList)}${mi('snapshots-open', '\uE722', S.snapshots.title)}${mi('export-csv', '\uE74E', S.exportCsv, noList)}${mi('export-html', '\uE74E', S.exportHtml, noList)}</div>` : '';
   const more = `<div class="navmenu"><button class="navbtn ${open ? 'menu-open' : ''}" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${open}" ${cur === 'more' ? 'aria-current="page"' : ''} ${off ? 'aria-disabled="true"' : ''} ${rail ? `aria-label="${S.toolMore}"` : ''} ${off ? `title="${S.navWait}"` : rail ? `title="${S.toolMore}"` : ''}>${ic('\uE712')}<span class="navlbl">${S.toolMore}</span></button>${menu}</div>`;
   const html = `<nav class="snav" aria-label="${S.navSections}">${NAV_SECTIONS.map(([id, k, g]) => btn('tab', g, S[k], id, `data-tab="${id}"`)).join('')}</nav>
     <div class="navlabel" id="navtools">${S.navTools}</div>
@@ -4138,7 +4141,11 @@ function reviewFilter(query, filter, focus = false) {
 }
 
 let openSeq = 0; // only the latest open of an operation is shown
+const snapshotsTool = createSnapshotTool({ state, set, leave, $, invoke, esc, ic, errText, strip, dialogHtml, S });
+views.snapshots = snapshotsTool.view;
+
 const actions = {
+  ...snapshotsTool.actions,
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
   'win-close': () => appWindow.close(),
@@ -4509,7 +4516,9 @@ document.addEventListener('click', (e) => {
 });
 
 // the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
+document.addEventListener('toggle', (e) => snapshotsTool.toggle(e.target), true);
 document.addEventListener('change', (e) => {
+  if (state.view === 'snapshots') snapshotsTool.change(e.target);
   if (['hfilter', 'hstore'].includes(e.target.id)) {
     ++openSeq;
     state[e.target.id] = e.target.value;
@@ -4531,6 +4540,7 @@ document.addEventListener('change', (e) => {
 document.addEventListener('toggle', (e) => { if (e.target.id === 'keysd') state.keysOpen = e.target.open; }, true);
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'snapq' && !e.isComposing) snapshotsTool.search(e.target.value);
   if (e.target.id === 'rq' && !e.isComposing) reviewFilter(e.target.value, state.review.filter);
   if (e.target.id === 'glassr') { setGlassPct(e.target.value, false); const t = S.glassPct(e.target.value); $('#glassv').textContent = t; e.target.setAttribute('aria-valuetext', t); }
   if (e.target.id === 'q') { state.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
@@ -4598,7 +4608,7 @@ function trapTab(e) {
 }
 
 const editable = (el) => !!el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select, [contenteditable]');
-const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : state.tab === 'startup' ? $('#sq') : state.tab === 'browser' ? $('#bq') : $('#q')) : state.view === 'review' ? $('#rq') : null);
+const searchBox = () => (state.view === 'list' ? (state.tab === 'history' ? $('#hq') : state.tab === 'startup' ? $('#sq') : state.tab === 'browser' ? $('#bq') : $('#q')) : state.view === 'review' ? $('#rq') : state.view === 'snapshots' ? $('#snapq') : null);
 const setSearch = (box, v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
 
 // One step back: what the "back" link of the screen does. Screens that are waiting for something or hold unsaved work do not go back by key.
@@ -4648,6 +4658,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     const box = searchBox();
     if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') refreshListFromKeyboard();
+    else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'snapshots') snapshotsTool.refresh();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'review' && !state.preview) actions['scan-op']();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }

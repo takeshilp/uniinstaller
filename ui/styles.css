@@ -423,7 +423,7 @@ input[type=checkbox]:disabled { opacity: .4; }
 #review-tools { scroll-margin-top: 8px; margin-bottom: 12px; }
 #review-tools .search { flex-basis: 300px; }
 #review-tools input { padding-right: 12px; }
-#history-tools select, #review-tools select { color: var(--text); background: var(--input); font: inherit; max-width: 100%; padding: 0 10px; height: 40px; border: 1px solid var(--stroke-strong); border-radius: var(--r-sm); }
+#history-tools select, #review-tools select, .snapshots select { color: var(--text); background: var(--input); font: inherit; max-width: 100%; padding: 0 10px; height: 40px; border: 1px solid var(--stroke-strong); border-radius: var(--r-sm); }
 #history-tools option, #review-tools option { background: var(--surface2); color: var(--text); }
 .review-scope { flex-basis: 100%; font-size: var(--fs-meta); color: var(--muted); }
 #review-found { color: var(--text); font-weight: 600; margin-right: 12px; }
@@ -636,6 +636,63 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
 .iwset .sdellist { max-height: 200px; }
 .iwoff { border: 0; margin: 0; padding: 0; min-width: 0; opacity: .5; }
 .subgroup { margin: 12px 0 6px; font-size: var(--fs-s); font-weight: 600; color: var(--muted); }
+
+/* Manual program snapshots. The selected files determine both the table and the coverage warning. */
+.snapshots .head { align-items: center; gap: 12px; margin-bottom: 20px; }
+.snapshots .head > div:first-child { flex-basis: 280px; }
+.snapshots .acts, .snap-line, .snap-progress, .snap-pages, .snap-empty { display: flex; align-items: center; gap: 8px; }
+.snapshots h2 { font-size: 18px; font-weight: 600; margin: 0; }
+.snapshots details { font-size: var(--fs-meta); color: var(--muted); margin: 12px 0 16px; }
+.snapshots summary { cursor: pointer; color: var(--link); width: fit-content; }
+.snapshots p:not(.subtitle) { margin: 6px 0 12px; }
+.snapshots select { min-width: 0; text-overflow: ellipsis; }
+.snapshots .toolbar { margin: 10px 0 12px; }
+.snap-progress, .snap-empty { padding: 28px 20px; gap: 18px; color: var(--muted); }
+.snap-progress .spinner { width: 20px; height: 20px; }
+.snap-empty > .ic { color: var(--link); font-size: 32px; }
+.snap-empty h2 { color: var(--text); }
+.snap-empty > div { max-width: 540px; }
+.snapshots .snap-empty p { margin-bottom: 0; }
+.snap-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 12px; margin-bottom: 16px; }
+.snap-pair > .iconbtn { margin-bottom: 2px; }
+.snap-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.snap-pick label { grid-column: 1 / -1; color: var(--muted); font-size: var(--fs-meta); font-weight: 600; }
+.snap-pick select { width: 100%; font-variant-numeric: tabular-nums; }
+.snap-line { flex-wrap: wrap; justify-content: space-between; margin: 16px 0 10px; }
+.snap-line .muted, .snap-source { font-weight: 400; color: var(--muted); font-size: var(--fs-meta); }
+.snap-table { background: var(--surface); border-radius: var(--r-md); border: 1px solid var(--stroke); overflow: hidden; }
+.snapshots table { width: 100%; table-layout: fixed; text-align: left; border-collapse: collapse; }
+.snapshots th, .snapshots td { text-align: left; padding: 10px 14px; vertical-align: top; overflow-wrap: anywhere; }
+.snapshots th { font-weight: 600; }
+.snapshots thead { font-size: var(--fs-meta); color: var(--muted); background: var(--surface2); }
+.snapshots thead th:first-child { width: 43%; }
+.snapshots tr > *:nth-child(4) { width: 26%; }
+.snapshots tbody tr { border-top: 1px solid var(--stroke); }
+.snapshots tbody td { font-variant-numeric: tabular-nums; }
+.snapshots details table { margin-top: 10px; }
+.snapshots .snap-extra { margin: 4px 0 0; font-weight: 400; }
+.snapshots details :is(th,td) { padding: 6px 10px; }
+.snapshots .pill { white-space: normal; }
+.snapshots .pill.info { color: var(--info); background: var(--info-soft); }
+.snapshots .snap-gap { color: var(--warn); background: var(--warn-soft); }
+.snapshots .fine { margin-top: 4px; }
+.snap-pages { justify-content: center; gap: 12px; margin: 16px 0; }
+@media (max-width: 960px) {
+  .snap-pair { gap: 6px; }
+  .snap-pick select { padding: 0 5px; font-size: var(--fs-meta); }
+  .snapshots th, .snapshots td { padding: 8px; }
+  .snapshots thead th:first-child { width: 38%; }
+  .snapshots tr > *:nth-child(4) { width: 27%; }
+}
+
+@media (max-width: 860px) {
+  .snap-pair { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; }
+  .snap-pair > .iconbtn { grid-column: 2; grid-row: 1 / 3; margin: 0; }
+  .snap-pair > .iconbtn .ic { transform: rotate(90deg); }
+  .snap-pick { grid-template-columns: 146px minmax(0, 1fr) auto; }
+  .snap-pick label { grid-column: 1; }
+  .snap-pick select { padding: 0 10px; }
+}
 
 /* Windows contrast themes. The tokens become system colours (the user's palette), meaning moves from fills to borders, icons and shapes.
    html[data-theme] has the specificity of the theme blocks, so this block stays last. */

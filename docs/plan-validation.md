@@ -26,6 +26,9 @@ checks and a genuinely cold system remain separate.
 The [0.19 lab](lab-volumes.md) covers the two-volume part of item 9 for both user and protected stores.
 The [schema check](volume-quarantine.md#format-and-checks) also ran with a real 0.18 reader.
 
+The [0.20 F-1 checks](snapshots.md#checks) compare synthetic inventories in both directions. Losing the
+Store provider with 5,000 known packages leaves those changes unknown. A readable registry update still appears.
+
 ### A worked review example
 
 A legacy D2 fixture has five choices. A folder and a two-part package record are selected with a backup. A second-volume file is
@@ -137,6 +140,7 @@ Never operate against the user's live system as part of this plan.
 | Registry and installer evidence | `registry-trail`, `msi-bare-x86`, `msi-keep`, `msi-located`, `inno-keep`, `inno-user` | Redirected keys, view aliases, parent plus selected value, late user edit, restore after interruption. Preserve registry backups. |
 | Restore and rights | `crash-resume`, `nsis-machine-svc`, `other-users`, `cli-flow` | Crash before and after each journal commit, failed save, conflicting destination, access lost, protected store, user store and partial operations. No writes into another profile. |
 | Two volumes | [`volume-quarantine`](lab-volumes.md) and `tests/volume.rs` | Two distinct fixed NTFS volumes, swapped letters, volume removed or replaced, junction, changed ACL, duplicate identity claim, low space, interrupted move, recovery, purge, older reader. A second letter on the same volume cannot prove this. |
+| Manual inventories | [Snapshot fixtures and mock UI](snapshots.md#checks) | Missing, empty or truncated Store, damaged registry value, redirected root, late reply, reversed pair and no comparable sources. |
 | Lists, tools and diagnostics | `msix-user`, `msix-provisioned`, `browser-ext`, `startup-toggle`, `sig-container`, `sig-offline` | F5 while an old reply is pending, missing source, wrong publisher, siblings, large text, unsafe archive and diagnostic privacy. |
 | Queue and games | `batch-quiet`, `quiet-nsis`, `scoop-app`, `choco-batch`, `steam-handoff`, `steam-cold` | Changed target or manager, ambiguous state, reboot and lost helper. No implicit resume or interaction with save files. Add separate launcher fixtures. |
 | Windows inventory | `wincomp-list`, `wincomp-probe` | Preserve read-only behavior. A write experiment would need a servicing-capable disposable VM and a separate owner decision. |

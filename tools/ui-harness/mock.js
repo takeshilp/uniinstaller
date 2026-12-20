@@ -1293,6 +1293,73 @@
     return { ...result, liftable: result.plan.candidates.filter((r) => r.blocks.length && !r.blocks.some((b) =>
       ['otherVolume', 'nonCanonicalPath'].includes(b.code))).map((r) => r.id) };
   };
+  // Invented inventories only. A source outage is one unknown, not one missing row per package.
+  const snapshotCalls = [], snapshotPending = [];
+  if (shotName.startsWith('snapshot20')) {
+    const outage = is('snapshot20unknownsb', 'snapshot20unknown', 'snapshot20samesb');
+    const gap = outage || is('snapshot20gap', 'snapshot20sb', 'snapshot20coverage', 'snapshot20latesb');
+    const summary = (i) => ({ id: 's' + i, createdMs: Date.UTC(2026, 11, 12 + i, 8, 24 + i, 30), count: outage ? (i === 1 ? 5000 : 0) : i === 1 ? 124 : gap ? 58 : 125, gaps: i > 1 && gap ? 1 : 0 });
+    let count = is('snapshot20empty', 'snapshot20emptysb') ? 0 : is('snapshot20one') ? 1 : 2;
+    let saved = Array.from({ length: count }, (_, i) => summary(count - i));
+    if (is('snapshot20samesb')) saved[0].createdMs = saved[1].createdMs + 40;
+    const app = (name, version) => ({ name, version });
+    const data = (before, after) => {
+      const pair = !!after, reversed = pair && before > after;
+      const stats = (id, source, i) => {
+        if (gap && source === 'store' && id !== 's1') return { status: 'unavailable', count: 0 };
+        if (source === 'scoopGlobal') return { status: 'notDetected', count: 0 };
+        return { status: 'complete', count: [8, id === 's1' ? 32 : 33, 7, 67, 6, 0, 4][i] };
+      };
+      const sources = ['user', 'machine64', 'machine32', 'store', 'scoopUser', 'scoopGlobal', 'chocolatey'].map((source, i) => ({
+        source, before: stats(before, source, i), after: pair ? stats(after, source, i) : null,
+        unknown: source === 'store' && gap && (before !== 's1' || (pair && after !== 's1')),
+      }));
+      if (outage) {
+        const get = (source, id) => {
+          if (source === 'store') return id === 's1' ? { status: 'complete', count: 5000 } : { status: 'unavailable', count: 0 };
+          if (source === 'user' && is('snapshot20samesb')) return { status: 'complete', count: 0 };
+          return { status: 'notDetected', count: 0 };
+        };
+        for (const x of sources) {
+          x.before = get(x.source, before);
+          x.after = pair ? get(x.source, after) : null;
+          x.unknown = x.source === 'store' && (pair || before === 's2');
+        }
+        return { sources, changes: [], unchanged: 0 };
+      }
+      const change = (source, kind, a, b, moved = false, reason = null) => ({
+        source, kind: (reversed && { added: 'missing', missing: 'added' }[kind]) || kind, moved, reason,
+        before: reversed ? b : a, after: reversed ? a : b,
+      });
+      const changes = [
+        change('user', 'updated', [app('Atlas Studio', '2.5.0')], [app('Atlas Studio', '2.6.1')], true),
+        change('machine64', 'added', [], [app('CloudNote', '1.2.0')]),
+        change('scoopUser', 'moved', [app('Delta Tools', '4.3')], [app('Delta Tools', '4.3')], true),
+        change('machine32', 'missing', [app('Font Viewer', '2.0')], []),
+        change('chocolatey', 'updated', [app('Nexus', '12.1')], [app('Nexus', '12.2')]),
+        change('machine64', 'ambiguous', [app('Studio Kit', '5.1')], [app('Studio Kit', '5.1'), app('Studio Kit', '6.0')], false, 'twins'),
+      ];
+      if (is('snapshot20sb')) changes.at(-1)[reversed ? 'before' : 'after'].push(app('Studio Kit', '6.1'), app('Studio Kit', '7.0'));
+      if (shotName.endsWith('sb')) changes.push(change('user', 'added', [], [app('<img id=bad-snapshot src=x>', '"><script>')]));
+      const one = [app('Atlas Studio', '2.6.1'), app('CloudNote', '1.2.0'), app('Delta Tools', '4.3'), app('Font Viewer', null)];
+      const total = sources.reduce((n, x) => n + x.before.count, 0);
+      return { sources, unchanged: pair ? (gap ? 52 : 119) : 0, changes: pair ? changes : Array.from({ length: total },
+        (_, i) => change('user', 'present', [one[i] || app('Project ' + i, '2.' + i)], [])) };
+    };
+    handlers.snapshot_list = () => { snapshotCalls.push(['list']); return [...saved]; };
+    handlers.snapshot_create = () => {
+      snapshotCalls.push(['create']);
+      const make = () => { saved.unshift(summary(++count)); return saved[0]; };
+      if (is('snapshot20emptysb')) return new Promise((resolve, reject) => snapshotPending.push({ complete: () => resolve(make()), reject }));
+      return make();
+    };
+    handlers.snapshot_inspect = ({ before, after }) => {
+      snapshotCalls.push(['inspect', before, after]);
+      if (is('snapshot20latesb')) return new Promise((resolve, reject) => snapshotPending.push({ complete: () => resolve(data(before, after)), reject }));
+      return data(before, after);
+    };
+    handlers.snapshot_remove = ({ id }) => { snapshotCalls.push(['remove', id]); saved = saved.filter((x) => x.id !== id); };
+  }
   // Older fixtures predate selective restore. The real backend stamps every record.
   op.items.forEach((i, k) => { i.atMs ??= op.createdMs + k + 1; });
   window.__TAURI__ = {
@@ -1301,7 +1368,7 @@
     event: { listen: async (name, cb) => { listeners[name] = cb; return () => {}; } },
   };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const inMenu = (sel) => /data-act="(who-open|orph-open|force-open|trace-open|finder-pick|finder-list)"/.test(sel);
+  const inMenu = (sel) => /data-act="(who-open|orph-open|force-open|trace-open|finder-pick|finder-list|snapshots-open)"/.test(sel);
   const click = async (sel) => { if (inMenu(sel) && !document.querySelector(sel)) { const mm = document.querySelector('#moremenu'); if (mm) { mm.click(); await wait(100); } } for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el && !el.disabled) { el.click(); await wait(120); return; } await wait(50); } };
   const techOpen = async () => { if (!document.querySelector('#ptech')) { await click('[data-act="tech-toggle"]'); await wait(80); } };
   const srcPick = async (x) => { await click('[data-act="source-menu"]'); await click('[data-act="source"][data-source="' + x + '"]'); };
@@ -1313,6 +1380,131 @@
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {
     await wait(250);
+    if (s.startsWith('snapshot20')) {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const n = (selector) => document.querySelectorAll(selector).length;
+      const text = (selector) => q(selector)?.textContent || '';
+      const calls = (cmd) => snapshotCalls.filter(([c]) => c === cmd);
+      const open = () => click('[data-act="snapshots-open"]');
+      const act = (cmd) => click('[data-act="snapshots-' + cmd + '"]');
+      const choose = async (id, value) => {
+        q(id).value = value;
+        q(id).dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(60);
+      };
+      const key = async (key, extra = {}) => {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+        await wait(70);
+      };
+      try {
+        ok('startup does not enumerate or capture snapshots', !snapshotCalls.length);
+        await open();
+        ok('the tool reads saved summaries only on request', calls('list').length === 1 && !calls('create').length);
+        if (s === 'snapshot20coverage') await click('#snapcoverage summary');
+        if (s === 'snapshot20remove') await click('[data-act=snapshots-remove][data-side=after]');
+        if (s === 'snapshot20sb') {
+          const warning = () => text('#snapwarning').includes('Microsoft Store') && text('#snapwarning').includes('неизвестны');
+          ok('the default direction is older to newer', calls('inspect')[0].join() === 'inspect,s1,s2');
+          ok('Store has one warning, and no fabricated package differences', warning() && n('.snap-table [data-kind=missing]') === 1 && !text('.snap-table').includes('Microsoft Store'));
+          ok('ambiguous and combined changes are explained', text('.snap-table').includes('нескольких') && text('.snap-table').includes('Версия и путь'));
+          ok('hostile names and versions are text', text('.snap-table').includes('<img id=bad-snapshot') && text('.snap-table').includes('<script>') && !q('#bad-snapshot'));
+          ok('a difference grants no action on a program', !q('.snap-table [data-act], .snap-table a, .snap-table button'));
+          await click('.snap-table .snap-extra summary');
+          ok('an ambiguous group keeps every version accessible', q('.snap-extra').open && text('.snap-extra').includes('7.0'));
+          await click('#snapcoverage summary');
+          ok('coverage shows the original count and the outage', n('#snapcoverage tbody tr') === 7 && text('.snap-gap').includes('67') && text('.snap-gap').includes('Недоступен'));
+          await choose('#snapkind', 'moved');
+          ok('the move filter includes the combined change once', n('.snap-table tbody tr') === 2 && text('.snap-table').includes('Atlas'));
+          await key('f', { ctrlKey: true });
+          ok('Ctrl+F focuses snapshot search', document.activeElement === q('#snapq'));
+          await type('#snapq', '2.6.1');
+          ok('version search keeps the gap visible and source details open', n('.snap-table tbody tr') === 1 && warning() && q('#snapcoverage').open);
+          await type('#snapq', 'missing text');
+          ok('empty results keep the warning', !q('.snap-table') && warning() && text('#main').includes('ничего не найдено'));
+          await key('Escape');
+          ok('Escape clears the query first', q('#snapq').value === '' && n('.snap-table tbody tr') === 2);
+          await act('swap');
+          ok('reversed pair retains the warning and reverses differences', calls('inspect').at(-1).join() === 'inspect,s2,s1' && warning() && text('[data-kind=missing]').includes('CloudNote'));
+          await key('F5');
+          ok('F5 only reloads stored inventories, preserving direction', calls('list').length === 2 && !calls('create').length && calls('inspect').at(-1).join() === 'inspect,s2,s1');
+          await choose('#snapafter', '');
+          ok('a single inventory is paged and incomplete sources stay marked', n('.snap-table tbody tr') === 40 && !q('#snapkind') && text('#snapwarning').includes('Microsoft Store'));
+          await act('next');
+          ok('second page shows remaining records', n('.snap-table tbody tr') === 18 && text('.snap-table').includes('Project 57'));
+          await choose('#snapbefore', 's1');
+          ok('the chosen file is inspected and cannot be compared to itself', calls('inspect').at(-1).join() === 'inspect,s1,' && q('#snapafter option[value=s1]').disabled && !text('#snapwarning'));
+          await choose('#snapafter', 's2');
+          await click('[data-act=snapshots-remove][data-side=after]');
+          ok('cancel has focus and confirmation explains the scope', document.activeElement === q('#mcancel') && text('.dialog').includes('резервные копии'));
+          await key('Escape');
+          ok('cancel leaves both files untouched', !calls('remove').length && !q('.dialog'));
+          await click('[data-act=snapshots-remove][data-side=before]');
+          await act('remove-go');
+          ok('only the confirmed inventory was forgotten', calls('remove').length === 1 && calls('remove')[0][1] === 's1' && q('#snapbefore').value === 's2' && !q('#snapafter').value);
+        }
+        if (s === 'snapshot20emptysb') {
+          ok('empty state describes stored fields without a capture', !!q('.snap-empty') && q('#snapprivacy').open && !calls('inspect').length);
+          await act('create');
+          ok('one write blocks another capture and navigation', q('[data-act=snapshots-create]').disabled && q('[data-act=home]').disabled);
+          await key('F5'); await key('Escape');
+          ok('F5 and Escape leave a pending capture alone', calls('list').length === 1 && calls('create').length === 1);
+          snapshotPending[0].reject('SNAPSHOT_STORAGE'); await wait(90);
+          ok('storage error is localized and the screen recovers', text('#main [role=alert]').includes('хранилище') && !q('[data-act=snapshots-create]').disabled);
+          await act('create');
+          snapshotPending[1].complete(); await wait(90);
+          ok('first manual capture shows one inventory', calls('inspect').at(-1).join() === 'inspect,s1,' && !q('#snapkind'));
+          await act('create');
+          snapshotPending[2].complete(); await wait(90);
+          ok('second manual capture compares the latest two', calls('inspect').at(-1).join() === 'inspect,s1,s2' && !!q('#snapkind'));
+          await act('create');
+          snapshotPending[3].complete(); await wait(90);
+          ok('third capture advances the pair without losing older files', calls('inspect').at(-1).join() === 'inspect,s2,s3' && n('#snapbefore option') === 3);
+          await choose('#snapbefore', 's1');
+          ok('can compare nonconsecutive snapshots', calls('inspect').at(-1).join() === 'inspect,s1,s3');
+        }
+        if (s === 'snapshot20unknownsb') {
+          ok('a missing provider has no false zero in the selector', q('#snapafter').selectedOptions[0].text.includes('неполные данные') && !q('#snapafter').selectedOptions[0].text.includes('0 записей'));
+          ok('a missing sole provider cannot report zero known changes', text('#snaprows') === 'Изменения неизвестны' && !text('.snap-line').includes('Без изменений'));
+          ok('no rows or statement of equality for 5000 unreachable packages', !q('.snap-table') && text('#main').includes('Нет доступных источников для сравнения') && !text('#main').includes('Различий'));
+          await click('#snapcoverage summary');
+          ok('the previous count and the gap are available together', text('.snap-gap').includes('5000') && text('.snap-gap').includes('Недоступен'));
+          await act('swap');
+          await choose('#snapafter', '');
+          ok('a wholly unreadable inventory never claims to be empty', text('#main').includes('Не удалось прочитать список программ') && !text('#main').includes('нет видимых записей'));
+        }
+        if (s === 'snapshot20samesb') {
+          ok('same-second captures can be distinguished', q('#snapbefore').selectedOptions[0].text.includes('№ 2') && !q('#snapafter').selectedOptions[0].text.includes('№ 2'));
+          await click('[data-act=snapshots-remove][data-side=before]');
+          ok('the confirmation retains that distinction', text('.dialog').includes('№ 2'));
+          await key('Escape');
+          ok('no differences is scoped to the healthy sources', text('#main').includes('Различий в доступных источниках нет') && text('#snapwarning').includes('неизвестны'));
+        }
+        if (s === 'snapshot20latesb') {
+          await act('swap');
+          snapshotPending[1].complete(); await wait(90);
+          snapshotPending[0].reject('SNAPSHOT_CHANGED'); await wait(90);
+          ok('late failure cannot replace a newer comparison', !q('#main [role=alert]') && text('[data-kind=missing]').includes('CloudNote'));
+          await act('swap');
+          ok('old changes disappear immediately on selection', !q('.snap-table'));
+          await choose('#snapafter', '');
+          snapshotPending[3].reject('SNAPSHOT_DAMAGED'); await wait(90);
+          snapshotPending[2].complete(); await wait(90);
+          ok('late success cannot cover the current error', text('#main [role=alert]').includes('повреждён') && !q('.snap-table'));
+          await key('F5');
+          await click('[data-act=home]');
+          await open();
+          snapshotPending[4].complete(); await wait(90);
+          ok('reopening a tool invalidates pending reads', !q('.snap-table') && !!q('.snap-progress'));
+          snapshotPending[5].complete(); await wait(90);
+          ok('the active screen still accepts its own answer', !!q('.snap-table') && !!q('#snapkind'));
+        }
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      if (s.endsWith('sb')) {
+        const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      }
+      return;
+    }
     if (s === 'sizes18sb') {
       const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
       const q = (selector) => document.querySelector(selector);

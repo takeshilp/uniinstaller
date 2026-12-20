@@ -21,7 +21,7 @@ fn valid_bucket(b: &str) -> bool {
 }
 
 /// `apps\<name>\current`: a junction or symlink whose canonical target is a direct child folder of `apps\<name>`; that folder.
-fn current_dir(app_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn current_dir(app_dir: &Path) -> Option<PathBuf> {
     let cur = app_dir.join("current");
     if !is_reparse(&cur).unwrap_or(false) {
         return None;

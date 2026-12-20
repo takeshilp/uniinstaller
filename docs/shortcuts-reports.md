@@ -1,7 +1,13 @@
-# Known shortcuts: reports (orphans, signatures, registry mentions, shared install logs)
+# Known shortcuts: reports (snapshots, orphans, signatures, registry mentions, shared install logs)
 
 Every known limit is a `// shortcut: <the limit>, <when to upgrade>` comment in the code (CLAUDE.md rule 4). This file lists the ones of the report-only features;
 the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged from docs/shortcuts-scan.md on 2026-12-13 (that file was over 30 KB).
+
+## Manual program snapshots
+
+- [Snapshot files](snapshots.md) hold at most 25,000 visible records and 16 MiB. Introduce streaming and large-file fixtures before increasing either cap.
+- Each Scoop source checks at most 2,000 directory entries and Chocolatey checks 5,000. Each manifest is limited to 1 MiB and each manager source to 64 MiB of manifest data. A cut makes the source partial. Revisit the budgets with a larger package tree.
+- Scoop versions require a validated `current` target. Keep the version unknown when it is missing until Scoop provides an authoritative alternative to folder dates.
 
 ## Orphans (docs/orphans.md)
 - `orphans.rs`: depth 1 only; a container folder is owned whole (18 depth-2 rows on the owner's machine, no orphan among them); upgrade when the owner's machines show orphans one level down.

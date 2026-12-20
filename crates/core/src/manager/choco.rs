@@ -295,7 +295,7 @@ impl Budget {
     }
 }
 
-fn nuspec_of(bytes: &[u8], id: &str) -> (Option<String>, Option<String>, Option<String>, Vec<String>) {
+pub(crate) fn nuspec_of(bytes: &[u8], id: &str) -> (Option<String>, Option<String>, Option<String>, Vec<String>) {
     let Some(root) = parse_xml(bytes) else { return (None, None, None, vec![]) };
     let Some(meta) = root.child("metadata") else { return (None, None, None, vec![]) };
     // the folder name is the id; a nuspec that says another id is not trusted for anything

@@ -3,8 +3,9 @@
 Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github.com/takeshilp/uniinstaller/releases/tag/v0.15.0)
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
-See [0.16 review](review.md), [0.17 recovery](recovery.md), [0.18 performance](performance.md) and
-[0.19 quarantine](volume-quarantine.md) for local development and verification. These development milestones leave the published baseline unchanged.
+See [0.16 review](review.md), [0.17 recovery](recovery.md), [0.18 performance](performance.md),
+[0.19 quarantine](volume-quarantine.md) and [0.20 manual snapshots](snapshots.md) for local development and verification.
+These development milestones leave the published baseline unchanged.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
 **what do I do if the operation stops halfway?** Make those answers visible before adding more places to search.
@@ -24,7 +25,7 @@ a large one needs a new trust boundary, storage contract or integration. They im
 | C | 0.17 | Find interrupted work and check recovery options | P0 | Large | [Recovery checks](recovery.md), dates and warnings only for C-3 |
 | D | 0.18 | Faster interaction at scale, same decisions | P1 | Medium | [Local measurements and remaining checks](performance.md) |
 | E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | [Both stores verified in Windows Sandbox](lab-volumes.md) |
-| F | 0.20 | Compare two inventories and share a private diagnostic summary | P1 | Medium | New proposal |
+| F | 0.20 | Compare two inventories and share a private diagnostic summary | P1 | Medium | [F-1 tested locally](snapshots.md#checks). F-2 and F-3 pending. |
 | G | 0.21 | Predict and resume a batch safely | P1 | Medium | Stop rules and records exist |
 | H | 0.22 | Understand startup changes, extension sources and window matches | P2 | Medium | Partly covered, new adapters need samples |
 | J | 0.23 | Decide support for each game launcher separately | P2 | Large | Steam tested, other launchers unmeasured |
@@ -182,7 +183,7 @@ a replacement disk is never modified, and an unavailable disk leaves an actionab
 
 ## F. Compare installations without a resident monitor
 
-**F-1. User-requested snapshots.** Capture a minimal local inventory on demand. Compare two snapshots for new, missing,
+**F-1. User-requested snapshots.** [Implemented locally with synthetic checks](snapshots.md). Capture a minimal local inventory on demand. Compare two snapshots for new, missing,
 updated, moved and ambiguous installations. Track scope, source, versions, package identities and coverage by source.
 An unreadable source becomes unknown. A temporarily missing Store must produce no apparent mass removal.
 Keep this separate from [traced installer changes](tracing.md). A difference alone says nothing about causation or ownership.
@@ -287,6 +288,7 @@ A release decision is separate from preparing this plan.
 
 The [overview](../README.md) covers A-3. See [review](review.md) for B, [recovery](recovery.md) for C and
 [performance](performance.md) for D. See [quarantine](volume-quarantine.md) and [lab results](lab-volumes.md) for E.
-Next is F-1, two explicit read-only inventory snapshots and an explanation of uncertain differences.
+[F-1](snapshots.md) covers manual inventory snapshots and the limits of each comparison. Next is F-2,
+named local filter combinations. The F-3 private diagnostic report remains separate.
 Repeat D-1 after a normal reboot and on a second machine. Check physical display latency and screen reader behavior
 interactively. Retain the release and owner checks in the [validation plan](plan-validation.md#first-work-queue).

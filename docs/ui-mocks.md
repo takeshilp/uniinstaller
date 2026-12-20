@@ -2,6 +2,12 @@
 
 What each feature's harness mock holds and what its self-test checks (split from `docs/ui.md` on 2026-12-16, which was past 40 KB). Screenshots, the harness commands, the UI style and the redesign notes are in `docs/ui.md`.
 
+The [0.20 F-1 checks](snapshots.md#checks) use `snapshot20sb` for comparison, filtering, paging and deletion,
+`snapshot20emptysb` for explicit capture and storage errors, and `snapshot20latesb` for out-of-order replies.
+`snapshot20unknownsb` and `snapshot20samesb` distinguish a total outage from a known match in a healthy source.
+The matching screenshots are `snapshot20empty`, `snapshot20one`, `snapshot20full`, `snapshot20gap`,
+`snapshot20coverage`, `snapshot20unknown` and `snapshot20remove`. The stand-in never reads installed software.
+
 For [0.19](volume-quarantine.md) run `python -B tools/ui-harness/selftest.py volume19sb volume19checksb`.
 The first checks the summary, row, non-liftable block and exact apply request. The second checks a stopped
 restore and a fresh check. Screenshot names are `volume19info`, `volume19detail`, `volume19result` and
