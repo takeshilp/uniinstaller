@@ -57,6 +57,9 @@ key `uni-theme`: `light` or `dark`; absent means follow Windows, live through `m
 - **Copy rules after the simplify review (S6):** a warning stays only where it changes what happens (the no-copy strip, the risky dialog, a running program, rights), in one short sentence; a sentence that restates a default or a consequence the buttons already show goes (the "Предпросмотр ничего не удаляет" line of the card, the "Не отмечены…" clauses of the group descriptions, the "ничего не отмечено заранее" of the forced notes). `S.forceOtherVolume` now says a local NTFS drive is deleted without a copy and a network or other drive stays. The self-tests that read removed texts now read the tooltip or the hidden description (`lookalikecandsb`, `panelsb`), and `unblocksb` and `mentionsself` gained the checks of the new shape.
 - **Long lists.** [Performance](performance.md) describes row reuse, visible icon priority and history batches.
   Escape or the cancel button leaves a dry run. The review after uninstall still completes its journal.
+- **[Secondary quarantine](volume-quarantine.md).** Mark a recoverable secondary path, count its choice
+  under quarantine and explain that it remains on the original drive. Show the reconnect reason in
+  the restore check and offer another check. Preserve legacy D2 warnings for old operations.
 - **History and recovery.** [Recovery](recovery.md) describes the two History filters, keyboard return, read-only checks,
   mixed results, related items and the result panel. A check opens with focus on Cancel.
 - **Review and result.** The [review](review.md) counts selected choices and shows the known file size separately.

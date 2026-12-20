@@ -15,7 +15,7 @@ A sample in the lab cannot stand in for the owner's observation on an independen
 | 6 | Add B-3 filters and B-4 rescan comparison. | Check hidden selections, scoped group actions, changed identity, removed roots and stale F5 responses. Confirm no old consent crosses plans. |
 | 7 | Record a D-1 baseline while the same fixture set is available. | Compare whole-request timing, render time and plan identity. Keep cold and warm runs separate. |
 | 8 | Model C-1 and C-2 as a read-only projection of history and restore links. | Build fixtures for unavailable stores, replaced destinations, missing backups, partially undone and interrupted work. |
-| 9 | Run focused checks, then record results and gaps. | Use the matrix below. Start E-1 and the registry calibration independently when the required environments are available. |
+| 9 | Run focused checks, then record results and gaps. | Use the matrix below. Track the two-volume matrix and registry calibration separately. |
 | 10 | Decide the first actual release contents. | Use the release checks below only on an authorized release. A lab pass cannot grant permission to ship. |
 
 The [0.16 implementation and tests](review.md) cover items 2 through 6. The [0.17 recovery checks](recovery.md#checks)
@@ -23,9 +23,12 @@ cover item 8 and the recovery part of item 9. Individual holds remain disabled b
 The [0.18 timings](performance.md) cover local measurements for item 7. Package publication, independent-machine
 checks and a genuinely cold system remain separate.
 
+The [0.19 lab](lab-volumes.md) covers the two-volume part of item 9 for both user and protected stores.
+The [schema check](volume-quarantine.md#format-and-checks) also ran with a real 0.18 reader.
+
 ### A worked review example
 
-A fixture has five choices. A folder and a two-part package record are selected with a backup. A second-volume file is
+A legacy D2 fixture has five choices. A folder and a two-part package record are selected with a backup. A second-volume file is
 selected for permanent deletion. One far trace is off and one blocked item stays off. The UI shows three selected choices,
 two with backup, one without, and four underlying selected IDs. If a data filter leaves only the folder visible,
 two selected choices are hidden. The permanent warning remains. If the file changes between review and apply, the original
@@ -133,7 +136,7 @@ Never operate against the user's live system as part of this plan.
 | Review and protection | `shared-suite`, `shared-suite-hidden`, `two-versions`, `guard-junction`, `trace-machine`, `lookalike` | Hidden competing owner, far trace, linked parent, lost inventory, changed path, unseen block and manual-only rows. |
 | Registry and installer evidence | `registry-trail`, `msi-bare-x86`, `msi-keep`, `msi-located`, `inno-keep`, `inno-user` | Redirected keys, view aliases, parent plus selected value, late user edit, restore after interruption. Preserve registry backups. |
 | Restore and rights | `crash-resume`, `nsis-machine-svc`, `other-users`, `cli-flow` | Crash before and after each journal commit, failed save, conflicting destination, access lost, protected store, user store and partial operations. No writes into another profile. |
-| Two volumes | New disposable two-volume test setup for E | Two distinct fixed NTFS volumes, swapped letters, volume removed or replaced, junction, changed ACL, duplicate identity claim, low space, interrupted move, recovery, purge, older reader. A second letter on the same volume cannot prove this. |
+| Two volumes | [`volume-quarantine`](lab-volumes.md) and `tests/volume.rs` | Two distinct fixed NTFS volumes, swapped letters, volume removed or replaced, junction, changed ACL, duplicate identity claim, low space, interrupted move, recovery, purge, older reader. A second letter on the same volume cannot prove this. |
 | Lists, tools and diagnostics | `msix-user`, `msix-provisioned`, `browser-ext`, `startup-toggle`, `sig-container`, `sig-offline` | F5 while an old reply is pending, missing source, wrong publisher, siblings, large text, unsafe archive and diagnostic privacy. |
 | Queue and games | `batch-quiet`, `quiet-nsis`, `scoop-app`, `choco-batch`, `steam-handoff`, `steam-cold` | Changed target or manager, ambiguous state, reboot and lost helper. No implicit resume or interaction with save files. Add separate launcher fixtures. |
 | Windows inventory | `wincomp-list`, `wincomp-probe` | Preserve read-only behavior. A write experiment would need a servicing-capable disposable VM and a separate owner decision. |
@@ -188,7 +191,7 @@ It checked both package digests, versions, a visible Settings control and distin
 
 - **Can the patch ride with 0.16?** Recommended if no urgent release is requested. Keep the existing public tag unchanged.
 - **Should a per-operation hold prevent expiry?** Recommend yes only when every supported writer respects it. Start with warnings.
-- **What happens when volume quarantine is unavailable?** Recommend stopping that new action and offering a fresh review.
-  Preserve the existing D2 policy until an explicit change is approved.
+- **Resolved on 2026-12-20.** The owner chose fixed local NTFS volumes, stopping on unavailability and
+  keeping backups on uninstall. [New operations](volume-quarantine.md) use this rule. Existing ones keep D2.
 - **Which integrations belong in 1.0?** Prefer validated recovery, measured responsiveness and a tested upgrade path.
   Keep experimental launcher, registry, Windows component and shell changes independent.

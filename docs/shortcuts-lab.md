@@ -21,3 +21,6 @@ analyzer (and the WOW64 test plumbing); the index and the other areas are in `do
 - `lab/test-mention-rules.ps1` covers the tick predicate and rule 49. `lab/test-msi-tables.ps1` covers rules 50 and 51. `lab/test-rescan-trees.ps1` covers rule 52. `lab/test-window-launch.ps1` covers rules 32, 45 and 53 and checks the published package inputs. Other analyzer rules still use scenario verdicts. Add synthetic runs if those rules change often.
 - Registry mentions use the real guest views for reporting and a seeded HKCU tree for changes. Add real guest round trips after the system review decision in `docs/mentions.md`.
 - `lab/msi-tables.ps1` recognises the directories and literal machine registry values of `labmsi.wxs` only. Add other component types, transforms or patches in isolated scenarios when a real missed target needs them.
+
+- The [secondary volume test](lab-volumes.md) recognizes the current English NSIS controls and button ID.
+  Add explicit caption and ID fixtures when shipping another installer language or changing the NSIS pages.

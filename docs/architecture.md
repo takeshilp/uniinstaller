@@ -15,7 +15,7 @@ walk, move/restore), `safety` (protected paths, registry shapes, tiers), `regist
 `describe` parses the uninstall command; `begin` records the pre-uninstall snapshot; `run_native` runs the vendor uninstaller and waits for
 the whole process tree (`ShellExecuteExW` plus Toolhelp polling; nothing is ever killed); `scan_leftovers` (live preconditions: entry not
 present, reboot done) builds the plan; `apply` revalidates every item right before acting, journals it (the manifest is saved before each action; a failed, changed or deferred outcome at once;
-successes and refusals ride on the next save, which `recover_in_progress` makes safe after a crash; every outcome once after the loop and once at the end; a
+ordinary successes and refusals ride on the next save, which `recover_in_progress` makes safe after a crash; every outcome once after the loop and once at the end; a
 quarantine slot named by any record is never reused), moves files into quarantine by handle (checked by file id) or
 deletes registry items after a structured backup; `restore` puts everything back without overwriting.
 Speed (roadmap 12, docs/research-results.md section 12): the reads of a scan that do not depend on the other programs (scheduled tasks, references into the folder, shortcuts and their targets, the Windows Installer
@@ -36,6 +36,9 @@ task whose program file lies in a path item that stays removed). Everything abou
 The GUI never sends a plan back to Rust (ids and file indices would lose precision in JS); it sends candidate ids.
 
 ## Storage
+The [secondary quarantine module](volume-quarantine.md) handles fixed NTFS drives outside the store volume.
+It journals a slot in the same manifest, flushes each move's outcome immediately and keeps the payload on its own drive.
+The following layout describes the primary store.
 `%LOCALAPPDATA%\uniinstaller-data` (sandbox: `<root>\data`): `operations\op-<ms>\manifest.json` (+ `.tmp`, synced then renamed) and `q\<n>_<name>`
 quarantine payloads; `plans\` and `reports\` exports (registry payloads and a revert's previous data stripped). Op ids match `^op-[0-9]{1,20}$`.
 `operations\op-<ms>\lock` (created empty on first use) is the per-operation lock across processes (`ops::lock_op`): `OP_LOCK` of this process first, then an exclusive handle on that file

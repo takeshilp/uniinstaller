@@ -122,7 +122,9 @@ try {
     $labWritable = $true
     try { Set-Content "$lab\.probe" 'probe' -ErrorAction Stop } catch { $labWritable = $false }
     New-Item $bin -ItemType Directory -Force | Out-Null
-    try { Add-MpPreference -ExclusionPath $bin } catch { Step "defender exclusion not set: $_" }   # before the copy: scanning acts on write
+    if (-not $sc.volumeQuarantine) {
+        try { Add-MpPreference -ExclusionPath $bin } catch { Step "defender exclusion not set: $_" }   # before the copy: scanning acts on write
+    }
     Copy-Item "$lab\build\*" $bin -Recurse -Force   # installers, msiexec and uni-lab run from the local disk
     $env:UNIINSTALLER_LAB = $lab
     . "$lab\guest\inventory.ps1"
@@ -139,6 +141,8 @@ try {
     if ($labWritable) { throw 'C:\lab is writable: the read-only mapping is not in effect' }
     if (-not $check.release) { throw 'uni-lab is a debug build' }
     if (-not $check.elevated) { throw 'the guest token is not elevated: per-machine installers would wait on a UAC prompt' }
+
+    if ($sc.volumeQuarantine) { . "$lab\guest\volume-quarantine.ps1"; Invoke-VolumeQuarantine; $done.ok = $true; return }
 
     # Explorer menu probe (docs/explorer-menu.md S0): no install, no snapshots, its own file; return runs the finally block below.
     if ($sc.menuProbe) { . "$lab\guest\menu-probe.ps1"; Invoke-MenuProbe; $done.ok = $true; return }

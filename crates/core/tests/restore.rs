@@ -76,7 +76,7 @@ fn rec(target: Target, quarantine: Option<PathBuf>, backup: Option<Ident>, at: u
         at_ms: at,
         restore_ms: None,
         displaced: None,
-        no_copy: None,
+        volume_backup: None, no_copy: None,
         unblocked_ms: None,
         payload_id: None,
         task_folder: None,

@@ -187,3 +187,24 @@ Symptom: the full run 20261213-000426 ended FAIL with "the helper started throug
 - Cause. The fixture used the temporary directory directly as Program Files. Production uses a canonical known folder. The index guard correctly declined the short alias, which also made the negative junction test pass before it reached the junction.
 - Fix. Canonicalize the simulated Program Files root in both fixtures, leave the production guard unchanged and explicitly reject the original alias when it differs.
 - Verified. Two runs against one directory under its long name passed and both runs using its short alias failed. After the fix all three resource tests passed twice under each spelling.
+
+## Two fixed NTFS volumes in Sandbox (2026-12-20)
+
+- Symptom. A blank VHD attached successfully, yet the guest storage provider could not return a disk for it.
+- Cause. The Sandbox provider did not expose the attached device through `Get-Disk`, even after polling.
+- Fix. Build NTFS inside new private image files before attaching them. Verify distinct mounts, markers and GUIDs.
+  A marker probe requiring DELETE also failed for the restricted token. Check its canonical name and read it
+  with ordinary read access. Release each verified old letter before assigning it to the other image.
+- Verified. [The volume scenario](lab-volumes.md) detached, swapped and returned both images with independent
+  protected and medium-token checks.
+
+- Symptom. A restricted console worker launched with `CREATE_NO_WINDOW` exited with `0xc0000142` at startup.
+- Cause. This launch mode failed under the guest's restricted primary token before the driver wrote a report.
+- Fix. Use the existing restricted window token with `DETACHED_PROCESS` and a file report for this worker.
+- Verified. All four phase reports show integrity 8192, no elevation and success in the user store.
+
+- Symptom. The installed executable and the companion portable executable differed in exactly three bytes.
+- Cause. Bundling patches the Tauri bundle type from `UNK` to `NSS` in the NSIS payload.
+- Fix. Require one exact marker, change that marker only in the expected in-memory bytes, then compare
+  the complete SHA-256 digest and product version.
+- Verified. The guest installed and removed the matching setup, launched portable and restored both objects.

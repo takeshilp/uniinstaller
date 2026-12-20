@@ -228,7 +228,7 @@ fn keep_step(env: &Env, op: &mut Operation, family: &str) -> Result<bool> {
         at_ms: now_ms(),
         restore_ms: None,
         displaced: None,
-        no_copy: None,
+        volume_backup: None, no_copy: None,
         unblocked_ms: None,
         payload_id: Some(id),
         task_folder: None,

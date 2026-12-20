@@ -17,7 +17,7 @@ on return from its result. F5 reads the stores again. A late reply cannot reopen
 | Restart requested | A restart marker, a pending native run or a matched pending deletion remains in the journal. | Check the restart notice. A post-reboot scan can clear the pending state while the original vendor code stays visible. |
 | Expiring | The effective period has elapsed or ends within seven days. | Check the copy before the next eligible sweep. |
 | Partially restored | Some items remain, a restore failed or a permanent removal prevents a full return. | Check the outstanding items and the per-item explanations. |
-| Permanent | At least one no-copy deletion completed. | Inspect what was removed. There is no restore, backup or purge action for that item. |
+| Permanent | At least one legacy no-copy deletion completed. | Inspect what was removed. There is no restore, backup or purge action for that item. |
 | Unreadable | A manifest is broken, a store failed to enumerate or an ID occurs in both stores. | Inspect the folder when known or refresh after checking access. Never guess a store. |
 
 A genuinely absent operations directory is an empty store. An invalid directory or a read failure is a separate
@@ -72,6 +72,10 @@ The export computes the facts before redacting the settings backups. The derived
 and never saved into a journal. The CLI's `--out` token remains bound to the visible records.
 
 Removal outcomes and later restore outcomes are separate. A file moved to quarantine and then returned counts once in each.
+[Secondary quarantine](volume-quarantine.md) contributes to the same backup counts and dates.
+Check the original disk, vault, item and parent before restoring. An unavailable or changed disk
+keeps the record open. Reconnect and request a new check, or select an independent item.
+
 `NotFound` is already absent. `InProgress` records an uncertain removal. A no-copy item counts as permanent only after `Removed`.
 The last completed step comes from the journal, without inferring completion from an intent. The summary distinguishes the vendor's
 outcome and exit code, file moves, settings, permanent removals, locks, restart requests, failed and skipped items, conflicts,

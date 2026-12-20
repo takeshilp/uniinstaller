@@ -38,6 +38,10 @@ pub enum Reason {
     ReadOnly,
     Unreadable,
     Unverified,
+    VolumeOffline,
+    VolumeChanged,
+    VolumeUnsafe,
+    VolumeParent,
 }
 
 type Finding = (State, Reason);
@@ -123,6 +127,8 @@ fn assess(env: &Env, op: &Operation, items: &[SeenItem], denied: Option<Reason>,
             (State::Unavailable, reason)
         } else if !protected && !env.sandbox && needs_admin(op, item) {
             (State::Unavailable, Reason::AdminOnly)
+        } else if item.volume_backup.is_some() {
+            volume_check(env, op, item, protected, parent)
         } else if matches!(item.target, Target::Path { .. }) {
             path_check(env, op, idx, parent)
         } else {
@@ -165,6 +171,29 @@ fn needs_admin(op: &Operation, item: &ItemRecord) -> bool {
             key.hive == Hive::Hklm || key.path.to_ascii_lowercase().starts_with("software\\policies\\")
         }
         Target::Path { .. } => op.plan.as_ref().is_some_and(|p| p.candidates.iter().any(|c| c.id == item.candidate_id && c.needs_rights)),
+    }
+}
+
+fn volume_check(env: &Env, op: &Operation, item: &ItemRecord, protected: bool, parent: bool) -> Finding {
+    let Target::Path { path, .. } = &item.target else { return BLOCKED };
+    let group = restore_group(env, op, &item.candidate_id, path);
+    let install = op.plan.as_ref().filter(|p| matches!(p.install_dir_status, DirStatus::Confirmed {})).and_then(|p| p.install_dir.as_deref());
+    match volume::check_restore(env, &op.id, item, protected) {
+        Ok(volume::Position::Original) => MATCH,
+        Ok(volume::Position::Stored) => {
+            if restore_block(env, path, group, install, Some(op), item.unblocked_ms.is_some()).is_some() { BLOCKED } else { READY }
+        }
+        Err(e) => match e.0.as_str() {
+            volume::OFFLINE => (State::Unavailable, Reason::VolumeOffline),
+            volume::DIFFERENT | volume::UNSUPPORTED => (State::Unavailable, Reason::VolumeChanged),
+            volume::UNSAFE => (State::Unavailable, Reason::VolumeUnsafe),
+            volume::PARENT if parent => (State::Unknown, Reason::NeedsParent),
+            volume::PARENT => (State::Unavailable, Reason::VolumeParent),
+            volume::MODIFIED => (State::Unavailable, Reason::BackupChanged),
+            volume::OCCUPIED => OCCUPIED,
+            volume::MISSING => (State::Unavailable, Reason::Missing),
+            _ => UNSURE,
+        },
     }
 }
 

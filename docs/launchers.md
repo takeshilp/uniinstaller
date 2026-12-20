@@ -72,7 +72,7 @@ exists); and a cold Steam made the wait run until "Не ждать дальше"
   no Uninstall entry (228980 and 4099820, a live app). Real check `real_system_steam` (ignored test): 12 of 12 detected, all `Listed`, account 197977735.
 - Remnants of uninstalled games: 5 orphan folders under `common` (3 trees of empty folders, 2 with user-added files), 8 empty orphan `shadercache` folders,
   1 orphan Workshop folder plus record; 49 of 61 `userdata\<account>\<id>` folders belong to games not installed. Steam's shortcuts are `.url` files, all
-  13 belong to installed games. Every path is on `D:`: the leftovers there were Blocked `OtherVolume` when this was measured (the quarantine lives on `C:`); since D2 they are deleted without a copy (docs/no-copy.md).
+  13 belong to installed games. Every path is on `D:`: the leftovers there were Blocked `OtherVolume` when this was measured (the quarantine lives on `C:`); D2 then offered deletion without a copy. See [0.19](volume-quarantine.md) for new operations.
 - Not measured: what Steam Cloud does after `userdata\<id>` is removed and restored; whether Steam ever writes `steam.exe` as an icon. Both are in
   docs/manual-checks.md.
 
@@ -103,5 +103,5 @@ were split by `Start-Process`, and the game's acf was missing from the scenario'
 5. Operations made before this feature get the key and the install folder only, no Steam places.
 6. Steam's `.url` shortcuts (none belongs to a removed game here), `compatdata` (Proton, Linux only) and other games' stale empty keys (roadmap 3j) are not offered.
 7. Saves are found by name and for launcher games only; extend to every program if users ask.
-8. Other drives: leftovers on another local NTFS drive are deleted without a copy (no undo); other kinds of drive stay Blocked `OtherVolume` until per-volume backups exist.
+8. Other drives follow the [fixed NTFS quarantine rules](volume-quarantine.md). Only older operations can use D2.
 9. The lab has no unelevated cold run (the guest driver is elevated): the cold wait is proven by the core test, the elevated refusal by `steam-cold`.

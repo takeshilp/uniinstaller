@@ -107,3 +107,16 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Second finding on the way to the fix: a token built in-process with `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE, Administrators disabled)` plus the integrity level set to Medium had `integrity: 8192` and `adminEnabled: false`, but `elevated` was still `true` (run 20261125-061235): `TokenIsElevated` is a flag the restricted copy inherits from the elevated source and the integrity level does not change it.
 - Fix: `uni-lab store-probe` builds the token itself (`lowtoken::restricted`: `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN`, Administrators deny-only, `DuplicateTokenEx` as an impersonation token, integrity set to 8192, never above the process's) and runs the probe on its own thread under `SetThreadToken`, recording `elevated`, `integrity` and `adminEnabled` from that token; `run.ps1` no longer uses `runas`. Rule 20 is unchanged and also refuses a probe whose integrity is missing or at least 12288.
 - Verified: the guest probe measured `elevated: false`, `integrity: 8192`, `adminEnabled: false`, every writable flag false, `manifestReadable: true` (run 20261125-061335, `nsis-machine-svc` PASS; full run 20261125-061421). Host unit test `medium_token_builder_only_lowers` in `crates/lab/src/main.rs`; with the integrity step removed it fails ("the requested level is applied", left 8192 right 4096).
+
+## NSIS optional data removal in a hidden guest window (2026-12-20)
+
+- Symptom. The [volume test](lab-volumes.md) could not find the uninstall checkbox. Opening the hidden
+  window by handle exposed its controls, but requesting the UI Automation Invoke pattern failed.
+- Cause. The hidden dialog had no usable `Process.MainWindowHandle`. Its app data control was exposed
+  as a Button by name, and the Uninstall button had no Invoke pattern.
+- Fix. Identify the guest installation's own process, dialog, control names and action ID. Set and read
+  the checkbox as NSIS does, then address only the verified button. Check the process exit and both
+  marker files so skipping the optional cleanup cannot pass.
+- Verified. A silent uninstall left both journals intact. A second install followed by optional data
+  removal cleared both markers. Both original objects were restored after the portable startup and
+  disk reconnection.

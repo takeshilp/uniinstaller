@@ -68,8 +68,10 @@ if ($PSBoundParameters.ContainsKey('ReleaseTag')) {
     foreach ($name in $Scenario) { if ($all -notcontains $name) { throw "unknown scenario $name (known: $($all -join ', '))" } }
 }
 Assert-NoSandbox
-if (-not $ReleaseTag) {
-    & "$PSScriptRoot\build.ps1" -OwnSetup:(($Scenario -contains 'own-menu') -or ($Scenario -contains 'portable')) -Managers:(@($Scenario | Where-Object { $_ -in 'managers-probe', 'scoop-app', 'choco-batch' }).Count -gt 0)
+# The isolated two-volume run needs only the lab driver and our own keyless build. Leave unrelated installers alone.
+$volumeOnly = @($Scenario).Count -eq 1 -and $Scenario -contains 'volume-quarantine'
+if (-not $ReleaseTag -and -not $volumeOnly) {
+    & "$PSScriptRoot\build.ps1" -OwnSetup:(($Scenario -contains 'own-menu') -or ($Scenario -contains 'portable') -or ($Scenario -contains 'volume-quarantine')) -Managers:(@($Scenario | Where-Object { $_ -in 'managers-probe', 'scoop-app', 'choco-batch' }).Count -gt 0)
 }
 $run = Join-Path $root "target\lab\out\$(Get-Date -Format yyyyMMdd-HHmmss)"
 $in = Join-Path $run '_in'   # the only folder the guest sees read-only; no host-executed script is ever in it
@@ -77,8 +79,23 @@ New-Item "$in\build" -ItemType Directory -Force | Out-Null
 Copy-Item "$PSScriptRoot\guest" $in -Recurse
 if ($ReleaseTag) {
     $packageScenario = New-ReleaseScenario $ReleaseTag $root "$in\build"
+} elseif ($volumeOnly) {
+    & "$PSScriptRoot\own-setup.ps1" -Stage "$in\build" -Isolated
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    $env:CARGO_TARGET_DIR = "$root\target\lab\cargo"
+    & cargo build --locked --release -p uni-lab --target x86_64-pc-windows-msvc --manifest-path "$root\Cargo.toml"
+    if ($LASTEXITCODE) { throw 'uni-lab build failed' }
+    Copy-Item -LiteralPath "$root\target\lab\cargo\x86_64-pc-windows-msvc\release\uni-lab.exe" -Destination "$in\build"
+    $hashes = @(Get-ChildItem "$in\build\*.exe" | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName).Hash) $($_.Name)" })
+    @("commit $(git -C $root rev-parse HEAD)", "dirty $([bool](git -C $root status --porcelain))") + $hashes |
+        Set-Content -LiteralPath "$in\build\build.txt" -Encoding ascii
 } else {
     Copy-Item "$root\target\lab\build\*" "$in\build" -Recurse
+}
+if ($Scenario -contains 'volume-quarantine') {
+    . "$PSScriptRoot\volume-tools.ps1"
+    Copy-VolumeTools $root "$in\build"
 }
 Copy-Item "$PSScriptRoot\.uniinstaller-lab" $in
 Copy-Item "$in\build\build.txt" $run
@@ -120,7 +137,8 @@ try {
         Set-Content $wsb $xml -Encoding UTF8
         Write-Host "[$name] launching Windows Sandbox"
         $launched = Get-Date
-        Start-Process -FilePath $wsb   # never cmd /c start
+        if ($volumeOnly) { Start-Process -FilePath $wsb -WindowStyle Hidden }
+        else { Start-Process -FilePath $wsb }
         $status = Wait-Guest $dir
         if (Test-SandboxRunning) { Stop-Sandbox; Start-Sleep 10 }   # also after 'done' if the guest did not close within 120 s
         [ordered]@{ status = $status; seconds = [int]((Get-Date) - $launched).TotalSeconds } |

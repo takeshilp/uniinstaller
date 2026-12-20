@@ -2,6 +2,11 @@
 
 What each feature's harness mock holds and what its self-test checks (split from `docs/ui.md` on 2026-12-16, which was past 40 KB). Screenshots, the harness commands, the UI style and the redesign notes are in `docs/ui.md`.
 
+For [0.19](volume-quarantine.md) run `python -B tools/ui-harness/selftest.py volume19sb volume19checksb`.
+The first checks the summary, row, non-liftable block and exact apply request. The second checks a stopped
+restore and a fresh check. Screenshot names are `volume19info`, `volume19detail`, `volume19result` and
+`volume19offline`. Keep `permanent17sb` and `review16applysb` for legacy D2.
+
 The [0.18 tests](performance.md#checks) use `programs18sb` for a 2,009-row list, scroll, keyboard navigation,
 icon order and selection, `sizes18sb` for delayed size batches, aliases, sort changes and F5,
 `reads18sb` for overlapping reads, cancelled previews and late exports, and `history18sb`

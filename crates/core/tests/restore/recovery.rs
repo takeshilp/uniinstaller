@@ -131,6 +131,7 @@ fn an_unreadable_store_and_a_broken_manifest_do_not_hide_readable_history() {
 fn report_history_and_journal_agree_on_mixed_outcomes_without_counting_a_missing_file() {
     let f = Fixture::new();
     let mut op = applied(&f);
+    op.volume_policy = false; // Mixed D2 records were written by the legacy policy.
     let mut file = item(&op, "config.ini").clone();
     let setting = op.items.iter().find(|i| i.reg_backup.is_some()).unwrap().clone();
     file.restore = Some(RestoreStatus::Restored);
@@ -357,6 +358,7 @@ fn an_absent_registry_parent_is_checked_and_a_stale_choice_is_rejected_after_ano
 fn ambiguous_ids_and_contradictory_permanent_records_cannot_be_chosen() {
     let f = Fixture::new();
     let mut op = applied(&f);
+    op.volume_policy = false; // Reproduce a legacy D2 record with inconsistent fields.
     let items = seen(&op, &["config.ini"]);
     op.items.push(item(&op, "config.ini").clone());
     ops::save(&f.env, &op).unwrap();

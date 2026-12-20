@@ -46,6 +46,21 @@ impl Fixture {
         self.second.path()
     }
 
+    /// A private base owned by this test user. Build folders often inherit Modify rights for a group,
+    /// which the secondary quarantine must refuse. The primary store is always a separate temp directory.
+    pub fn private_volume() -> Fixture {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let root = dir.path().join("seed");
+        let sid = uni_core::elevation::user_sid().unwrap();
+        uni_core::store::create_secured(&root, &format!("O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})")).unwrap();
+        let root = paths::canonical(&root).unwrap();
+        let tag = tag();
+        let mut env = sandbox::seed(&root, &tag).unwrap();
+        env.data_dir = paths::canonical(data.path()).unwrap();
+        Fixture { root, tag, env, _dir: dir, second: tempfile::tempdir().unwrap(), _data: Some(data) }
+    }
+
     /// Fixture under the target tmp dir with `data_dir` in %TEMP%. None when both are on the same volume.
     pub fn other_volume() -> Option<Fixture> {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();

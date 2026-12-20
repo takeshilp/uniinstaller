@@ -205,7 +205,7 @@ fn the_switch_decides_what_the_real_system_offers() {
     got.sort();
     assert!(got.contains(&sq) && got.contains(&ov), "{got:?}");
     // a forged plan that holds such a row never applies it either
-    let c = Candidate { id: "x".into(), group: Group::Lookalike, target: Target::Path { path: sq.clone(), kind: PathKind::Dir }, size: 0, evidence: vec![], blocks: vec![], score: 15, tier: Tier::Weak, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: false };
+    let c = Candidate { id: "x".into(), group: Group::Lookalike, target: Target::Path { path: sq.clone(), kind: PathKind::Dir }, size: 0, evidence: vec![], blocks: vec![], score: 15, tier: Tier::Weak, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: false, volume: None };
     let anchors = uni_core::scan::anchors_of(&real, &others);
     let ctx = uni_core::scan::Ctx { env: &real, app: &app, launch: None, install_dir: None, ref_dir: None, anchors: &anchors, data_volume: uni_core::scan::data_volume(&f.env), msi: None, theirs: Default::default() };
     let e = uni_core::scan::evaluate(&ctx, c.group, &c.target);

@@ -1,9 +1,11 @@
 # Deletion without a copy
 
-Leftovers on other local NTFS drives, deleted through a checked handle (D2, roadmap simplify-review). Moved here unchanged from docs/safety.md on 2026-12-13 (that file was over 30 KB); the safety rules are in `docs/safety.md`.
+Legacy behavior for the public 0.15.0 packages and operations created before the 0.19 policy.
+New operations in the [0.19 development build](volume-quarantine.md) keep a verified copy on a separate
+fixed NTFS drive or stop. Rescanning an older operation keeps its D2 rules. See [safety](safety.md).
 
 ## Deletion without a copy (D2, roadmap simplify-review)
-The quarantine lives in the store's data folder, so a copy cannot be made across volumes. A path on **another local NTFS volume** (file system name `NTFS`, drive
+D2 uses only the primary store's quarantine. A path on **another local NTFS volume** (file system name `NTFS`, drive
 type fixed or removable, `paths::local_ntfs`) is therefore deleted for good, with no backup, after one confirmation:
 - Scan (`scan::eval_path`): such a path gets no `OtherVolume` block. `Candidate.no_copy` is set in `scan::make` when the identity's volume differs from the data folder's
   and no `OtherVolume` or `Unverifiable` block stands. Any other other-volume path (a network drive, exFAT, ReFS, a UNC path, an unreadable volume) keeps

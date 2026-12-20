@@ -724,7 +724,7 @@ fn add_revert(f: &Fixture, op: &Operation, key: &RegPath, name: &str, previous: 
     let target = Target::RegRevert { key: key.clone(), name: name.into(), previous };
     let id = ops::target_key(&target);
     let mut o = ops::load(&f.env, &op.id).unwrap();
-    let c = Candidate { id: id.clone(), group: Group::Revert, target, size: 0, evidence: vec![], blocks: vec![], score: 50, tier: Tier::Review, selected: false, ident: Ident::Value { val: live }, together: None, needs_rights: false, no_copy: false };
+    let c = Candidate { id: id.clone(), group: Group::Revert, target, size: 0, evidence: vec![], blocks: vec![], score: 50, tier: Tier::Review, selected: false, ident: Ident::Value { val: live }, together: None, needs_rights: false, no_copy: false, volume: None };
     o.plan.as_mut().unwrap().candidates.push(c);
     ops::save(&f.env, &o).unwrap();
     id
@@ -883,7 +883,10 @@ fn newer_manifest_schema_is_refused() {
     o.schema = uni_core::model::PROVISION_SCHEMA;
     ops::save(&f.env, &o).unwrap();
     ops::load(&f.env, &op.id).unwrap();
-    o.schema = uni_core::model::PROVISION_SCHEMA + 1;
+    o.schema = uni_core::model::VOLUME_SCHEMA;
+    ops::save(&f.env, &o).unwrap();
+    ops::load(&f.env, &op.id).unwrap();
+    o.schema = uni_core::model::VOLUME_SCHEMA + 1;
     ops::save(&f.env, &o).unwrap();
     let e = ops::load(&f.env, &op.id).unwrap_err();
     assert!(e.0.contains("newer version"), "{e}");

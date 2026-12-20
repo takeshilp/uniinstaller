@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\mention-rules.ps1"
 . "$PSScriptRoot\msi-tables.ps1"
 . "$PSScriptRoot\rescan-trees.ps1"
+. "$PSScriptRoot\volume-rules.ps1"
 $RunDir = (Resolve-Path -LiteralPath $RunDir).Path
 $results = Join-Path $RunDir '_results'
 $rank = @{ PASS = 0; RISK = 1; FAIL = 2; ERROR = 3 }
@@ -127,6 +128,21 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     if ($chk -and (-not $chk.guest)) { Add-Reason 'ERROR' 'uni-lab check says guest:false' }
     if ($chk -and (-not $chk.elevated)) { Add-Reason 'ERROR' 'the guest token is not elevated' }
     if (($reasons | Where-Object { $_.level -eq 'ERROR' }).Count -and (-not $dn -or -not $dn.ok)) { return (& $finish) }
+
+    if ($sc.volumeQuarantine) {
+        if (-not $dn.ok -or -not $chk.guest -or -not $chk.release -or -not $chk.elevated -or
+            -not $envj -or $envj.labWritable -ne $false -or -not (Test-Path -LiteralPath (& $f 'volume-quarantine.json') -PathType Leaf)) {
+            Add-Reason 'ERROR' "volume fixture or guest checks incomplete: $($dn.error)"
+            return (& $finish)
+        }
+        $p = Read-Json (& $f 'volume-quarantine.json')
+        if (-not (Test-VolumeEvidence $p $dn $chk $envj)) {
+            Add-Reason 'FAIL' 'missing or inconsistent two-volume evidence for both stores'
+        } else {
+            $res['volumeQuarantine'] = 'two fixed NTFS volumes, both stores, full journal, uninstall, portable, detach, swap, restore and purge'
+        }
+        return (& $finish)
+    }
 
     # Rule 31 (menu probe, docs/explorer-menu.md S0): no uninstall flow; the table of what each key set showed and the choice. Judged alone.
     if ($sc.menuProbe) {
@@ -1692,7 +1708,7 @@ foreach ($d in Get-ChildItem -LiteralPath $RunDir -Directory -Force) {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add("# $($d.Name): $($r.verdict)"); $md.Add('')
     foreach ($x in @($r.reasons)) { $md.Add("- $x") }
-    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'msiRun', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'releasePackages', 'managers', 'inno', 'lookalike', 'mentions', 'rescanTrees') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
+    foreach ($m in 'traceCreated', 'traceEvidence', 'reverted', 'msiEvidence', 'msiTables', 'msiRun', 'systemRemoved', 'closed','sigOffline','sigContainer','probeIntegrity', 'probeManifestOwner', 'helperClient', 'otherUsers', 'purge', 'msix', 'restoreItems', 'restorePoint', 'launcher', 'startup', 'quiet', 'browser', 'menuProbe', 'volumeQuarantine', 'wincompProbe', 'wincompList', 'ownMenu', 'portable', 'releasePackages', 'managers', 'inno', 'lookalike', 'mentions', 'rescanTrees') { if ($r.Contains($m)) { $md.Add("- ${m}: $($r[$m])") } }
     if ($r.Contains('releasePackages')) {
         $md.Add('')
         $md.Add('[Versions, binary hashes and visible window checks](../release-packages/release-packages.json) | [Staged package hashes](../build.txt)')

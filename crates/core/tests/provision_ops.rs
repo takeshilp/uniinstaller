@@ -449,7 +449,7 @@ fn schema_four_is_readable_and_older_builds_refuse_it() {
     assert_eq!(begun.schema, SCHEMA);
     // a newer schema is Broken in History, never hidden
     let mut o = ops::load(&f.env, &op.id).unwrap();
-    o.schema = PROVISION_SCHEMA + 1;
+    o.schema = VOLUME_SCHEMA + 1;
     ops::save(&f.env, &o).unwrap();
     assert!(ops::load(&f.env, &op.id).unwrap_err().0.contains("newer version"));
     assert!(ops::history(&f.env).unwrap().iter().any(|h| matches!(h, HistoryEntry::Broken { id, .. } if *id == op.id)));

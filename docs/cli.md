@@ -56,7 +56,7 @@ the store or a live read.
 needs rights this process lacks, and a row that needs a confirmation flag that is not given (below). Anything else is chosen by number. A look-alike folder
 (docs/lookalike-names.md) is an ordinary row now: it is in the default choice, and `--confirm-lookalike` is accepted and ignored ("no longer needed") so old scripts run.
 Rows are the plan's. Refused with exit 2 and nothing changed: a blocked row that is not in `--unblock`, a row that needs rights the process lacks, a system or shared row without `--confirm-system`, a
-revert without `--confirm-reverts`, a row deleted without a copy (another local NTFS drive, `Candidate.noCopy`, docs/no-copy.md) without
+revert without `--confirm-reverts`, a legacy row deleted without a copy (another local NTFS drive, `Candidate.noCopy`, docs/no-copy.md) without
 `--confirm-no-copy`. A "together" group (docs/installed-with.md) is expanded to its members. `needs_rights` mirrors `needsRights` in `ui/app.js`
 (`// shortcut:` in `select.rs`).
 **Sandbox registry review.** For an integrated plan, `review` names any incomplete search and describes the individual
@@ -189,7 +189,18 @@ handler and the interactive prompts are covered by scripted-`ask` tests, not by 
 GUI uninstall takes no lock (docs/batch.md). 4. `--select` takes row numbers of a plan that the same token binds; there are no row ids that survive a rescan. 5. One program set per
 `uninstall`; no resume of an interrupted CLI queue (a window offers it, the CLI does not).
 
-## No-copy rows, retry and restore (D2)
+## Secondary quarantine and legacy D2
+
+In [0.19](volume-quarantine.md) the plan shows which items stay on their original fixed NTFS drive.
+The CLI prints a count and size for this part of the selection. The same seen-plan and item stamps
+apply. `--confirm-no-copy` never bypasses a volume check or authorizes a fallback in a new operation.
+History and restore include secondary slots. A retry reconciles an interrupted move before acting.
+Reconnect a missing drive under the original letter and check the operation again.
+Raw JSON from a plan or operation can include private paths, identifiers, volume and slot bindings.
+Keep it local. A `--seen` token still supplies IDs and stamps, never a storage destination.
+
+The following behavior is for operations created under D2.
+
 - `review` and `plan` mark a no-copy row ("no copy: another drive, deleted for good and cannot be restored; needs --confirm-no-copy"); `--json` carries `noCopy`. The console flow asks once
   more for them ("N item(s) lie on another drive and are deleted without a copy ... Delete them?").
 - `--retry` also takes an item left `InProgress` under its tomb (an interrupted folder delete) and finishes it; an item `PARTLY_DELETED` is left out (scan again).

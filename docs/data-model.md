@@ -42,7 +42,7 @@ no schema bump, older builds ignore it. The transient `Holder`, `HolderKind`, `H
 `Plan.references` (`References`, `Reference`, `Unchecked`, `RefKind` with `serde(other)`; `serde(default, skip_serializing_if = "Option::is_none")`) holds report-only references into the program's folder; no schema bump, older builds ignore the field (docs/references.md).
 `Block.path` (`Option<PathBuf>`, `serde(default, skip_serializing_if = "Option::is_none")`) names the one file of a "still there" block (usage traces, firewall rules, handler commands) and `Verify.rescan_may_find` (`u32`, JSON `rescanMayFind`, skipped when 0) counts the rows an apply freed (`ops::rescan_may_find`, docs/handlers.md "Rescan hint"); both additive, no schema bump, older builds ignore them and old manifests stay byte-identical.
 `Group::Handlers` (JSON `handlers`, appended last) holds the dangling `shell` keys of file types (`Target::RegKey`, `Ident::Key`, no new evidence code; docs/handlers.md). No schema bump; manifests without such a candidate stay byte-identical. Downgrade: an older build lists an operation whose plan holds a handler candidate as `Broken` (as for services); do not open, rescan or restore it there.
-`Candidate.no_copy` (`bool`, JSON `noCopy`, absent when false) and `ItemRecord.no_copy` (`Option<NoCopy { id: FileId, tomb: Option<String> }>`, JSON `noCopy`) belong to the deletion without a copy on another local NTFS volume (docs/no-copy.md); both are additive (`serde(default, skip_serializing_if)`), no schema bump. An older build reads such an item as `Removed` with no backup, which is right. `tomb` is `~uni<n>` and is validated by pattern on every read (`ops::tomb_name_ok`). Details: `DELETED_NO_COPY`, `PARTLY_DELETED`, `NO_COPY_UNSEEN`, `NOT_LOCAL_NTFS`, `DATA_VOLUME_UNKNOWN`; the operation detail `NO_COPY_LEFT`.
+`Candidate.no_copy` (`bool`, JSON `noCopy`, absent when false) and `ItemRecord.no_copy` (`Option<NoCopy { id: FileId, tomb: Option<String> }>`, JSON `noCopy`) belong to legacy deletion without a copy on another local NTFS volume (docs/no-copy.md); both are additive (`serde(default, skip_serializing_if)`), no schema bump. An older build reads such an item as `Removed` with no backup, which is right. `tomb` is `~uni<n>` and is validated by pattern on every read (`ops::tomb_name_ok`). Details: `DELETED_NO_COPY`, `PARTLY_DELETED`, `NO_COPY_UNSEEN`, `NOT_LOCAL_NTFS`, `DATA_VOLUME_UNKNOWN`; the operation detail `NO_COPY_LEFT`.
 
 `ItemRecord.unblocked_ms` (`Option<u64>`, JSON `unblockedMs`, absent when none) is the `created_ms` of the plan whose blocked row the user lifted for this item; it is set only when a lift was accepted (every check passed, before the journal), makes the item restorable past `ProtectedPath`, `OutsideAllowedZone` and the registry shapes, and lets a retry of the same plan lift again without an explicit list (docs/safety.md "Lifting a block by hand"). `Env.sandbox_scope` (`Option<(root, base key)>`, set only by `Env::sandbox`) is the one folder and registry base a sandbox run may lift or delete without a copy outside of.
 `ItemRecord.task_folder` (`Option<TaskFolder { path, sddl }>`, `serde(default, skip_serializing_if = "Option::is_none")`, JSON `taskFolder`): the emptied task folder a task's apply removed with it and the DACL it had (docs/services.md); a manifest without one stays byte-identical.
@@ -68,3 +68,24 @@ Registry restore (`ops::restore_registry`, `registry::restore_value`) compares b
   not recreated. HKU is refused first, then the key is opened read-only, and `KEY_SET_VALUE` is opened only to write.
 - A handler shell whose file type is gone is a `Conflict` too (docs/handlers.md). A key whose parent is gone is still recreated with its parents (`registry::restore_node`;
   shortcut in `ops.rs`).
+
+## Secondary-volume quarantine
+
+[0.19](volume-quarantine.md) adds `VOLUME_SCHEMA = 5`. The format is promoted on the first scan
+that evaluates a secondary quarantine route, before applying it. Promotion is sticky for the operation
+even if a rescan no longer sees the original. A later plan may use the ordinary schema. Provision
+operations remain schema 4. Operations without secondary routes retain the previous schema numbers.
+
+- `Operation.volumePolicy` is true from creation for new non-provision operations. Missing means legacy
+  D2, including on rescan. Schema 5 requires the flag. New operations cannot contain `noCopy`.
+- `Candidate.volume` stores a verified source. It contains `volume` (GUID name and 64-bit serial),
+  `object` and `parent` (file IDs). It grants no authority to a client. The core reopens the live drive.
+- `ItemRecord.volumeBackup` contains `source`, `store` (primary data directory ID), `protected` (store kind),
+  `vault` (directory ID) and `slot` (32 hex digits). `payloadId` must equal the source object.
+  Only a committed purge may carry `purging: true`. No absolute destination is stored.
+- The parser rejects mixed primary and secondary backup kinds, duplicate slots or object claims,
+  inconsistent candidate IDs and invalid state combinations. An old reader that supports up to schema 4
+  rejects a schema-5 manifest before writing. Older writers can ignore the additive policy flag on an
+  unpromoted operation, so continue an operation with the version that started it or a newer one.
+- `ops::export_plan` and `ops::export_op` strip secondary bindings and tokens. Operation reports
+  retain the recovery counts. Local manifests and raw [CLI output](cli.md) contain private data.

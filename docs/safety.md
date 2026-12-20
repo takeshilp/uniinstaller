@@ -35,7 +35,8 @@ entries, Classes, Services, Microsoft, Policies, outside every root) is `Protect
 
 Hard blocks (never overridable, recomputed at apply): ProtectedPath, OutsideAllowedZone, NonCanonicalPath (parent is not canonical:
 8.3 names, trailing dot or space, junctions, SUBST), SharedWithOtherApp, AppStillInstalled, ProtectedRegistry, TooLarge (over 200000 files or
-5000 registry nodes), Unverifiable (any failure while computing identity: fail closed), OtherVolume (the path lies on another drive that is not a local NTFS volume; another local NTFS drive is deleted without a copy, see "Deletion without a copy" below),
+5000 registry nodes), Unverifiable (any failure while computing identity), OtherVolume (unavailable or unsafe
+[secondary quarantine](volume-quarantine.md), a reserved vault name or an unsupported drive),
 Unsupported (a driver, a per-user service, an unknown service type, a task with an action other than a program, a file-type menu entry that runs through
 a COM handler or a submenu, a command with extra values such as a Windows Installer descriptor, a machine-wide command (HKLM shell, Run value or App Paths
 default) that names a variable whose value depends on the user: report only).
@@ -135,7 +136,7 @@ once the family is gone) and, when Windows left it, its data folder (ExactAnchor
 Tiers: any block Blocked; >=80 Safe; 40-79 Review; below 40 Weak. **Every row without a block is preselected** (`default_selected`, the owner's decision D1,
 2026-12): the review is the user's check and the blocks are the only refusals. Group, tier, `UserDataLikely` and a forced removal (Q1) no longer keep a row
 unticked. The one exception (the owner, 2026-12-13, after the lab's `trace-machine` caught a background writer's folder): a far trace row, created by the traced
-install away from the program's folder with no other positive evidence (`W_TRACE_FAR`), is offered but not ticked, because another program's writer looks the same. What the apply still asks before it acts is a confirmation, not a missing tick: services and tasks, reverts and rows deleted without a copy
+install away from the program's folder with no other positive evidence (`W_TRACE_FAR`), is offered but not ticked, because another program's writer looks the same. What the apply still asks before it acts is a confirmation, not a missing tick: services and tasks, reverts and legacy rows deleted without a copy
 (`uni apply` skips them from the default choice unless `--confirm-system`, `--confirm-reverts` or `--confirm-no-copy` is given, docs/cli.md; the window asks in
 dialogs). Two cases clear every tick: `ops::note_unread` (the Store packages or Chocolatey could not be read, so the sharing check is incomplete) and a member of a
 Chocolatey record with a blocked member (`scan::scan`, the record is one choice). The managers' own dialogs (startup, browser) keep `selected: false`. Expected values are asserted in
@@ -158,7 +159,7 @@ command and the helper's `Apply.unblock` carry the list; `ops::apply` and `apply
   first block, whatever the live check says (a clean live check never frees a blocked row). A retry of the same plan (the window's retry, `uni apply --retry`,
   `close_and_retry`) lifts again from `ItemRecord.unblocked_ms == plan.created_ms`; a rescan makes a newer plan and the lift lapses. `unblocked_ms` is written only when a lift
   was accepted (after every check below, before the journal).
-- **What a lift is.** The generic removal of the target's type, with the same backup: a path goes to the quarantine (or is deleted without a copy), a key, value, service,
+- **What a lift is.** The generic removal of the target's type, with the same backup: a path goes to the quarantine (or follows a legacy D2 decision), a key, value, service,
   task or rule is captured first. Nothing about the removal itself is relaxed: identity compare, the handle checks, `force::check`, `forced_in_scope`, the startup `revived` check
   and the vanished-value rule all stay.
 - **The live check.** The live blocks (after `browser::untie`) must be a subset, as a set of code, detail and path, of the plan row's blocks: a block the user never saw is
@@ -166,7 +167,7 @@ command and the helper's `Apply.unblock` carry the list; `ops::apply` and `apply
   `Unverifiable` rows are liftable) the identity is read at apply and used for the item and its backup; if it still cannot be read the item is `Failed` with
   `CANNOT_READ_NOW` and nothing is deleted.
 - **Never lifted** (`Blocked`, no `unblocked_ms`; the window and the CLI refuse them up front through `safety::can_lift`): a plan or live `NonCanonicalPath` (the path does not name
-  the object it seems to); any `OtherVolume` block (a network drive or non-NTFS volume has none of the identity and lock facts the delete relies on); Uniinstaller's own files
+  the object it seems to); any `OtherVolume` block (including a reserved quarantine name or an unverified drive or store); Uniinstaller's own files
   (`ops::own_tree`: the data folder, the protected store and its folder, the folder of the running program; a path inside one of them or above one of them, `OWN_FILES`); a
   changed object; a link or junction in the path (the handle checks); `DATA_VOLUME_UNKNOWN`; a split Chocolatey record (below); and in a sandbox anything outside its own root and
   registry base (`Env.sandbox_scope`, `OUTSIDE_SANDBOX`; the key is compared by hive and path prefix at a backslash, so `<tag>x` is outside `<tag>`).

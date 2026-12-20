@@ -150,7 +150,7 @@ pub fn describe(op: &Operation) -> Box<Recovery> {
             AccessDenied | Failed => r.failed += 1,
             InProgress => r.unknown += 1,
             Removed if item.no_copy.is_some() => r.permanent += 1,
-            Removed if item.quarantine.is_some() || (op.backup_deleted.is_some() && matches!(item.target, Target::Path { .. })) => r.quarantined += 1,
+            Removed if item.has_payload() || (op.backup_deleted.is_some() && matches!(item.target, Target::Path { .. })) => r.quarantined += 1,
             Removed | Reverted if item.reg_backup.is_some() || op.backup_deleted.is_some() => r.captured += 1,
             Removed | Reverted => r.unknown += 1,
         }

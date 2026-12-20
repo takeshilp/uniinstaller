@@ -75,7 +75,7 @@ impl Seen {
     }
 
     pub fn history(op: &Operation) -> Seen {
-        let items = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some()).map(|i| (i.candidate_id.clone(), i.at_ms)).collect();
+        let items = op.items.iter().filter(|i| i.has_backup()).map(|i| (i.candidate_id.clone(), i.at_ms)).collect();
         Seen { op: Some(op.id.clone()), items: Some(items), ..Seen::new("history") }
     }
 

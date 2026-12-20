@@ -11,7 +11,8 @@
   const shotName = new URLSearchParams(location.search).get('shot') || 'list';
   const mentRows = shotName.startsWith('mentrows');
   const msiRun = ['msirun', 'msirunself'].includes(shotName);
-  const review16 = shotName.startsWith('review16');
+  const volumeReview = ['volume19sb', 'volume19info', 'volume19detail'].includes(shotName);
+  const review16 = shotName.startsWith('review16') || volumeReview;
   const reviewShot = mentRows || msiRun || review16 || shotName.startsWith('mentions');
   const is = (...names) => names.includes(shotName) || (reviewShot && names.includes('reviewop'));
   const never = () => new Promise(() => {});
@@ -215,7 +216,7 @@
   if (is('reshintsb', 'reshint', 'rescantraces')) op.verify = { appStillListed: false, reappeared: [], rescanMayFind: 2 };
   if (is('resultfail')) { op.status = 'failed'; op.statusDetail = 'nothing could be removed'; op.items.forEach((i, k) => { i.status = 'failed'; i.detail = ['cannot move C:/Temp/x: Access is denied. (os error 5)', 'The process cannot access the file because it is being used by another process. (os error 32)', 'weird failure in quarantine', 'Не удаётся найти файл. (os error 2)'][k % 4]; i.quarantine = null; }); }
   // per-item restore: an operation with seven items in four groups (a folder with a file and a folder inside it, a service that runs from another folder)
-  const R17 = ['history17', 'recovery17', 'check17', 'check17none', 'history17sb', 'restore17sb', 'late17sb', 'permanent17sb', 'interrupted17sb', 'protected17sb'];
+  const R17 = ['volume19checksb', 'volume19offline', 'volume19result', 'history17', 'recovery17', 'check17', 'check17none', 'history17sb', 'restore17sb', 'late17sb', 'permanent17sb', 'interrupted17sb', 'protected17sb'];
   const RS = [...R17, 'rsel0', 'rsel1', 'rsel2', 'rlinks', 'rmixed', 'rintr', 'rpurgeintr', 'rbusy', 'rhist', 'reskeyssb'];
   if (is(...RS)) {
     const BS = String.fromCharCode(92), w = (p) => p.split('/').join(BS);
@@ -256,6 +257,19 @@
           else if (row.id === '20') Object.assign(row, { state: 'unknown', reason: 'unreadable' });
         }
         return c;
+      };
+    }
+    if (is('volume19checksb', 'volume19offline', 'volume19result')) {
+      op.items = [it('1', path(w('D:/Games/Blue Notes/cache'), 'dir'), { quarantine: null, volumeBackup: { slot: 'private-slot' } })];
+      op.status = 'completed';
+      op.statusDetail = null;
+      op.recovery = { native: 'finished', exitCode: 0, last: 'cleanup', next: 'checkRestore',
+        quarantined: 1, captured: 0, restored: 0, remaining: 1, permanent: 0, missing: 0, restoring: 0 };
+      let checks = 0;
+      window.__checkHook = (_, result) => {
+        const reason = ['volumeOffline', 'volumeChanged', 'volumeUnsafe', 'volumeParent'][checks++];
+        if (reason) Object.assign(result.rows[0], { state: 'unavailable', reason });
+        return result;
       };
     }
     if (is('rintr', 'rpurgeintr')) {
@@ -1165,6 +1179,12 @@
     const far = file('far', 'C:\\Tools\\logs', { tier: 'weak', evidence: [ev('traceCreated', 20)], selected: false });
     const shared = file('shared', 'C:\\Other\\Writer\\Blue Notes', blocked);
     const rows = [doc, lib, disk, meta, far, shared];
+    if (volumeReview) {
+      Object.assign(disk, { noCopy: false, volume: { volume: { guid: 'private-volume' } } });
+      rows.splice(0, rows.length, disk, file('unsupported', 'E:\\Backup\\Blue Notes', {
+        ...blocked, blocks: [{ code: 'otherVolume', detail: 'VOLUME_NOT_FIXED_NTFS' }],
+      }), doc);
+    }
     const reg = c('reg', 'registry', { type: 'regValue', key: key('Software\\Studio\\Blue Notes'), name: 'Theme' }, 'review', 40, 0, true, [ev('exactName', 40)]);
     const task = c('task', 'services', { type: 'task', path: '\\Blue\\Update' }, 'review', 60, 0, true, [ev('refersToInstallDir', 60)], { type: 'task', actions: ['C:\\Tools\\Blue.exe'], enabled: true });
     const revert = c('value', 'revert', { type: 'regRevert', key: key('Software\\Studio'), name: 'Folder', previous: sz('Folder', 'old') },
@@ -2207,6 +2227,19 @@
         await act('open-op');
         ok('a purged mixed history never shows restored out of zero or any restore action', !/из 0/.test(one('#main .subtitle')?.textContent) && !one('[data-act^="restore"]') && noWrite());
       }
+      if (s === 'volume19checksb') {
+        await act('open-op');
+        ok('a volume slot alone offers recovery, but never exposes the slot', !!one('[data-act="restore-check"]') && document.body.innerText.includes('исходном диске') && !document.body.innerText.includes('private-slot'));
+        await act('restore-check');
+        for (const clue of ['Диск отключён', 'другой диск', 'права доступа', 'Исходная папка']) {
+          ok('blocked recovery is read only: ' + clue, noWrite() && !one('[data-act="restore-checked"]') && one('.dialog').innerText.includes(clue));
+          await act('restore-recheck');
+        }
+        ok('reconnected drive only becomes eligible after recheck', noWrite() && !!one('[data-act="restore-checked"]'));
+        await act('restore-checked');
+        const a = args('restore');
+        ok('one verified recovery, no client path or slot', a.length === 1 && a[0].items.length === 1 && a[0].items[0].id === '1' && a[0].items[0].atMs === 1795000000101 && !JSON.stringify(a).includes('private-slot'));
+      }
       if (s === 'restore17sb') {
         await act('open-op'); await act('restore-check');
         ok('choice bound to visible stamps and store only', args('restore_check')[0].protected === false && args('restore_check')[0].items.map((i) => i.id).join() === '1,9,3,5,20' && args('restore_check')[0].items.every((i) => i.atMs === 1795000000100 + Number(i.id)));
@@ -3024,6 +3057,24 @@
       try {
         await wait(300);
         if (is('review16sb')) return;
+        if (volumeReview) {
+          ok('one secondary and one primary quarantine, no permanent choice', text('[data-method=quarantine] b') === '2'
+            && text('[data-method=permanent] b') === '0' && /исходном диске · 1/.test(text('.review-flags')));
+          clickBtn('summary-info');
+          ok('summary explains reconnect and preservation on uninstall', /прежней буквой/.test(text('#review-info')) && /При удалении Uniinstaller/.test(text('#review-info')) && fits());
+          if (is('volume19info')) return;
+          clickBtn('summary-info');
+          if (!box('disk')) expand('programFiles');
+          clickBtn('reason', 'disk');
+          ok('individual recovery method identifies the drive, no internal identifiers', /на том же диске/.test(text('.review-reasons')) && !text('body').includes('private-volume'));
+          if (is('volume19detail')) return;
+          clickBtn('reason', 'disk');
+          clickBtn('reason', 'unsupported');
+          ok('unsupported drive cannot be lifted and has a translated reason', box('unsupported').disabled && /несъёмный диск NTFS/.test(text('.review-reasons')) && !text('body').includes('VOLUME_'));
+          clickBtn('apply'); await wait(120);
+          ok('no D2 confirmation, only reviewed IDs reach apply', f.apply.length === 1 && f.apply[0].ids.join() === 'disk,docs' && !JSON.stringify(f.apply[0]).includes('private-volume'));
+          finish(); return;
+        }
         if (is('review16empty', 'review16emptysb')) {
           if (is('review16empty')) return;
           ok('empty review has one visible rescan and no apply', el('scan-op')?.offsetHeight > 0 && all('[data-act=scan-op]').length === 1 && !el('apply') && !q('#rq'));
@@ -3357,7 +3408,7 @@
     // per-item restore shots
     if (RS.includes(s) && !s.endsWith('sb')) await click('[data-act="tab"][data-tab="history"]');
     if (RS.includes(s) && !s.endsWith('sb') && !['rhist', 'history17'].includes(s)) { await click('[data-act="open-op"]'); await wait(200); }
-    if (s === 'check17' || s === 'check17none') await click('[data-act="restore-check"]');
+    if (s === 'check17' || s === 'check17none' || s === 'volume19offline') await click('[data-act="restore-check"]');
     if (s === 'rsel1') await tick('1');
     if (s === 'rsel2' || s === 'rbusy') await tick('1', '2');
 

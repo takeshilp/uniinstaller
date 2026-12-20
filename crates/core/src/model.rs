@@ -12,6 +12,8 @@ pub const MANAGER_SCHEMA: u32 = 3;
 /// The schema of a provision operation ("do not install for new users", `provision:<family>` ids, docs/provisioned.md): older builds refuse it and list it as
 /// `Broken`, so they never save over it. Written only into the protected store.
 pub const PROVISION_SCHEMA: u32 = 4;
+/// An older reader must refuse a plan or payload whose backup is not in the primary q folder.
+pub const VOLUME_SCHEMA: u32 = 5;
 /// Trace journals (`trace::load` refuses a newer one).
 pub const TRACE_SCHEMA: u32 = 1;
 
@@ -698,10 +700,13 @@ pub struct Candidate {
     /// the JSON, otherwise and in plans of older builds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_rights: bool,
-    /// The path lies on another local NTFS volume than the store's data folder, so it has no quarantine copy: the apply deletes it for good
-    /// (`ops::no_copy_branch`, docs/no-copy.md). False, and absent from the JSON, otherwise and in plans of older builds.
+    /// Legacy D2 only. The reviewed row can be deleted without a copy on its original local NTFS volume
+    /// (`ops::no_copy_branch`, docs/no-copy.md). New operations reject this flag.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_copy: bool,
+    /// Read-only binding of a secondary NTFS source. It is rechecked at apply, never a destination from the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<crate::volume::Source>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1087,6 +1092,9 @@ pub struct ItemRecord {
     /// the next apply of this operation. Absent on every other item; an older build reads it as a removed item with no backup, which is right.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_copy: Option<NoCopy>,
+    /// Exclusive of the legacy no-copy record and the primary store's quarantine path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_backup: Option<crate::volume::Backup>,
     /// The creation time of the plan whose blocked row the user lifted by hand for this item (`ops::apply_seen`, docs/safety.md "Lifting a block by hand"),
     /// set only when the lift was accepted. A later apply of the same plan (a retry) re-applies the lift from here; a rescan makes a newer plan and lapses it.
     /// Restore relaxes its zone checks for such an item. Absent on every other item; an older build ignores it.
@@ -1096,6 +1104,16 @@ pub struct ItemRecord {
     /// again as it was. Absent on every other item and in older records, so other manifests stay byte-identical; an older build ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_folder: Option<TaskFolder>,
+}
+
+impl ItemRecord {
+    pub fn has_payload(&self) -> bool {
+        self.quarantine.is_some() || self.volume_backup.is_some()
+    }
+
+    pub fn has_backup(&self) -> bool {
+        self.has_payload() || self.reg_backup.is_some()
+    }
 }
 
 /// A Task Scheduler folder the apply removed (`sysobj::delete_task`): its path (`\Vendor`) and its security descriptor as SDDL text (the DACL only; the owner is
@@ -1180,6 +1198,9 @@ pub enum OpStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
     pub schema: u32,
+    /// New removals keep this policy across rescans. An operation begun by an older build keeps its original D2 rules.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub volume_policy: bool,
     pub id: String,
     pub created_ms: u64,
     /// Anchors captured BEFORE the uninstaller runs.

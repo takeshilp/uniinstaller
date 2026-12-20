@@ -1,0 +1,3 @@
+{ "about": "Two disposable fixed NTFS volumes in Windows Sandbox. Only the guest creates and mounts its own blank images.",
+  "install": [], "after_install": [], "volumeQuarantine": true,
+  "owned": [], "userdoc": [], "control": [], "gap": [] }

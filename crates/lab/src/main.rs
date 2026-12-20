@@ -1,6 +1,7 @@
 //! uni-lab: lab-only driver over `uni_core::ops`, run inside Windows Sandbox by `lab/guest/run.ps1`. Never shipped.
 //! Every command except `check` needs the fixture sandbox (`UNIINSTALLER_SANDBOX`) or a Windows Sandbox guest.
 mod mention_trail;
+mod volume_quarantine;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ const REFUSED: i32 = 2;
 const CRASH_CODE: u32 = 99;
 /// `force` found the path Listed or Refused: the check result is printed instead of an operation.
 const CHECK_REFUSED: i32 = 3;
-const USAGE: &str = "usage: uni-lab check | mention-fixture | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | non-removable | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium [--window] <exe> [<arg>...] | location <exe> | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
+const USAGE: &str = "usage: uni-lab check | volume-fixture <phase> <letter> <marker> <spare> <spare-marker> | mention-fixture | store-probe <op> <out-dir> | helper-serve <pipe> <nonce> | helper-client <pipe> <nonce> <server-pid> <op> <out-dir> [<target-type>,...|remove-package|reconcile|reinstall|restore-data|reprovision|components-list|component-details=<feature|update>=<name>|prov-info=<app-id>|deprovision=<app-id>=<full-name>|deprovision-loss=<app-id>=<full-name>] [--point=<app-id>] | remove-package <op> [--no-keep-data] [--crash-after-keep] | reconcile <op> | reinstall <op> [--with-data] | pkg-state <family> [<op>] | non-removable | provisioned | prov-state <family> | deprovision <app-id> <full-name> [--loss-ok] [--hidden-ok] [--crash-after-intent] | reprovision <op> | prov-reconcile <op> | restore-items <op> <candidate-id>... | list | trace <installer> | begin <app-id> | force <path> <name> [--publisher <p>] [--run] | native <op> [--quiet] [--via-manager] | batch [--quiet] [--managers] <name>... | scan <op> | apply <op> default|default+reverts|default+system|unblocked [--crash-after-first-move] | holders <op> | close-retry <op> | restore <op> | purge <op> | show <op> | startup list | startup set <id> on|off | startup delete <id>... | sig [--container|--low] [--fresh] <file>... | sig-control <file>... | sig-contain <container|low> <action>... | sig-worker <pipe> | sig-probe-worker <pipe> | sig-spawn-diag | sig-container-remove | policy <pid>|self | spawn-medium [--window] <exe> [<arg>...] | location <exe> | plant <link> <target> | set-aumid <lnk> <id> | guard-probe <out-dir> | guard-child <path>";
 
 /// Pure. The token user must be the Windows Sandbox account (it exists disabled on a normal host) and
 /// UNIINSTALLER_LAB must name a local folder with the lab marker (explicit intent, not a location proof).
@@ -50,7 +51,7 @@ fn token_user() -> String {
 
 /// Fixture sandbox when UNIINSTALLER_SANDBOX is set (same rule as the GUI and `uni`); otherwise the real system, guest only. The guest
 /// is elevated, so, like every elevated process, it works only on the protected store (`store::open`, docs/elevation.md).
-fn lab_env() -> Result<Env, String> {
+fn lab_env(cmd: &str) -> Result<Env, String> {
     if std::env::var_os(SANDBOX_VAR).is_some() {
         return Env::from_process_env().map_err(|e| e.0);
     }
@@ -59,13 +60,18 @@ fn lab_env() -> Result<Env, String> {
     uni_core::firewall::allow_in_guest();
     // The guest offers look-alike folders as removable rows before `lookalike::OFFER` flips (docs/lookalike-names.md "The switch"); the same guest check.
     uni_core::lookalike::allow_in_guest();
-    store::open(&Env::system().map_err(|e| e.0)?).map_err(|e| e.0)
+    let env = Env::system().map_err(|e| e.0)?;
+    // Only the volume fixture also runs under a restricted medium guest token.
+    if cmd == "volume-fixture" && !elevation::is_elevated() {
+        return Ok(env);
+    }
+    store::open(&env).map_err(|e| e.0)
 }
 
 /// The commands that run the product's own flows with RedirectionGuard on, as the helper does (docs/redirection-guard.md): the guard is turned on right after the
 /// guard of the lab (`lab_env`), before the first path is read. The rest start programs of the guest (uninstallers, installers, tools: children inherit the guard) or
 /// are probes that turn it on themselves or never need it.
-const GUARDED: &[&str] = &["mention-fixture", "begin", "force", "scan", "apply", "holders", "close-retry", "restore", "restore-items", "purge", "remove-package", "reconcile", "reinstall", "startup", "deprovision", "reprovision", "prov-reconcile"];
+const GUARDED: &[&str] = &["volume-fixture", "mention-fixture", "begin", "force", "scan", "apply", "holders", "close-retry", "restore", "restore-items", "purge", "remove-package", "reconcile", "reinstall", "startup", "deprovision", "reprovision", "prov-reconcile"];
 #[cfg(test)]
 const UNGUARDED: &[&str] = &[
     "check", "list", "trace", "native", "batch", "show", "pkg-state", "non-removable", "provisioned", "prov-state", "sig", "sig-control", "sig-contain", "sig-worker", "sig-probe-worker", "sig-spawn-diag", "sig-container-remove",
@@ -81,7 +87,7 @@ fn guarded(cmd: &str) -> bool {
 /// of `nsis-user`, the maker of a junction (RedirectionGuard trusts what an administrator made). `wait` waits (60 s) and returns the exit code.
 fn spawn_medium(exe: &std::path::Path, args: &[String], window: bool, hidden: bool, wait: bool) -> Result<(u32, Option<u32>, serde_json::Value), String> {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CreateProcessAsUserW, GetExitCodeProcess, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject};
+    use windows::Win32::System::Threading::{DETACHED_PROCESS, CreateProcessAsUserW, GetExitCodeProcess, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject};
     use windows::core::PCWSTR;
     let own = lowtoken::own()?;
     let tok = if window { lowtoken::window_primary(own.0)? } else { lowtoken::restricted_primary(own.0, 8192)? };
@@ -95,7 +101,8 @@ fn spawn_medium(exe: &std::path::Path, args: &[String], window: bool, hidden: bo
     let (exe_w, mut cmd_w, mut desktop) = (w(exe.as_os_str()), w(std::ffi::OsStr::new(&line)), w(std::ffi::OsStr::new(r"winsta0\default")));
     let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
     let mut pi = PROCESS_INFORMATION::default();
-    let flags = if hidden { CREATE_NO_WINDOW } else { PROCESS_CREATION_FLAGS(0) };
+    // A lower-integrity console worker cannot use the guest runner's console (0xC0000142).
+    let flags = if hidden { DETACHED_PROCESS } else { PROCESS_CREATION_FLAGS(0) };
     // SAFETY: every buffer outlives the call; the process and thread handles are closed below; the token is a restricted copy of our own.
     unsafe {
         CreateProcessAsUserW(Some(tok.0), PCWSTR(exe_w.as_ptr()), Some(PWSTR(cmd_w.as_mut_ptr())), None, None, false, flags, None, PCWSTR::null(), &si, &mut pi)
@@ -952,7 +959,7 @@ fn run(args: &[String]) -> Result<i32, String> {
             }
         };
     }
-    let env = match lab_env() {
+    let env = match lab_env(cmd) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("refused: {e}");
@@ -968,6 +975,13 @@ fn run(args: &[String]) -> Result<i32, String> {
     let out = match cmd {
         // A separate seed inside the guest, after the last normal snapshot. No command
         // changes the scope of registry review or enables it for a system environment.
+        "volume-fixture" => {
+            check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
+            if cfg!(debug_assertions) || env.sandbox || std::env::var_os(SANDBOX_VAR).is_some() {
+                return Err("volume fixture requires a release lab guest".into());
+            }
+            pretty(&volume_quarantine::run(&env, args).map_err(core)?)
+        }
         "mention-fixture" => {
             check_guest(&token_user(), std::env::var_os(LAB_VAR))?;
             let root = std::path::Path::new(r"C:\lab-mention-fixture");
@@ -1212,6 +1226,11 @@ mod tests {
     }
 
     #[test]
+    fn volume_evidence_requires_both_stores_and_the_full_sequence() {
+        check_host_rules("test-volume-rules.ps1", None);
+    }
+
+    #[test]
     fn host_rules_require_installed_and_portable_windows() {
         check_host_rules("test-window-launch.ps1", None);
     }
@@ -1336,7 +1355,7 @@ mod tests {
             ident: Ident::None {},
             together: None,
             needs_rights: false,
-            no_copy: false,
+            no_copy: false, volume: None,
         }
     }
 

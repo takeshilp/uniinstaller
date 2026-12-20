@@ -1,14 +1,15 @@
 # Backups: deleting an operation's backup
 
 ## What a backup is
-Everything an operation needs to put its changes back: the quarantine folder `q\<n>_<name>` of the operation (payloads moved by `apply`), each item's
+Everything an operation needs to put its changes back: the quarantine folder `q\<n>_<name>` of the operation, any verified
+[secondary slots](volume-quarantine.md), each item's
 `reg_backup` (registry key, value, service or task backup), a revert's kept previous value, and the registry data inside the plan. A backup is
 removed by the user, per operation (`ops::purge`), or by the start-up sweep after 90 days (section "Retention" below); there is no size policy
 (shortcut in docs/shortcuts.md).
 
 ## The size
 `ItemRecord.size` (additive, `serde(default, skip_serializing_if)`) is the scan size of the payload, written with the journal record of a path
-item. `ops::backup_bytes(op)` sums it over items whose payload is still listed (`quarantine` set, `restore != Restored`), with no disk access, so
+item. `ops::backup_bytes(op)` sums it over items whose payload is still listed (`quarantine` or `volumeBackup` set, `restore != Restored`), with no disk access, so
 History can show a number per row (`OpSummary.backup_bytes`). The result screen and the dialog get it through the transient
 `Operation.backup_bytes` that only the GUI's `mark()` sets (never stored, never in a report). Limits (`// shortcut:` in `backup_bytes`): a record
 written by an older build has no size and falls back to the current plan's candidate size (0 after a rescan replaced the plan); a payload changed
@@ -17,7 +18,7 @@ in quarantine or partly merged back by a restore is counted whole. A walk of `q`
 ## Deleting it (`ops::purge`)
 - **Keeps the record.** New stored field `Operation.backup_deleted: Option<u64>` (JSON `backupDeleted`, absent otherwise: normal manifests stay
   byte-identical, no schema bump). Kept: ids, paths, evidence, statuses, sizes, the native run, the Windows Installer list. Deleted: the `q`
-  folder, every `quarantine` and `reg_backup`, a revert's kept data, the registry data of the plan (`strip_plan`), `empty_dirs_removed`.
+  folder, the verified secondary payloads, every `volumeBackup`, `quarantine` and `reg_backup`, a revert's kept data, the registry data of the plan (`strip_plan`), `empty_dirs_removed`.
 - **Which operations.** Any whose record lists a backup (`has_backup`) or whose `q` exists. Refused: nothing to delete (`PURGE_NOTHING`), a `q` that is
   not a plain folder at exactly its own place (`BACKUP_ALIASED`), and the usual `guard` (debug builds: sandbox only; elevated: protected store only).
   It takes the per-operation lock (`lock_op`: `OP_LOCK` and the operation's lock file, `OP_BUSY` after 2 s), so it never interleaves with an apply or restore, here or in another window. Interrupted items (`InProgress`)
@@ -27,8 +28,12 @@ in quarantine or partly merged back by a restore is counted whole. A walk of `q`
   cleared. Before anything changes, `paths::is_plain_dir_at(q)` opens `q` as itself (`OPEN_REPARSE_POINT`): it must be a directory without a reparse
   tag whose handle's final path equals that path, so a junction at `q`, at the operation folder or above, an 8.3 alias or a file named `q` is
   refused. Then `std::fs::remove_dir_all(q)`.
+- **Secondary slots.** Before committing a purge, verify every named drive, vault and payload. On failure
+  keep the journal and backups, including registry data. After the decision, save each slot's purge intent
+  before deleting it. A retry rechecks the storage and can finish an already removed slot. The [same rules](volume-quarantine.md#journal-and-failures)
+  apply to expiry. Keep unrelated objects and the vault itself.
 - **Order (journal first).** (1) checks; (2) if not marked yet: `recover_in_progress`, `recover_interrupted`, set `backup_deleted`, clear `continue_after_reboot`,
-  recompute the status, **save**; (3) `remove_dir_all(q)`; (4) clear the fields, **save** (no status recompute: `Restored` and `PartiallyRestored`
+  recompute the status, **save**; (3) retire secondary slots then `remove_dir_all(q)`; (4) clear the fields, **save** (no status recompute: `Restored` and `PartiallyRestored`
   depend on the fields just cleared).
 - **States.** Normal (`backup_deleted` None); **unfinished** (`backup_deleted` Some and the record still lists a backup: a crash, or a delete error
   between (2) and (4)), left only by running `purge` again, which does not mark twice; **deleted** (marked and nothing listed). Restore is refused as

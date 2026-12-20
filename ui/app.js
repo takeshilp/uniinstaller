@@ -1,6 +1,6 @@
 import { S } from './strings.js';
 import { programOrder, programRows, visiblePrograms, sameInstallation, sizeBatches } from './programs.js';
-import { backupWindow, historyMatches, checkedSelection } from './recovery.js';
+import { backupWindow, historyMatches, checkedSelection, hasBackup } from './recovery.js';
 import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './review.js';
 
 const T = window.__TAURI__;
@@ -405,13 +405,13 @@ function newReview(plan, op, previous = null) {
   };
   return { review, selected, expanded: new Set(), busage: [] };
 }
-const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => !i.noCopy && (i.quarantine || i.regBackup) && i.restore !== 'restored'));
+const restorable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => !i.noCopy && hasBackup(i) && i.restore !== 'restored'));
 // a folder deleted part-way (PARTLY_DELETED) is back under its own name: scan again, a retry would not help; a no-copy delete stopped under its tomb (inProgress) is finished by the retry
-const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ((['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && i.detail !== 'PARTLY_DELETED') || (i.status === 'inProgress' && i.noCopy)) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
+const retryable = (op) => (op.backupDeleted ? [] : op.items.filter((i) => ((['accessDenied', 'locked', 'failed', 'changed'].includes(i.status) && i.detail !== 'PARTLY_DELETED') || (i.status === 'inProgress' && (i.noCopy || (i.volumeBackup && i.restoreMs == null && !i.restore)))) && !((needsRights(i.target) || !!op.plan?.candidates.find((c) => c.id === i.candidateId)?.needsRights) && rightsMissing(op))));
 // Keep the choice across a refusal only for records with the same store, ID and timestamp.
 // `restoreDone` mirrors ops::restore_done (every item with a backup has an outcome); `interrupted` marks a restore that started and never saved its outcome.
-const restoreDone = (op) => { const b = op.items.filter((i) => i.quarantine || i.regBackup); return b.length > 0 && b.every((i) => i.restore); };
-const interrupted = (op) => (op.backupDeleted ? [] : op.items.filter((i) => i.restoreMs && !i.restore && (i.quarantine || i.regBackup)));
+const restoreDone = (op) => { const b = op.items.filter(hasBackup); return b.length > 0 && b.every((i) => i.restore); };
+const interrupted = (op) => (op.backupDeleted ? [] : op.items.filter((i) => i.restoreMs && !i.restore && hasBackup(i)));
 const restorableNow = (op) => restorable(op).filter((i) => !pkgWaits(op, i));
 const rselOf = (op) => {
   const sel = state.rsel;
@@ -423,7 +423,7 @@ const seen = (ids) => {
   const stamps = new Map(state.op.items.map((i) => [i.candidateId, i.atMs]));
   return ids.map((id) => ({ id, atMs: stamps.get(id) }));
 };
-const purgeLeft = (op) => !!op.backupDeleted && op.items.some((i) => i.quarantine || i.regBackup); // a purge that did not finish
+const purgeLeft = (op) => !!op.backupDeleted && op.items.some(hasBackup); // a purge that did not finish
 // Locked files: `state.locks` is {opId, loading} | {opId, items} | {opId, error}; the holders come from the core, never from here.
 const lockedPath = (i) => i.target.type === 'path' && ['locked', 'accessDenied'].includes(i.status);
 const lockOf = (id) => (state.locks?.opId === state.op?.id ? (state.locks.items || []).find((l) => l.candidateId === id) : null);
@@ -1933,7 +1933,8 @@ function rowPill(c, tg) {
     : tg.some(candNeedsRights) && rightsMissing(state.op) ? ['muted', S.needsRightsPill]
       : tg.some((x) => x.noCopy) ? ['warn', S.pillNoCopy]
         : tg.some((x) => x.evidence.some((e) => e.code === 'userDataLikely')) ? ['warn', S.pillUserData]
-          : manualMention(c) || manualTrace(c) ? ['warn', S.pillManualMention] : null;
+          : manualMention(c) || manualTrace(c) ? ['warn', S.pillManualMention]
+            : tg.some((x) => x.volume) ? ['muted', S.pillVolume] : null;
   return p ? ` ${pill(p)}` : '';
 }
 
@@ -1973,7 +1974,8 @@ function reasonPanel(tg, facts, rid) {
   const line = (k, text) => `<div><dt>${k}</dt><dd>${esc(visRaw(text))}</dd></div>`;
   const parts = tg.map((c, i) => {
     const { checks, evidence, raw } = facts[i];
-    const method = !state.preview && !possible ? S.reviewNoAction : S.reviewMethodsText[recoveryMethod(c)];
+    const method = !possible && (!state.preview || c.blocks.some((b) => b.code === 'otherVolume')) ? S.reviewNoAction
+      : c.volume ? S.reviewVolume : S.reviewMethodsText[recoveryMethod(c)];
     return `${c.together ? `<strong>${esc(visRaw(candWhere(c)))}</strong>` : ''}<dl>
       ${line(S.reviewEvidence, evidence.join(' · '))}
       ${checks.length ? line(S.reviewChecks, checks.join('\n')) : ''}
@@ -2313,6 +2315,11 @@ function reviewSummary({ counts, size, chosen }) {
   const notes = Object.entries(S.reviewRisks).filter(([k]) => counts[k]).map(([k, label]) => S.reviewRiskCount(label, counts[k]));
   if (size.unknown) notes.push(S.reviewUnknown(size.unknown));
   const info = [S.reviewScope, ...(counts.quarantine ? [S.reviewSpace] : []), S.reviewBackup];
+  const secondary = chosen.filter((choice) => choice.some((c) => c.volume)).length;
+  if (secondary) {
+    notes.unshift(S.volumeCount(secondary));
+    info.push(S.reviewVolume, S.volumeKeep);
+  }
   if (chosen.some((choice) => choice.length > 1)) info.push(S.reviewMixed);
   return `<section class="review-summary" aria-label="${S.selected}">
     <div class="review-line">${totals.join('')}
@@ -2507,7 +2514,10 @@ views.result = () => {
     const p = intr.has(i.candidateId) ? S.restoreInterruptedPill : i.restore ? S.restoreStatus[i.restore] : i.noCopy && i.status === 'removed' ? S.noCopyPill : S.itemStatus[status];
     const name = candName(row);
     const where = candWhere(row);
-    const note = pkgWaits(op, i) ? S.pkgReasons.PKG_DATA_WAITS : detailText(i.restoreDetail || i.detail);
+    const note = pkgWaits(op, i) ? S.pkgReasons.PKG_DATA_WAITS : [
+      i.volumeBackup && !op.backupDeleted && i.restore !== 'restored' && (i.status === 'inProgress' ? S.volumePending : S.volumeStored),
+      detailText(i.restoreDetail || i.detail),
+    ].filter(Boolean).join(' ');
     const box = !lead ? '' : restSet.has(i.candidateId)
       ? `<input type="checkbox" data-act="rtoggle" data-id="${esc(i.candidateId)}" aria-label="${esc(name)}" ${rsel.has(i.candidateId) ? 'checked' : ''}>` : '<span class="chkgap"></span>';
     return `<div class="child">${box}<span class="grow"><div class="t">${esc(name)}</div><div class="s">${esc(where)}</div>${note ? `<div class="s">${esc(note)}${moreBlock(rawOf(note))}</div>` : ''}${lockLines(i).map((t) => `<div class="s">${esc(t)}</div>`).join('')}</span><span class="rowend">${pill(p || ['muted', i.status])}</span></div>`;
@@ -2548,7 +2558,7 @@ views.result = () => {
     && r.quarantined + r.captured === op.items.length && !r.restored && !r.conflicts && !r.lost && !r.restoreFailed;
   const html = `<div class="col"><button class="link back" data-act="${backAction}">${ic('\uE76B')} ${historyBack ? S.historyBack : S.allPrograms}</button><div class="head">${clean ? `<span class="donemark">${ic('\uE73E')}</span>` : ''}<div><p class="eyebrow">${esc(S.resultEyebrow(op.app.displayName, fmtDate(op.createdMs)))}${op.forced ? ` ${pill(['warn', S.forcedPill])}` : ''}${op.native?.uninstallerMissing ? ` ${pill(['muted', S.noUninstallerOpPill])}` : ''}${pkgBack(op) ? ` ${pill(['accent', S.reinstalledPill])}` : ''}</p>
     <h1 class="display">${esc(S.opStatus[op.status] || op.status)}</h1>
-    <p class="subtitle">${esc(!op.backupDeleted && op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter((i) => i.quarantine || i.regBackup).length) : S.objects(op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
+    <p class="subtitle">${esc(!op.backupDeleted && op.items.some((i) => i.restore) ? S.restoredCounts(op.items.filter((i) => i.restore === 'restored').length, op.items.filter(hasBackup).length) : S.objects(op.items.length))}${op.statusDetail ? ` · ${esc(detailText(op.statusDetail))}` : ''}</p></div>
     </div>
     ${recoveryPanel(op, nRest, rsel.size)}${rpStrip(op)}${purgeStrip(op)}${pkgStrips2(op)}${intrStrip}${readOnly ? '' : locksStrip(op)}${restartStrip(op)}${rightsStrips(op, false).join('')}${denied}${sysRestored}${hint ? strip('info', S.rescanMayFind) : ''}${forcedStrip}${folderStrip}${iwAfterOk(op) ? iwBlock(`op:${op.id}`, true) : ''}${verCard}${pick ? `<div id="reslist" data-rove=".rhead input[data-act=rtoggle-group], .child input[data-act=rtoggle]">${groups}</div>` : groups}</div>`;
   return { html, bar };

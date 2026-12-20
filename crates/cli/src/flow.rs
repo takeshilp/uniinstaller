@@ -472,6 +472,13 @@ pub fn uninstall(ctx: &mut Ctx, o: &Opts) -> R<i32> {
 
 // ---------- review and apply ----------
 
+fn note_secondary(ctx: &mut Ctx, plan: &Plan, ids: &[String]) {
+    let (n, bytes) = select::count_size(plan, ids, |c| c.volume.is_some());
+    if n > 0 {
+        ctx.say(format!("{n} item(s) ({}) will stay in quarantine on the original drive. Unavailable drives stop the action.", size(bytes)));
+    }
+}
+
 /// The notes of one plan row (`i` is its index): every block, what a lift would do, the confirmation flags it needs, and the `no copy` and `user data` marks (docs/cli.md).
 fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool, mention_ids: &[String]) -> Vec<String> {
     let mut notes = vec![];
@@ -496,6 +503,9 @@ fn row_notes(i: usize, c: &Candidate, missing: bool, protected: bool, mention_id
         notes.push(format!("remove list entries: {}", entries.join(";")));
     } else if select::is_revert(c) {
         notes.push("revert: needs --confirm-reverts".into());
+    }
+    if c.volume.is_some() {
+        notes.push("quarantine on the original fixed NTFS drive. Restore requires that drive at its original letter".into());
     }
     if c.no_copy {
         notes.push("no copy: another drive, deleted for good and cannot be restored; needs --confirm-no-copy".into());
@@ -575,7 +585,7 @@ fn print_items(ctx: &Ctx, op: &Operation) {
     if select::no_copy_items(op) > 0 {
         ctx.say(select::no_copy_line(select::no_copy_items(op)));
     }
-    if op.items.iter().any(|i| i.quarantine.is_some() || i.reg_backup.is_some()) {
+    if op.items.iter().any(|i| i.has_backup()) {
         ctx.say(format!("to undo: uni history {} --out op.json, then uni restore {} --seen op.json", op.id, op.id));
     }
 }
@@ -654,6 +664,7 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     } else {
         select::apply_ids(plan, o.select.as_deref(), o.unblock.as_deref(), missing, select::rights_advice(Some(op.protected)), &ok)?
     };
+    note_secondary(ctx, plan, &ids);
     if o.seen.is_none() && !ctx.yes(&format!("Apply {} item(s)? [y/N] ", ids.len())) {
         return Err(refused("cancelled"));
     }
@@ -694,6 +705,7 @@ fn review_interactive(ctx: &mut Ctx, op_id: &str) -> R<i32> {
         ctx.note(format!("nothing is chosen by default; choose rows with: uni apply {op_id} --seen plan.json --select N,M"));
         return Ok(if skipped { ATTENTION } else { DONE });
     };
+    note_secondary(ctx, &plan, &ids);
     // services and tasks, and values put back, ask separately (the window's two dialogs)
     let (sys, rev, nc) = (
         plan.candidates.iter().any(|c| ids.contains(&c.id) && select::is_system(&c.target)),
@@ -742,7 +754,8 @@ pub fn history(ctx: &mut Ctx, o: &Opts) -> R<i32> {
         ctx.say(select::no_copy_line(select::no_copy_items(&op)));
     }
     for (i, it) in rows.iter().enumerate() {
-        ctx.say(format!("{:>3} {:?}\t{}", i + 1, it.status, select::target_text(&it.target)));
+        let note = if it.volume_backup.is_some() { " [original drive required]" } else { "" };
+        ctx.say(format!("{:>3} {:?}\t{}{note}", i + 1, it.status, select::target_text(&it.target)));
     }
     if let Some(p) = &o.out {
         Seen::history(&op).write(p)?;
@@ -919,7 +932,7 @@ mod tests {
             id: "x".into(), group: Group::Data, target: Target::Path { path: "C:\\x".into(), kind: PathKind::Dir }, size: 5,
             evidence: vec![Evidence { code: EvidenceCode::UserDataLikely, points: 0, detail: "saves".into() }],
             blocks: vec![Block { code: BlockCode::OutsideAllowedZone, detail: "first".into(), path: None }, Block { code: BlockCode::SharedWithOtherApp, detail: "second".into(), path: None }],
-            score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: true,
+            score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: true, volume: None,
         };
         let text = row_notes(2, &c, false, true, &[]).join(" | ");
         assert!(text.contains("OutsideAllowedZone: first") && text.contains("SharedWithOtherApp: second"), "every block: {text}");
@@ -934,7 +947,7 @@ mod tests {
             id: "x".into(), group: Group::Registry, size: 0,
             target: Target::RegValue { key: RegPath::new(Hive::Hkcu, View::V64, r"Software\Vendor"), name: "Path".into() },
             evidence: vec![], blocks: vec![], score: 45, tier: Tier::Review, selected: false,
-            ident: Ident::None {}, together: None, needs_rights: false, no_copy: false,
+            ident: Ident::None {}, together: None, needs_rights: false, no_copy: false, volume: None,
         };
         let ids = [c.id.clone()];
         assert!(row_notes(0, &c, false, false, &ids).join(" ").contains("publisher link unconfirmed"));

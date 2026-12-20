@@ -27,7 +27,10 @@ fn two() -> Option<Fixture> {
 }
 
 fn scanned(f: &Fixture) -> Operation {
-    let op = ops::begin(&f.env, NOTES, false).unwrap();
+    // An operation already begun on 0.18 must keep every D2 rule, including across rescans and retries.
+    let mut op = ops::begin(&f.env, NOTES, false).unwrap();
+    op.volume_policy = false;
+    ops::save(&f.env, &op).unwrap();
     let op = ops::run_native(&f.env, &op.id, &opts()).unwrap();
     ops::scan_leftovers(&f.env, &op.id).unwrap()
 }
@@ -169,7 +172,7 @@ fn interrupted(f: &Fixture, op: &mut Operation, c: &Candidate, tomb: &str) -> Pa
         at_ms: 5,
         restore_ms: None,
         displaced: None,
-        no_copy: Some(NoCopy { id, tomb: Some(tomb.into()) }),
+        volume_backup: None, no_copy: Some(NoCopy { id, tomb: Some(tomb.into()) }),
         unblocked_ms: None,
         payload_id: None,
         task_folder: None,

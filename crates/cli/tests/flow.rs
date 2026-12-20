@@ -363,6 +363,7 @@ fn the_default_skips_a_row_that_needs_its_flag_and_ends_with_3() {
     let mut o = f.load(&op);
     let c = o.plan.as_mut().unwrap().candidates.iter_mut().find(|c| matches!(&c.target, Target::Path { path, .. } if path.ends_with("config.ini"))).unwrap();
     c.no_copy = true;
+    o.volume_policy = false; // Recreate a plan from before per-volume quarantine.
     let file = match &c.target {
         Target::Path { path, .. } => path.clone(),
         _ => unreachable!(),
@@ -382,8 +383,9 @@ fn an_operation_of_only_no_copy_items_offers_no_restore() {
     assert_eq!(code(flow::review(&mut f.ctx(false, &[]), &Opts { out: Some(tok.clone()), ..opts(&[&op]) })), 0);
     let r = code(flow::apply(&mut f.ctx(false, &[]), &Opts { seen: Some(tok), confirm_system: true, confirm_reverts: true, ..opts(&[&op]) }));
     assert!(r == DONE || r == ATTENTION, "{r}");
-    // every item is rewritten as a deletion without a copy: nothing is backed up
+    // Every item is rewritten as a legacy D2 deletion: nothing is backed up.
     let mut o = f.load(&op);
+    o.volume_policy = false;
     for i in &mut o.items {
         i.quarantine = None;
         i.reg_backup = None;
@@ -422,4 +424,40 @@ fn an_environment_edit_uses_the_plan_token_without_a_trace_revert_confirmation()
     assert_eq!(code(flow::history(&mut ctx, &Opts { out: Some(history.clone()), ..opts(&[&id]) })), DONE);
     assert_eq!(code(flow::restore(&mut ctx, &Opts { seen: Some(history), ..opts(&[&id]) })), DONE);
     assert_eq!(registry::read_value(key, "Path").unwrap(), before);
+}
+
+#[test]
+fn secondary_quarantine_is_bound_to_the_review_and_restore_tokens_without_a_d2_flag() {
+    use uni_core::paths;
+    let mut f = Fx::private_volume();
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    if paths::file_id(data.path()).unwrap().volume == paths::file_id(&f.dir).unwrap().volume {
+        eprintln!("SKIPPED: two volumes required");
+        return;
+    }
+    f.env.data_dir = paths::canonical(data.path()).unwrap();
+    assert_eq!(uninstalled(&f, &[NOTES], |_| {}), DONE);
+    let id = f.only_op();
+    let mut ctx = f.ctx(false, &[]);
+    let plan = f.tok("review.json");
+    assert_eq!(code(flow::review(&mut ctx, &Opts { out: Some(plan.clone()), ..opts(&[&id]) })), DONE);
+    let scanned = f.load(&id);
+    let (index, row) = scanned.plan.as_ref().unwrap().candidates.iter().enumerate()
+        .find(|(_, c)| matches!(&c.target, Target::Path { path, .. } if path.ends_with("config.ini"))).unwrap();
+    assert!(row.volume.is_some() && !row.no_copy, "{:?}", row.blocks);
+    let Target::Path { path, .. } = &row.target else { unreachable!() };
+    let original = paths::file_id(path).unwrap();
+    let apply = Opts { seen: Some(plan), select: Some((index + 1).to_string()), ..opts(&[&id]) };
+    assert!(matches!(code(flow::apply(&mut ctx, &apply)), DONE | ATTENTION));
+    let moved = f.load(&id);
+    assert_eq!(moved.items.len(), 1);
+    assert!(moved.items[0].volume_backup.is_some() && moved.items[0].no_copy.is_none() && paths::absent(path));
+    let history = f.tok("history.json");
+    assert_eq!(code(flow::history(&mut ctx, &Opts { out: Some(history.clone()), ..opts(&[&id]) })), DONE);
+    let text = std::fs::read_to_string(&history).unwrap();
+    assert!(!text.contains("slot") && !text.contains("volumeBackup"));
+    let restore = Opts { seen: Some(history), ..opts(&[&id]) };
+    assert_eq!(code(flow::restore(&mut ctx, &restore)), DONE);
+    assert_eq!(paths::file_id(path).unwrap(), original);
+    assert_eq!(code(flow::restore(&mut ctx, &restore)), REFUSED);
 }

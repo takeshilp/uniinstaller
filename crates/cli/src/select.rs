@@ -125,7 +125,13 @@ pub fn lift_refusal(c: &Candidate) -> Option<&'static str> {
     if uni_core::safety::can_lift(c) {
         return None;
     }
-    Some(if c.blocks.iter().any(|b| b.code == BlockCode::NonCanonicalPath) { "its path does not name the object it seems to" } else { "it is on a drive that is not a local NTFS volume" })
+    Some(if c.blocks.iter().any(|b| b.code == BlockCode::NonCanonicalPath) {
+        "its path does not name the object it seems to"
+    } else if c.blocks.iter().any(|b| b.detail.starts_with("VOLUME_")) {
+        "safe quarantine is unavailable on this drive. Check the original fixed NTFS volume and its permissions"
+    } else {
+        "it is on a drive that is not a local NTFS volume"
+    })
 }
 
 pub struct Confirms {
@@ -199,8 +205,8 @@ fn retryable(i: &ItemRecord) -> bool {
         ItemStatus::AccessDenied | ItemStatus::Locked | ItemStatus::Changed => true,
         // a folder deleted part-way is back under its own name: a scan shows what is left, a retry would not
         ItemStatus::Failed => i.detail.as_deref() != Some(uni_core::ops::PARTLY_DELETED),
-        // a delete without a copy that stopped under its tomb: the retry finishes it
-        ItemStatus::InProgress => i.no_copy.is_some(),
+        // The core reconciles the recorded rename (or finishes a legacy D2 tomb) before retrying.
+        ItemStatus::InProgress => i.no_copy.is_some() || i.volume_backup.is_some() && i.restore_ms.is_none() && i.restore.is_none(),
         _ => false,
     }
 }
@@ -230,7 +236,7 @@ pub fn restorable(op: &Operation) -> Vec<&ItemRecord> {
     if op.backup_deleted.is_some() {
         return vec![];
     }
-    op.items.iter().filter(|i| (i.quarantine.is_some() || i.reg_backup.is_some()) && i.restore != Some(RestoreStatus::Restored)).collect()
+    op.items.iter().filter(|i| i.has_backup() && i.restore != Some(RestoreStatus::Restored)).collect()
 }
 
 #[cfg(test)]
@@ -254,7 +260,7 @@ mod tests {
             ident: Ident::None {},
             together: None,
             needs_rights: false,
-            no_copy: false,
+            no_copy: false, volume: None,
         }
     }
 
@@ -428,7 +434,7 @@ mod tests {
     fn retry_takes_a_stranded_no_copy_item_and_leaves_a_partly_deleted_one() {
         let item = |status, detail: Option<&str>, no_copy: bool| ItemRecord {
             candidate_id: "x".into(), target: path(r"D:\x"), status, detail: detail.map(Into::into), quarantine: None, size: None, reg_backup: None, restore: None, restore_detail: None, at_ms: 1,
-            restore_ms: None, displaced: None, no_copy: no_copy.then(|| NoCopy { id: FileId { volume: 1, index: 1 }, tomb: Some("~uni1".into()) }), unblocked_ms: None, payload_id: None, task_folder: None,
+            restore_ms: None, displaced: None, volume_backup: None, no_copy: no_copy.then(|| NoCopy { id: FileId { volume: 1, index: 1 }, tomb: Some("~uni1".into()) }), unblocked_ms: None, payload_id: None, task_folder: None,
         };
         assert!(retryable(&item(ItemStatus::InProgress, Some("PARTLY_DELETED"), true)), "stranded under its tomb: the retry finishes it");
         assert!(!retryable(&item(ItemStatus::InProgress, None, false)), "an interrupted ordinary item is recovered, not retried");

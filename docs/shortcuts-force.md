@@ -13,7 +13,8 @@ finder; the index and the other areas are in `docs/shortcuts.md`. Moved here unc
   7. Version info uses the first translation only; the main exe is the single exe in the folder or the one whose stem equals the folder's name.
   8. The identity check runs at begin; a program installed later around the folder is seen only by the usual scan and apply blocks.
   9. File-only identity has no neighbouring files; references are matched to the exact file only.
-  10. A forced folder on another drive: every file candidate on a local NTFS drive is a no-copy row (deleted without a backup, docs/no-copy.md), on another kind of drive it is Blocked `OtherVolume`; most portable programs on the owner's machine are on `D:`.
+  10. A forced folder on another drive follows the [secondary quarantine restrictions](volume-quarantine.md).
+      Unsafe drives and vaults stay blocked. A reserved vault cannot be the forced root.
   11. The name rule runs at begin only; the GUI hint is static and the review strip says when name search was skipped.
   12a. An exe whose sibling exes lack version info gives a file-only identity (`widen`); the user picks the folder to take it whole.
   12b. A listed program that owns the pick through none of its folder, its MSI components or a same-named shortcut is not seen.

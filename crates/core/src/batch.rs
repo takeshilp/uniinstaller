@@ -293,7 +293,7 @@ mod tests {
 
     fn op_with(run: Option<NativeRun>) -> Operation {
         Operation {
-            schema: SCHEMA,
+            schema: SCHEMA, volume_policy: false,
             id: "op-1".into(),
             created_ms: 1,
             app: InstalledApp {

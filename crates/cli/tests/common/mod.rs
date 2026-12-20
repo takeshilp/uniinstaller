@@ -24,7 +24,20 @@ pub struct Fx {
 
 impl Fx {
     pub fn new() -> Fx {
+        Self::seed(false)
+    }
+
+    pub fn private_volume() -> Fx {
+        Self::seed(true)
+    }
+
+    fn seed(private: bool) -> Fx {
         let t = tempfile::tempdir().unwrap();
+        if private {
+            // A temp folder with a broad inherited ACL cannot stand in for a trusted volume root.
+            let sid = uni_core::elevation::user_sid().unwrap();
+            store::create_secured(&t.path().join("sb"), &format!("O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})")).unwrap();
+        }
         let tag = format!("c{}_{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
         let env = sandbox::seed(&t.path().join("sb"), &tag).unwrap();
         let root = env.data_dir.parent().unwrap().to_path_buf();

@@ -78,7 +78,7 @@ mod tests {
             id: id.into(), group: Group::ProgramFiles, target: Target::Path { path: id.into(), kind: PathKind::File },
             size: 15, evidence: vec![], blocks: vec![], score: 40, tier: Tier::Review, selected: true,
             ident: Ident::File { id: FileId { volume: 1, index }, size: 15, mtime: 40 },
-            together: None, needs_rights: false, no_copy: false,
+            together: None, needs_rights: false, no_copy: false, volume: None,
         }
     }
 

@@ -147,22 +147,7 @@ Invoke-Native "$($sdk.FullName)\makeappx.exe" @('pack', '/o', '/d', $layout, '/p
 Invoke-Native "$($sdk.FullName)\makeappx.exe" @('bundle', '/o', '/d', $bundleDir, '/bv', '1.1.0.0', '/p', "$build\labprov.msixbundle")
 Invoke-Native "$($sdk.FullName)\signtool.exe" @('sign', '/fd', 'SHA256', '/f', "$sign\labstore.pfx", '/p', $pfxPass, "$build\labprov.msixbundle")
 
-# The product's own installer for the own-menu scenario (docs/explorer-menu.md). The updater artifacts are switched off for this build so that no signing key is
-# needed, and any signing key in this process's environment is removed first. This script never reads ~/.tauri and never runs the installer.
-if ($OwnSetup) {
-    $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-    foreach ($v in 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'TAURI_SIGNING_PRIVATE_KEY_PATH') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
-    $labConf = "$root\target\lab\tauri-lab.json"
-    Set-Content $labConf '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding ascii
-    $started = Get-Date
-    Push-Location $root
-    try { Invoke-Native 'npm.cmd' @('run', 'tauri', 'build', '--', '--bundles', 'nsis', '--config', $labConf) } finally { Pop-Location }
-    $setup = Get-ChildItem "$root\target\release\bundle\nsis\*-setup.exe" | Where-Object { $_.LastWriteTime -gt $started } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $setup) { throw 'the own installer was not built' }
-    Copy-Item $setup.FullName "$build\own-setup.exe"
-    # The release program file itself, for the portable scenario (docs/portable.md): a debug build never elevates, so the location rule is only reached by this one.
-    Copy-Item "$root\target\release\uniinstaller.exe" "$build\uniinstaller-release.exe"
-}
+if ($OwnSetup) { & "$PSScriptRoot\own-setup.ps1" -Stage $build }
 
 # Package-manager scenarios (docs/package-managers.md): Scoop's release zip and the Chocolatey nupkg, pinned by SHA-256 (taken from the downloads of 2026-12-12), downloaded
 # once into target\lab\cache\managers and copied into the build. The files are only copied to the guest; nothing is extracted or run on this machine.

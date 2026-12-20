@@ -1,7 +1,9 @@
 # Cleanup review in 0.16
 
 Development notes for [B-1 through B-4 and part of D-2](plan-after-0.15.md), 2026-12-20.
-The [safety rules](safety.md), [deletion without a copy](no-copy.md) and [backup retention](backups.md) still govern each operation.
+The [safety rules](safety.md) and [backup retention](backups.md) apply throughout.
+The 0.19 review shows [secondary quarantine](volume-quarantine.md) for new operations and retains
+[deletion without a copy](no-copy.md) warnings for older D2 operations.
 The native uninstaller's own changes are outside the review and the backup.
 
 ## What the user can check

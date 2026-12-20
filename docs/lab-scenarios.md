@@ -1,5 +1,7 @@
 # Lab scenarios
 
+See [`volume-quarantine`](lab-volumes.md) for the two fixed NTFS drives and the strict host checks.
+
 What each Windows Sandbox lab scenario and analyzer rule proves, with the measured runs. The commands, the guard, the host and guest split and the snapshots are in `docs/lab.md`. The scenarios of the store probe, helper, restore point, other users, RedirectionGuard, signatures and portable mode are in `docs/lab-scenarios-security.md`.
 
 - Trace rules (`analyze.ps1`, trace scenarios): 15a ERROR when `trace.json` is missing or not linked to the target; 15b FAIL when an owned leftover that

@@ -2,6 +2,9 @@
 
 The lab that runs real installers inside Windows Sandbox: the commands, the guard, the host and guest split, snapshots and tracing. The scenarios and analyzer rules are in `docs/lab-scenarios.md`, for the store probe, helper, restore point, other users, RedirectionGuard, signatures and portable mode in `docs/lab-scenarios-security.md` and, for Store packages, launchers, the startup manager and browser extensions, in `docs/lab-scenarios-managers.md`.
 
+[Two-volume quarantine](lab-volumes.md) covers the protected and user stores, losing or replacing a disk,
+a full journal, interrupted moves, retention of backups after uninstall and a portable launch.
+
 ## When to run the lab
 Keep lab runs to a minimum (owner's rule, 2026-11-28). Prove everything that fixtures can prove with `cargo test`, the fixture sandbox
 (`UNIINSTALLER_SANDBOX`) and the read-only real-system checks. This rule goes into every plan and agent prompt.

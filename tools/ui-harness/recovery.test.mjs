@@ -70,3 +70,15 @@ test('a missing, duplicate, superseded or unrequested record cannot authorize a 
   assert.equal(checkedSelection(snapshot, ['file', 'task'], { ...sample, uses: [{ from: 'task', to: 'unknown' }] }), null);
   assert.equal(checkedSelection(snapshot, ['file', 'task'], null), null);
 });
+
+test('volume backups recheck without a client-supplied path, old D2 and stale stamps are rejected', () => {
+  const item = { candidateId: 'disk', atMs: 21, volumeBackup: { slot: 'private' } };
+  const operation = { ...op, items: [item] };
+  const result = { needs: [], uses: [], rows: [{ id: 'disk', atMs: 21, state: 'unavailable', reason: 'volumeOffline' }] };
+  assert.deepEqual(checkedSelection(operation, ['disk'], result).ready, []);
+  result.rows[0] = row('disk', 21);
+  assert.deepEqual(checkedSelection(operation, ['disk'], result).ready, ['disk']);
+  for (const change of [{ atMs: 22 }, { volumeBackup: null }, { noCopy: {} }, { restore: 'restored' }]) {
+    assert.equal(checkedSelection({ ...operation, items: [{ ...item, ...change }] }, ['disk'], result), null);
+  }
+});

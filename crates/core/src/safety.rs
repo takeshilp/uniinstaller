@@ -112,8 +112,8 @@ pub fn default_selected(tier: Tier) -> bool {
     tier != Tier::Blocked
 }
 
-/// A block no lift ever passes: the path does not name the object it seems to (`NonCanonicalPath`), or the object lies on a drive that is not a local NTFS volume
-/// (`OtherVolume`; the identity and lock facts the delete relies on do not hold there). docs/safety.md "Lifting a block by hand".
+/// A path alias (`NonCanonicalPath`), unsafe store or unsupported volume (`OtherVolume`) always stops a lift.
+/// See docs/safety.md "Lifting a block by hand".
 pub fn never_lifted_code(code: BlockCode) -> bool {
     matches!(code, BlockCode::NonCanonicalPath | BlockCode::OtherVolume)
 }
@@ -349,6 +349,9 @@ pub fn text_refers_to(text: &str, dir: &Path) -> bool {
 pub fn path_blocks(env: &Env, path: &Path, group: Group, install_dir: Option<&Path>, anchors: &Anchors) -> Vec<Block> {
     let mut out = Vec::new();
     let mut add = |code, detail: String| out.push(Block { code, detail, path: None });
+    if crate::volume::reserved(path) {
+        add(BlockCode::OtherVolume, crate::volume::UNSAFE.into());
+    }
     match real_folders() {
         Err(e) => add(BlockCode::Unverifiable, format!("real system folders unavailable: {e}")),
         Ok(real) => {

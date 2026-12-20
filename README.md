@@ -9,6 +9,7 @@ The Russian interface supports the keyboard and Windows light, dark and contrast
 The [0.16 development build](docs/review.md) adds a recovery summary, searchable reasons and a comparison after rescanning.
 The [0.17 development build](docs/recovery.md) adds history filters, backup dates and a read-only check before restore.
 The [0.18 development build](docs/performance.md) speeds up large lists and lets you cancel a preview with Escape.
+The [0.19 development build](docs/volume-quarantine.md) keeps recoverable files on their original fixed NTFS drive.
 
 ## Safety model
 - The program's uninstaller and the cleanup are separate decisions. [Unblocked leftovers](docs/safety.md) normally start
@@ -20,7 +21,9 @@ The [0.18 development build](docs/performance.md) speeds up large lists and lets
   Uniinstaller protects its own stores. [Other users' profiles](docs/profiles.md) are report-only.
 - Same-volume files go to quarantine and still occupy disk space. Registry and system changes have structured backups.
   Restore from History while a [backup](docs/backups.md) remains available. The default retention is 90 days and is configurable.
-  **Files on another local NTFS volume can be [deleted permanently](docs/no-copy.md)** after a separate confirmation.
+  On a second drive, new 0.19 operations require safe local fixed NTFS storage. An unavailable drive stops the action.
+  Keep the original drive and operation journal for recovery. Uninstalling Uniinstaller leaves the backups in place.
+  The public 0.15.0 build and existing [D2 operations](docs/no-copy.md) can still delete these files permanently after separate confirmation.
 - [Current-user Store removal](docs/store-apps.md) and [changing provisioning for new users](docs/provisioned.md) are separate.
   Reversing a provisioning change depends on Windows retaining the necessary package files.
 

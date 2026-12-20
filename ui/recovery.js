@@ -22,11 +22,13 @@ export function historyMatches(h, q, store, filter, window) {
   return !!op?.recovery?.[filter];
 }
 
+export const hasBackup = (i) => !!(i.quarantine || i.volumeBackup || i.regBackup);
+
 // Validate both ends of a dependency against the operation the user saw. Never accept a stale stamp supplied by a fresh preview.
 export function checkedSelection(op, ids, result) {
   if (!result || ![result.rows, result.needs, result.uses].every(Array.isArray) || !ids.length) return null;
   const { rows, needs, uses } = result;
-  const records = new Map(op.items.filter((i) => (i.quarantine || i.regBackup) && i.restore !== 'restored' && !i.noCopy).map((i) => [i.candidateId, i]));
+  const records = new Map(op.items.filter((i) => hasBackup(i) && i.restore !== 'restored' && !i.noCopy).map((i) => [i.candidateId, i]));
   const requested = new Set(ids);
   const added = new Set(needs.map((l) => l.to));
   const checked = new Map(rows.map((r) => [r.id, r]));

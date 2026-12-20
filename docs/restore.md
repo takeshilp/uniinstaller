@@ -21,7 +21,11 @@ For the 0.17 history filters, preflight, actual outcomes and retention decision,
   interruption") only when its payload is gone and the object at the original path has the saved payload ID or a matching ID from a legacy plan that predates the item. Registry, service and task items settle when they are restored again.
 - **Status.** A mixed operation is `PartiallyRestored` with `SOME_RESTORED`; `restore_done(op)` (every item with a backup has an outcome) gates `close_and_retry`, `remind_after_reboot(on)` and the GUI's locks strip.
   The restart marker is kept in a mixed operation (restoring some items does not cancel the request to retry the locked ones after a restart) and cleared only when `restore_done` holds after a restore.
-- **No-copy items.** A path deleted without a copy (`ItemRecord.noCopy`, docs/no-copy.md) has no backup: it is in no restore list, and `restore_done` ignores it. When everything else is restored the operation is `PartiallyRestored` with `NO_COPY_LEFT` (never `Restored`); an operation of only such items offers no restore at all (`uni restore` exits 2 with "N item(s) were deleted without a backup and cannot be restored", `uni history` prints the same line). They never age out a backup (`retention_from` needs a restorable item).
+- **[Secondary quarantine](volume-quarantine.md).** Check the volume and vault first. Reopen the original parent
+  by identity and require a free name. An occupied directory is a conflict, even if it is empty.
+  No secondary directory merge or empty ancestor creation is permitted. A disconnected drive blocks a restore
+  of that selection. After reconnect, check again. A separate available item can still be selected on its own.
+- **Legacy no-copy items.** A path deleted without a copy (`ItemRecord.noCopy`, docs/no-copy.md) has no backup: it is in no restore list, and `restore_done` ignores it. When everything else is restored the operation is `PartiallyRestored` with `NO_COPY_LEFT` (never `Restored`); an operation of only such items offers no restore at all (`uni restore` exits 2 with "N item(s) were deleted without a backup and cannot be restored", `uni history` prints the same line). They never age out a backup (`retention_from` needs a restorable item).
 - **Locking.** Every restore write takes the per-operation lock. A second writer gets `OP_BUSY` after 2 seconds.
   The read-only check does not create a lock file or settle an interrupted operation.
 - **Helper.** `Request::RestoreItems { op_id, items }` still carries IDs and stamps only. Tauri `restore` and `restore_check`

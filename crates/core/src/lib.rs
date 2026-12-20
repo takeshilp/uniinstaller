@@ -45,6 +45,7 @@ pub mod sig;
 pub mod shortcuts;
 pub mod startup;
 pub mod store;
+pub mod volume;
 pub mod sysobj;
 pub mod trace;
 pub mod usage;

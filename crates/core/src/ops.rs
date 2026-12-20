@@ -22,6 +22,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 mod history;
+use crate::volume;
 use history::history_while_current;
 mod broken;
 pub use broken::*;
@@ -201,14 +202,19 @@ pub fn save(env: &Env, op: &Operation) -> Result<()> {
         stored.recovery = None;
         &stored
     } else { op };
+    let journal_error = |e: std::io::Error| {
+        if op.schema == VOLUME_SCHEMA && matches!(e.raw_os_error(), Some(39 | 112)) {
+            Error(volume::NO_SPACE.into())
+        } else { Error::from(e) }
+    };
     let dir = op_dir(env, &op.id);
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(&dir).map_err(journal_error)?;
     let tmp = dir.join("manifest.json.tmp");
-    let mut f = fs::File::create(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(op)?.as_bytes())?;
-    f.sync_all()?;
+    let mut f = fs::File::create(&tmp).map_err(journal_error)?;
+    f.write_all(serde_json::to_string_pretty(op)?.as_bytes()).map_err(journal_error)?;
+    f.sync_all().map_err(journal_error)?;
     drop(f);
-    fs::rename(&tmp, manifest_path(env, &op.id))?;
+    fs::rename(&tmp, manifest_path(env, &op.id)).map_err(journal_error)?;
     Ok(())
 }
 
@@ -223,9 +229,10 @@ fn parse_manifest(op_id: &str, text: &str) -> Result<Operation> {
     if op.id != op_id {
         return Err(Error("manifest id does not match its folder".into()));
     }
-    if op.schema > PROVISION_SCHEMA {
+    if op.schema > VOLUME_SCHEMA {
         return Err(Error("written by a newer version of Uniinstaller".into()));
     }
+    crate::volume::validate(&op)?;
     Ok(op)
 }
 
@@ -418,7 +425,7 @@ pub fn preview_while_current(env: &Env, app_id: &str, stop: &AtomicBool) -> Resu
             return Err(e);
         }
     };
-    let mut plan = crate::scan::scan_pre(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None, None, &[], &[], &[], pre, false)?;
+    let mut plan = crate::scan::scan_pre(env, &d.app, d.launch.as_ref(), &others, true, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, None, None, &[], &[], &[], pre, false, true)?;
     crate::read_checkpoint(stop)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
@@ -469,6 +476,7 @@ fn strip_target(t: &mut Target) {
 fn strip_plan(p: &mut Plan) {
     for c in &mut p.candidates {
         c.ident = strip_payloads(&c.ident);
+        c.volume = None;
         strip_target(&mut c.target);
     }
 }
@@ -505,6 +513,7 @@ pub fn export_op(env: &Env, op: Operation) -> Result<PathBuf> {
     let mut op = recovery::present(op, protected);
     for i in &mut op.items {
         i.payload_id = None;
+        i.volume_backup = None;
         i.reg_backup = None;
         strip_target(&mut i.target);
     }
@@ -630,7 +639,7 @@ pub fn review_probe(env: &Env, app_id: &str) -> Result<Plan> {
     let (others, unread) = others(env, &d.app)?;
     let tr = trace::find_for(env, &d.app, false);
     let ext_ids = c.ext_ids.unwrap_or_default();
-    let mut plan = crate::scan::scan_pre(env, &d.app, Some(&launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, c.msi.as_ref(), c.inno.as_ref(), &c.links, &ext_ids, &c.aumids, pre, false)?;
+    let mut plan = crate::scan::scan_pre(env, &d.app, Some(&launch), &others, false, tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j), None, c.msi.as_ref(), c.inno.as_ref(), &c.links, &ext_ids, &c.aumids, pre, false, true)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     Ok(plan)
@@ -669,6 +678,7 @@ fn create_with(env: &Env, app: InstalledApp, launch: Launch, forced: Option<Forc
         ms += 1;
     }
     let mut op = Operation {
+        volume_policy: !app.id.starts_with(provision::PROV_ID),
         schema: if app.id.starts_with(provision::PROV_ID) { PROVISION_SCHEMA } else if crate::manager::is_manager_id(&app.id) { MANAGER_SCHEMA } else { SCHEMA },
         id: format!("op-{ms}"),
         created_ms: ms,
@@ -1011,7 +1021,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     // files are gone (its facts stay on the plan for display either way).
     let leftovers_only = native.as_ref().is_some_and(|n| n.uninstaller_missing);
     let journal = tr.as_ref().filter(|(_, u)| u.trusted).map(|(j, _)| j).filter(|_| !(leftovers_only && crate::scan::leftovers_folder_present(env, &op.app, &op.launch)));
-    let mut plan = crate::scan::scan_pre(env, &op.app, Some(&op.launch), &others, false, journal, op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids, &op.aumids, pre, leftovers_only)?;
+    let mut plan = crate::scan::scan_pre(env, &op.app, Some(&op.launch), &others, false, journal, op.forced.as_ref(), op.msi.as_ref(), op.inno.as_ref(), &op.links, &op.ext_ids, &op.aumids, pre, leftovers_only, op.volume_policy)?;
     plan.trace = tr.map(|(_, u)| u);
     note_unread(&mut plan, unread);
     plan.still_running = native.iter().flat_map(|n| &n.processes).filter(|p| alive(p)).map(|p| p.image.clone()).collect();
@@ -1019,6 +1029,7 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
     if let Some(old) = &op.plan {
         plan.created_ms = plan.created_ms.max(old.created_ms + 1);
     }
+    if plan.schema == VOLUME_SCHEMA { op.schema = VOLUME_SCHEMA; }
     op.plan = Some(plan);
     // The rescan happened: the hint that one may find more must not outlive it.
     if let Some(v) = &mut op.verify {
@@ -1039,8 +1050,10 @@ pub fn scan_leftovers(env: &Env, op_id: &str) -> Result<Operation> {
 pub(crate) const CANNOT_LOOK_BACKUP: &str = "cannot look at the backup";
 pub(crate) const CANNOT_LOOK_ORIGINAL: &str = "cannot look at the original location";
 
-fn is_final(s: ItemStatus) -> bool {
-    matches!(s, ItemStatus::Removed | ItemStatus::NotFound | ItemStatus::Reverted)
+fn is_final(i: &ItemRecord) -> bool {
+    // Even an unconfirmed rename is closed to apply once the user started returning its payload.
+    matches!(i.status, ItemStatus::Removed | ItemStatus::NotFound | ItemStatus::Reverted)
+        || i.volume_backup.is_some() && (i.restore_ms.is_some() || i.restore.is_some())
 }
 
 /// A service or task that cannot be read counts as existing (fail closed): nothing is then reported as "already gone".
@@ -1110,6 +1123,9 @@ fn recover_in_progress(env: &Env, op: &mut Operation) {
         let done = match &i.target {
             // a delete without a copy is closed only when the original is certainly gone and so is its tomb (this never deletes a tomb: `finish_tombs`
             // does, inside an apply of the operation)
+            Target::Path { .. } if i.volume_backup.is_some() => {
+                matches!(volume::position(env, &op.id, i, env.protected), Ok(volume::Position::Stored))
+            }
             Target::Path { path, .. } if i.no_copy.is_some() => {
                 let tomb_gone = match i.no_copy.as_ref().and_then(|n| n.tomb.as_deref()) {
                     Some(t) => tomb_name_ok(t) && path.parent().is_some_and(|d| paths::look_link(&d.join(t)) == paths::Look::Absent),
@@ -1156,7 +1172,8 @@ pub const DATA_VOLUME_UNKNOWN: &str = "DATA_VOLUME_UNKNOWN";
 pub(crate) enum Branch {
     /// Moved into the operation's quarantine, as always.
     Quarantine,
-    /// Deleted for good: another local NTFS volume, and the plan row said so.
+    Secondary,
+    /// Deleted for good: another local NTFS volume, and the legacy plan row said so.
     NoCopy,
     /// The row's volume changed since the scan: the user has not seen a no-copy row; scan again.
     Unseen,
@@ -1269,8 +1286,7 @@ fn outside_sandbox(env: &Env, t: &Target) -> bool {
     }
 }
 
-/// The blocks a lift never lifts, in a plan row or live: the path does not name the object it seems to (`NonCanonicalPath`), or the object lies on another drive
-/// that is not a local NTFS volume (`OtherVolume`; the identity and lock facts the delete relies on do not hold there).
+/// Neither a path that does not name the expected object nor an unsafe or unsupported volume can be lifted.
 fn never_lifted(blocks: &[Block]) -> Option<&Block> {
     blocks.iter().find(|b| crate::safety::never_lifted_code(b.code))
 }
@@ -1356,12 +1372,26 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         return Err(Error(crate::manager::MANAGER_RECORD_SPLIT.into()));
     }
 
+    // A disconnected or replaced volume stops the selection before the first write. A pending
+    // slot may only be replaced if we can still prove that its move never happened.
+    for c in &chosen {
+        if let Some(i) = op.items.iter().find(|i| i.candidate_id == c.id) {
+            if is_final(i) { continue; }
+            if i.volume_backup.is_some() && (i.target != c.target || volume::position(env, op_id, i, env.protected)? != volume::Position::Original) {
+                return Err(Error(volume::MODIFIED.into()));
+            }
+        }
+        if let Some(source) = &c.volume && (!plan_blocked(c) || lifted(c)) {
+            volume::preflight(env, &c.target, source)?;
+        }
+    }
+
     let qdir = op_dir(env, op_id).join("q");
     let mut moved: Vec<PathBuf> = Vec::new();
     finish_tombs(&mut op, &chosen, &mut moved);
     for c in chosen {
         if let Some(i) = op.items.iter_mut().find(|i| i.candidate_id == c.id) {
-            if is_final(i.status) {
+            if is_final(i) {
                 continue;
             }
             // An interrupted registry write may already have run. If a third value has since
@@ -1394,7 +1424,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             at_ms: old_at.map_or_else(now_ms, |o| now_ms().max(o + 1)),
             restore_ms: None,
             displaced: None,
-            no_copy: None,
+            volume_backup: None, no_copy: None,
             unblocked_ms: None,
             payload_id: None,
             task_folder: None,
@@ -1419,7 +1449,11 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             // A vanished value is a change, not "already gone": the previous value is never written into a missing value.
             refuse(&mut rec, ItemStatus::Changed, "the value no longer exists; the previous value was not written".into());
         } else if !target_exists(env, &c.target) {
-            refuse(&mut rec, ItemStatus::NotFound, "already gone".into());
+            if c.volume.is_some() {
+                refuse(&mut rec, ItemStatus::Changed, volume::DIFFERENT.into());
+            } else {
+                refuse(&mut rec, ItemStatus::NotFound, "already gone".into());
+            }
         } else if let Some(why) = if startup_op { crate::startup::revived(env, &c.id)? } else { None } {
             refuse(&mut rec, ItemStatus::Blocked, format!("{:?}: {why}", BlockCode::AppStillInstalled));
         } else {
@@ -1452,18 +1486,27 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                         }
                         if let (Target::Path { path, .. }, Some(id)) = (&c.target, path_id(&ident)) {
                             let differs = matches!(&sctx.data_volume, Ok(v) if *v != id.volume);
-                            route = no_copy_branch(id.volume, &sctx.data_volume, c.no_copy, differs && paths::local_ntfs_at(path));
+                            route = if c.volume.is_some() {
+                                if differs && op.volume_policy { Branch::Secondary } else { Branch::Refused(volume::DIFFERENT) }
+                            } else {
+                                no_copy_branch(id.volume, &sctx.data_volume, !op.volume_policy && c.no_copy, differs && paths::local_ntfs_at(path))
+                            };
                             match &route {
                                 Branch::Unseen => refuse(&mut rec, ItemStatus::Changed, NO_COPY_UNSEEN.into()),
                                 Branch::Refused(why) => refuse(&mut rec, ItemStatus::Blocked, (*why).into()),
                                 // a sandbox run deletes without a copy only inside its own root (the same scope as a lift)
-                                Branch::NoCopy if outside_sandbox(env, &c.target) => refuse(&mut rec, ItemStatus::Blocked, OUTSIDE_SANDBOX.into()),
+                                Branch::NoCopy | Branch::Secondary if outside_sandbox(env, &c.target) => refuse(&mut rec, ItemStatus::Blocked, OUTSIDE_SANDBOX.into()),
                                 _ => {}
                             }
                         }
                     }
                 }
             }
+        }
+        // The disk can disappear between two items. A negative existence or safety check is not
+        // proof of an absent source. Keep a pending slot and stop before replacing its record.
+        if rec.status != ItemStatus::InProgress && (!plan_blocked(c) || is_lift) && let Some(source) = &c.volume {
+            volume::preflight(env, &c.target, source)?;
         }
         // The lift is on the record only once every check passed (and only for this plan), so a refused one leaves nothing for a retry to honour.
         if is_lift && rec.status == ItemStatus::InProgress {
@@ -1492,6 +1535,12 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 let id = path_id(&ident).expect("the route needs an identity");
                 rec.no_copy = Some(NoCopy { id, tomb: (*kind == PathKind::Dir).then(|| tomb_name(idx)) });
             }
+            Target::Path { .. } if route == Branch::Secondary => {
+                let source = c.volume.as_ref().ok_or_else(|| Error(volume::UNSAFE.into()))?;
+                rec.volume_backup = Some(volume::prepare(env, op_id, &c.target, source)?);
+                rec.payload_id = path_id(&ident);
+                rec.size = Some(c.size);
+            }
             Target::Path { path, .. } => {
                 fs::create_dir_all(&qdir)?;
                 let name = path.file_name().map(|n| safe_file_name(&n.to_string_lossy())).unwrap_or_default();
@@ -1502,6 +1551,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             Target::RegKey { .. } | Target::RegValue { .. } | Target::RegRevert { .. } | Target::Service { .. } | Target::Task { .. } | Target::FirewallRule { .. } => rec.reg_backup = Some(ident.clone()),
         }
         op.items[idx] = rec.clone();
+        if route == Branch::Secondary { volume::validate(&op)?; }
         save(env, &op)?;
         if mention_ids.contains(&c.id) && !crate::mentions::review::unchanged(&c.target, &ident) {
             rec.reg_backup = None;
@@ -1515,6 +1565,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         let mut changed = false;
         let mut gone = paths::Gone::Done;
         let result: std::io::Result<()> = match &c.target {
+            Target::Path { .. } if route == Branch::Secondary => volume::place(env, op_id, &rec),
             Target::Path { path, .. } if route == Branch::NoCopy => {
                 let n = rec.no_copy.as_ref().expect("set above");
                 paths::delete_checked(path, n.id, n.tomb.as_deref().map(std::ffi::OsStr::new)).map(|g| gone = g)
@@ -1569,7 +1620,9 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             }
             Ok(()) => {
                 rec.status = if matches!(c.target, Target::RegRevert { .. }) { ItemStatus::Reverted } else { ItemStatus::Removed };
-                if let Target::Path { path, .. } = &c.target {
+                // Keep the original secondary parent for an identity-bound restore. Never prune by a drive
+                // letter which could have been reassigned after the verified move.
+                if route != Branch::Secondary && let Target::Path { path, .. } = &c.target {
                     moved.push(path.clone());
                 }
                 if deferred {
@@ -1577,6 +1630,20 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
                 }
                 if rec.no_copy.is_some() {
                     rec.detail = Some(DELETED_NO_COPY.into());
+                }
+            }
+            Err(e) if route == Branch::Secondary => {
+                // Keep an ambiguous move durable even if the device disappears before the error is reported.
+                // No retry may drop this slot until the same original is positively identified.
+                rec.detail = Some(e.to_string());
+                match volume::position(env, op_id, &rec, env.protected) {
+                    Ok(volume::Position::Original) => {
+                        rec.status = io_status(&e);
+                        rec.volume_backup = None;
+                        rec.payload_id = None;
+                    }
+                    Ok(volume::Position::Stored) => rec.status = ItemStatus::Removed,
+                    Err(why) => rec.detail = Some(why.0),
                 }
             }
             Err(e) => {
@@ -1593,8 +1660,9 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
         rec.at_ms = now_ms().max(rec.at_ms + 1);
         op.items[idx] = rec;
         // A plain success rides on the next save (`recover_in_progress` closes it after a crash); any other outcome cannot be reconstructed.
-        if !settled {
+        if !settled || route == Branch::Secondary {
             save(env, &op)?;
+            if route == Branch::Secondary && !settled { break; }
         }
     }
     save(env, &op)?; // every outcome on disk before the slower verify
@@ -1849,7 +1917,7 @@ pub const PURGE_FAILED: &str = "cannot delete the backup: ";
 
 /// Whether the record still lists a quarantine payload or a registry, service or task backup.
 pub fn has_backup(op: &Operation) -> bool {
-    op.items.iter().any(|i| i.quarantine.is_some() || i.reg_backup.is_some())
+    op.items.iter().any(|i| i.has_backup())
 }
 
 /// What the payloads still listed take: their scan sizes (no disk access), for items moved into quarantine and not restored.
@@ -1858,7 +1926,7 @@ pub fn has_backup(op: &Operation) -> bool {
 // shortcut: the fresh data folder a package swap moved into the backup (`displaced`) is not counted; walk `q` if exact numbers matter.
 pub fn backup_bytes(op: &Operation) -> u64 {
     let planned = |id: &str| op.plan.as_ref().and_then(|p| p.candidates.iter().find(|c| c.id == id)).map_or(0, |c| c.size);
-    op.items.iter().filter(|i| i.quarantine.is_some() && i.restore != Some(RestoreStatus::Restored)).map(|i| i.size.unwrap_or_else(|| planned(&i.candidate_id))).sum()
+    op.items.iter().filter(|i| i.has_payload() && i.restore != Some(RestoreStatus::Restored)).map(|i| i.size.unwrap_or_else(|| planned(&i.candidate_id))).sum()
 }
 
 /// A purged operation (backup deleted, or being deleted) takes no further step.
@@ -1899,19 +1967,35 @@ fn purge_loaded(env: &Env, op_id: &str, mut op: Operation) -> Result<Operation> 
     if on_disk && !paths::is_plain_dir_at(&q) {
         return Err(Error(BACKUP_ALIASED.into()));
     }
+    // Validate every independent volume before making a purge irreversible. A missing/replaced
+    // drive leaves the operation restorable and the other backups untouched.
+    for i in op.items.iter().filter(|i| i.volume_backup.is_some()) {
+        volume::purge(env, op_id, i, false)?;
+    }
     if op.backup_deleted.is_none() {
         recover_in_progress(env, &mut op);
-        recover_interrupted(&mut op);
+        recover_interrupted(env, &mut op);
         op.backup_deleted = Some(now_ms());
         op.continue_after_reboot = None;
         (op.status, op.status_detail) = overall_status(&op);
         save(env, &op)?;
+    }
+    for idx in 0..op.items.len() {
+        let Some(b) = op.items[idx].volume_backup.as_mut() else { continue };
+        if !b.purging {
+            b.purging = true;
+            save(env, &op)?;
+        }
+        volume::purge(env, op_id, &op.items[idx], true)?;
+        // Until the final save keep every intent. Retrying after a crash rechecks the same vault,
+        // never assumes a missing disk or a new occupant means success.
     }
     if on_disk {
         fs::remove_dir_all(&q).map_err(|e| Error(if e.raw_os_error() == Some(5) { PURGE_DENIED.into() } else { format!("{PURGE_FAILED}{e}") }))?;
     }
     for i in &mut op.items {
         i.quarantine = None;
+        i.volume_backup = None;
         i.payload_id = None;
         i.displaced = None;
         i.reg_backup = None;
@@ -1940,7 +2024,7 @@ pub(crate) fn retention_from(op: &Operation, written_ms: u64) -> Option<u64> {
     if op.backup_deleted.is_some() {
         return None;
     }
-    let restorable = op.items.iter().any(|i| (i.quarantine.is_some() || i.reg_backup.is_some()) && i.restore != Some(RestoreStatus::Restored));
+    let restorable = op.items.iter().any(|i| i.has_backup() && i.restore != Some(RestoreStatus::Restored));
     let in_flight = op.status == OpStatus::Running
         || op.continue_after_reboot.is_some()
         || op.items.iter().any(|i| i.status == ItemStatus::InProgress || restore_interrupted(i));
@@ -2021,7 +2105,7 @@ pub const RESTORED_WITH_KEY: &str = "came back with its key";
 
 /// Whether the record lists a quarantine payload or a registry, service or task backup.
 fn backed_up(i: &ItemRecord) -> bool {
-    i.no_copy.is_none() && (i.quarantine.is_some() || i.reg_backup.is_some())
+    i.no_copy.is_none() && i.has_backup()
 }
 
 /// Restore order: paths shallow first (a folder before the files inside it), then keys shallow first, then values and reverts, then services
@@ -2195,6 +2279,18 @@ fn absent_payload(op: &Operation, item: &ItemRecord, path: &Path) -> (RestoreSta
 fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir: Option<&Path>) -> Option<(RestoreStatus, Option<String>)> {
     let item = op.items[idx].clone();
     match &item.target {
+        Target::Path { path, .. } if item.volume_backup.is_some() => {
+            let group = restore_group(env, op, &item.candidate_id, path);
+            if let Some(why) = restore_block(env, path, group, install_dir, Some(op), item.unblocked_ms.is_some()) {
+                return Some((RestoreStatus::Failed, Some(why)));
+            }
+            Some(match volume::restore(env, &op.id, &item) {
+                Ok(()) => (RestoreStatus::Restored, None),
+                Err(e) if e.0 == volume::OCCUPIED => (RestoreStatus::Conflict, Some(e.0)),
+                Err(e) if e.0 == volume::MISSING => (RestoreStatus::Missing, Some(e.0)),
+                Err(e) => (RestoreStatus::Failed, Some(e.0)),
+            })
+        }
         Target::Path { path, .. } => match &item.quarantine {
             None => None,
             Some(q) => {
@@ -2246,10 +2342,13 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
 /// reinstall put a new file there) or anything else: it stays interrupted and is restored again, which compares first.
 // shortcut: only path items are settled from the disk (FileId against the plan's candidate); an interrupted registry, service or task item
 // settles when it is restored again (it compares first); upgrade: compare captures here.
-fn recover_interrupted(op: &mut Operation) {
+fn recover_interrupted(env: &Env, op: &mut Operation) {
     let settled: Vec<usize> = (0..op.items.len())
         .filter(|&n| {
             let i = &op.items[n];
+            if i.volume_backup.is_some() {
+                return restore_interrupted(i) && matches!(volume::position(env, &op.id, i, env.protected), Ok(volume::Position::Original));
+            }
             let (Target::Path { path, .. }, Some(q)) = (&i.target, &i.quarantine) else { return false };
             restore_interrupted(i)
                 && paths::look_link(q) == paths::Look::Absent
@@ -2293,8 +2392,18 @@ fn settle_in_key(op: &mut Operation, key: &RegPath, chosen: &[usize], now: u64) 
 fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> Result<Operation> {
     let install_dir: Option<PathBuf> = op.plan.as_ref().filter(|p| matches!(p.install_dir_status, DirStatus::Confirmed {})).and_then(|p| p.install_dir.clone());
     let q_root = op_dir(env, &op.id).join("q");
+    // Never start restoring the rest of a selection on evidence from an unavailable drive.
+    for idx in &sel {
+        let item = &mut op.items[*idx];
+        if item.volume_backup.is_some() && volume::position(env, &op.id, item, env.protected)? == volume::Position::Stored
+            && item.status == ItemStatus::InProgress
+        {
+            item.status = ItemStatus::Removed;
+            item.detail = Some("recovered after an interruption".into());
+        }
+    }
     let interrupted: Vec<usize> = (0..op.items.len()).filter(|&i| restore_interrupted(&op.items[i])).collect();
-    recover_interrupted(&mut op);
+    recover_interrupted(env, &mut op);
     let mut sel: Vec<usize> = sel.into_iter().filter(|&i| op.items[i].restore != Some(RestoreStatus::Restored)).collect();
     // The data item of a package that is not installed (or runs) is skipped, not marked: it stays open until the app is back (D5).
     if sel.iter().any(|&i| package::is_data_item(&op, i)) && package::data_waits(env, &op).is_some() {
@@ -2334,8 +2443,11 @@ fn restore_locked(env: &Env, mut op: Operation, sel: Vec<usize>, all: bool) -> R
         }
         op.items[idx].restore = Some(st);
         op.items[idx].restore_detail = detail;
-        if st != RestoreStatus::Restored {
+        if st != RestoreStatus::Restored || op.items[idx].volume_backup.is_some() {
             save(env, &op)?;
+            if op.items[idx].volume_backup.is_some() && matches!(st, RestoreStatus::Failed | RestoreStatus::Missing) {
+                break;
+            }
         } else if let Target::RegKey { key } = op.items[idx].target.clone() {
             settle_in_key(&mut op, &key, &sel, now);
         }
@@ -2552,13 +2664,13 @@ fn restore_registry(t: &Target, backup: &Ident, status: ItemStatus) -> (RestoreS
 
 /// Every item that lists a backup has a restore outcome (whatever it is): nothing is left to restore, retry or remind about. Pure.
 pub fn restore_done(op: &Operation) -> bool {
-    let mut backed = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some()).peekable();
+    let mut backed = op.items.iter().filter(|i| i.has_backup()).peekable();
     backed.peek().is_some() && backed.all(|i| i.restore.is_some())
 }
 
 /// A restore of this item started and its outcome was never saved (a crash): marked before it was touched, no outcome, a backup listed.
 pub(crate) fn restore_interrupted(i: &ItemRecord) -> bool {
-    i.restore_ms.is_some() && i.restore.is_none() && (i.quarantine.is_some() || i.reg_backup.is_some())
+    i.restore_ms.is_some() && i.restore.is_none() && i.has_backup()
 }
 
 /// Pure status rules, evaluated in order.
@@ -2571,7 +2683,7 @@ pub fn overall_status(op: &Operation) -> (OpStatus, Option<String>) {
         return s;
     }
     if restore_done(op) {
-        let mut restorable = op.items.iter().filter(|i| i.quarantine.is_some() || i.reg_backup.is_some());
+        let mut restorable = op.items.iter().filter(|i| i.has_backup());
         return if restorable.all(|i| i.restore == Some(RestoreStatus::Restored)) {
             // what was deleted without a copy cannot come back: everything else did, and the operation says so
             if op.items.iter().any(|i| i.no_copy.is_some() && i.status == ItemStatus::Removed) {
@@ -2740,7 +2852,7 @@ mod tests {
 
     fn hint_cand(id: &str, blocks: Vec<Block>, target: Target) -> Candidate {
         Candidate {
-            id: id.into(), group: Group::Traces, target, size: 0, evidence: vec![], blocks, score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: false,
+            id: id.into(), group: Group::Traces, target, size: 0, evidence: vec![], blocks, score: 0, tier: Tier::Blocked, selected: false, ident: Ident::None {}, together: None, needs_rights: false, no_copy: false, volume: None,
         }
     }
 
@@ -2897,7 +3009,7 @@ mod tests {
             at_ms: 0,
             restore_ms: None,
             displaced: None,
-            no_copy: None,
+            volume_backup: None, no_copy: None,
             unblocked_ms: None,
             payload_id: None,
             task_folder: None,
@@ -2906,7 +3018,7 @@ mod tests {
 
     fn op(native: Option<NativeRun>, entry: Option<EntryState>, items: Vec<ItemRecord>) -> Operation {
         Operation {
-            schema: 1, id: "op-1".into(), created_ms: 1, app: app(),
+            schema: 1, volume_policy: false, id: "op-1".into(), created_ms: 1, app: app(),
             launch: Launch { raw: String::new(), exe: PathBuf::new(), args: String::new(), argv: vec![], msi_product: None, package_full_name: None, launcher: None, ..Default::default() },
             native, entry_after: entry, plan: None, items, empty_dirs_removed: vec![], verify: None, status: OpStatus::Running, status_detail: None, forced: None,
             continue_after_reboot: None,

@@ -143,7 +143,7 @@ mod tests {
         fs::write(path("op-2"), large).unwrap();
         fs::copy(path("op-1"), path("op-3")).unwrap();
         let mut future = load(&env, "op-4").unwrap();
-        future.schema = PROVISION_SCHEMA + 1;
+        future.schema = VOLUME_SCHEMA + 1;
         fs::write(path("op-4"), serde_json::to_vec(&future).unwrap()).unwrap();
         fs::write(path("op-5"), [0xff]).unwrap();
         fs::write(path("op-6"), b"{").unwrap();

@@ -3,8 +3,8 @@
 Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github.com/takeshilp/uniinstaller/releases/tag/v0.15.0)
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
-See [0.16 review](review.md), [0.17 recovery](recovery.md) and [0.18 performance](performance.md) for local development
-and verification. These development milestones leave the published baseline unchanged.
+See [0.16 review](review.md), [0.17 recovery](recovery.md), [0.18 performance](performance.md) and
+[0.19 quarantine](volume-quarantine.md) for local development and verification. These development milestones leave the published baseline unchanged.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
 **what do I do if the operation stops halfway?** Make those answers visible before adding more places to search.
@@ -23,7 +23,7 @@ a large one needs a new trust boundary, storage contract or integration. They im
 | B | 0.16 | Explain each choice and show its consequences | P0 | Medium | Review data exists, presentation gaps observed |
 | C | 0.17 | Find interrupted work and check recovery options | P0 | Large | [Recovery checks](recovery.md), dates and warnings only for C-3 |
 | D | 0.18 | Faster interaction at scale, same decisions | P1 | Medium | [Local measurements and remaining checks](performance.md) |
-| E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | Confirmed gap, storage design unproven |
+| E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | [Both stores verified in Windows Sandbox](lab-volumes.md) |
 | F | 0.20 | Compare two inventories and share a private diagnostic summary | P1 | Medium | New proposal |
 | G | 0.21 | Predict and resume a batch safely | P1 | Medium | Stop rules and records exist |
 | H | 0.22 | Understand startup changes, extension sources and window matches | P2 | Medium | Partly covered, new adapters need samples |
@@ -157,6 +157,10 @@ Require old-reader, migration, crash, disk-full and retention tests before adopt
 
 ## E. Quarantine on a second volume
 
+Implemented locally on 2026-12-20. See the [storage and recovery rules](volume-quarantine.md) and
+[guest evidence](lab-volumes.md). Disk-full tests use an isolated journal volume. Crash tests replay
+durable records. These checks cover the development build.
+
 **E-1. Specify the boundary.** Start with two fixed local NTFS volumes in a disposable VM and a read-only capability probe.
 Identify the actual volume rather than a drive letter. Define separate protected and user roots per volume and owner.
 Check identity, access policy, reparse points, writable parents and ownership on every open. Never trust a path supplied by a client or another store.
@@ -169,9 +173,9 @@ a full system drive and a second drive that disappears. A failed quarantine must
 Reconcile payloads by verified identity, recheck after reconnect and retain unresolved records during a purge. Keep old D2 records honest.
 Prove format compatibility or make unsupported versions refuse safely. Check uninstall and portable use against an existing store.
 
-**E-4. Decide the default.** Present the available recovery path in B-1. Before changing D2, obtain the owner's policy on unavailable disks,
-scope of supported media and cleanup after uninstall. Keep legacy behavior for existing operations.
-If the new path cannot be proven, retain [current D2](no-copy.md) and its explicit confirmation. No synthetic empty-tree restore.
+**E-4. Owner decision.** Show the recovery path in B-1. New secondary backups require fixed local NTFS.
+Stop if safe storage is unavailable. Leave backups and journals in place on uninstall.
+Existing operations keep [D2](no-copy.md) and its explicit confirmation. No synthetic empty-tree restore.
 
 **Ready when** both stores pass the [two-volume matrix](plan-validation.md#failure-tests), old records remain readable,
 a replacement disk is never modified, and an unavailable disk leaves an actionable record. This feature can wait past 1.0.
@@ -282,7 +286,7 @@ A release decision is separate from preparing this plan.
 ## Next work
 
 The [overview](../README.md) covers A-3. See [review](review.md) for B, [recovery](recovery.md) for C and
-[performance](performance.md) for D. Repeat D-1 after a normal reboot and on a second machine. Check physical
-display latency and screen reader behavior interactively. Keep the existing journal format.
-Start E-1 with the two-volume boundary and a read-only probe in a disposable VM. Retain the release and
-owner checks in the [validation plan](plan-validation.md#first-work-queue).
+[performance](performance.md) for D. See [quarantine](volume-quarantine.md) and [lab results](lab-volumes.md) for E.
+Next is F-1, two explicit read-only inventory snapshots and an explanation of uncertain differences.
+Repeat D-1 after a normal reboot and on a second machine. Check physical display latency and screen reader behavior
+interactively. Retain the release and owner checks in the [validation plan](plan-validation.md#first-work-queue).

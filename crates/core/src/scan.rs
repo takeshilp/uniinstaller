@@ -539,9 +539,8 @@ pub struct Eval {
 /// The detail of an `OtherVolume` block: the object lies on another drive that is not a local NTFS volume (a network drive, exFAT, ReFS). Never liftable.
 pub const NOT_LOCAL_NTFS: &str = "NOT_LOCAL_NTFS";
 
-/// Volume serial of the drive that holds `data_dir` (the quarantine lives there).
-// shortcut: no-copy deletion needs a local NTFS volume (a network drive, exFAT and ReFS keep `OtherVolume`); upgrade: measure those file systems.
-// shortcut: no per-volume quarantine, so a row on another drive cannot be restored; upgrade: one quarantine folder per volume if users want undo there.
+/// Volume serial of the primary store holding `data_dir` and the journal.
+// shortcut: legacy no-copy deletion needs local NTFS. New secondary backups require fixed NTFS, pending separate tests of other media.
 pub fn data_volume(env: &Env) -> std::result::Result<u32, String> {
     let mut p = env.data_dir.clone();
     while paths::absent(&p) {
@@ -853,7 +852,7 @@ fn eval_path(ctx: &Ctx, group: Group, path: &Path) -> Eval {
         blocks.push(b);
     }
     match &ctx.data_volume {
-        // another local NTFS drive: no quarantine copy, the path is deleted for good after one confirmation (`Candidate.no_copy`, docs/no-copy.md)
+        // The plan chooses secondary quarantine or legacy D2 only after this common block.
         Ok(v) if *v != id.volume && !paths::local_ntfs_at(path) => blocks.push(block(BlockCode::OtherVolume, NOT_LOCAL_NTFS)),
         Err(e) => blocks.push(block(BlockCode::Unverifiable, format!("data folder volume unknown: {e}"))),
         _ => {}
@@ -1091,12 +1090,12 @@ pub fn scan(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[In
 #[allow(clippy::too_many_arguments)]
 pub fn scan_links(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid]) -> Result<Plan> {
     let pre = prefetch(env, app, launch, forced, msi);
-    scan_pre(env, app, launch, others, dry_run, trace, forced, msi, inno, links, ext_ids, aumids, pre, false)
+    scan_pre(env, app, launch, others, dry_run, trace, forced, msi, inno, links, ext_ids, aumids, pre, false, true)
 }
 
 /// `scan_links` with reads that were started earlier (`prefetch`); a caller that read its programs list after starting them overlaps the two.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid], mut pre: Prefetch, leftovers_only: bool) -> Result<Plan> {
+pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, others: &[InstalledApp], dry_run: bool, trace: Option<&TraceJournal>, forced: Option<&Forced>, msi: Option<&MsiManifest>, inno: Option<&InnoManifest>, links: &[String], ext_ids: &[ExtId], aumids: &[LinkAumid], mut pre: Prefetch, leftovers_only: bool, volume_policy: bool) -> Result<Plan> {
     let mut anchors = anchors_of(env, others);
     anchors.links = links.to_vec();
     anchors.ext_ids = ext_ids.to_vec();
@@ -1619,7 +1618,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         // row that is never lifted (a non-canonical path, another drive) is not probed, and neither is the user's own profile (the user can delete there, and Controlled folder access guards some folders in it);
         // a row blocked for another reason is probed, as the user may lift it and the apply then needs the store's rights.
         // shortcut: probed outside the user's profile only; a Controlled folder access folder added outside the profile could make a preview raise a toast and mark the row falsely, upgrade: check on a machine with it on (docs/manual-checks.md).
-        // Another local NTFS volume than the quarantine's: the row has no copy (`eval_path` blocked the other kinds of other volume).
+        // Provisional D2 mark. Before publishing a new plan replace every such mark with a verified route or a hard block.
         let no_copy = matches!(&r.target, Target::Path { .. })
             && matches!((&ctx.data_volume, crate::ops::path_id(&e.ident)), (Ok(v), Some(id)) if *v != id.volume)
             && !e.blocks.iter().any(|b| matches!(b.code, BlockCode::OtherVolume | BlockCode::Unverifiable));
@@ -1635,7 +1634,7 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
             score,
             tier,
             selected: default_selected(tier) && !far,
-            no_copy,
+            no_copy, volume: None,
             ident: e.ident,
             together: None,
             needs_rights,
@@ -1830,8 +1829,28 @@ pub(crate) fn scan_pre(env: &Env, app: &InstalledApp, launch: Option<&Launch>, o
         })
     });
 
+    let mut schema = SCHEMA;
+    if volume_policy {
+        for c in candidates.iter_mut().filter(|c| c.no_copy) {
+            c.no_copy = false;
+            schema = VOLUME_SCHEMA;
+            let source = crate::ops::path_id(&c.ident).ok_or_else(|| crate::Error(crate::volume::UNSAFE.into()))
+                .and_then(|id| crate::volume::probe(env, &c.target, id));
+            match source {
+                Ok(source) => c.volume = Some(source),
+                Err(why) => {
+                    c.blocks.push(block(BlockCode::OtherVolume, why.0));
+                    c.tier = Tier::Blocked;
+                    c.selected = false;
+                    c.needs_rights = false;
+                }
+            }
+        }
+        if schema == VOLUME_SCHEMA { untick_blocked_records(&mut candidates); }
+    }
+
     Ok(Plan {
-        schema: SCHEMA,
+        schema,
         created_ms: now_ms(),
         app_id: app.id.clone(),
         dry_run,
@@ -1887,7 +1906,7 @@ mod tests {
         Candidate {
             id: id.into(), group: Group::Data, target: Target::Path { path: PathBuf::from(format!(r"C:\x\{id}")), kind: PathKind::Dir }, size: 0, evidence: vec![],
             blocks: vec![], score: 50, tier: if blocked { Tier::Blocked } else { Tier::Review }, selected: !blocked, ident: Ident::None {}, together: together.map(Into::into),
-            needs_rights: false, no_copy: false,
+            needs_rights: false, no_copy: false, volume: None,
         }
     }
 
@@ -2033,7 +2052,7 @@ mod tests {
             let d = crate::ops::describe(&env, &a.id).unwrap_or_else(|_| crate::model::AppDetails { app: a.clone(), launch: None, launch_error: None, trace: None, manager_refused: None, pkg_non_removable: false, uninstaller_gone: None });
             let others = crate::ops::others(&env, &d.app).unwrap().0;
             let pre = if empty { Prefetch::default() } else { prefetch(&env, &d.app, d.launch.as_ref(), None, None) };
-            let mut p = scan_pre(&env, &d.app, d.launch.as_ref(), &others, true, None, None, None, None, &[], &[], &[], pre, false).unwrap();
+            let mut p = scan_pre(&env, &d.app, d.launch.as_ref(), &others, true, None, None, None, None, &[], &[], &[], pre, false, true).unwrap();
             p.created_ms = 0;
             serde_json::to_string(&p).unwrap()
         };

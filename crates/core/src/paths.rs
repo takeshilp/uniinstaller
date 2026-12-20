@@ -594,16 +594,24 @@ pub fn show_text(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
-fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> FileId {
+pub(crate) fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> FileId {
     FileId { volume: info.dwVolumeSerialNumber, index: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64 }
 }
 
 /// Where the handle really is (a `\\?\` path; compare with `norm`).
 pub(crate) fn final_path(f: &File) -> io::Result<PathBuf> {
+    final_name(f, VOLUME_NAME_DOS)
+}
+
+pub(crate) fn final_guid_path(f: &File) -> io::Result<PathBuf> {
+    final_name(f, windows::Win32::Storage::FileSystem::VOLUME_NAME_GUID)
+}
+
+fn final_name(f: &File, volume: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<PathBuf> {
     let mut buf = vec![0u16; 1024];
     loop {
         // SAFETY: the buffer is passed with its length; the handle is valid for the lifetime of `f`.
-        let n = unsafe { GetFinalPathNameByHandleW(HANDLE(f.as_raw_handle()), &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0)) } as usize;
+        let n = unsafe { GetFinalPathNameByHandleW(HANDLE(f.as_raw_handle()), &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | volume.0)) } as usize;
         if n == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -616,7 +624,7 @@ pub(crate) fn final_path(f: &File) -> io::Result<PathBuf> {
 
 /// Renames the object `f` (opened with DELETE) into the folder `dir` as `name`, relative to that folder's handle: no path is resolved again, so a
 /// folder or link swapped into the path after `dir` was opened cannot redirect it. Never replaces (183), never copies across volumes (17).
-fn rename_into(f: &File, dir: &File, name: &OsStr) -> io::Result<()> {
+pub(crate) fn rename_into(f: &File, dir: &File, name: &OsStr) -> io::Result<()> {
     let name: Vec<u16> = name.encode_wide().collect();
     if name.is_empty() || name.iter().any(|&c| c == u16::from(b'\\') || c == u16::from(b'/')) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -697,13 +705,13 @@ pub enum Gone {
 
 /// A folder opened as itself, held without delete sharing: while the handle lives nobody else can rename or delete it, and no folder above it can be
 /// renamed. DELETE access, so this handle renames and deletes it.
-fn open_pinned(p: &Path) -> io::Result<File> {
+pub(crate) fn open_pinned(p: &Path) -> io::Result<File> {
     fs::OpenOptions::new().access_mode(DELETE | READ_ATTRIBUTES).share_mode(3).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(p)
 }
 
 /// Deletes the object of `f` through its handle: POSIX semantics (the name is gone at once), read-only files and folders included. The plain
 /// disposition is the fallback for a file system without the extended one.
-fn delete_any(f: &File) -> io::Result<()> {
+pub(crate) fn delete_any(f: &File) -> io::Result<()> {
     let h = HANDLE(f.as_raw_handle());
     let ex = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0) };
     let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -790,6 +798,11 @@ fn consume(pin: &File, at: &Path) -> io::Result<()> {
     if !final_path(pin).is_ok_and(|p| norm(&p) == norm(at)) {
         return Err(io::Error::other("the held folder is not at its tomb name"));
     }
+    consume_pinned(pin, at)
+}
+
+/// The caller must pin a plain directory, verify its identity and compare the final name through the same handle.
+pub(crate) fn consume_pinned(pin: &File, at: &Path) -> io::Result<()> {
     for e in fs::read_dir(at)? {
         let p = e?.path();
         let md = fs::symlink_metadata(&p)?;
