@@ -4,8 +4,8 @@ Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
 See [0.16 review](review.md), [0.17 recovery](recovery.md), [0.18 performance](performance.md),
-[0.19 quarantine](volume-quarantine.md), [0.20 checks](plan-validation.md#first-work-queue) and
-[0.21 batch recovery](batch-recovery.md) for local development and verification.
+[0.19 quarantine](volume-quarantine.md), [0.20 checks](plan-validation.md#first-work-queue),
+[0.21 batch recovery](batch-recovery.md) and [0.22 tools](plan-validation.md#local-022-checks) for local development and verification.
 These development milestones leave the published baseline unchanged.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
@@ -28,7 +28,7 @@ a large one needs a new trust boundary, storage contract or integration. They im
 | E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | [Both stores verified in Windows Sandbox](lab-volumes.md) |
 | F | 0.20 | Compare inventories, save views and review a private report | P1 | Medium | Local checks passed for [F-1](snapshots.md#checks), [F-2](program-views.md#checks) and [F-3](diagnostics.md#checks). |
 | G | 0.21 | Predict and resume a batch safely | P1 | Medium | [Local G-1 to G-3 checks](batch-recovery.md#checks) and [measured queue updates](batch-recovery.md#renderer-measurements) |
-| H | 0.22 | Understand startup changes, extension sources and window matches | P2 | Medium | Partly covered, new adapters need samples |
+| H | 0.22 | Understand startup changes, extension sources and window matches | P2 | Medium | [Local H-1 through H-3 checks](plan-validation.md#local-022-checks) |
 | J | 0.23 | Decide support for each game launcher separately | P2 | Large | Steam tested, other launchers unmeasured |
 | K | 0.24 | Understand, install and verify an update | P1 | Medium | [Offer binding repaired](bugs-audit.md#an-update-check-could-replace-the-approved-offer). Signed transition still open. |
 | Z | 1.0 candidate and stable | A tested compatibility and recovery promise | P0 | Large | Depends on the supported scope |
@@ -293,7 +293,7 @@ A release decision is separate from preparing this plan.
 The [overview](../README.md) covers A-3. See [review](review.md) for B, [recovery](recovery.md) for C and
 [performance](performance.md) for D. See [quarantine](volume-quarantine.md) and [lab results](lab-volumes.md) for E.
 [F-1](snapshots.md), [F-2](program-views.md) and [F-3](diagnostics.md) complete the local 0.20 milestone.
-[G-1 through G-3](batch-recovery.md) complete the local 0.21 queue work. The
-[next direction](plan-validation.md#decisions-for-the-owner) is open. The update fix covers the existing confirmation only.
+[G-1 through G-3](batch-recovery.md) complete 0.21. [H-1 through H-3](plan-validation.md#local-022-checks) complete local 0.22.
+J-1 needs approved examples. The [next direction](plan-validation.md#decisions-for-the-owner) and release contents are separate decisions.
 Repeat D-1 after a normal reboot and on a second machine. Check physical display latency and screen reader behavior
 interactively. Retain the release and owner checks in the [validation plan](plan-validation.md#first-work-queue).

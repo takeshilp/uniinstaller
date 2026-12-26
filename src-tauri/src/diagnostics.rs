@@ -98,6 +98,23 @@ pub async fn diagnostic_preview(
 }
 
 #[tauri::command]
+pub async fn startup_history(
+    env: State<'_, Env>,
+    reads: State<'_, Reads>,
+    slot: State<'_, Previews>,
+    read: Key,
+) -> Res<(uni_core::startup::History, Report)> {
+    let flag = reads.diagnostics.begin(read)?;
+    let own = env.inner().clone();
+    let (history, report) = flag.clone().run(&reads.inventories, move |_| {
+        let history = uni_core::startup::history(&own);
+        let report = s(Report::startup(&history))?;
+        Ok((history, report))
+    }).await?;
+    Ok((history, slot.publish(read, &flag, report)?))
+}
+
+#[tauri::command]
 pub fn diagnostic_cancel(reads: State<Reads>, slot: State<Previews>, read: Key) {
     reads.diagnostics.cancel(read);
     slot.clear(read);

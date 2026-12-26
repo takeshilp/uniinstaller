@@ -578,6 +578,30 @@ pub enum CapErr {
 /// it never fails because a reader has it open; it must be a plain file with one hard link (an elevated reader is never pointed at an admin-only file
 /// through a link).
 pub fn read_capped(p: &Path, max: u64) -> Result<Vec<u8>, CapErr> {
+    read_bounded(p, max, false)
+}
+
+/// For a path derived from untrusted data. A replaced parent must not redirect the read.
+pub(crate) fn read_capped_at(p: &Path, max: u64) -> Result<Vec<u8>, CapErr> {
+    if !is_local_abs(p) || crate::who::device_like(p)
+        || p.components().any(|c| matches!(c, std::path::Component::ParentDir)
+            || matches!(c, std::path::Component::Normal(s) if s.to_string_lossy().contains(':'))) {
+        return Err(CapErr::Link);
+    }
+    // Inspect from the drive down before opening any payload. A parent junction can lead outside
+    // the profile even if the final file is plain. The open handle below checks the path again.
+    for component in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match fs::symlink_metadata(component) {
+            Ok(md) if md.file_attributes() & (REPARSE_ATTR | 0x1000 | 0x40000 | 0x400000) == 0 => {}
+            Ok(_) => return Err(CapErr::Link),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(CapErr::NotFound),
+            Err(_) => return Err(CapErr::Io),
+        }
+    }
+    read_bounded(p, max, true)
+}
+
+fn read_bounded(p: &Path, max: u64, exact: bool) -> Result<Vec<u8>, CapErr> {
     use std::io::Read as _;
     let mut f = match fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(p) {
         Ok(f) => f,
@@ -586,6 +610,9 @@ pub fn read_capped(p: &Path, max: u64) -> Result<Vec<u8>, CapErr> {
     };
     let i = info(&f).map_err(|_| CapErr::Io)?;
     if i.dwFileAttributes & (REPARSE_ATTR | 0x10) != 0 || i.nNumberOfLinks != 1 {
+        return Err(CapErr::Link);
+    }
+    if exact && !final_path(&f).is_ok_and(|found| norm(&found) == norm(p)) {
         return Err(CapErr::Link);
     }
     if (u64::from(i.nFileSizeHigh) << 32 | u64::from(i.nFileSizeLow)) > max {
@@ -691,16 +718,23 @@ pub(crate) fn write_record(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
     publish(path, &tmp, parts, true)
 }
 
+/// Keep the actual directory at its expected path while publishing a file or holding a journal lock.
+pub(crate) fn pin_dir_at(parent: &Path) -> io::Result<File> {
+    let dir = fs::OpenOptions::new().access_mode(READ_ATTRIBUTES | TRAVERSE).share_mode(3)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(parent)?;
+    let attrs = info(&dir)?.dwFileAttributes;
+    if attrs & 0x10 == 0 || attrs & REPARSE_ATTR != 0 || norm(&final_path(&dir)?) != norm(parent) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(dir)
+}
+
 fn publish(path: &Path, tmp: &Path, parts: &[&[u8]], replace: bool) -> io::Result<()> {
     use std::io::Write;
     use windows::Win32::Foundation::GENERIC_WRITE;
 
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Err(io::ErrorKind::InvalidInput.into()) };
-    let dir = fs::OpenOptions::new().access_mode(READ_ATTRIBUTES | TRAVERSE).share_mode(3)
-        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT).open(parent)?;
-    if info(&dir)?.dwFileAttributes & REPARSE_ATTR != 0 || norm(&final_path(&dir)?) != norm(parent) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    let dir = pin_dir_at(parent)?;
     let mut f = fs::OpenOptions::new().create_new(true).write(true).share_mode(0)
         .access_mode(GENERIC_WRITE.0 | READ_ATTRIBUTES | DELETE).open(tmp)?;
     let mut publish = || {

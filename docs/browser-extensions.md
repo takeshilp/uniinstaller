@@ -1,17 +1,16 @@
 # Browser extensions (roadmap 3d)
 
 Two parts. Part 1 finds what a removed program left in the browsers' registry places (never reads a browser profile). Part 2 is the manager
-(tab "Extensions"): it lists extensions per browser and profile, read only, and deletes registry and policy entries with a backup.
+(tab "Extensions"). It lists extensions per browser and profile and offers eligible registry entries for removal with a backup.
+Policies, profile files and XPI archives stay read-only.
 Code: `crates/core/src/browser.rs` (places, shapes, ties, blocks, policies), `crates/core/src/browser/list.rs` (the manager read),
 `crates/core/src/ops/browser.rs` (the manager delete), tests `crates/core/tests/browser.rs`, lab scenario `browser-ext` (rule 30,
 `docs/lab-scenarios-managers.md`).
 
 ## Preselection (D1)
-Removing an extension key or a forcelist value makes the browser uninstall the extension and, for most browsers, its data on the next start. So the
-groups `Browser` (extension keys, Firefox values) and `Policies` (force-install values) are preselected like every unblocked row since D1 (`safety::default_selected`
-returns false for them, like Data, Revert, Services, Handlers, Package, Traces and Firewall). Native messaging host keys are the exception:
-they stay in `Group::Registry` and follow the ordinary rule (Safe is preselected), because removing one only stops a browser from finding the
-program's host.
+Removing an extension registration can remove its data on the next browser start. The ordinary review preselects
+unblocked `Browser` rows (extension keys and Firefox sideload values) and asks for confirmation. Native messaging hosts
+belong to `Group::Registry`. The manager starts with an empty selection. `Policies` rows are always blocked.
 
 ## The places (`browser::ROWS`, `BROWSERS`)
 Per browser the registry rows are: external extensions (`...\Extensions\<id>`, values `path` or `update_url` and `version`), native messaging hosts
@@ -37,15 +36,55 @@ A key with neither tie is not offered; if it is reached some other way (a manage
 - Claimed by another program: a live host manifest outside the folder names the id; the same id has another extension key whose `path` lies outside;
   the host exe lies in another program's folder (`points_into(ctx.theirs())`). Block `SharedWithOtherApp`.
 - Windows' own: a file in the Windows folder or under `ProgramData\Microsoft` is never offered for a host.
-- Policies (group `Policies`): a value is `Unsupported` with a reason when the machine is managed (domain, Entra, MDM enrollment, discovery or token
-  authority, a GPO history entry with an `LDAP:` path), when local Group Policy holds the key (a `Registry.pol` of `GroupPolicy\Machine` or `User` or
-  `GroupPolicyUsers\*`, searched as UTF-16LE case-insensitively, at most 4 MB per file and 64 files; unreadable gives `Unverifiable`), when the value is not
-  the highest number (a gap breaks the numbered list), when another hive's list of the same browser would take over, and when the data is not an id.
-  Policy roots always need administrator rights, also in HKCU (`needs_admin`).
+- `BrowserPolicy` permanently blocks the known browser policy branches, their values and keys enclosing them.
+  Scan, apply, explicit lifts, traced reverts and recovery of old backups all respect the block. The ordinary review also
+  refuses managed registrations or a management check that could not be completed, even when this changed after review.
+- Additional diagnostics cover management (domain, Entra, MDM enrollment, discovery or token authority, GPO history
+  with an `LDAP:` path), local Group Policy, numbering gaps, another hive's list taking precedence and malformed IDs.
+  The local policy check searches `Registry.pol` under `GroupPolicy\Machine`, `User` and `GroupPolicyUsers\*`
+  as case-insensitive UTF-16LE. The bound is 64 files of 4 MiB each. Unreadable data gives `Unverifiable`.
+  A policy root retains its rights classification even in HKCU. Administrator rights cannot grant a policy edit.
 
 ## Manager operations
-The manager's operation has a synthetic app id `browser:<ms>` (`browser::MANAGER_ID`). It skips the tie rule and the claims (the user chose the entry
-by hand) and `scan::evaluate` skips `tree_refers` and `value_refers` for it. All other blocks (hard blocks, policy rules, Windows' own) apply.
+The manager's synthetic app `browser:<ms>` has no uninstall folder. `scan::evaluate` skips program ties, `tree_refers`
+and `value_refers`. Hard blocks and Windows ownership still apply. The registry inventory checks for conflicting
+registrations and owners, policy links, management and unreadable roots. A partial inventory permits no manager changes.
+The helper rechecks machine scope. Rescan and apply rebuild permissions using registry facts alone.
+
+## Extension sources (0.22 H-2)
+
+**Расширения** shows a local report for the chosen profile and ID. `browser/list/sources.rs` joins registrations,
+installation policies and native hosts only when the browser reads the root. Chromium uses `allowed_origins`,
+Firefox uses `allowed_extensions`. A Firefox installation path has to match a sideload registration to supply an ID.
+Possible owners come from validated local install directories containing the registered path or host program.
+Conflicting owners and different registration targets stay visible. The view shows up to eight distinct examples
+per source and marks incomplete data. Search includes the displayed sources.
+
+Conflicting Chromium preferences, duplicate Firefox IDs, management, policy links and incomplete associations suppress
+the browser action. `page_launch` rechecks both membership and eligibility. All profile data is display-only, including
+information from XPI files. It cannot grant access, select a target, supply an executable or create an operation.
+
+### Firefox archives
+
+Only a safe ID from `app-profile` can identify `extensions/<id>.xpi` under that profile. The reader ignores arbitrary
+paths in the add-on record. `paths::read_capped_at` rejects redirected parents, links, multiple hard links and cloud
+placeholders. No extraction, downloads, signature claims or browser launch are involved.
+
+| Limit | Maximum |
+|---|---|
+| Firefox inventory | 128 attempts and 32 MiB of archives |
+| One XPI | 8 MiB |
+| Central directory | 1 MiB and 2,048 members |
+| Root `manifest.json` | 256 KiB compressed, 128 KiB decoded |
+
+`browser/xpi.rs` accepts stored or deflated root manifests in a single-disk ZIP, checks overlapping entries, paths,
+declared and actual sizes, CRC and JSON, and rejects duplicate manifests. The [Gecko ID](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/browser_specific_settings)
+may be missing. An absent ID is unverified. A conflicting ID or version produces a mismatch without replacing profile
+data. The [Mozilla sideloading guide](https://extensionworkshop.com/documentation/publish/distribute-sideloading/)
+describes Firefox distribution. This reader is limited to the profile layout above.
+
+`tests/browser_sources.rs` uses real stored and deflated archives, malformed streams, an oversized expansion, a junction,
+conflicting owners and policy changes during a review. `browser22sb` covers the local report and its keyboard behavior.
 
 ## Shared helpers added with this slice
 `paths::read_capped(path, max)` (opens with `OPEN_REPARSE_POINT`, refuses links, directories and multi-link files, caps the size) and
@@ -75,15 +114,15 @@ Scenario `browser-ext` (rule 30): see `docs/lab-scenarios-managers.md`.
 - Registry entries: the four shapes, each with state `ok` / `broken` (the file it names is gone) / `empty` (a key with nothing in it), readers, scope,
   `needs_admin`, the owner (the installed program whose folder holds the file), blocks and a `seen` hash. Blocks come from `ops::judge`, the same
   `scan::evaluate` an apply runs, as the synthetic manager app (no program ties).
-- Delete: `ops::begin_browser(env, [SeenEntry])` (1 to 200 entries; every id must be in the live list, deletable, with an equal `seen`, else
-  `BROWSER_CHANGED` or `BROWSER_REFUSED:<reason>`), then the ordinary `apply` and `restore`. The candidates are Browser, Registry or Policies group, never
+- Delete: `ops::begin_browser(env, [SeenEntry])` (1 to 200 unique entries checked against one inventory per request, each live, deletable and with an equal `seen`),
+  then ordinary `apply` and `restore`. Eligible candidates are in Browser or Registry, never
   preselected; the only evidence is `TargetMissing` +15 for a broken or empty entry. The operation is `Operation.browser` (`BrowserOp`), recognised by the
   app id `browser:<ms>` too (`ops::is_browser_op`); History shows a `browser` pill.
 - Rights: a policy root and every HKLM place need administrator rights. The GUI routes with `startup_route` by the entry's scope: this process when
   elevated or for user places, the helper (`Request::BeginBrowser`) for machine places, else it asks for rights. The helper accepts only entries whose
   place `needs_admin` (`BROWSER_SCOPE` otherwise), reads them again, recomputes the blocks and never reads a profile. A mixed selection is two calls (the
   dialog refuses a mix).
-- Opening: `browser::page_launch(env, browser, profile, id)` is checked against the live list (browser listed, profile listed, valid id, program exists):
+- Opening: `browser::page_launch(env, browser, profile, id)` requires one eligible occurrence of this ID in the exact live profile and an existing browser program.
   Chromium `--profile-directory=<dir> -- <scheme>extensions/?id=<id>`, Firefox `about:addons`. `browser::launch` refuses in an elevated process
   (`BROWSER_ELEVATED`), writes `launched.txt` in a sandbox and refuses in a debug build outside a sandbox: no test ever starts a browser. Removing a user's
   own extension is the browser's own button; Uniinstaller never edits a profile file.
@@ -98,7 +137,8 @@ Scenario `browser-ext` (rule 30): see `docs/lab-scenarios-managers.md`.
 - S7: other users' signed-in profiles are not read for extensions (the plan's section I).
 - S8: Firefox `.xpi` files in the install folder and `distribution\` are not offered.
 - S9b: the lab steps `uni-lab browser list` and `delete` and the fixture-profile check in the lab. The manager is covered by sandbox tests with fixture profiles only.
-- The lab scenario `browser-ext`: run 20261211-210838 PASS after the lab fixes in docs/bugs-lab-scenarios.md (15 found, 0 missed, 0 false deletions, one expected gap).
+- Run 20261211-210838 predates the policy protections. The 0.22 rule requires unchanged Chrome and Edge values at every snapshot.
+  Only the synthetic rule tests have run for the new version. The full Windows Sandbox scenario is pending.
 
 ## Known limits
 Every limit is a `// shortcut:` comment in `browser.rs` and is listed in `docs/shortcuts-scan.md`, section "Browser extensions".

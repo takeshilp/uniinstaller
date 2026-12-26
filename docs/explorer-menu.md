@@ -59,9 +59,21 @@ Tauri removes the key only with the "delete app data" box (`$DeleteAppDataCheckb
 (a publisher would change `MANUFACTURER` and so the marker's key) and the `github` identifier segment.
 
 ## The command line and the hand-off
-`main` order: `--helper` (arguments converted as before, a non-Unicode argument fails closed with exit 2) -> `Env::from_process_env` -> `open_values(args_os)` -> own `Peer` ->
-if exactly one value, `hand_off(pipe_name(..), .., 3 s)`; `true` ends the process with exit code 0. Otherwise the window is built with the values preset in `FinderSlot.dropped` and
-`OpenPending`, and the page maps them once at start (`app_info.openPending`). The window then serves the pipe on a thread.
+`main` handles non-window modes first, checks the environment and parses `open_values(args_os)`. `open::route` claims
+the first pipe instance before constructing the WebView. Of two simultaneous cold Explorer opens, the first process
+to claim the pipe serves it. The other can send exactly one path and exit with code 0 only after acknowledgment.
+A normal second window or a failed hand-off starts independently and tries to take over every 500 ms after the owner
+exits. It never resends a path. Every attempt uses the same peer rules and first-instance flag.
+
+`finder::opening` retains one selection during startup. A newer click replaces the earlier selection.
+After installing the event listener the page calls `finder_ready`. Taking the pending target and enabling live
+delivery happen under one lock. A reload cannot replay the initial path. Once ready, the ordinary busy and
+navigation rules apply. An unlisted path needs another user action before the forced-removal confirmation.
+
+`updates::relaunch_env` keeps only the program name in Tauri's managed argument list. The Windows updater reads this
+list for the NSIS relaunch. The command-line parser still sees the original arguments once. Neither an Explorer path
+nor an input resembling an installer option reaches the next process. Update consent, package comparison and
+signature checks are unchanged.
 `std::env::args()` panics on a non-Unicode argument (NTFS allows an unpaired surrogate in a name), so `args_os` is a must. `open_values` takes `args[1] == "--open-path"` exactly
 (`--OPEN-PATH` and any other position are an ordinary start) and every value after it untouched: no trimming, no working directory, no expansion. Relative paths, `%1`, `C:"`, UNC,
 `\\?\` and nonexistent paths go to `finder::from_paths` unchanged; it refuses non-absolute and network paths and junctions (`Refused BadPath`), answers `Gone` for a missing path and
@@ -73,8 +85,9 @@ build on the real system) or `sb<16 hex of sha256(norm(data_dir))>` (a sandbox: 
 - **Peer check** (`check_peer`, one pure function with a table test): same SID, same session, same integrity level, same canonical program file. A portable copy, a dev build or another
   account's process is another program. A token that cannot be read is a refusal (a process of a higher level cannot be opened by a lower one).
 - **Portable copy** (docs/portable.md): a marker file `portable` beside the exe turns the whole feature off for that copy. No pipe server and no hand-off, the switch is disabled (`menu_why` answers `portable`, the page shows "в переносной версии меню не добавляется") and `open::menu_set` returns `MENU_PORTABLE` in both directions: a verb pointing at a stick would dangle, and "off" from a portable copy would delete the keys of the installed copy.
-- **Server** (`start_server`): the pipe is created at once, first of its name (`FILE_FLAG_FIRST_PIPE_INSTANCE`), local clients only, SDDL SYSTEM + this account, one instance reused for every client
-  (no gap for a squatter). If the name is taken, `start_server` fails and this window simply does not serve. Per client: `ConnectNamedPipe` (535 is fine) -> client pid and session ->
+- **Server** (`serve`, also used by `start_server` in tests). The first instance (`FILE_FLAG_FIRST_PIPE_INSTANCE`)
+  accepts local clients only, SDDL SYSTEM + this account, and reuses the same instance for every client.
+  Per client, `ConnectNamedPipe` (535 is fine) -> client pid and session ->
   `check_peer` (a refused client is dropped before a byte is read, so a foreign or low-integrity reader cannot hold the instance) -> `read_frame` (4-byte length + UTF-16LE body,
   at most `MAX_OPEN` = 65534 bytes; empty, odd length, a NUL unit, over the cap: refused) -> `on_path` -> one byte `1` -> wait for the client to close -> `DisconnectNamedPipe`. A watchdog thread
   cancels the server thread's pending I/O (`CancelSynchronousIo`) when one exchange passes 2 s (`EXCHANGE`); the client is disconnected and the next one served.
@@ -127,7 +140,11 @@ tests outside the sandbox roots.
   pipe live in one process (path arrives exactly; no server is `false` in under 500 ms; a client that leaves at once, a bad frame, a silent client cut by the watchdog and the next served within 2 s plus margin;
   the reply read by every client in 50 runs; a second server of the same name fails; both ends refuse a stranger). CI is elevated, so the tests use the process's own level and never assume medium.
 - `tests/finder.rs`: a non-Unicode path is refused and serializes; odd values.
-- `src-tauri`: the finder store (busy stores nothing, the last accept wins), `nsis_hooks_match_the_core`.
+- `tests/open_handoff.rs` starts separate processes of the same test executable, races two cold paths and exercises
+  takeover by an independent window after the serving process exits.
+- `src-tauri` checks the finder store, one-time startup selection, stale generations, relaunch arguments and
+  `nsis_hooks_match_the_core`. A seeded debug run also checked cold and warm opens, takeover, refusal on a different
+  tab, page reload and a clean start. A real signed update and the Windows Sandbox installer flow remain release checks.
 - Harness: `menusb` (10 checks: the group, off and on, a refusal, `Other` and the fix button, no rights) and `findersb` (+3: open on the list maps, open on a card toasts and forgets, open while the picker
   runs shows the busy toast); shots `popmenu`, `popmenuother`, `popmenuacct`, `popmenudebug`, `finderopensb`.
 - Not run by an agent: the lab scenario `own-menu` and the owner's checks below.

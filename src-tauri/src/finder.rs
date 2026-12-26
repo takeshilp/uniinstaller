@@ -37,7 +37,23 @@ impl Finder {
     pub fn next(&mut self) -> u64 {
         self.seq += 1;
         self.unlisted = None;
+        self.list.clear();
         self.seq
+    }
+
+    fn finish_list(&mut self, generation: u64, list: Vec<(isize, u32)>) -> Result<(), &'static str> {
+        if self.seq != generation {
+            return Err(STALE);
+        }
+        self.list = list;
+        Ok(())
+    }
+
+    fn row(&self, generation: u64, index: usize) -> Result<(isize, u32), &'static str> {
+        if self.seq != generation {
+            return Err(STALE);
+        }
+        self.list.get(index).copied().ok_or(GONE)
     }
 
     /// Keeps the path of an `Unlisted` answer, only while its request is still the current one.
@@ -117,7 +133,7 @@ pub(crate) async fn finder_resolve(env: State<'_, Env>, slot: State<'_, FinderSl
     let _g = busy.take()?;
     let (seq, target) = {
         let mut f = slot.get();
-        (f.next(), f.target)
+        (f.next(), f.target.take())
     };
     let (hwnd, pid, via) = target.ok_or(NO_TARGET)?;
     map(
@@ -126,6 +142,7 @@ pub(crate) async fn finder_resolve(env: State<'_, Env>, slot: State<'_, FinderSl
         move |env, own| {
             let gone = |name: &str| FinderAnswer::Gone { facts: FinderFacts { via, pid: Some(pid), exe: None, name: name.into(), title: None, no_handle: false, host: None, web_app: false } };
             let Some(w) = finder::window_facts(hwnd, own.0).filter(|w| w.pid == pid) else { return Ok(gone("?")) };
+            let via = finder::surface(&w.class, via);
             let src = Source::Process { pid: w.hosted_pid.unwrap_or(w.pid), aumid: w.aumid, title: w.title, via };
             finder::resolve(env, own, src)
         },
@@ -151,10 +168,20 @@ pub(crate) fn finder_forget(slot: State<FinderSlot>) {
     slot.get().dropped.clear();
 }
 
+/// The shell fallback uses the native picker and the same read-only resolver as a drop. Cancel keeps the old answer.
+#[tauri::command]
+pub(crate) async fn finder_file(app: AppHandle, env: State<'_, Env>, slot: State<'_, FinderSlot>, busy: State<'_, FinderBusy>, title: String, filter: String) -> Res<Option<FinderReply>> {
+    let _g = busy.take()?;
+    let Some(path) = super::pick_program(app, &env, title, filter, &["exe", "lnk", "url"]).await? else { return Ok(None) };
+    let seq = slot.get().next();
+    map(&slot, seq, move |env, own| finder::from_path(env, own, &path), env.inner().clone()).await.map(Some)
+}
+
 /// One row of the window list: the title and the program file name (untrusted text, the UI marks bidi characters).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WinRow {
+    generation: u64,
     index: usize,
     title: String,
     name: String,
@@ -162,31 +189,35 @@ pub(crate) struct WinRow {
 
 /// The windows of the Alt+Tab list, in z-order. The handles stay here; the UI gets row numbers.
 #[tauri::command]
-pub(crate) async fn finder_windows(slot: State<'_, FinderSlot>) -> Res<Vec<WinRow>> {
-    let (rows, list) = blocking(|| {
+pub(crate) async fn finder_windows(slot: State<'_, FinderSlot>, busy: State<'_, FinderBusy>) -> Res<Vec<WinRow>> {
+    let generation = {
+        let _g = busy.take()?;
+        let mut f = slot.get();
+        f.target = None;
+        f.next()
+    };
+    let (rows, list) = blocking(move || {
         let own = std::process::id();
         let mut names: HashMap<u32, String> = HashMap::new();
         let (mut rows, mut list) = (Vec::new(), Vec::new());
         for w in finder::windows(own).into_iter().filter(|w| finder::listable(w, own)) {
             let name = names.entry(w.pid).or_insert_with(|| finder::process(w.pid).map(|p| p.name).unwrap_or_else(|| "?".into())).clone();
-            rows.push(WinRow { index: rows.len(), title: w.title.clone(), name });
+            rows.push(WinRow { generation, index: rows.len(), title: w.title.clone(), name });
             list.push((w.hwnd, w.pid));
         }
         Ok((rows, list))
     })
     .await?;
-    slot.get().list = list;
+    slot.get().finish_list(generation, list)?;
     Ok(rows)
 }
 
 /// Binds a row of the list as the target: the window must still exist and belong to the same process.
 #[tauri::command]
-pub(crate) fn finder_window(slot: State<FinderSlot>, busy: State<FinderBusy>, index: usize) -> Res<()> {
-    if busy.0.load(Ordering::SeqCst) {
-        return Err(BUSY.into());
-    }
+pub(crate) fn finder_window(slot: State<FinderSlot>, busy: State<FinderBusy>, generation: u64, index: usize) -> Res<()> {
+    let _g = busy.take()?;
     let mut f = slot.get();
-    let (hwnd, pid) = *f.list.get(index).ok_or(GONE)?;
+    let (hwnd, pid) = f.row(generation, index)?;
     if finder::window_pid(hwnd) != Some(pid) {
         return Err(GONE.into());
     }
@@ -208,8 +239,52 @@ pub(crate) async fn finder_force(env: State<'_, Env>, slot: State<'_, FinderSlot
     Ok(*found)
 }
 
-/// The window was started by the Explorer menu (`--open-path`): the page maps `dropped` once at start (roadmap 3g, docs/explorer-menu.md).
-pub(crate) struct OpenPending(pub bool);
+/// One slot while the page is starting. A later click replaces the initial target as it would on the programs list.
+/// Switching to live delivery and taking the cold target must be one operation: no event before the listener exists.
+struct Opening<T> {
+    paths: Option<Vec<PathBuf>>,
+    live: Option<T>,
+}
+
+impl<T: Clone> Opening<T> {
+    fn receive(&mut self, path: PathBuf) -> Option<(T, PathBuf)> {
+        if let Some(live) = &self.live {
+            return Some((live.clone(), path));
+        }
+        self.paths = Some(vec![path]);
+        None
+    }
+
+    fn ready(&mut self, live: T) -> Option<Vec<PathBuf>> {
+        self.live = Some(live);
+        self.paths.take()
+    }
+}
+
+type SharedOpening = Arc<Mutex<Opening<AppHandle>>>;
+
+/// The page takes its reference once. Only the serving thread then holds the handle, never the app's managed state.
+pub(crate) struct OpenPending(Mutex<Option<SharedOpening>>);
+
+pub(crate) fn opening(paths: Option<Vec<PathBuf>>) -> (OpenPending, impl Fn(PathBuf) + Send + 'static) {
+    let gate = Arc::new(Mutex::new(Opening { paths, live: None }));
+    let pending = OpenPending(Mutex::new(Some(gate.clone())));
+    (pending, move |path| {
+        let next = super::lock(&gate).receive(path);
+        if let Some((app, path)) = next {
+            on_open(&app, path);
+        }
+    })
+}
+
+#[tauri::command]
+pub(crate) fn finder_ready(app: AppHandle, pending: State<OpenPending>, slot: State<FinderSlot>) -> bool {
+    let Some(gate) = super::lock(&pending.0).take() else { return false };
+    let mut gate = super::lock(&gate);
+    let Some(paths) = gate.ready(app) else { return false };
+    slot.get().dropped = paths;
+    true
+}
 
 /// Stores `paths` for the next mapping, replacing older ones, unless a mapping or the picker runs (then nothing is stored). `false` is the busy answer.
 pub(crate) fn store(slot: &FinderSlot, busy: &FinderBusy, paths: Vec<PathBuf>) -> bool {
@@ -324,6 +399,34 @@ mod tests {
         assert_eq!(commit(&f, &mut force, seq, Path::new(r"C:\a\x.exe")), Err(STALE));
         assert_eq!(force.picked, None);
         assert_eq!(commit(&f, &mut force, 0, Path::new(r"C:\a\x.exe")), Err(STALE), "seq 0 is not a request");
+    }
+
+    #[test]
+    fn a_late_window_list_or_click_cannot_select_another_row_after_refresh() {
+        let mut f = Finder::default();
+        let old = f.next();
+        f.finish_list(old, vec![(11, 12)]).unwrap();
+        let fresh = f.next();
+        assert_eq!(f.row(old, 0), Err(STALE));
+        assert_eq!(f.row(fresh, 0), Err(GONE));
+        f.finish_list(fresh, vec![(21, 22)]).unwrap();
+        assert_eq!(f.finish_list(old, vec![(31, 32)]), Err(STALE));
+        assert_eq!(f.row(old, 0), Err(STALE));
+        assert_eq!(f.row(fresh, 0), Ok((21, 22)));
+        assert_eq!(f.row(fresh, 1), Err(GONE));
+        assert!(f.target.is_none() && f.bindable(fresh).is_none());
+    }
+
+    #[test]
+    fn cold_clicks_leave_one_target_then_deliver_only_live_events() {
+        let mut gate = Opening { paths: Some(vec!["first.exe".into()]), live: None };
+        assert_eq!(gate.receive("second.exe".into()), None);
+        assert_eq!(gate.ready(1), Some(vec!["second.exe".into()]));
+        assert_eq!(gate.receive("third.exe".into()), Some((1, "third.exe".into())));
+        assert_eq!(gate.ready(2), None);
+        assert_eq!(gate.paths, None);
+        let mut malformed = Opening { paths: Some(Vec::new()), live: None };
+        assert_eq!(malformed.ready(1), Some(Vec::new()));
     }
 
     #[test]

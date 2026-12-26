@@ -7,6 +7,13 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 const CHANGED: &str = "UPDATE_CHANGED";
 
+/// The updater forwards Manager::env().args_os[1..] to NSIS. Explorer arguments are one-shot input, even when
+/// an old path looks like another installer switch. Keep argv[0] and leave the actual process arguments untouched.
+pub(crate) fn relaunch_env(mut env: tauri::Env) -> tauri::Env {
+    env.args_os.truncate(1);
+    env
+}
+
 #[derive(PartialEq)]
 struct Package {
     version: String,
@@ -101,6 +108,18 @@ pub async fn update_install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_relaunch_has_no_explorer_target_or_extra_switch() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        let exe = OsString::from(r"C:\Program Files\Uniinstaller\uniinstaller.exe");
+        let mut env = tauri::Env::default();
+        env.args_os = vec![exe.clone(), "--open-path".into(), "C:\\old.exe".into(), "/S".into(), OsString::from_wide(&[0xd800])];
+        let clean = relaunch_env(env);
+        assert_eq!(clean.args_os, [exe]);
+        assert!(uni_core::open::open_values(&clean.args_os).is_none());
+    }
 
     #[test]
     fn only_the_shown_release_of_the_current_page_can_be_downloaded() {

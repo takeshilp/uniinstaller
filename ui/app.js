@@ -5,6 +5,7 @@ import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './re
 import { createSnapshotTool } from './snapshots.js';
 import { createProgramViews, defaultFilters, installedDay, programPredicate, programSources } from './filters.js';
 import { createDiagnosticTool } from './diagnostics.js';
+import { createStartupHistory } from './startup-history.js';
 
 const T = window.__TAURI__;
 // An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
@@ -356,9 +357,9 @@ const rightsMissing = (op) => !state.info.sandbox && !state.info.elevated && (op
 const candNeedsRights = (c) => needsRights(c.target) || !!c.needsRights;
 const noRightsRow = (c, op = state.op) => !!op && candNeedsRights(c) && rightsMissing(op);
 // Blocked rows are ticked only by hand (docs/safety.md "Lifting a block by hand").
-const isBlocked = (c) => c.blocks.length > 0 || c.tier === 'blocked';
+const isBlocked = (c) => c.group === 'policies' || c.blocks.length > 0 || c.tier === 'blocked';
 // A scan supplies an allow-list for its own operation only. No list (including a preview) means no overrides.
-const tickable = (c) => !noRightsRow(c) && (!isBlocked(c) || state.review.liftable.has(c.id));
+const tickable = (c) => c.group !== 'policies' && !noRightsRow(c) && (!isBlocked(c) || state.review.liftable.has(c.id));
 // Only an untied vendor value starts unchecked among the unblocked K5 rows.
 const manualMention = (c) => c.target.type === 'regValue' && !c.selected && !isBlocked(c) && state.plan?.mentionIds?.includes(c.id);
 // A group can clear a manual choice. Neither the group checkbox nor Ctrl+A can add one.
@@ -763,7 +764,8 @@ function startupRow(e) {
   return `<div class="card row srow" data-id="${esc(e.id)}">${head}<button role="switch" class="sw" aria-checked="${on}" ${lack ? 'aria-disabled="true"' : ''} data-act="stoggle" data-id="${esc(e.id)}" aria-label="${esc(S.startupSwitchLabel(e.name))}" ${state.sbusy === e.id ? 'aria-busy="true"' : ''}><span class="knob"></span></button></div>`;
 }
 function viewStartup() {
-  const head = `<div class="head"><div><h1 class="display">${S.startupTitle}</h1><p class="subtitle hideshort">${S.startupSub}</p></div></div>`;
+  const head = `<div class="head startup-head"><div><h1 class="display">${S.startupTitle}</h1><p class="subtitle hideshort">${S.startupSub}</p></div>
+    <button class="btn secondary" data-act="startup-history" ${state.sbusy ? 'disabled' : ''}>${ic('\uE81C')} ${S.startupHistory.open}</button></div>`;
   const st = state.startup, nBroken = st ? st.entries.filter((e) => e.deletable && sVisible(e)).length : 0;
   const tool = st ? `<div class="toolbar"><div class="search"><label class="sr" for="sq">${S.startupSearch}</label>${ic('\uE721')}<input id="sq" type="search" autocomplete="off" placeholder="${S.startupSearch}" title="${S.tipSearch}" value="${esc(state.squery)}"></div>
     <label class="check"><input type="checkbox" data-act="show-system" ${state.sshowSystem ? 'checked' : ''}> ${S.startupShowSystem}</label>
@@ -796,10 +798,18 @@ function renderStartupList() {
   }).join('');
   roveApply(list);
 }
+let startupSeq = 0;
 async function loadStartup() {
+  // Keep the exact rows (including seenDelete) being confirmed, even if the helper connects midway.
+  if (state.sbusy || state.modal === 'startup-del') return;
+  const seq = ++startupSeq;
   sigSeq++; // a check still running belongs to the old list: its answer is dropped and a new one follows
   set({ startup: null, startupError: null });
-  try { set({ startup: await invoke('startup_list') }); } catch (e) { set({ startupError: errText(e) }); return; }
+  try {
+    const startup = await invoke('startup_list');
+    if (seq !== startupSeq) return;
+    set({ startup });
+  } catch (e) { if (seq === startupSeq) set({ startupError: errText(e) }); return; }
   loadSigs();
 }
 // The signatures of the list's present files, one call at a time: a reload while a check runs waits for it (`sigAgain`); an answer of an older call is dropped.
@@ -823,33 +833,49 @@ async function loadSigs() {
 // What a failed switch means to the page: a stale binding reloads the list, "access denied" offers the rights, anything else is the usual error banner.
 function startupFail(e, entry, on) {
   const code = /^(STARTUP_[A-Z]+)/.exec(String(e))?.[1];
-  if (code === 'STARTUP_DENIED') { set({ sdenied: { id: entry.id, on }, sbusy: null }); return; }
+  if (code === 'STARTUP_DENIED' && entry) { set({ sdenied: { id: entry.id, seen: entry.seen, on }, sbusy: null }); return; }
   if (String(e).startsWith('helper: administrator rights')) { set({ sbusy: null }); announce(S.startupNeedRights, true); return; }
   set({ sbusy: null, error: code ? S.startupErrors[code] || errText(e) : errText(e) });
   if (code === 'STARTUP_CHANGED') loadStartup();
 }
-async function startupApply(e, on, retry = false) {
-  set({ sbusy: e.id, sdenied: null });
+async function startupApply(e, on, retry = false, request = null) {
+  if (state.sbusy || state.busy) return;
+  set({ sbusy: e.id, sdenied: null, toast: null });
   try {
-    const r = await invoke('startup_set', { id: e.id, seen: e.seen, on, retry });
-    const entries = state.startup.entries.map((x) => (x.id === e.id && r.entry ? r.entry : x));
-    set({ startup: { ...state.startup, entries }, sbusy: null, error: null, toast: { text: on ? S.startupToastOn(e.name) : S.startupToastOff(e.name), undo: { id: e.id, on: !on } } });
+    const r = request ? await invoke('startup_undo', { request }) : await invoke('startup_set', { id: e.id, seen: e.seen, on, retry });
+    const entries = state.startup.entries.map((x) => (x.id === e.id && r.entry ? { ...r.entry, owner: x.owner } : x));
+    const undo = r.entry && r.undo ? { id: e.id, seen: r.entry.seen, on: !on, request: r.undo } : null;
+    set({ startup: { ...state.startup, entries }, sbusy: null, error: null, toast: { text: on ? S.startupToastOn(e.name) : S.startupToastOff(e.name), undo } });
+    if (!r.entry) loadStartup();
     announce(S.startupNotStopped);
-  } catch (err) { startupFail(err, e, on); }
+  } catch (err) { startupFail(err, request ? null : e, on); }
+}
+function startupBound(action, retry = false, confirmed = false) {
+  if (!action || state.sbusy || state.busy || state.modal || state.view !== 'list' || state.tab !== 'startup') return;
+  const e = sEntry(action.id);
+  set({ toast: null, sdenied: null });
+  if (!e || e.seen !== action.seen) return startupFail('STARTUP_CHANGED', null);
+  if (!confirmed && e.kind === 'service' && !action.on) return set({ modal: 'startup-svc', sask: action });
+  return startupApply(e, action.on, retry, action.request);
 }
 function startupToggle(id) {
   const e = sEntry(id);
   if (!e || state.sbusy) return;
   if (sLacksRights(e)) { announce(S.startupNeedRights, true); return; }
   const on = e.state !== 'on';
-  if (e.kind === 'service' && !on) { set({ modal: 'startup-svc', sask: id }); return; }
+  if (e.kind === 'service' && !on) { set({ modal: 'startup-svc', sask: { id, seen: e.seen, on } }); return; }
   startupApply(e, on);
 }
 const sDeletable = () => (state.startup?.entries || []).filter((e) => e.deletable && sVisible(e));
 // Run values and shortcuts are ticked, services and tasks are not (deleting those has effects beyond the entry).
-const sDelOpen = (only) => set({ modal: 'startup-del', sdel: new Set(only ? [only] : sDeletable().filter((e) => ['run', 'runOnce', 'folder'].includes(e.kind)).map((e) => e.id)) });
+function sDelOpen(only) {
+  if (state.sbusy || state.busy || state.modal) return;
+  set({ modal: 'startup-del', sdel: new Set(only ? [only] : sDeletable().filter((e) => ['run', 'runOnce', 'folder'].includes(e.kind)).map((e) => e.id)) });
+}
 async function startupDelete() {
+  if (state.sbusy || state.busy || state.modal !== 'startup-del') return;
   const items = sDeletable().filter((e) => state.sdel.has(e.id)).map((e) => ({ id: e.id, seen: e.seenDelete }));
+  if (!items.length || items.length !== state.sdel.size) return;
   set({ modal: null, busy: true, view: 'working', working: { title: S.workTitle.apply, sub: S.startupOpName } });
   try {
     const op = await invoke('startup_begin', { items });
@@ -860,6 +886,7 @@ async function startupDelete() {
 
 // ---------- browser extension manager (docs/browser-extensions.md) ----------
 const bEntry = (id) => state.browser?.entries.find((e) => e.id === id);
+const bCanDelete = (e) => !!e?.deletable && e.kind !== 'force' && !e.blocks.length;
 const bLacks = (e) => e.needsAdmin && !state.info.elevated && !helperOn();
 const bMatch = (q, parts) => !q || parts.some((t) => String(t || '').toLowerCase().includes(q));
 function bPills(e) {
@@ -867,25 +894,45 @@ function bPills(e) {
   if (e.state === 'broken') out.push(['danger', P.broken]);
   if (e.state === 'empty') out.push(['warn', P.empty]);
   if (e.scope === 'machine') out.push(['muted', P.machine]);
-  if (bLacks(e) && e.deletable) out.push(['warn', P.rights]);
+  if (bLacks(e) && bCanDelete(e)) out.push(['warn', P.rights]);
   if (e.blocks.length) out.push(['muted', P.blocked]);
   return out.map(pill).join('');
 }
 function browserEntryRow(e) {
-  const why = e.blocks.length ? S.browserBlock[e.blocks[0].code] || S.browserPills.blocked : '';
+  const why = e.blocks.length ? S.browserBlock[e.blocks[0].code] || S.browserPills.blocked : e.kind === 'force' ? S.browserBlock.browserPolicy : '';
   const second = [e.place, e.target, e.owner ? S.browserOwner(e.owner) : ''].filter(Boolean).join(' · ');
   const head = `<span class="grow"><div class="nameline"><span class="name">${esc(e.name)}</span>${bPills(e)}</div><div class="muted hideshort sline" title="${esc(second)}">${esc(why ? `${why} · ${second}` : second)}</div></span>`;
-  if (!e.deletable) return `<div class="card row srow brow ro" data-act="bro" data-id="${esc(e.id)}" tabindex="-1" aria-label="${esc(`${e.name}: ${why}`)}">${head}<span class="chkgap"></span></div>`;
+  if (!bCanDelete(e)) return `<div class="card row srow brow ro" data-act="bro" data-id="${esc(e.id)}" tabindex="-1" aria-label="${esc(`${e.name}: ${why}`)}">${head}<span class="chkgap"></span></div>`;
   return `<div class="card row srow brow" data-id="${esc(e.id)}">${head}<button class="btn secondary" data-act="browser-del-ask" data-id="${esc(e.id)}" aria-label="${esc(S.browserDelLabel(e.name))}" ${dis()}>${S.browserDel}</button></div>`;
 }
+const bReports = [];
 function browserExtRow(b, p, x) {
-  const second = [x.id, x.version, S.browserExtKinds[x.kind]].filter(Boolean).join(' · ');
+  const i = bReports.push({ b, p, x }) - 1;
+  const t = S.browserSources, s = x.sources || {};
+  const policy = x.kind === 'policy' || s.policies?.length;
+  const note = s.ambiguous ? t.ambiguous : policy ? t.policy : s.managed ? t.managed : '';
+  const second = [x.id, x.version, S.browserExtKinds[x.kind], ...(s.owners || [])].filter(Boolean).join(' · ');
   const off = x.enabled === false ? pill(['muted', S.browserPills.disabled]) : '';
   const name = x.name || x.id;
-  return `<div class="card row srow brow" data-id="x:${esc(b.key)}:${esc(p.dir)}:${esc(x.id)}"><span class="grow"><div class="nameline"><span class="name">${esc(name)}</span>${off}</div><div class="muted hideshort sline" title="${esc(second)}">${esc(second)}</div></span>
-    <button class="btn secondary" data-act="browser-open" data-browser="${esc(b.key)}" data-profile="${esc(p.dir)}" data-id="${esc(x.id)}" data-name="${esc(b.name)}" title="${esc(S.browserOpenHint)}" aria-label="${esc(S.browserOpenLabel(name, b.name))}" ${dis()}>${S.browserOpen}</button></div>`;
+  const open = b.exe && !note && !s.limited ? `<button class="btn secondary" data-act="browser-open" data-browser="${esc(b.key)}" data-profile="${esc(p.dir)}" data-id="${esc(x.id)}" data-name="${esc(b.name)}" title="${esc(S.browserOpenHint)}" aria-label="${esc(S.browserOpenLabel(name, b.name))}" ${dis()}>${S.browserOpen}</button>` : '';
+  return `<div class="card row srow brow b-ext" data-id="x:${esc(b.key)}:${esc(p.dir)}:${esc(x.id)}"><span class="grow"><div class="nameline"><span class="name" title="${esc(name)}">${esc(name)}</span>${off}${note ? pill([s.ambiguous ? 'warn' : 'muted', note]) : ''}</div><div class="muted hideshort sline" title="${esc(second)}">${esc(second)}</div></span>
+    <button class="link b-sources" data-act="browser-sources" data-index="${i}" data-id="${esc(x.id)}" aria-label="${esc(t.label(name, p.name))}">${t.open} ${ic('\uE76C')}</button>${open}</div>`;
 }
-const bDeletable = () => (state.browser?.entries || []).filter((e) => e.deletable);
+function browserReport({ b, p, x }) {
+  const s = x.sources || {}, t = S.browserSources;
+  const line = (label, values, missing = t.none) => `<div><dt>${label}</dt><dd>${values?.length ? values.map((v) => `<bdi>${vis(v)}</bdi>`).join('') : missing}</dd></div>`;
+  const notes = [s.ambiguous && t.ambiguousNote, (x.kind === 'policy' || s.policies?.length) && t.policyNote, s.managed && x.kind !== 'policy' && t.managedNote, s.limited && t.limited].filter(Boolean);
+  const xpi = s.xpi ? line(t.xpi, [t.archive[s.xpi.state] || t.unknown, [s.xpi.name, s.xpi.version].filter(Boolean).join(' · ')].filter(Boolean)) : '';
+  const body = `<div class="b-report" role="region" aria-label="${t.title}" tabindex="0"><p class="b-title">${vis(x.name || x.id)}</p>
+    ${notes.map((n) => `<p class="b-note">${n}</p>`).join('')}
+    <dl>${line(t.profile, [`${b.name} · ${p.name}`, p.name !== p.dir && p.dir].filter(Boolean))}
+    ${line(t.id, [x.id])}${line(t.origin, [S.browserExtKinds[x.kind] || t.unknown])}${line(t.versions, x.version ? [x.version] : [], t.unknown)}
+    ${line(t.policies, s.policies, x.kind === 'policy' ? t.policy : t.none)}${line(t.registrations, s.registrations)}
+    ${line(t.hosts, s.hosts)}${line(s.owners?.length > 1 ? t.several : t.owners, s.owners, t.noOwner)}${xpi}</dl>
+    ${s.owners?.length ? `<p class="muted">${t.ownerNote}</p>` : ''}<p class="muted">${t.readonly}</p></div>`;
+  return dialogHtml({ title: t.title, body });
+}
+const bDeletable = () => (state.browser?.entries || []).filter(bCanDelete);
 const bBroken = () => bDeletable().filter((e) => e.state !== 'ok');
 // Nothing is ticked beforehand: only the row the user asked about.
 const bDelOpen = (only) => set({ modal: 'browser-del', bdel: new Set(only ? [only] : []) });
@@ -903,7 +950,7 @@ function viewBrowser() {
     const elev = br.elevated ? strip('info', S.browserElevated) : '';
     const run = br.browsers.filter((b) => b.running).map((b) => b.name);
     const running = run.length ? strip('warn', S.browserRunning(run.join(', '))) : '';
-    const rights = br.entries.some((e) => bLacks(e) && e.deletable) ? strip('info', S.browserRights, grantBtn()) : '';
+    const rights = br.entries.some((e) => bLacks(e) && bCanDelete(e)) ? strip('info', S.browserRights, grantBtn()) : '';
     body = `${unread}${elev}${running}${rights}<p class="count" id="bcount" role="status"></p><div id="blist" data-rove=".group-toggle, .brow button, .brow.ro" data-before="#bq"></div>`;
   }
   return { html: `<div class="col">${storeStrip()}${helperStrip()}${head}${tool}${body}</div>`, bar: '' };
@@ -912,13 +959,17 @@ function renderBrowserList() {
   const list = $('#blist');
   if (!list || !state.browser) return;
   const q = state.bquery.trim().toLowerCase(), br = state.browser;
+  bReports.length = 0;
   const section = (g, title, rows, inner) => {
     const open = !state.bclosed.has(g);
     return `<section class="sgroup"><h3><button class="group-toggle" data-act="bgroup" data-group="${esc(g)}" aria-expanded="${open}"><span class="chev">${ic(open ? '\uE70D' : '\uE76C')}</span><span class="grow"><span class="gname">${esc(title)}</span></span><span class="muted">${S.browserGroupCount(rows)}</span></button></h3>${open ? inner : ''}</section>`;
   };
   const parts = [];
   for (const b of br.browsers) {
-    const profs = b.profiles.map((p) => ({ p, xs: p.extensions.filter((x) => bMatch(q, [x.name, x.id, p.name])) })).filter(({ p, xs }) => xs.length || (!q && (p.unread || !p.extensions.length)));
+    const profs = b.profiles.map((p) => ({ p, xs: p.extensions.filter((x) => {
+      const s = x.sources || {};
+      return bMatch(q, [x.name, x.id, p.name, p.dir, b.name, s.xpi?.name, ...(s.owners || []), ...(s.hosts || []), ...(s.registrations || []), ...(s.policies || [])]);
+    }) })).filter(({ p, xs }) => xs.length || (!q && (p.unread || !p.extensions.length)));
     const total = profs.reduce((n, { xs }) => n + xs.length, 0);
     if (q && !total) continue;
     const inner = [b.unread ? `<div class="card muted">${esc(S.browserProfileUnread[b.unread] || b.unread)}</div>` : '', !b.unread && !b.profiles.length ? `<div class="card muted">${S.browserNoProfile}</div>` : '']
@@ -933,9 +984,15 @@ function renderBrowserList() {
   list.innerHTML = parts.length ? parts.join('') : `<div class="card muted">${q ? S.nothingFound : S.browserEmpty}</div>`;
   roveApply(list);
 }
+let browserSeq = 0;
 async function loadBrowser() {
+  if (state.modal === 'browser-del' || state.modal === 'browser-sources') return;
+  const seq = ++browserSeq;
   set({ browser: null, browserError: null });
-  try { set({ browser: await invoke('browser_list') }); } catch (e) { set({ browserError: errText(e) }); }
+  try {
+    const browser = await invoke('browser_list');
+    if (seq === browserSeq) set({ browser });
+  } catch (e) { if (seq === browserSeq) set({ browserError: errText(e) }); }
 }
 async function browserOpen(browser, profile, id, name) {
   try {
@@ -954,7 +1011,7 @@ async function browserDelete() {
   try {
     const op = await invoke('browser_begin', { items });
     set({ op, plan: op.plan, busy: false });
-    await runOp('apply', { opId: op.id, ids: op.plan.candidates.filter((c) => c.blocks.length === 0).map((c) => c.id), planMs: op.plan.createdMs }, 'apply');
+    await runOp('apply', { opId: op.id, ids: op.plan.candidates.filter((c) => !isBlocked(c)).map((c) => c.id), planMs: op.plan.createdMs }, 'apply');
   } catch (e) {
     const code = /(BROWSER_[A-Z]+)/.exec(String(e))?.[1];
     const needs = String(e).startsWith('helper: administrator rights');
@@ -1769,7 +1826,8 @@ function finderCardStrips(a) {
   const name = visRaw(v.name);
   const text = { inside: () => S.finderInsideWeak(name), installer: () => S.finderInstallerWeak(name), shortcut: () => S.finderShortcutWeak(name) };
   const how = v.how;
-  const main = text[how] ? strip('warn', text[how]()) : strip('info', visRaw((S.finderCard[how] || S.finderCard.folder)(finderFile(v.facts))));
+  const main = v.several ? strip('warn', [S.finderAmbiguous, S.finderReasons[how]].filter(Boolean))
+    : text[how] ? strip('warn', text[how]()) : strip('info', visRaw((S.finderCard[how] || S.finderCard.folder)(finderFile(v.facts))));
   return main + finderNote(v.facts);
 }
 function finderFactsCard(f) {
@@ -1782,7 +1840,8 @@ function finderAnswerHtml(reply) {
   const a = reply.answer, f = a.facts, n = visRaw(finderFile(f));
   const strips = {
     several: () => strip('info', S.finderSeveralSub),
-    windows: () => strip('warn', [S.finderWindows(n), S.finderWindowsMore]),
+    windows: () => strip('warn', S.finderShell[f.via] || S.finderWindows(n)) + `<p class="subtitle">${S.finderShellMore}</p>`,
+    unlisted: () => strip('info', S.finderExternal),
     temporary: () => strip('warn', S.finderTemporary(n)),
     steamUnlisted: () => strip('warn', S.finderSteamUnlisted),
     systemPackage: () => strip('warn', S.finderSystemPackage, '', visRaw(a.family)),
@@ -1792,9 +1851,11 @@ function finderAnswerHtml(reply) {
     gone: () => strip('warn', S.finderGone),
     refused: () => { const why = S.forceRefused[a.code]; return strip('danger', typeof why === 'function' ? why(visRaw(a.detail)) : why || a.code, '', visRaw(a.detail)); },
   };
-  const choices = a.type === 'several' ? `<div class="card" id="wlist" data-rove="button[data-act=finder-app]">${a.apps.map((x) => `<button class="card row" data-act="finder-app" data-id="${esc(x.id)}" data-name="${esc(x.name)}"><span class="grow"><div class="name">${vis(x.name)}</div></span>${ic('\uE76C')}</button>`).join('')}</div>` : '';
+  const choices = a.type === 'several' ? `<div id="wlist" data-rove="button[data-act=finder-app]">${a.apps.map((x) => `<button class="card row finder-candidate" data-act="finder-app" data-id="${esc(x.id)}">
+      <span class="grow"><span class="name">${vis(x.name)}</span><span class="muted">${vis(x.publisher || S.finderPublisher)}</span></span>
+      <span class="finder-reason">${esc(S.finderReasons[x.how] || '')}</span>${ic('\uE76C')}</button>`).join('')}</div>` : '';
   const plain = ['gone', 'notProgram', 'own'].includes(a.type); // no note about hosts, and no facts when there is nothing to show
-  const noFacts = ['several', 'gone', 'own'].includes(a.type) || (a.type === 'notProgram' && !f.exe);
+  const noFacts = ['gone', 'own'].includes(a.type) || (a.type === 'notProgram' && !f.exe);
   return `${(strips[a.type] || (() => ''))()}${plain ? '' : finderNote(f)}${choices}${noFacts ? '' : finderFactsCard(f)}`;
 }
 views.finder = () => {
@@ -1810,14 +1871,20 @@ views.finder = () => {
     const rows = fs.rows;
     const body = !rows ? loadingBlock(S.finderListTitle)
       : !rows.length ? `<div class="card muted">${S.finderListEmpty}</div>`
-      : `<p class="count" id="wcount" role="status">${esc(S.finderListRefresh)}</p><div id="wlist" data-rove="button[data-act=finder-row]">${rows.map((r) => `<button class="card row" data-act="finder-row" data-id="${r.index}"><span class="grow"><div class="name">${vis(r.title)}</div><div class="muted">${vis(r.name)}</div></span>${ic('\uE76C')}</button>`).join('')}</div>`;
+      : `<p class="count" id="wcount" role="status">${esc(S.finderListRefresh)}</p><div id="wlist" data-rove="button[data-act=finder-row]">${rows.map((r) => `<button class="card row" data-act="finder-row" data-id="${r.index}" data-generation="${r.generation}"><span class="grow"><div class="name">${vis(r.title)}</div><div class="muted">${vis(r.name)}</div></span>${ic('\uE76C')}</button>`).join('')}</div>`;
     return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${S.finderListTitle}</h1><p class="subtitle">${S.finderListSub}</p></div></div>${fs.note ? strip('warn', fs.note) : ''}${body}</div>`, bar: '' };
   }
   const reply = fs.reply, a = reply.answer, f = a.facts;
   const acts = [];
-  if (f.exe) acts.push(`<button class="btn secondary" data-act="finder-who" ${dis()}>${S.whoStart}</button>`);
-  if (f.name && f.name !== '?') acts.push(`<button class="btn secondary" data-act="finder-search" ${dis()}>${esc(S.finderSearchList(visRaw(finderStem(f))))}</button>`);
-  acts.push(`<button class="btn secondary" data-act="finder-list" ${dis()}>${S.finderAnother}</button><button class="btn primary" data-act="finder-cancel" ${dis()}>${S.toPrograms}</button>`);
+  if (a.type === 'windows') {
+    acts.push(`<button class="btn secondary" data-act="finder-file" ${dis()}>${S.finderFile}</button><button class="btn primary" data-act="finder-list" ${dis()}>${S.finderWindowsList}</button>`);
+  } else {
+    if (f.exe) acts.push(`<button class="btn secondary" data-act="finder-who" ${dis()}>${S.whoStart}</button>`);
+    if (a.type === 'unlisted') acts.push(`<button class="btn secondary" data-act="finder-review" ${dis()}>${S.finderReviewPath}</button>`);
+    else if (a.type !== 'several' && f.name && f.name !== '?') acts.push(`<button class="btn secondary" data-act="finder-search" ${dis()}>${esc(S.finderSearchList(visRaw(finderStem(f))))}</button>`);
+    acts.push(`<button class="btn secondary" data-act="finder-list" ${dis()}>${S.finderAnother}</button>`);
+    if (a.type !== 'unlisted') acts.push(`<button class="btn primary" data-act="finder-cancel" ${dis()}>${S.toPrograms}</button>`);
+  }
   const title = a.type === 'several' ? S.finderSeveralTitle : S.finderTitle;
   return { html: `<div class="col">${back}<div class="head"><div><h1 class="display">${title}</h1></div></div>${finderAnswerHtml(reply)}</div>`, bar: `<div></div><div class="acts">${acts.join('')}</div>` };
 };
@@ -1826,21 +1893,23 @@ const finderIdle = (patch = {}) => set({ view: 'list', tab: 'programs', finder: 
 // A failure of a finder command: the busy mark is cleared and the list (or the answer) stays; a message the user can act on goes to the banner.
 function finderError(e) {
   const t = String(e);
-  if (t === 'FINDER_GONE') { finderList(S.finderGone); return; }
+  if (t === 'FINDER_GONE' || t === 'FINDER_STALE') { finderList(S.finderGone); return; }
   set({ view: 'list', tab: 'programs', finder: null, busy: false, error: errText(e) });
 }
 // Maps what the core holds: `finder_resolve` (the window picked or chosen) or `finder_dropped`. The answer is numbered; a stale one is dropped.
-async function finderMap(cmd, name) {
+async function finderMap(cmd, name, args) {
+  const previous = state.finder;
   set({ view: 'finder', finder: { phase: 'mapping', name: name || '' }, busy: true, popover: false, menu: false });
   let reply;
-  try { reply = await invoke(cmd); } catch (e) { finderError(e); return; }
+  try { reply = await invoke(cmd, args); } catch (e) { finderError(e); return; }
+  if (!reply && cmd === 'finder_file') { set({ finder: previous, busy: false }); $('[data-act="finder-file"]')?.focus(); return; }
   if (!reply || reply.seq <= finderSeen) { finderIdle(); return; }
   finderSeen = reply.seq;
   const a = reply.answer;
   if (a.type === 'program') {
     state.busy = false; state.finder = null; // openCard sets the view in the same tick, so no render sees a finder view without its state
     await openCard(a.app.id, { id: a.app.id, name: a.app.name, how: a.how, facts: a.facts }, true);
-  } else if (a.type === 'unlisted') await finderUnlisted(reply);
+  } else if (a.type === 'unlisted' && cmd === 'finder_resolve') await finderUnlisted(reply);
   else set({ view: 'finder', finder: { phase: 'answer', reply }, busy: false });
 }
 // A program the list does not know goes to the existing forced-removal confirmation, bound to this request: the core re-checks exactly its path.
@@ -1854,11 +1923,12 @@ async function finderUnlisted(reply) {
   }
 }
 async function finderList(note = '') {
-  set({ view: 'finder', finder: { phase: 'list', rows: null, note }, busy: false, popover: false, menu: false });
+  const request = { phase: 'list', rows: null, note };
+  set({ view: 'finder', finder: request, busy: false, popover: false, menu: false });
   try {
     const rows = await invoke('finder_windows');
-    if (state.finder?.phase === 'list') set({ finder: { phase: 'list', rows, note } });
-  } catch (e) { finderError(e); }
+    if (state.finder === request) set({ finder: { ...request, rows } });
+  } catch (e) { if (state.finder === request) finderError(e); }
 }
 // The overlay picker: the window is minimized by the core while the overlay is up, so the page only waits. A cancel brings the user back to the toolbar button.
 async function finderPick() {
@@ -2839,8 +2909,8 @@ function iwBlock(key, after) {
 // One dialog shape for every confirmation. `go` is the confirming button; the cancel button gets the focus (nothing is done by Enter alone).
 const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '', danger = false, alt = '' }) => `<div class="overlay" data-act="modal-cancel-overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mt">
   <h2 id="mt">${title}</h2>${body}
-  <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${S.cancel}</button>${alt}
-  <button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
+  <div class="acts"><button class="btn secondary" id="mcancel" data-act="modal-cancel">${goAct ? S.cancel : S.close}</button>${alt}
+  ${goAct ? `<button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button>` : ''}</div></div></div>`;
 
 function modalHtml() {
   if (state.modal === 'views') return programViews.modal();
@@ -2851,8 +2921,10 @@ function modalHtml() {
     const text = !im ? [state.history && S.bkIncomplete, S.bkConfirmUnknown].filter(Boolean).join(' ') : im.n ? S.bkConfirmDue(im.n, im.bytes ? fmtSize(im.bytes) : '') : im.changed ? S.bkConfirmNone : S.bkConfirmNoChange;
     return dialogHtml({ title: esc(S.bkConfirmTitle(turningOn)), body: `<div class="muted">${esc(text)}</div>`, goAct: 'bk-confirm-go', goLabel: S.bkConfirmGo, danger: true });
   }
+  if (state.modal === 'startup-history') return startupHistory.confirm();
+  if (state.modal === 'browser-sources') return browserReport(state.breport);
   if (state.modal === 'startup-svc') {
-    const e = sEntry(state.sask), [t, d] = S.startupSvcConfirm(e?.name || '');
+    const e = sEntry(state.sask.id), [t, d] = S.startupSvcConfirm(e?.name || '');
     return dialogHtml({ title: esc(t), body: `<div class="muted">${esc(d)}</div>`, goAct: 'startup-svc-go', goLabel: S.startupSvcOk });
   }
   if (state.modal === 'startup-del') {
@@ -3160,6 +3232,7 @@ function announce(text, assertive = false) {
 let toastShown = null, toastHold = false, toastTimer;
 const toastArm = () => { clearTimeout(toastTimer); if (state.toast && !toastHold) toastTimer = setTimeout(() => set({ toast: null }), 9000); };
 function renderToast() {
+  if (state.toast?.undo && (state.view !== 'list' || state.tab !== 'startup')) state.toast = null;
   const t = $('#toast');
   setHtml(t, state.toast ? `<div class="t"><span class="mono">${esc(state.toast.text)}</span>${state.toast.path ? `<button class="link" data-act="folder" data-path="${esc(state.toast.path)}">${S.openFolder}</button>` : ''}${state.toast.undo ? `<button class="link" data-act="startup-undo">${S.startupUndo}</button>` : ''}<button class="iconbtn" data-act="toast-close" aria-label="${S.close}">${ic('\uE711')}</button></div>` : '');
   if (state.toast !== toastShown) {
@@ -3541,7 +3614,7 @@ const NAV_SECTIONS = [['programs', 'tabPrograms', '\uE71D'], ['startup', 'tabSta
 // batch member "back" means the batch summary, so the sidebar waits there too.
 function canLeave() {
   const v = state.view;
-  if (state.busy || ['loading', 'running', 'working'].includes(v)) return false;
+  if (state.busy || state.sbusy || ['loading', 'running', 'working'].includes(v)) return false;
   if (v === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return false;
   if (v === 'force' && state.force?.phase === 'checking') return false;
   if (v === 'finder' && ['waiting', 'mapping'].includes(state.finder?.phase)) return false;
@@ -3558,6 +3631,7 @@ function leaveCurrent() {
       return { trace: null };
     case 'snapshots': return { snapshots: null };
     case 'diagnostics': return diagnosticsTool.discard();
+    case 'startupHistory': return startupHistory.discard();
     case 'force': return { force: null };
     case 'finder': return { finder: null, busy: false };
     case 'batch': return state.batch?.phase === 'confirm' ? { batch: null } : state.batch?.phase === 'done' ? { batch: null, pick: null } : {};
@@ -3621,7 +3695,7 @@ function render() {
   const restoreHistory = top > 0 || !!document.activeElement?.closest?.('#hlist');
   const l0 = document.getElementById('list');
   if (l0) listTop = l0.scrollTop;
-  const diagTop = state.view === 'diagnostics' && $('#diag-json')?.scrollTop;
+  const diagTop = ['diagnostics', 'startupHistory'].includes(state.view) && $('#diag-json')?.scrollTop;
   main.className = v.cls || '';
   main.innerHTML = v.html;
   if (diagTop && $('#diag-json')) $('#diag-json').scrollTop = diagTop;
@@ -4288,7 +4362,11 @@ function reviewFilter(query, filter, focus = false) {
 let openSeq = 0; // only the latest open of an operation is shown
 const snapshotsTool = createSnapshotTool({ state, set, leave, $, invoke, esc, ic, errText, strip, dialogHtml, S });
 const programViews = createProgramViews({ state, set, $, esc, ic, S, sizeBytes, apply: applyFilters });
-const diagnosticsTool = createDiagnosticTool({ state, set, leave, invoke, readKey, $, esc, ic, strip, loadingBlock, S });
+let reportSequence = 0;
+const reportTools = { state, set, leave, invoke, readKey: () => readKey(++reportSequence), $, esc, ic, strip, loadingBlock, S };
+const diagnosticsTool = createDiagnosticTool(reportTools);
+const startupHistory = createStartupHistory({ ...reportTools, loadStartup, fmtDate, dialogHtml, helperOn, grantBtn, visRaw, savePreview: diagnosticsTool.savePreview });
+views.startupHistory = startupHistory.view;
 views.diagnostics = diagnosticsTool.view;
 views.snapshots = snapshotsTool.view;
 
@@ -4296,6 +4374,7 @@ const actions = {
   ...snapshotsTool.actions,
   ...programViews.actions,
   ...diagnosticsTool.actions,
+  ...startupHistory.actions,
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
   'win-close': () => appWindow.close(),
@@ -4355,6 +4434,10 @@ const actions = {
   bgroup: (el) => { const g = el.dataset.group, c = new Set(state.bclosed); if (c.has(g)) c.delete(g); else c.add(g); set({ bclosed: c }); },
   'browser-reload': () => loadBrowser(),
   'browser-open': (el) => browserOpen(el.dataset.browser, el.dataset.profile, el.dataset.id, el.dataset.name),
+  'browser-sources': (el) => {
+    const breport = bReports[Number(el.dataset.index)];
+    if (breport && breport.x.id === el.dataset.id) set({ modal: 'browser-sources', breport });
+  },
   'browser-del-ask': (el) => bDelOpen(el.dataset.id),
   'browser-del-go': () => browserDelete(),
   'bdel-tick': (el) => { const n = new Set(state.bdel); if (el.checked) n.add(el.dataset.id); else n.delete(el.dataset.id); set({ bdel: n }); },
@@ -4364,9 +4447,9 @@ const actions = {
   'startup-del-ask': () => sDelOpen(),
   'startup-del-go': () => startupDelete(),
   'sdel-tick': (el) => { const n = new Set(state.sdel); if (el.checked) n.add(el.dataset.id); else n.delete(el.dataset.id); set({ sdel: n }); },
-  'startup-svc-go': () => { const e = sEntry(state.sask); set({ modal: null, sask: null }); if (e) startupApply(e, false); },
-  'startup-undo': () => { const u = state.toast?.undo, e = u && sEntry(u.id); set({ toast: null }); if (e) startupApply(e, u.on); },
-  'startup-retry': () => { const d = state.sdenied, e = d && sEntry(d.id); if (e) startupApply(e, d.on, true); },
+  'startup-svc-go': () => { const a = state.sask; set({ modal: null, sask: null }); startupBound(a, false, true); },
+  'startup-undo': () => startupBound(state.toast?.undo),
+  'startup-retry': () => startupBound(state.sdenied, true),
   open: (el) => openCard(el.dataset.id),
   'winget-load': () => loadWinget(),
   'upgrade-open': () => upgradeOpen(),
@@ -4429,12 +4512,26 @@ const actions = {
   'finder-pick': () => { if (leave()) { state.cardFinder = null; finderPick(); } },
   'finder-list': () => { if (leave()) { state.cardFinder = null; finderList(); } },
   'finder-cancel': () => finderIdle(),
-  'finder-row': async (el) => {
-    const row = (state.finder?.rows || []).find((r) => String(r.index) === el.dataset.id);
-    try { await invoke('finder_window', { index: Number(el.dataset.id) }); } catch (e) { finderError(e); return; }
-    await finderMap('finder_resolve', row?.name);
+  'finder-file': () => finderMap('finder_file', '', { title: S.finderFileTitle, filter: S.forceFilter }),
+  'finder-review': () => {
+    const reply = state.finder?.reply;
+    if (state.busy || reply?.answer.type !== 'unlisted') return;
+    set({ busy: true });
+    finderUnlisted(reply);
   },
-  'finder-app': (el) => { const a = state.finder.reply.answer; openCard(el.dataset.id, { id: el.dataset.id, name: el.dataset.name, how: 'several', facts: a.facts }, true); set({ finder: null }); },
+  'finder-row': async (el) => {
+    const row = state.finder?.rows?.find((r) => String(r.index) === el.dataset.id && String(r.generation) === el.dataset.generation);
+    if (!row || state.busy) return;
+    set({ busy: true });
+    try { await invoke('finder_window', { index: row.index, generation: row.generation }); } catch (e) { finderError(e); return; }
+    await finderMap('finder_resolve', row.name);
+  },
+  'finder-app': (el) => {
+    const a = state.finder?.reply?.answer, app = a?.apps?.find((x) => x.id === el.dataset.id);
+    if (!app || state.busy) return;
+    state.finder = null;
+    openCard(app.id, { ...app, facts: a.facts, several: true }, true);
+  },
   'finder-who': () => { const exe = state.finder.reply.answer.facts.exe; set({ view: 'who', finder: null, who: { path: exe || '', report: null, error: null, busy: false } }); },
   'finder-search': () => { const stem = finderStem(state.finder.reply.answer.facts); revealInList(); state.filters.query = stem; set({ view: 'list', tab: 'programs', finder: null }); },
   'force-pick-file': () => forcePick(false),
@@ -4793,6 +4890,7 @@ function goBack() {
   else if (v === 'batch') actions[state.batch.phase === 'confirm' ? 'batch-back' : 'batch-home']();
   else if (v === 'force') actions['force-cancel']();
   else if (v === 'finder') actions['finder-cancel']();
+  else if (v === 'startupHistory') startupHistory.back();
   else if (v === 'trace') actions[state.trace.phase === 'pick' ? 'trace-cancel' : 'home']();
   else actions.home();
   return true;
@@ -4834,6 +4932,7 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') refreshListFromKeyboard();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'snapshots') snapshotsTool.refresh();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'diagnostics') diagnosticsTool.refresh();
+    else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'startupHistory') startupHistory.refresh();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'review' && !state.preview) actions['scan-op']();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }
@@ -4890,7 +4989,7 @@ document.addEventListener('keydown', (e) => {
     if (g && ((e.key === 'ArrowRight' && g.getAttribute('aria-expanded') === 'false') || (e.key === 'ArrowLeft' && g.getAttribute('aria-expanded') === 'true'))) { e.preventDefault(); g.click(); return; }
     const row = e.key === 'Delete' && t.closest?.('.brow[data-id]');
     const en = row && bEntry(row.dataset.id);
-    if (en?.deletable) { e.preventDefault(); bDelOpen(en.id); return; }
+    if (bCanDelete(en)) { e.preventDefault(); bDelOpen(en.id); return; }
   }
   if (state.view === 'list' && e.key === 'Delete' && !state.pick && t.matches?.('button[data-act=open]')) { e.preventDefault(); uninstallFromList(t.dataset.id); return; }
   // any letter on the list or the history goes to the search field (type to search)
@@ -4927,7 +5026,7 @@ T.event.listen('finder-drop', () => {
 });
 T.event.listen('finder-drop-busy', () => set({ drop: false, toast: { text: S.finderBusy } }));
 // the Explorer menu handed a path to this window (or started it): it is mapped like a drop, but only on a screen that can take it and never over a confirmation
-T.event.listen('finder-open', () => {
+const openListening = T.event.listen('finder-open', () => {
   if (takesPath()) finderMap('finder_dropped', '');
   else { set({ toast: { text: S.menuOpenElsewhere } }); invoke('finder_forget').catch(() => {}); }
 });
@@ -4983,7 +5082,11 @@ appWindow.onResized?.(async () => {
   render();
   loadApps();
   if (state.wingetAuto) loadWinget();
-  if (state.info.openPending) finderMap('finder_dropped', ''); // started by the Explorer menu: the path waits in the core
+  await openListening;
+  if (await invoke('finder_ready')) {
+    if (takesPath()) finderMap('finder_dropped', '');
+    else invoke('finder_forget').catch(() => {});
+  }
   if (!state.info.portable) checkUpdate(false); // a portable copy never updates itself
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});
   refreshInterrupted();

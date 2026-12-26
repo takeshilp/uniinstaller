@@ -33,7 +33,8 @@ finder; the index and the other areas are in `docs/shortcuts.md`. Moved here unc
   5. A cancel of the picker by deactivation (Alt+Tab, a click elsewhere, a lock) leaves the main window minimized, so no focus is stolen. Upgrade: restore without activation once `SW_SHOWNOACTIVE` is shown to keep a maximized window maximized.
   6. Drag and drop does not reach a window started as administrator (UIPI blocks OLE drops from Explorer); the hint is hidden there. Upgrade: none.
   7. The highlight frame has no 1 px inner contrast line and the label uses the system GUI font at the system DPI. Upgrade: draw the line and read `SystemParametersInfoForDpi` at the monitor's DPI if either is hard to see.
-  8. Taskbar buttons and tray icons answer `Windows` (the shell's window); mapping them needs UI Automation with timeouts. Upgrade: slice 6 of the plan (taskbar `Appid`, tray `NotifyIconSettings` by stem, FileDescription and ProductName).
+  8. Shell class names and the notification area rectangle distinguish surfaces, with a taskbar fallback. Offer windows
+     or a file. Revisit individual icons only if Windows exposes an unambiguous owner within a bounded lookup.
   9. The page keeps one finder state; a second pick replaces the first. Upgrade: none needed, the core runs one pick or mapping at a time.
   10. The picker has no automated test of the live overlay (it needs a running Tauri app and an unlocked desktop); the watchdog and the panic guard are checked by reading only. Upgrade: a mock-runtime test with an injected restore callback.
   11. The minimize after `Ready` and the restore are queued to the main thread separately; a pick ended within a few milliseconds of `Ready` could restore before the minimize is handled. Upgrade: send the minimize through the same `run_on_main_thread` queue as the restore.

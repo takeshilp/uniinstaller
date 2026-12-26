@@ -193,8 +193,8 @@ pub enum Source {
 }
 
 /// The listed games of a Steam library that hold `image`.
-fn steam_games(env: &Env, image: &Path) -> Result<Vec<AppRef>> {
-    let mut out: Vec<AppRef> = Vec::new();
+fn steam_games(env: &Env, image: &Path) -> Result<Vec<InstalledApp>> {
+    let mut out: Vec<InstalledApp> = Vec::new();
     for a in list_programs(env, true)? {
         let Some(cmd) = a.uninstall_string.as_deref() else { continue };
         let Ok(launch) = parse_uninstall(cmd, &env.folders.system_dir, a.product_code.as_deref()) else { continue };
@@ -207,7 +207,7 @@ fn steam_games(env: &Env, image: &Path) -> Result<Vec<AppRef>> {
             continue;
         }
         if same_or_inside(image, dir) && !out.iter().any(|o| o.id == a.id) {
-            out.push(app_ref(&a));
+            out.push(a);
         }
     }
     Ok(out)
@@ -223,18 +223,11 @@ fn by_image(env: &Env, own_exe: &Path, image: &Path, facts: FinderFacts) -> Resu
         Place::SteamCommon => {
             // Final: a game no listed program claims is Steam's to remove. It never reaches `force::check`, which would hand it to Steam's own
             // card (`Listed Inside`, whose uninstaller removes every game) or to a forced removal of a folder Steam manages.
-            let mut games = steam_games(env, &image)?;
-            return Ok(match games.len() {
-                0 => FinderAnswer::SteamUnlisted { facts },
-                1 => {
-                    let id = games.remove(0).id;
-                    let app = list_programs(env, true)?.into_iter().find(|a| a.id == id);
-                    match app {
-                        Some(a) => program(&a, FinderHow::SteamGame, facts),
-                        None => FinderAnswer::SteamUnlisted { facts },
-                    }
-                }
-                _ => FinderAnswer::Several { apps: games, facts },
+            let games = steam_games(env, &image)?;
+            return Ok(match games.as_slice() {
+                [] => FinderAnswer::SteamUnlisted { facts },
+                [one] => program(one, FinderHow::SteamGame, facts),
+                many => FinderAnswer::Several { apps: many.iter().map(|a| FinderCandidate::new(a, FinderHow::SteamGame)).collect(), facts },
             });
         }
         Place::Other => {}
@@ -294,6 +287,14 @@ pub fn resolve(env: &Env, own: (u32, &Path), src: Source) -> Result<FinderAnswer
             // 1. our own process or our own exe
             if pid == own.0 || p.image.as_deref().is_some_and(|i| norm(i) == norm(own.1)) {
                 return Ok(FinderAnswer::Own { facts });
+            }
+            // A taskbar button or notification icon does not establish a link to the program it represents.
+            // A class name can only narrow the answer to a report, never establish program ownership.
+            if matches!(via, FinderVia::Taskbar | FinderVia::Tray | FinderVia::Shell)
+                || (matches!(p.name.to_ascii_lowercase().as_str(), "explorer.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe" | "shellhost.exe" | "searchhost.exe")
+                    && p.image.as_deref().is_some_and(|image| windows_dirs(env).iter().any(|d| same_or_inside(image, d))))
+            {
+                return Ok(FinderAnswer::Windows { facts });
             }
             // 2. package identity: the process token's family, else the window's AUMID
             let family = p.family.clone().or_else(|| aumid.as_deref().and_then(shortcuts::split_aumid).map(|(f, _)| f));
@@ -724,6 +725,40 @@ pub struct WinFacts {
     pub aumid: Option<String>,
     /// For a UWP frame (`ApplicationFrameWindow`) without an AUMID: a child window of another process, the app's own.
     pub hosted_pid: Option<u32>,
+}
+
+/// A conservative hint, independent of the window title, icon and AUMID. Unknown classes keep the normal path checks.
+pub fn surface(class: &str, fallback: FinderVia) -> FinderVia {
+    match class {
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" if fallback != FinderVia::Tray => FinderVia::Taskbar,
+        "TrayNotifyWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland" => FinderVia::Tray,
+        "Progman" | "WorkerW" | "CabinetWClass" | "ExploreWClass" => FinderVia::Shell,
+        _ => fallback,
+    }
+}
+
+/// At click time the cursor and child rectangle are both in physical screen coordinates.
+/// shortcut: shell classes are hints. When the tray has no separate child, report the whole taskbar. Upgrade only
+/// with an unambiguous owner supplied by Windows, never by matching an icon caption to an executable.
+pub fn picked_via(hwnd: isize, point: (i32, i32)) -> FinderVia {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowRect};
+    use windows::core::w;
+    let h = hwnd_of(hwnd);
+    let via = surface(&class_of(h), FinderVia::Window);
+    if via == FinderVia::Taskbar {
+        let mut r = RECT::default();
+        // SAFETY: class-only lookup of a direct child and a rectangle read. A disappearing window leaves the fallback.
+        unsafe {
+            if let Ok(tray) = FindWindowExW(Some(h), None, w!("TrayNotifyWnd"), None)
+                && GetWindowRect(tray, &mut r).is_ok()
+                && (r.left..r.right).contains(&point.0) && (r.top..r.bottom).contains(&point.1)
+            {
+                return FinderVia::Tray;
+            }
+        }
+    }
+    via
 }
 
 fn class_of(h: windows::Win32::Foundation::HWND) -> String {

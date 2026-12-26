@@ -10,6 +10,8 @@ use crate::{Error, Result};
 use serde::de::IgnoredAny;
 use std::collections::BTreeMap;
 
+mod sources;
+
 // shortcut: a Chromium profile's extensions come from `Preferences` and `Secure Preferences` as the browser wrote them (no integrity check); a damaged or hand-edited file can misreport; upgrade: none (the list is for the eye, a deletion re-reads the registry).
 // shortcut: at most 100 profiles per browser and 5 000 extensions per profile are listed; upgrade: page the list.
 // shortcut: "running" is any process of the browser's exe name (a second program of the same name counts); upgrade: compare the image path (QueryFullProcessImageName).
@@ -17,6 +19,7 @@ const MAX_PROFILES: usize = 100;
 const MAX_EXTS: usize = 5_000;
 const MAX_PROFILE_FILE: u64 = 16 * 1024 * 1024;
 const MAX_INI: u64 = 256 * 1024;
+const MAX_SELECTED: usize = 200;
 
 /// A registry entry with the facts the delete needs.
 #[derive(Debug, Clone)]
@@ -24,6 +27,9 @@ pub struct Found {
     pub entry: BrowserEntry,
     pub target: Target,
     pub group: Group,
+    ids: Vec<String>,
+    owners: Vec<AppRef>,
+    probe: Option<PathBuf>,
 }
 
 fn digest(parts: &[&[u8]]) -> String {
@@ -40,16 +46,12 @@ fn show(s: &str) -> String {
     paths::show_text(s, 300)
 }
 
-fn owner_of(owners: &[(PathBuf, String)], p: Option<&Path>) -> Option<String> {
-    let p = p?;
-    owners.iter().find(|(d, _)| same_or_inside(p, d)).map(|(_, n)| n.clone())
-}
-
 /// Every registry entry of the four shapes, judged. `unread` collects the roots that could not be read.
 pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
-    let owners: Vec<(PathBuf, String)> = crate::inventory::list_programs(env, true)
-        .map(|v| v.into_iter().filter_map(|a| a.install_location.filter(|d| is_local_abs(d)).map(|d| (d, a.display_name))).collect())
-        .unwrap_or_default();
+    registry_report(env, unread, &mut [])
+}
+
+fn registry_report(env: &Env, unread: &mut Vec<String>, browsers: &mut [BrowserInfo]) -> Vec<Found> {
     let roots = &env.browsers.roots;
     // (kind, name, place, target text, state, probe path, target, shape, root index)
     struct Raw {
@@ -61,6 +63,7 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
         target: Target,
         shape: Shape,
         root: usize,
+        ids: Vec<String>,
     }
     let mut raw: Vec<Raw> = Vec::new();
     for e in ext_entries(env, unread) {
@@ -78,7 +81,7 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
         } else {
             "ok"
         };
-        raw.push(Raw { kind: if is_key { "ext" } else { "moz" }, name: e.id.clone(), target_text: e.path.as_deref().map(|p| show(&p.display().to_string())), state, probe: e.path.clone(), target, shape, root: e.root });
+        raw.push(Raw { kind: if is_key { "ext" } else { "moz" }, name: e.id.clone(), target_text: e.path.as_deref().map(|p| p.display().to_string()), state, probe: e.path, target, shape, root: e.root, ids: vec![e.id] });
     }
     for h in host_entries(env, unread) {
         let state = if !h.live || h.exe.as_deref().is_some_and(crate::paths::absent) { "broken" } else { "ok" };
@@ -86,12 +89,13 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
         raw.push(Raw {
             kind: "host",
             name: h.name.clone(),
-            target_text: h.manifest.as_deref().map(|p| show(&p.display().to_string())),
+            target_text: h.manifest.as_deref().map(|p| p.display().to_string()),
             state,
             probe,
             target: Target::RegKey { key: h.key.clone() },
             shape: Shape::Host { root: h.root, name: h.name.clone() },
             root: h.root,
+            ids: h.reader_ids,
         });
     }
     for (i, r) in roots.iter().enumerate().filter(|(_, r)| r.kind == RootKind::Policy) {
@@ -101,9 +105,10 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
                     raw.push(Raw {
                         kind: "force",
                         name: name.clone(),
-                        target_text: data.as_deref().map(show),
+                        ids: data.as_deref().filter(|_| !r.firefox).and_then(parse_force).map(|(id, _)| vec![id]).unwrap_or_default(),
+                        probe: data.as_deref().filter(|_| r.firefox).and_then(path_of),
+                        target_text: data,
                         state: "ok",
-                        probe: None,
                         target: Target::RegValue { key: r.key.clone(), name: name.clone() },
                         shape: Shape::Force { root: i, name },
                         root: i,
@@ -114,24 +119,29 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
         }
     }
     let items: Vec<(Group, Target)> = raw.iter().map(|r| (r.shape.group(), r.target.clone())).collect();
-    let blocks = match crate::ops::judge(env, &items) {
+    let (blocks, apps) = match crate::ops::judge(env, &items) {
         Ok(b) => b,
         Err(e) => {
             unread.push(format!("the entries could not be judged: {}", e.0));
             return vec![];
         }
     };
-    raw.into_iter()
+    let owners = sources::owners(env, apps);
+    let mut found: Vec<_> = raw.into_iter()
         .zip(blocks)
         .map(|(r, blocks)| {
             let root = &roots[r.root];
             let id = crate::ops::target_key(&r.target);
             let place = if r.kind == "ext" || r.kind == "host" { show(&root.key.child(&r.name).display()) } else { show(&root.key.display()) };
+            let possible = if r.kind == "force" { vec![] } else { sources::possible(&owners, r.probe.as_deref()) };
             let seen = digest(&[
                 id.as_bytes(),
                 r.kind.as_bytes(),
                 r.state.as_bytes(),
                 r.target_text.as_deref().unwrap_or("").as_bytes(),
+                r.probe.as_deref().map(paths::norm).unwrap_or_default().as_bytes(),
+                r.ids.join("\n").as_bytes(),
+                &serde_json::to_vec(&possible).unwrap_or_default(),
                 &blocks.iter().flat_map(|b| format!("{:?}", b.code).into_bytes()).collect::<Vec<u8>>(),
             ]);
             let group = r.shape.group();
@@ -140,38 +150,52 @@ pub fn found_all(env: &Env, unread: &mut Vec<String>) -> Vec<Found> {
                 kind: r.kind.into(),
                 name: show(&r.name),
                 place,
-                target: r.target_text,
+                target: r.target_text.as_deref().map(show),
                 state: r.state.into(),
                 readers: root.readers.iter().map(|s| s.to_string()).collect(),
                 verified: root.verified,
                 scope: root.scope(),
                 needs_admin: root.needs_admin,
-                owner: owner_of(&owners, r.probe.as_deref()),
+                owner: (possible.len() == 1).then(|| possible[0].name.clone()),
                 deletable: blocks.is_empty(),
                 blocks,
                 seen,
             };
-            Found { entry, target: r.target, group }
+            Found { entry, target: r.target, group, ids: r.ids, owners: possible, probe: r.probe }
         })
-        .collect()
+        .collect();
+    sources::attach(&mut found, browsers, managed(env), !unread.is_empty());
+    found
 }
 
-/// One entry by id as the page shows it (the routing of a deletion needs its scope). `None` when it is not there any more.
+/// A point lookup for a read-only client. Use `deletable_items` once for a whole change.
 pub fn read_entry(env: &Env, id: &str) -> Option<BrowserEntry> {
-    let mut unread = vec![];
-    found_all(env, &mut unread).into_iter().find(|f| f.entry.id == id).map(|f| f.entry)
+    found_all(env, &mut vec![]).into_iter().find(|f| f.entry.id == id).map(|f| f.entry)
 }
 
 /// The entries a deletion may start from: each must be in the live list, deletable and with an equal `seen`, else the whole call is refused.
 pub fn deletable_items(env: &Env, asked: &[SeenEntry]) -> Result<Vec<Found>> {
-    let mut unread = vec![];
-    let all = found_all(env, &mut unread);
-    let mut out = Vec::new();
+    if asked.is_empty() || asked.len() > MAX_SELECTED {
+        return Err(Error(format!("between 1 and {MAX_SELECTED} browser entries")));
+    }
+    let mut ids = std::collections::BTreeSet::new();
     for a in asked {
         if a.id.is_empty() || a.id.len() > 1024 || a.seen.len() != 64 {
             return Err(Error(format!("{}: not a browser entry", BROWSER_REFUSED)));
         }
-        let Some(f) = all.iter().find(|f| f.entry.id == a.id) else { return Err(Error(BROWSER_CHANGED.into())) };
+        if !ids.insert(a.id.as_str()) {
+            return Err(Error("the same browser entry twice".into()));
+        }
+    }
+    let mut live = BTreeMap::new();
+    for f in found_all(env, &mut vec![]) {
+        if ids.contains(f.entry.id.as_str()) && live.insert(f.entry.id.clone(), f).is_some() {
+            return Err(Error(BROWSER_CHANGED.into()));
+        }
+    }
+    let mut out = Vec::with_capacity(asked.len());
+    for a in asked {
+        let Some(f) = live.remove(&a.id) else { return Err(Error(BROWSER_CHANGED.into())) };
         if f.entry.seen != a.seen {
             return Err(Error(BROWSER_CHANGED.into()));
         }
@@ -179,7 +203,7 @@ pub fn deletable_items(env: &Env, asked: &[SeenEntry]) -> Result<Vec<Found>> {
             let why = f.entry.blocks.first().map(|b| format!("{:?}", b.code)).unwrap_or_default();
             return Err(Error(format!("{BROWSER_REFUSED}:{why}")));
         }
-        out.push(f.clone());
+        out.push(f);
     }
     Ok(out)
 }
@@ -274,7 +298,7 @@ fn chromium_extensions(dir: &Path) -> std::result::Result<Vec<ProfileExt>, &'sta
     let mut merged: BTreeMap<String, ProfileExt> = BTreeMap::new();
     let mut any = false;
     for file in ["Secure Preferences", "Preferences"] {
-        let bytes = match paths::read_capped(&dir.join(file), MAX_PROFILE_FILE) {
+        let bytes = match paths::read_capped_at(&dir.join(file), MAX_PROFILE_FILE) {
             Ok(b) => b,
             Err(CapErr::NotFound) => continue,
             Err(e) => return Err(unread_code(e)),
@@ -286,8 +310,16 @@ fn chromium_extensions(dir: &Path) -> std::result::Result<Vec<ProfileExt>, &'sta
                 continue;
             }
             let Some(kind) = chromium_kind(rec.location) else { continue };
-            let slot = merged.entry(id.clone()).or_insert(ProfileExt { id, name: None, version: None, kind: kind.into(), enabled: None });
+            let slot = merged.entry(id.clone()).or_insert(ProfileExt { id, name: None, version: None, kind: kind.into(), enabled: None, sources: Default::default() });
+            // Either preferences file can mark a policy. Never let a store hint hide it.
+            if slot.kind != kind && slot.kind != "unknown" && kind != "unknown" {
+                slot.sources.ambiguous = true;
+            }
+            if kind == "policy" { slot.kind = kind.into(); }
             if let Some(m) = rec.manifest {
+                if let (Some(a), Some(b)) = (&slot.version, &m.version) && *a != show(b) {
+                    slot.sources.ambiguous = true;
+                }
                 slot.name = slot.name.take().or_else(|| m.name.map(|n| show(&n)));
                 slot.version = slot.version.take().or_else(|| m.version.map(|n| show(&n)));
             }
@@ -322,8 +354,8 @@ struct FfLocale {
     name: Option<String>,
 }
 
-fn firefox_extensions(dir: &Path) -> std::result::Result<Vec<ProfileExt>, &'static str> {
-    let bytes = paths::read_capped(&dir.join("extensions.json"), MAX_PROFILE_FILE).map_err(unread_code)?;
+fn firefox_extensions(dir: &Path, budget: &mut xpi::Budget) -> std::result::Result<Vec<ProfileExt>, &'static str> {
+    let bytes = paths::read_capped_at(&dir.join("extensions.json"), MAX_PROFILE_FILE).map_err(unread_code)?;
     let j: FfJson = serde_json::from_slice(&bytes).map_err(|_| "parse")?;
     let mut out = Vec::new();
     for a in j.addons.unwrap_or_default().into_iter().take(MAX_EXTS) {
@@ -335,14 +367,23 @@ fn firefox_extensions(dir: &Path) -> std::result::Result<Vec<ProfileExt>, &'stat
             Some("app-builtin" | "app-builtin-addons" | "app-system-defaults") => continue,
             _ => "unknown",
         };
-        out.push(ProfileExt { id: show(&id), name: a.default_locale.and_then(|l| l.name).map(|n| show(&n)), version: a.version.map(|v| show(&v)), kind: kind.into(), enabled: a.active });
+        let xpi = (kind == "store").then(|| budget.read(dir, &id, a.version.as_deref())).flatten();
+        let sources = ExtensionSources { ambiguous: !valid_firefox_id(&id), xpi, ..Default::default() };
+        out.push(ProfileExt { id: show(&id), name: a.default_locale.and_then(|l| l.name).map(|n| show(&n)), version: a.version.map(|v| show(&v)), kind: kind.into(), enabled: a.active, sources });
+    }
+    let mut ids = BTreeMap::new();
+    for x in &out {
+        *ids.entry(x.id.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    for x in &mut out {
+        x.sources.ambiguous |= ids[&x.id.to_ascii_lowercase()] > 1;
     }
     Ok(out)
 }
 
 /// Firefox's `profiles.ini`: the folders of its `[ProfileN]` sections, relative ones resolved against the ini's folder. Nothing outside the data folder.
 fn firefox_profiles(root: &Path) -> std::result::Result<Vec<(String, PathBuf)>, &'static str> {
-    let bytes = paths::read_capped(&root.join("profiles.ini"), MAX_INI).map_err(unread_code)?;
+    let bytes = paths::read_capped_at(&root.join("profiles.ini"), MAX_INI).map_err(unread_code)?;
     let text = String::from_utf8_lossy(&bytes);
     let (mut name, mut path, mut rel, mut in_profile) = (String::new(), String::new(), true, false);
     let mut out = Vec::new();
@@ -386,7 +427,7 @@ fn chromium_profiles(data: &Path, elevated: bool) -> (Vec<BrowserProfile>, Optio
     if elevated {
         return (vec![], Some("elevated".into()));
     }
-    let bytes = match paths::read_capped(&data.join("Local State"), MAX_PROFILE_FILE) {
+    let bytes = match paths::read_capped_at(&data.join("Local State"), MAX_PROFILE_FILE) {
         Ok(b) => b,
         Err(CapErr::NotFound) => return (vec![], Some("notFound".into())),
         Err(e) => return (vec![], Some(unread_code(e).into())),
@@ -419,11 +460,12 @@ fn firefox_profile_list(data: &Path, elevated: bool) -> (Vec<BrowserProfile>, Op
         Ok(l) => l,
         Err(why) => return (vec![], Some(why.into())),
     };
+    let mut budget = xpi::Budget::default();
     let out = list
         .into_iter()
         .map(|(name, full)| {
             let dir = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            match firefox_extensions(&full) {
+            match firefox_extensions(&full, &mut budget) {
                 Ok(extensions) => BrowserProfile { dir, name: show(&name), extensions, unread: None },
                 Err(why) => BrowserProfile { dir, name: show(&name), extensions: vec![], unread: Some(why.into()) },
             }
@@ -487,7 +529,9 @@ pub fn browsers(env: &Env, elevated: bool) -> Vec<BrowserInfo> {
             continue;
         }
         let Some(dir) = exe.parent() else { continue };
-        let layouts = [dir.join("User Data"), dir.join(r"..\Data"), dir.join(r"..\profile")];
+        // Build the known sibling names without accepting a parent step in any untrusted profile input.
+        let parent = dir.parent().unwrap_or(dir);
+        let layouts = [dir.join("User Data"), parent.join("Data"), parent.join("profile")];
         let Some(data) = layouts.iter().find(|l| crate::paths::look(&l.join("Local State")) == crate::paths::Look::File) else { continue };
         let (profiles, unread) = chromium_profiles(data, elevated);
         out.push(BrowserInfo { key: format!("fork:{}", show(key)), name: show(display), chromium: true, exe: Some(show(&exe.display().to_string())), running: is_running(env, key, &name), verified: false, profiles, unread });
@@ -502,8 +546,9 @@ pub fn list(env: &Env) -> BrowserList {
 
 pub fn list_with(env: &Env, elevated: bool) -> BrowserList {
     let mut unread = Vec::new();
-    let entries = found_all(env, &mut unread).into_iter().map(|f| f.entry).collect();
-    BrowserList { browsers: browsers(env, elevated), entries, unread, elevated }
+    let mut browsers = browsers(env, elevated);
+    let entries = registry_report(env, &mut unread, &mut browsers).into_iter().map(|f| f.entry).collect();
+    BrowserList { browsers, entries, unread, elevated }
 }
 
 /// Where each of the given extension ids is installed, from the profile files: for the review of a removed program ("this extension is installed in

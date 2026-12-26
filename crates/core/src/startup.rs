@@ -36,6 +36,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use winreg::enums::*;
 
+mod history;
+pub use history::{History, HistoryReason, HistoryState, check_undo_order, history, undo, undo_machine};
+
 /// The state the page showed no longer matches the live one (a Task Manager change, another window, a restart): nothing was changed.
 pub const STARTUP_CHANGED: &str = "STARTUP_CHANGED";
 /// The helper does not change this entry (a user-scope Run value, the user Startup folder, a package task).
@@ -309,6 +312,8 @@ pub(crate) struct Item {
     pub setting: Setting,
     /// The raw command; for a service the raw `ImagePath` (the enable check compares it).
     pub raw: String,
+    /// Source-specific identity beyond the displayed command, never established by the client.
+    extra: String,
     pub del: Option<Target>,
     pub logon_type: u32,
     pub account: Option<String>,
@@ -363,14 +368,24 @@ fn setting_bytes(s: &Setting) -> Vec<u8> {
     }
 }
 
-/// The two bindings: a toggle is bound to the kind, the raw command and the raw setting; a deletion also to what the file looked like.
+fn binding(it: &Item, setting: &Setting) -> String {
+    let e = &it.e;
+    // Exclude the last run time and the computed "by us" badge. Neither identifies the entry.
+    let who = format!("{:?}", (e.kind, e.scope, &e.trigger, &e.start, it.logon_type, it.principal, &it.account, e.file_state));
+    let file = e.file.as_deref().map(norm).unwrap_or_default();
+    // The scheduler and SCM accept a case-insensitive key. A point read can return the id's folded spelling.
+    let name = entry_name(e.kind, &e.name);
+    digest(&[e.id.as_bytes(), name.as_bytes(), who.as_bytes(), file.as_bytes(), it.raw.as_bytes(), it.extra.as_bytes(), &setting_bytes(setting)])
+}
+
+fn entry_name(kind: StartupKind, name: &str) -> String {
+    if matches!(kind, StartupKind::Task | StartupKind::Service) { name.to_lowercase() } else { name.to_owned() }
+}
+
+/// Deletion additionally binds whether the file could be removed.
 fn seal(it: &mut Item) {
-    let kind = format!("{:?}", it.e.kind);
-    let sb = setting_bytes(&it.setting);
-    it.e.seen = digest(&[kind.as_bytes(), it.raw.as_bytes(), &sb]);
-    let fs = format!("{:?}", it.e.file_state);
-    let file = it.e.file.as_ref().map(|f| norm(f)).unwrap_or_default();
-    it.e.seen_delete = digest(&[it.e.seen.as_bytes(), fs.as_bytes(), file.as_bytes(), &[u8::from(it.e.deletable)]]);
+    it.e.seen = binding(it, &it.setting);
+    it.e.seen_delete = digest(&[it.e.seen.as_bytes(), &[u8::from(it.e.deletable)]]);
 }
 
 fn is_self(file: &Path) -> bool {
@@ -384,7 +399,7 @@ struct Reader<'a> {
     profile: Option<PathBuf>,
     out: Vec<Item>,
     unread: Vec<String>,
-    /// Journal records, read once (both stores) when the first row needs them.
+    /// Journal records, read once when the first row needs them. Protected helpers use their own store only.
     journal: Option<Vec<(StartupChange, bool)>>,
     security: Option<std::result::Result<Vec<PathBuf>, String>>,
 }
@@ -409,7 +424,7 @@ impl<'a> Reader<'a> {
 
     fn journal(&mut self) -> &[(StartupChange, bool)] {
         let env = self.env;
-        self.journal.get_or_insert_with(|| journal_all(env))
+        self.journal.get_or_insert_with(|| snapshot(env, !env.protected).0)
     }
 
     /// The record that switched `id` off, when it is the newest of that id and finished (display only: `by_us`).
@@ -419,15 +434,29 @@ impl<'a> Reader<'a> {
     }
 
     /// The `StartupApproved` flags of one key by lowercase value name. A missing key is empty; an unreadable one is noted.
-    fn approved(&mut self, key: &RegPath) -> HashMap<String, RegVal> {
-        match registry::open(key, KEY_READ) {
-            Ok(k) => k.enum_values().flatten().map(|(n, v)| (n.to_lowercase(), registry::to_val(n, v))).collect(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => HashMap::new(),
+    fn approved(&mut self, key: &RegPath) -> Option<HashMap<String, RegVal>> {
+        let values = match registry::open(key, KEY_READ) {
+            Ok(k) => k.enum_values().map(|r| r.map(|(n, v)| (n.to_lowercase(), registry::to_val(n, v)))).collect::<io::Result<_>>(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(HashMap::new()),
+            Err(e) => Err(e),
+        };
+        match values {
+            Ok(v) => Some(v),
             Err(e) => {
                 self.unread.push(format!("{}: {e}", key.display()));
-                HashMap::new()
+                None
             }
         }
+    }
+
+    fn push_approved(&mut self, mut it: Item, readable: bool) {
+        if !readable && matches!(it.ctl, Ctl::Approved { .. }) {
+            it.e.state = OnOff::Unknown;
+            it.e.report_only = Some("flags".into());
+            it.setting = Setting::Unknown;
+            it.del = None;
+        }
+        self.push(it);
     }
 
     fn push(&mut self, mut it: Item) {
@@ -504,15 +533,16 @@ impl<'a> Reader<'a> {
                     continue;
                 }
             };
-            let flags = p.approved.as_ref().map(|a| self.approved(a)).unwrap_or_default();
+            let flags = p.approved.as_ref().and_then(|a| self.approved(a));
             for (name, v) in k.enum_values().flatten() {
                 if name.is_empty() {
                     continue;
                 }
                 let Some(raw) = registry::raw_text(&v) else { continue };
-                let approved = flags.get(&name.to_lowercase());
-                let it = self.run_item(p, &name, &raw, approved);
-                self.push(it);
+                let approved = flags.as_ref().and_then(|map| map.get(&name.to_lowercase()));
+                let mut it = self.run_item(p, &name, &raw, approved);
+                it.extra = format!("{:?}", v.vtype);
+                self.push_approved(it, flags.is_some());
             }
         }
     }
@@ -544,7 +574,7 @@ impl<'a> Reader<'a> {
             }
         };
         let del = (p.kind == StartupKind::Run || p.kind == StartupKind::RunOnce).then(|| Target::RegValue { key: p.key.clone(), name: name.to_string() });
-        Item { e, ctl, setting, raw: raw.to_string(), del, logon_type: 0, account: None, principal: Principal::Me }
+        Item { e, ctl, setting, raw: raw.to_string(), extra: String::new(), del, logon_type: 0, account: None, principal: Principal::Me }
     }
 
     // ---------- Startup folders ----------
@@ -585,8 +615,10 @@ impl<'a> Reader<'a> {
                 if (at & ATTR_DIR != 0 && at & ATTR_REPARSE == 0) || name.eq_ignore_ascii_case("desktop.ini") || name.len() > MAX_NAME {
                     continue;
                 }
-                let it = self.folder_item(fp.scope, dir, &path, &name, md.file_attributes(), flags.get(&name.to_lowercase()), &fp.approved);
-                self.push(it);
+                let approved = flags.as_ref().and_then(|map| map.get(&name.to_lowercase()));
+                let mut it = self.folder_item(fp.scope, dir, &path, &name, at, approved, &fp.approved);
+                it.extra = format!("{}:{}:{}", md.creation_time(), md.last_write_time(), md.file_size());
+                self.push_approved(it, flags.is_some());
             }
         }
     }
@@ -618,7 +650,7 @@ impl<'a> Reader<'a> {
         }
         let del = (is_lnk && !link).then(|| Target::Path { path: path.to_path_buf(), kind: PathKind::File });
         let ctl = Ctl::Approved { key: key.clone(), name: name.to_string() };
-        Item { e, ctl, setting: Setting::Approved { bytes: approved.map(|v| v.data.clone()) }, raw: raw.unwrap_or_default(), del, logon_type: 0, account: None, principal: Principal::Me }
+        Item { e, ctl, setting: Setting::Approved { bytes: approved.map(|v| v.data.clone()) }, raw: raw.unwrap_or_default(), extra: String::new(), del, logon_type: 0, account: None, principal: Principal::Me }
     }
 
     // ---------- packaged startup tasks (report only, D5 of the plan: S10 is not built) ----------
@@ -672,7 +704,7 @@ impl<'a> Reader<'a> {
                 e.report_only = Some("package".into());
                 e.system = pi.signature == PackageSignature::System;
                 e.owner = Some(AppRef { id: app.id.clone(), name: app.display_name.clone() });
-                let it = Item { e, ctl: Ctl::Package, setting: Setting::Package { state: state.unwrap_or(u32::MAX) }, raw: task, del: None, logon_type: 0, account: None, principal: Principal::Me };
+                let it = Item { e, ctl: Ctl::Package, setting: Setting::Package { state: state.unwrap_or(u32::MAX) }, raw: task, extra: String::new(), del: None, logon_type: 0, account: None, principal: Principal::Me };
                 self.push(it);
             }
         }
@@ -716,6 +748,7 @@ impl<'a> Reader<'a> {
             ctl: Ctl::Task { path: t.path.clone() },
             setting: Setting::Task { enabled: t.enabled },
             raw: it_raw,
+            extra: format!("{:?}", (&t.actions, &t.dirs, t.other, t.info.logon, t.info.boot)),
             del: Some(Target::Task { path: t.path.clone() }),
             logon_type: t.info.logon_type,
             account: None,
@@ -796,6 +829,7 @@ impl<'a> Reader<'a> {
             ctl: Ctl::Service { name: name.to_string() },
             setting: Setting::Service { start, delayed },
             raw,
+            extra: format!("{:?}", (&svc.dll, registry::read_dword(k, "Type"))),
             del: Some(Target::Service { name: name.to_string() }),
             logon_type: 0,
             account,
@@ -872,12 +906,16 @@ pub fn list(env: &Env, scope: Option<Scope>) -> Result<StartupList> {
 }
 
 /// The program (or package) whose folder holds each file: the longest folder wins. Folders by containment only (`own_folder`), no MSI component map.
-// shortcut: owner by folder containment (`scan::own_folder`) and the package list; no MSI component or Steam mapping; upgrade with the who-references places.
+// shortcut: owner by a unique deepest install folder and the package list; no MSI component or Steam mapping; upgrade with the who-references places.
 fn owners(env: &Env) -> Vec<(PathBuf, AppRef)> {
     let mut v: Vec<(PathBuf, AppRef)> = crate::inventory::list_programs(env, true)
         .unwrap_or_default()
         .iter()
-        .filter_map(|a| crate::scan::own_folder(env, a).map(|d| (d, AppRef { id: a.id.clone(), name: a.display_name.clone() })))
+        .filter_map(|a| {
+            let d = crate::scan::own_folder_raw(env, a)?;
+            (drive_fixed(&d) == Some(true) && crate::scan::dir_problem(env, &d, &Default::default()).is_none())
+                .then(|| (d, AppRef { id: a.id.clone(), name: a.display_name.clone() }))
+        })
         .collect();
     for a in crate::msix::packages(env).unwrap_or_default() {
         if let Some(d) = a.package.as_ref().and_then(|p| p.installed_path.clone()) {
@@ -888,8 +926,24 @@ fn owners(env: &Env) -> Vec<(PathBuf, AppRef)> {
 }
 
 fn owner_of(owners: &[(PathBuf, AppRef)], file: &Path) -> Option<AppRef> {
+    if drive_fixed(file) != Some(true) {
+        return None;
+    }
     let canon = crate::safety::canon_if_exists(file);
-    owners.iter().filter(|(d, _)| !d.as_os_str().is_empty() && (is_inside(file, d) || is_inside(&canon, d))).max_by_key(|(d, _)| norm(d).len()).map(|(_, a)| a.clone())
+    let mut best = None;
+    let mut depth = 0;
+    for (d, a) in owners {
+        if !d.as_os_str().is_empty() && (is_inside(file, d) || is_inside(&canon, d)) {
+            let n = norm(d).len();
+            if n > depth {
+                best = Some(a);
+                depth = n;
+            } else if n == depth && best.is_some_and(|b| b.id != a.id) {
+                best = None;
+            }
+        }
+    }
+    best.cloned()
 }
 
 /// One entry by id, read alone (the id's prefix says where to look). `any`: a manual service is returned too (the settle and enable paths).
@@ -910,7 +964,9 @@ pub(crate) fn read_one(env: &Env, id: &str, any: bool) -> Result<Option<Item>> {
     } else if let Some(n) = id.strip_prefix("service:") {
         r.service_items(Some(n), any);
     }
-    Ok(r.out.into_iter().find(|i| i.e.id == id))
+    let mut found = r.out.into_iter().filter(|i| i.e.id == id);
+    let first = found.next();
+    Ok(if found.next().is_none() { first } else { None })
 }
 
 /// One entry by id as the page shows it (the routing of a change needs its scope and kind). `None` when it is not there (any more).
@@ -921,7 +977,9 @@ pub fn read_entry(env: &Env, id: &str) -> Result<Option<StartupEntry>> {
 /// A known prefix and 1 to `MAX_ID` characters: the shape every request is checked against before anything is read.
 pub fn check_id(id: &str) -> Result<()> {
     const PREFIXES: [&str; 5] = ["value:", "path:", "pkgtask:", "task:", "service:"];
-    if id.is_empty() || id.chars().count() > MAX_ID || !PREFIXES.iter().any(|p| id.starts_with(p)) || id.chars().any(char::is_control) {
+    if id.chars().count() > MAX_ID || !PREFIXES.iter().any(|p| id.starts_with(p) && id.len() > p.len()) || id.chars().any(char::is_control)
+        || id.strip_prefix("service:").is_some_and(|n| sysobj::check_name(n).is_err())
+        || id.strip_prefix("task:").is_some_and(|p| sysobj::check_path(p).is_err()) {
         return Err(Error("not a startup entry id".into()));
     }
     Ok(())
@@ -943,6 +1001,7 @@ static JOURNAL: Mutex<()> = Mutex::new(());
 
 struct JournalLock {
     _f: fs::File,
+    _dir: fs::File,
     _m: MutexGuard<'static, ()>,
 }
 
@@ -958,8 +1017,13 @@ pub fn valid_change_id(id: &str) -> bool {
 fn lock_journal(env: &Env) -> Result<JournalLock> {
     let m = JOURNAL.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = journal_dir(env);
+    let lock = dir.join("lock");
+    if !ancestors_plain(&lock) {
+        return Err(refused("the journal folder is redirected"));
+    }
     fs::create_dir_all(&dir)?;
-    Ok(JournalLock { _f: ops::hold_lock_file(&dir.join("lock"), JOURNAL_BUSY)?, _m: m })
+    let pin = crate::paths::pin_dir_at(&dir)?;
+    Ok(JournalLock { _f: ops::hold_lock_file(&lock, JOURNAL_BUSY)?, _dir: pin, _m: m })
 }
 
 fn change_path(dir: &Path, id: &str) -> PathBuf {
@@ -969,7 +1033,6 @@ fn change_path(dir: &Path, id: &str) -> PathBuf {
 /// Writes a record that does not exist yet: the first free `sc-<ms>` (`ms += 1` while a `.json` or a `.tmp` holds the id), the temp file made with
 /// `create_new`, synced, renamed. The journal lock is held, so the id is free until the rename.
 fn save_new(env: &Env, rec: &mut StartupChange) -> Result<()> {
-    use std::io::Write;
     let dir = journal_dir(env);
     let mut ms = now_ms();
     while !(crate::paths::free(&change_path(&dir, &format!("sc-{ms}")))? && crate::paths::free(&dir.join(format!("sc-{ms}.tmp")))?) {
@@ -977,41 +1040,53 @@ fn save_new(env: &Env, rec: &mut StartupChange) -> Result<()> {
     }
     rec.id = format!("sc-{ms}");
     rec.at_ms = ms;
-    let tmp = dir.join(format!("sc-{ms}.tmp"));
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(rec)?.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, change_path(&dir, &rec.id))?;
+    crate::paths::write_new_report(&change_path(&dir, &rec.id), &record_bytes(rec)?)?;
     Ok(())
 }
 
 /// Rewrites the record of an existing id (the outcome), under the same lock.
 fn rewrite(env: &Env, rec: &StartupChange) -> Result<()> {
     let dir = journal_dir(env);
-    crate::paths::write_record(&change_path(&dir, &rec.id), &[&serde_json::to_vec_pretty(rec)?])?;
+    crate::paths::write_record(&change_path(&dir, &rec.id), &[&record_bytes(rec)?])?;
     Ok(())
+}
+
+fn record_bytes(rec: &StartupChange) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec_pretty(rec)?;
+    // Reserve room for the outcome before changing anything.
+    if bytes.len() as u64 + if rec.outcome.is_none() { 1024 } else { 0 } > MAX_RECORD {
+        return Err(refused("the startup record is too large"));
+    }
+    Ok(bytes)
 }
 
 /// The records of one store, oldest first. A name that is not `sc-<digits>.json`, a link, a file over 64 KB, a record of a newer schema or whose id
 /// is not its file name is skipped.
 pub fn read_changes(dir: &Path) -> Vec<StartupChange> {
-    let Ok(rd) = fs::read_dir(dir) else { return vec![] };
-    let mut out: Vec<StartupChange> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let id = name.strip_suffix(".json")?;
-            let md = fs::symlink_metadata(e.path()).ok()?;
-            if !valid_change_id(id) || !md.is_file() || md.file_attributes() & ATTR_REPARSE != 0 || md.len() > MAX_RECORD {
-                return None;
-            }
-            let c: StartupChange = serde_json::from_slice(&fs::read(e.path()).ok()?).ok()?;
-            (c.schema <= CHANGE_SCHEMA && c.id == id).then_some(c)
-        })
-        .collect();
+    read_store(dir).0
+}
+
+/// Keep readable rows for display. A skipped record could be the newest one for any entry.
+fn read_store(dir: &Path) -> (Vec<StartupChange>, bool) {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() && m.file_attributes() & (ATTR_REPARSE | ATTR_CLOUD) == 0 && ancestors_plain(dir) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (vec![], false),
+        _ => return (vec![], true),
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return (vec![], true) };
+    let mut out = Vec::new();
+    let mut partial = false;
+    for entry in rd {
+        let Ok(e) = entry else { partial = true; continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".json").filter(|id| valid_change_id(id)) else { continue };
+        match crate::paths::read_capped_at(&e.path(), MAX_RECORD).ok().and_then(|b| serde_json::from_slice::<StartupChange>(&b).ok()) {
+            Some(c) if c.schema == CHANGE_SCHEMA && c.id == id && id == format!("sc-{}", c.at_ms) && check_id(&c.entry).is_ok() => out.push(c),
+            _ => partial = true,
+        }
+    }
     out.sort_by_key(|c| (c.at_ms, c.id.trim_start_matches("sc-").parse::<u64>().unwrap_or(0)));
-    out
+    (out, partial)
 }
 
 /// The store of the other kind (the user's from the protected one, the protected one from the user's), read only.
@@ -1025,11 +1100,18 @@ fn other_dir(env: &Env) -> Option<PathBuf> {
 
 /// Records of both stores, `true` for the protected one, oldest first. Read without a lock: an unfinished record is judged by `judge`, never written.
 pub fn journal_all(env: &Env) -> Vec<(StartupChange, bool)> {
-    let mine = read_changes(&journal_dir(env)).into_iter().map(|c| (c, env.protected));
-    let theirs = other_dir(env).into_iter().flat_map(|d| read_changes(&d.join("startup"))).map(|c| (c, !env.protected));
-    let mut v: Vec<(StartupChange, bool)> = mine.chain(theirs).collect();
-    v.sort_by_key(|(c, _)| (c.at_ms, c.id.clone()));
-    v
+    snapshot(env, true).0
+}
+
+fn snapshot(env: &Env, both: bool) -> (Vec<(StartupChange, bool)>, bool) {
+    let (own, a) = read_store(&journal_dir(env));
+    if !both {
+        return (own.into_iter().map(|c| (c, env.protected)).collect(), a);
+    }
+    let (other, b) = other_dir(env).map(|d| read_store(&d.join("startup"))).unwrap_or((vec![], true));
+    let mut v: Vec<_> = own.into_iter().map(|c| (c, env.protected)).chain(other.into_iter().map(|c| (c, !env.protected))).collect();
+    v.sort_by_key(|(c, p)| (c.at_ms, *p));
+    (v, a || b)
 }
 
 /// The newest record of one entry id (any outcome): an enable looks at this one only, so a later failed or unfinished record cancels an older `Done`.
@@ -1086,12 +1168,16 @@ fn refused(why: &str) -> Error {
 /// what that record left (same raw `ImagePath`, same start type and delayed flag). It writes exactly the record's `before`.
 fn enable_service(env: &Env, it: &Item) -> Option<Setting> {
     let rec = newest(read_changes(&journal_dir(env)).iter(), &it.e.id).cloned()?;
-    (rec.kind == StartupKind::Service && rec.outcome == Some(ChangeOutcome::Done) && !rec.on && rec.command == it.raw && rec.after == it.setting && matches!(rec.before, Setting::Service { start: 2, .. })).then_some(rec.before)
+    (rec.kind == StartupKind::Service && rec.outcome == Some(ChangeOutcome::Done) && !rec.on && rec.command == it.raw
+        && (rec.binding.is_none() || history::matches_entry(&rec, it))
+        && rec.after == it.setting && matches!(rec.before, Setting::Service { start: 2, .. })).then_some(rec.before)
 }
 
 /// Whether we (this store) switched a task off, for the rule that the helper enables only the user's own tasks or ones it disabled.
-fn disabled_by_us(env: &Env, id: &str) -> bool {
-    newest(read_changes(&journal_dir(env)).iter(), id).is_some_and(|r| r.outcome == Some(ChangeOutcome::Done) && !r.on)
+fn disabled_by_us(env: &Env, it: &Item) -> bool {
+    newest(read_changes(&journal_dir(env)).iter(), &it.e.id).is_some_and(|r| {
+        r.outcome == Some(ChangeOutcome::Done) && !r.on && r.kind == StartupKind::Task && history::matches_entry(r, it) && r.after == it.setting
+    })
 }
 
 /// What a switch would write, or why it is refused. Recomputed under the lock right before the write; nothing is touched here.
@@ -1114,7 +1200,7 @@ fn plan(env: &Env, it: &Item, on: bool, now: u64) -> Result<(Setting, Setting)> 
             Ok((before.clone(), Setting::Approved { bytes: Some(approved_bytes(on, now)) }))
         }
         (Ctl::Task { .. }, before @ Setting::Task { .. }) => {
-            if on && it.principal != Principal::Me && !disabled_by_us(env, &it.e.id) {
+            if on && it.principal != Principal::Me && !disabled_by_us(env, it) {
                 return Err(refused("Unsupported: enable this task in the Task Scheduler"));
             }
             Ok((before.clone(), Setting::Task { enabled: on }))
@@ -1164,15 +1250,27 @@ fn write_setting(env: &Env, it: &Item, after: &Setting) -> io::Result<()> {
 /// Switches one entry on or off as the page showed it (`seen`). Order: the record with `before` and the intended `after` is saved first, then the write,
 /// then the outcome from a re-read, so a crash leaves a record that `settle` can judge. The journal lives in `env`'s store.
 pub fn set(env: &Env, id: &str, seen: &str, on: bool) -> Result<StartupSet> {
+    set_checked(env, id, seen, on, false)
+}
+
+fn set_checked(env: &Env, id: &str, seen: &str, on: bool, machine: bool) -> Result<StartupSet> {
     ops::guard(env)?;
     check_id(id)?;
     check_seen(seen)?;
     let _g = lock_journal(env)?;
     settle(env)?;
     let it = read_one(env, id, true)?.ok_or_else(|| Error(format!("{STARTUP_CHANGED}: it no longer exists")))?;
+    if machine {
+        check_machine(&it)?;
+    }
     if it.e.seen != seen {
         return Err(Error(format!("{STARTUP_CHANGED}: it changed")));
     }
+    switch_locked(env, it, on)
+}
+
+fn switch_locked(env: &Env, it: Item, on: bool) -> Result<StartupSet> {
+    let id = &it.e.id;
     let (before, after) = plan(env, &it, on, now_ms())?;
     let mut rec = StartupChange {
         schema: CHANGE_SCHEMA,
@@ -1183,6 +1281,7 @@ pub fn set(env: &Env, id: &str, seen: &str, on: bool) -> Result<StartupSet> {
         scope: it.e.scope,
         name: it.e.name.clone(),
         command: it.raw.clone(),
+        binding: Some(it.e.seen.clone()),
         on,
         before,
         after: after.clone(),
@@ -1194,7 +1293,7 @@ pub fn set(env: &Env, id: &str, seen: &str, on: bool) -> Result<StartupSet> {
     let live = read_one(env, id, true).ok().flatten();
     let (outcome, detail) = match (&written, live.as_ref()) {
         (Err(e), _) => (ChangeOutcome::Failed, Some(e.to_string())),
-        (Ok(()), Some(l)) if l.setting == after => (ChangeOutcome::Done, None),
+        (Ok(()), Some(l)) if l.setting == after && history::matches_entry(&rec, l) => (ChangeOutcome::Done, None),
         _ => (ChangeOutcome::Changed, Some("the setting read back differs from what was written".into())),
     };
     (rec.outcome, rec.detail) = (Some(outcome), detail);
@@ -1203,7 +1302,11 @@ pub fn set(env: &Env, id: &str, seen: &str, on: bool) -> Result<StartupSet> {
         (Err(e), _) if e.raw_os_error() == Some(5) => Err(Error(format!("{STARTUP_DENIED}: {e}"))),
         (Err(e), _) => Err(Error(e.to_string())),
         // read again: `by_us` comes from the record that now says Done
-        (Ok(()), ChangeOutcome::Done) => Ok(StartupSet { change: rec, entry: read_one(env, id, true).ok().flatten().or(live).map(|l| l.e) }),
+        (Ok(()), ChangeOutcome::Done) => {
+            let current = read_one(env, id, true).ok().flatten();
+            let undo = current.as_ref().and_then(|l| history::offer(env, &rec, l));
+            Ok(StartupSet { change: rec, entry: current.or(live).map(|l| l.e), undo })
+        }
         _ => Err(Error(format!("{STARTUP_CHANGED}: it changed while it was switched"))),
     }
 }
@@ -1211,15 +1314,14 @@ pub fn set(env: &Env, id: &str, seen: &str, on: bool) -> Result<StartupSet> {
 /// The helper's switch: the same as `set`, but an entry of the user's own places (HKCU Run, the user's Startup folder, a package) is refused with
 /// `STARTUP_SCOPE`: those are switched by the GUI itself, so the elevated helper never acts on them. Every task is accepted.
 pub fn set_machine(env: &Env, id: &str, seen: &str, on: bool) -> Result<StartupSet> {
-    ops::guard(env)?;
-    check_id(id)?;
-    check_seen(seen)?;
-    if let Some(it) = read_one(env, id, true)?
-        && ((it.e.scope == Scope::User && it.e.kind != StartupKind::Task) || it.e.kind == StartupKind::Package)
-    {
+    set_checked(env, id, seen, on, true)
+}
+
+fn check_machine(it: &Item) -> Result<()> {
+    if (it.e.scope == Scope::User && it.e.kind != StartupKind::Task) || it.e.kind == StartupKind::Package {
         return Err(Error(format!("{STARTUP_SCOPE}: {} is switched by the app itself", it.e.name)));
     }
-    set(env, id, seen, on)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------

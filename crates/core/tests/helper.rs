@@ -698,6 +698,29 @@ fn startup_set_through_the_pipe() {
     };
     assert_eq!(off.entry.as_ref().unwrap().state, OnOff::Off);
     assert!(f.root.join("pstore").join("startup").is_dir() && !f.env.data_dir.join("startup").exists(), "journalled in the protected store only");
+    let request = off.undo.unwrap();
+    assert!(request.protected);
+    assert_eq!(uni_core::startup::history(&f.env).rows[0].undo.as_ref(), Some(&request));
+    uni_core::startup::check_undo_order(&f.env, &request).unwrap();
+    assert!(uni_core::startup::undo(&f.env, &request).is_err(), "never route protected undo to the user store");
+    let redo = || Request::StartupUndo { change: request.change.clone(), seen: request.seen.clone() };
+    // The GUI checks both histories. The helper must never use a user-writable journal.
+    let user_dir = uni_core::startup::journal_dir(&f.env);
+    std::fs::create_dir_all(&user_dir).unwrap();
+    let bad = user_dir.join("sc-1234.json");
+    std::fs::write(&bad, b"{").unwrap();
+    assert!(uni_core::startup::history(&f.env).rows[0].undo.is_none());
+    assert!(uni_core::startup::check_undo_order(&f.env, &request).is_err());
+    assert!(matches!(call(&mut c, redo()), Reply::StartupSet { .. }), "the helper must consult the protected store alone");
+    assert_eq!(std::fs::read(&bad).unwrap(), b"{");
+    std::fs::remove_file(bad).unwrap();
+    assert!(error_of(call(&mut c, redo())).contains(uni_core::startup::STARTUP_CHANGED));
+    let restored = startup_row(&startup_list(&mut c), StartupKind::Run, "Sandbox Machine App").clone();
+    assert_eq!(restored.state, OnOff::On);
+    let off = match call(&mut c, Request::StartupSet { id: restored.id.clone(), seen: restored.seen.clone(), on: false }) {
+        Reply::StartupSet { set } => *set,
+        other => panic!("{other:?}"),
+    };
     let e = off.entry.unwrap();
     assert!(matches!(call(&mut c, Request::StartupSet { id: e.id.clone(), seen: e.seen.clone(), on: true }), Reply::StartupSet { .. }));
     // a user-scope id is refused by scope, and nothing changed
@@ -773,6 +796,9 @@ fn begin_browser_through_the_pipe_takes_machine_places_only() {
     let hkcu_list = f.env.browsers.roots.iter().find(|r| r.logical == r"Software\Policies\Google\Chrome\ExtensionInstallForcelist" && r.slot == Slot::Hkcu).unwrap().key.clone();
     let k = registry::create(&hkcu_list, KEY_ALL_ACCESS).unwrap();
     registry::set_string(&k, "1", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;https://u", false).unwrap();
+    let machine = f.env.browsers.roots.iter().find(|r| r.logical == r"Software\Google\Chrome\Extensions" && r.slot == Slot::Hklm64).unwrap().key.child("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    registry::create(&machine, KEY_ALL_ACCESS).unwrap();
+    let before = registry::capture(&machine).unwrap();
     let l = browser::list_with(&f.env, false);
     let policy = l.entries.iter().find(|e| e.kind == "force").expect("the HKCU policy value");
     assert!(policy.needs_admin, "a policy root always needs administrator rights, in HKCU too");
@@ -785,14 +811,21 @@ fn begin_browser_through_the_pipe_takes_machine_places_only() {
     assert!(err.contains(browser::BROWSER_SCOPE), "{err}");
     assert!(registry::exists(&f.env.browsers.roots.iter().find(|r| r.logical == r"Software\Google\Chrome\Extensions" && r.slot == Slot::Hkcu).unwrap().key.child(uni_core::sandbox::FIXTURE_EMPTY_KEY)));
     assert!(!error_of(call(&mut c, Request::BeginBrowser { items: vec![] })).is_empty());
-    let op = op_of(call(&mut c, Request::BeginBrowser { items: vec![SeenEntry { id: policy.id.clone(), seen: policy.seen.clone() }] }));
+    let denied = error_of(call(&mut c, Request::BeginBrowser { items: vec![SeenEntry { id: policy.id.clone(), seen: policy.seen.clone() }] }));
+    assert!(denied.contains(browser::BROWSER_REFUSED) && !policy.deletable);
+    assert_eq!(registry::read_string(&k, "1", false).as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;https://u"));
+    // Keep the entire privileged-store round trip on an ordinary machine key.
+    let ext = l.entries.iter().find(|e| e.place == machine.display()).unwrap();
+    let op = op_of(call(&mut c, Request::BeginBrowser { items: vec![SeenEntry { id: ext.id.clone(), seen: ext.seen.clone() }] }));
     assert!(ops::is_browser_op(&op));
     assert!(f.root.join("pstore").join("operations").join(&op.id).join("manifest.json").is_file());
     let plan = op.plan.as_ref().unwrap();
     let applied = op_of(call(&mut c, Request::Apply { op_id: op.id.clone(), plan_ms: plan.created_ms, ids: vec![plan.candidates[0].id.clone()], unblock: vec![] }));
     assert_eq!(applied.items[0].status, ItemStatus::Removed, "{:?}", applied.items[0].detail);
+    assert!(!registry::exists(&machine));
     let restored = op_of(call(&mut c, Request::Restore { op_id: op.id.clone() }));
     assert_eq!(restored.status, OpStatus::Restored, "{:?}", restored.status_detail);
+    assert_eq!(registry::capture(&machine).unwrap(), before);
     assert_eq!(registry::read_string(&registry::open(&hkcu_list, winreg::enums::KEY_READ).unwrap(), "1", false).as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;https://u"));
     drop(c);
     s.thread.join().unwrap().unwrap();

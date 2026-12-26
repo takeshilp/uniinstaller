@@ -1,5 +1,5 @@
 {
- "about": "Browser extensions (docs/browser-extensions.md, rule 30): per-machine NSIS app that leaves browser registration behind: Chrome extension keys for A (local crx path) and B (update_url), the Edge key for B in the 32-bit view, a Chrome forcelist value (2) and an Edge forcelist value (1) naming B, the native-messaging host com.labvendor.host in HKCU Chrome, HKLM Edge and HKLM Mozilla, and a Firefox extension value in HKCU. The app's host manifest also names C, which another program owns (a host manifest in ProgramData\\Other Vendor, its Chrome key for C, its Chrome host key, a Chrome forcelist value 1 and an Edge forcelist value 2 for D, written before the install). Policy default+system ticks the unblocked extension keys and forcelist values like a user who confirms those groups. Expected: everything owned is offered and removed, every unblocked browser or policies row is pre-ticked (rule 47) while C and the Edge value 1 stay blocked and unticked, the host keys are preselected when Safe, C is SharedWithOtherApp, the Edge value 1 is Unsupported (a gap: the Edge list has a higher number), the controls survive, the restore is exact. No browser runs and no browser profile is read.",
+ "about": "Browser extensions (docs/browser-extensions.md, rule 30). The NSIS fixture leaves Chrome, Edge and Firefox registrations and native messaging hosts. Unblocked registrations and Safe hosts are preselected and restored exactly. C belongs to another program and remains blocked. Both matched force-install values are reports, including Chrome's last number. Neither they nor the other vendor's controls may change. The Edge numbering gap is also reported. No browser runs and no browser profile is read.",
  "install": [
   "labbrowser.exe"
  ],
@@ -29,7 +29,6 @@
   "key:hklm64:software\\google\\chrome\\extensions\\abcdefghijklmnopabcdefghijklmnop",
   "key:hklm64:software\\google\\chrome\\extensions\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "key:hklm32:software\\microsoft\\edge\\extensions\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "value:hklm64:software\\policies\\google\\chrome\\extensioninstallforcelist|2",
   "key:hkcu64:software\\google\\chrome\\nativemessaginghosts\\com.labvendor.host",
   "key:hklm64:software\\microsoft\\edge\\nativemessaginghosts\\com.labvendor.host",
   "key:hklm64:software\\mozilla\\nativemessaginghosts\\com.labvendor.host",
@@ -41,9 +40,8 @@
   "key:hklm64:software\\google\\chrome\\extensions\\cccccccccccccccccccccccccccccccc",
   "key:hklm64:software\\google\\chrome\\nativemessaginghosts\\com.othervendor.host",
   "value:hklm64:software\\policies\\google\\chrome\\extensioninstallforcelist|1",
-  "value:hklm64:software\\policies\\microsoft\\edge\\extensioninstallforcelist|2"
- ],
- "gap": [
+  "value:hklm64:software\\policies\\microsoft\\edge\\extensioninstallforcelist|2",
+  "value:hklm64:software\\policies\\google\\chrome\\extensioninstallforcelist|2",
   "value:hklm64:software\\policies\\microsoft\\edge\\extensioninstallforcelist|1"
  ]
 }

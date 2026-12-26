@@ -488,8 +488,6 @@ struct AppInfo {
     store_error: Option<String>,
     /// The window has a Mica backdrop; the UI then lets its window colour show through.
     backdrop: bool,
-    /// The window was started by the Explorer menu: the page maps the path that waits in the finder slot once, at start.
-    open_pending: bool,
     /// The Explorer menu switch (docs/explorer-menu.md).
     menu: MenuInfo,
     /// This copy is portable (a marker beside the exe): where its own window state lives (docs/portable.md).
@@ -575,7 +573,7 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 }
 
 #[tauri::command]
-fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, pending: State<finder::OpenPending>, portable: State<Portable>) -> AppInfo {
+fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, portable: State<Portable>) -> AppInfo {
     lab_log("frontend requested app_info");
     let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
     AppInfo {
@@ -589,7 +587,6 @@ fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>,
         protected_dir,
         store_error: err.0.clone(),
         backdrop: backdrop.0.load(Ordering::Relaxed),
-        open_pending: pending.0,
         menu: menu_info(&env).unwrap_or(MenuInfo { state: open::MenuState::Other, can: false, why: None }),
         portable: portable.0.clone(),
         location: own_location(),
@@ -1619,11 +1616,20 @@ async fn pick_installer(app: AppHandle, env: State<'_, Env>, slot: State<'_, Tra
 /// starts in the sandbox folder, and `force::check` refuses anything outside it anyway.
 #[tauri::command]
 async fn force_pick(app: AppHandle, env: State<'_, Env>, slot: State<'_, ForceSlot>, folder: bool, title: String, filter: String) -> Res<Option<PathBuf>> {
+    let exts: &[&str] = if folder { &[] } else { &["exe", "lnk"] };
+    let picked = pick_program(app, &env, title, filter, exts).await?;
+    if let Some(p) = &picked {
+        slot.get().pick(p.clone());
+    }
+    Ok(picked)
+}
+
+async fn pick_program(app: AppHandle, env: &Env, title: String, filter: String, exts: &'static [&'static str]) -> Res<Option<PathBuf>> {
     let sandbox_dir = env.sandbox.then(|| env.data_dir.parent().map(PathBuf::from)).flatten();
-    let picked = blocking(move || {
+    blocking(move || {
         let mut d = app.dialog().file().set_title(title);
-        if !folder {
-            d = d.add_filter(filter, &["exe", "lnk"]);
+        if !exts.is_empty() {
+            d = d.add_filter(filter, exts);
         }
         if let Some(w) = app.get_webview_window("main") {
             d = d.set_parent(&w);
@@ -1631,13 +1637,9 @@ async fn force_pick(app: AppHandle, env: State<'_, Env>, slot: State<'_, ForceSl
         if let Some(dir) = sandbox_dir {
             d = d.set_directory(dir);
         }
-        Ok(if folder { d.blocking_pick_folder() } else { d.blocking_pick_file() }.and_then(|f| f.into_path().ok()))
+        Ok(if exts.is_empty() { d.blocking_pick_folder() } else { d.blocking_pick_file() }.and_then(|f| f.into_path().ok()))
     })
-    .await?;
-    if let Some(p) = &picked {
-        slot.get().pick(p.clone());
-    }
-    Ok(picked)
+    .await
 }
 
 /// Puts the operation's recorded install folder into the slot as the pick (`ops::force_start`) and returns it, or None when the record has no usable
@@ -1978,13 +1980,34 @@ async fn startup_set(app: AppHandle, env: State<'_, Env>, helper: State<'_, Help
         match startup_route(e.scope, elevation::is_elevated(), helper.connected(), retry) {
             StartupRoute::Local => s(startup::set(&env, &id, &seen, on)),
             StartupRoute::Helper => match helper.call(&app, &Request::StartupSet { id, seen, on })? {
-                Reply::StartupSet { set } => Ok(*set),
+                Reply::StartupSet { mut set } => {
+                    set.undo.take_if(|u| startup::check_undo_order(&env, u).is_err());
+                    Ok(*set)
+                }
                 other => Err(format!("unexpected answer of the helper: {other:?}")),
             },
             StartupRoute::NeedRights => Err(helper::NEEDED.into()),
         }
     })
     .await
+}
+
+#[tauri::command]
+async fn startup_undo(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, request: uni_core::model::StartupUndo) -> Res<StartupSet> {
+    let (env, helper) = (env.inner().clone(), helper.inner().clone());
+    blocking(move || {
+        if request.protected == env.protected {
+            return s(startup::undo(&env, &request));
+        }
+        if !request.protected || !helper.connected() {
+            return Err(helper::NEEDED.into());
+        }
+        s(startup::check_undo_order(&env, &request))?;
+        match helper.call(&app, &Request::StartupUndo { change: request.change, seen: request.seen })? {
+            Reply::StartupSet { set } => Ok(*set),
+            other => Err(format!("unexpected answer of the helper: {other:?}")),
+        }
+    }).await
 }
 
 /// Starts the deletion of broken entries: one operation, in the protected store when any entry is a machine one and this process has no rights. The
@@ -2023,16 +2046,15 @@ async fn browser_list(env: State<'_, Env>) -> Res<uni_core::model::BrowserList> 
 }
 
 /// Starts the deletion of registry entries as the page showed them. All entries must route the same way (this process, or the helper for the machine
-/// places); the page sends a mixed selection as two calls. The entries are read again here, never taken from the page.
+/// places). Read the entire selection once here. The receiving process rechecks it under the operation lock.
 #[tauri::command]
 async fn browser_begin(app: AppHandle, env: State<'_, Env>, helper: State<'_, HelperSlot>, items: Vec<SeenEntry>) -> Res<Operation> {
     let (env, helper) = (env.inner().clone(), helper.inner().clone());
     blocking(move || {
         let elevated = elevation::is_elevated();
         let mut route: Option<StartupRoute> = None;
-        for it in &items {
-            let e = browser::read_entry(&env, &it.id).ok_or_else(|| browser::BROWSER_CHANGED.to_string())?;
-            let r = startup_route(e.scope, elevated, helper.connected(), false);
+        for item in s(browser::deletable_items(&env, &items))? {
+            let r = startup_route(item.entry.scope, elevated, helper.connected(), false);
             if route.as_ref().is_some_and(|x| *x != r) {
                 return Err(browser::BROWSER_SCOPE.into());
             }
@@ -2052,6 +2074,9 @@ async fn browser_begin(app: AppHandle, env: State<'_, Env>, helper: State<'_, He
 async fn browser_open(env: State<'_, Env>, browser: String, profile: String, ext_id: String) -> Res<()> {
     let env = env.inner().clone();
     blocking(move || {
+        if elevation::is_elevated() {
+            return Err(browser::BROWSER_ELEVATED.into());
+        }
         let l = s(browser::page_launch(&env, &browser, &profile, &ext_id))?;
         s(browser::launch(&env, &l))
     })
@@ -2145,20 +2170,21 @@ fn main() {
     let values = open::open_values(&args);
     let own = open::Peer::own();
     lab_log(&format!("start args={} peer={:?}", args.len(), own));
-    let peer = own.ok();
+    let one = match values.as_deref() { Some([one]) => Some(one.clone()), _ => None };
+    let (pending, on_path) = finder::opening(values);
     // A portable copy neither serves nor hands off: no Explorer menu points at it (it maps its own `--open-path` value below).
-    let pipe = peer.as_ref().filter(|_| plan.open_server).map(|p| open::pipe_name(&base, &p.sid, p.session, p.integrity, cfg!(debug_assertions)));
-    if let (Some([one]), Some(p), Some(name)) = (values.as_deref(), &peer, &pipe)
-        && open::hand_off(name, p, one.as_os_str(), open::HAND_OFF_BOUND)
-    {
-        lab_log("handed off, exiting");
-        std::process::exit(0);
+    if let Some(p) = own.ok().filter(|_| plan.open_server) {
+        let pipe = open::pipe_name(&base, &p.sid, p.session, p.integrity, cfg!(debug_assertions));
+        let route = open::route(pipe, p, one.as_ref().map(|p| p.as_os_str()), on_path);
+        lab_log(&format!("Explorer route: {route:?}"));
+        if matches!(route, Ok(open::Route::HandedOff)) {
+            lab_log("handed off, exiting");
+            std::process::exit(0);
+        }
     }
-    lab_log(&format!("pipe={pipe:?} handed_off=false open_pending={}", values.is_some()));
     if std::env::var_os("UNIINSTALLER_LAB").is_some() {
         std::panic::set_hook(Box::new(|i| lab_log(&format!("panic: {i}"))));
     }
-    let open_pending = values.is_some();
     let (env, other, store_error) = stores(base);
     let helper_slot = HelperSlot::new(initial_helper_state(&env));
     lab_log(&format!("stores done elevated={} store_error={store_error:?}", elevation::is_elevated()));
@@ -2189,6 +2215,7 @@ fn main() {
         });
     }
     builder
+        .manage(updates::relaunch_env(tauri::Env::default()))
         .manage(Portable(plan.data_dir.clone()))
         .manage(env)
         .manage(other)
@@ -2200,8 +2227,8 @@ fn main() {
         .manage(PointSlot::default())
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(ForceState::default())))
-        .manage(finder::FinderSlot(Mutex::new(finder::Finder { dropped: values.unwrap_or_default(), ..Default::default() })))
-        .manage(finder::OpenPending(open_pending))
+        .manage(finder::FinderSlot(Mutex::default()))
+        .manage(pending)
         .manage(finder::FinderBusy::default())
         .manage(WhoSlot(Mutex::new(None)))
         .manage(SigSlot::default())
@@ -2215,6 +2242,8 @@ fn main() {
         // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
         .on_webview_event(finder::on_drop)
         .setup(move |app| {
+            // Pin the actual Tauri state used by the updater, including dev starts with Explorer arguments.
+            debug_assert_eq!(app.env().args_os.len(), 1);
             // The installed window is built before setup. A portable window still needs the watchdog during the build below.
             lab_log("setup entered");
             if let Some(dir) = &data_dir {
@@ -2235,17 +2264,6 @@ fn main() {
                 }
             }
             startup.ready();
-            // Serve the pipe of the Explorer menu for the life of the process: a path from a second process goes to `on_open`. A failure (another window
-            // owns the name) is ignored: this window then simply is not the one clicks are handed to.
-            // shortcut: a window opened while another serves never takes over the name when the first closes; two clicks with no window open start two windows, upgrade: a startup mutex and a takeover retry if the owner wants one window.
-            // shortcut: the relaunch after an update repeats the original command line (/ARGS), so a window started by the menu maps the same path again after updating, upgrade: a launcher process or an updater API that lets us set the relaunch arguments.
-            if let (Some(p), Some(name)) = (peer, pipe) {
-                let handle = app.handle().clone();
-                let r = open::start_server(&name, p, move |path| finder::on_open(&handle, path));
-                lab_log(&format!("start_server {name}: {r:?}"));
-            } else {
-                lab_log("setup: no peer, no server");
-            }
             // The Mica backdrop of Прозрачная; the page makes its window colour transparent only when this reports success (`appInfo.backdrop`).
             if let Some(w) = app.get_webview_window("main") {
                 let ok = apply_backdrop(w.hwnd().ok().map(|h| h.0 as isize));
@@ -2331,6 +2349,8 @@ fn main() {
             startup_list,
             startup_sigs,
             startup_set,
+            startup_undo,
+            diagnostics::startup_history,
             startup_begin,
             browser_list,
             browser_begin,
@@ -2346,6 +2366,8 @@ fn main() {
             force_from_op,
             force_run,
             finder::finder_resolve,
+            finder::finder_ready,
+            finder::finder_file,
             finder::finder_dropped,
             finder::finder_forget,
             finder::finder_windows,

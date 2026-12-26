@@ -1,0 +1,85 @@
+# Startup, extension and finder regressions
+
+Verified during local 0.22 development on 2026-12-26. The tests use disposable profiles, registry stand-ins
+and files. Live installation and signed upgrade checks are separate.
+
+## A switch notification could change a replacement entry
+
+- After F5, Undo could send a fresh switch to a different command under the old entry ID. A helper-state event
+  could also replace the broken-entry list while its deletion confirmation was open.
+- The callback resolved the ID against the latest screen. The helper listener could reload that screen during review.
+- Keep the original binding through confirmation, retries and the notification. A completed switch supplies a
+  journal-bound inverse. Drop stale reads and suppress replacement of a pending confirmation.
+- Both failures reproduced in `startupkeyssb`. The repaired mock sends no request for the replacement. In a seeded
+  WebView, changing the Run command under an open history confirmation left the replacement and journal untouched.
+
+## A missing program exposed its command in history
+
+- The fallback showed arguments along with the executable of a vanished entry.
+- Command text was used where only a display name was needed.
+- Parse the first command without file probes, keep only a recognized basename, otherwise leave it unknown.
+  The JSON export uses closed state fields only.
+- `a_missing_program_shows_no_arguments_and_invalid_object_ids_are_rejected` failed with the full fixture command
+  and now returns `keep.exe`. The export tests compare exact JSON with substituted private fields and the saved file.
+
+## The journal reader and writer disagreed about redirected folders
+
+- With a junction in place of `startup`, the reader showed a partial journal but the writer still changed a Run flag.
+- Opening the lock itself without following a link did not protect the directory containing it.
+- Reject redirected parents, pin the plain journal directory before opening the lock and publish the intent through
+  the checked non-overwriting file writer. Refuse an oversized record before changing the setting.
+- `a_redirected_journal_creates_no_lock_or_record_and_switches_nothing` reproduced the changed binding.
+  It now verifies an unchanged entry and an empty target directory.
+
+## A protected request depended on user-writable history
+
+- A corrupt user record could stop the protected helper from processing its own valid journal change.
+- The helper used the combined history reader. That view is useful in the GUI but crosses the store boundary.
+- The GUI checks the combined order before forwarding. The helper reads only its own records, verifies the protected
+  binding and checks machine scope under the journal lock.
+- `startup_set_through_the_pipe` verifies both decisions with the same corrupt fixture. The GUI refuses the request.
+  A direct helper test of the protected change succeeds once, leaves the user file byte-identical and refuses replay.
+
+## Old operations could delete or recreate installation policies
+
+- The final value in a numbered list could be deleted. A legacy lift could also recreate a missing installation
+  policy during restore. The fixture returned `Removed` and `Restored` respectively.
+- Policy exceptions used the ordinary registry shape and prior approval. A number gap or management check was the
+  only protection in some cases. Checking only the exact list also missed sibling policy settings.
+- Block the known browser policy branches, enclosing keys, both views, values and reverts. The permanent block
+  survives a lift. Restore checks the target before honoring any old approval and keeps the backup on refusal.
+- `tests/browser.rs` covers lists, settings beside them, stale plans, explicit lifts and legacy restores.
+  `lab/test-browser-rules.ps1` rejects missing, duplicated, actionable or changed policy controls.
+
+## The registry view and a reviewed action could disagree
+
+- A well-formed extension ID could still open a browser page after leaving its profile. Other cases included a
+  late policy, enterprise management arriving after scan and a root silently truncated at 5,000 names.
+- Validation checked syntax without requiring a current unique profile match. Some decisions only consulted the
+  original row, and enumeration could return an incomplete root as complete.
+- Require an eligible live profile match. Check associations, protection and management independently of profile
+  files on the manager write path. Count one past the registry cap. The ordinary review also rechecks management.
+- `tests/browser_sources.rs` covers missing, conflicting, policy-controlled and incomplete reports and a policy
+  arriving before rescan or apply. `tests/browser.rs` checks enterprise management before and after the ordinary scan.
+
+A separate debug fixture timed scope validation of 24 empty registrations on this PC. Repeating the full inventory
+for each row took 274.6 ms. One validated inventory for the selection took 11.5 ms. This was a single comparison
+of the routing step. The receiving writer still repeats validation under lock.
+
+## Cold opens and restart could repeat a selection
+
+- The former client attempted delivery before the first window created its server. A second window never took
+  over. The updater also inherited arguments containing a one-shot Explorer path.
+- Claim the existing first-instance pipe before creating the window. Keep one pending selection until the listener
+  is ready. Allow standby ownership and keep only the program name for updater relaunch.
+- `tests/open_handoff.rs` races separate processes and checks takeover. Two seeded debug launches about 7 ms apart
+  produced one WebView with the last selection. A subsequent reload and clean relaunch showed no previous target.
+  The updater argument test covers invalid Unicode and switch-like input. No signed package was installed.
+
+## Light-theme harness failure
+
+- `looksb` expected the dark radio even when the harness requested light. A separate shell callback assertion
+  compared a count against zero in a way that always passed.
+- Check the requested theme and its exact radio, then explicitly switch to dark for the existing solid-theme checks.
+  Compare the shell callback with the resolved system theme.
+- The failing light case and the complete 94-scene light and dark suites passed afterward.

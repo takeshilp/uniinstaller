@@ -1,7 +1,8 @@
 # Startup manager (roadmap 3c)
 
 What Windows starts by itself, a switch for each entry with a journal, and deletion of broken entries. Code: `crates/core/src/startup.rs`, `crates/core/src/ops/broken.rs`,
-`src-tauri/src/main.rs` (`startup_list`, `startup_set`, `startup_begin`), the tab in `ui/app.js`. CLI: `uni startup [--journal]` (read only).
+`crates/core/src/startup/history.rs`, the startup commands in `src-tauri/src/main.rs` and `src-tauri/src/diagnostics.rs`,
+`ui/app.js` and `ui/startup-history.js`. The read-only CLI is `uni startup [--journal]`.
 
 ## Places read (kinds)
 - `Run`: `HKCU` and `HKLM` `...\CurrentVersion\Run`, the 32-bit `HKLM` `Wow6432Node\...\Run` (approved key `Run32`). `RunOnce` and the policy `Run` keys are their own kinds and report only.
@@ -20,13 +21,15 @@ does not exist means on. A fresh Windows has no `StartupApproved` key at all unt
 - User entries (HKCU Run, the user Startup folder, the user's own tasks) are changed in the app process. Machine entries (HKLM Run and Run32, the common Startup folder, services, other
   principals' tasks) need the helper: `startup_route(scope, elevated, helper_on, retry)` picks local, helper or "offer the rights". A write answered "access denied" returns
   `STARTUP_DENIED`, the page shows "Нужны права" and retries through the helper (`sdenied`, the retry strip).
-- Helper requests (additive, `PROTO` stays 1, `deny_unknown_fields`): `StartupList {}` (machine rows), `StartupSet { id, seen, on }`, `BeginStartup { items }` (1 to 200 ids with `seenDelete`).
+- Helper requests (additive, `PROTO` stays 1, `deny_unknown_fields`) include `StartupList {}` (machine rows), `StartupSet { id, seen, on }`,
+  `StartupUndo { change, seen }` and `BeginStartup { items }` (1 to 200 ids with `seenDelete`).
   The helper recomputes everything itself: it reads the entry, compares `seen`, recomputes the blocks and refuses a user-scope id (`STARTUP_SCOPE`). docs/elevation.md has the threat model.
 - Error codes: `STARTUP_CHANGED` (the page's `seen` is stale: nothing written, reload), `STARTUP_SCOPE`, `STARTUP_LOST`, `STARTUP_REFUSED` (report only or blocked, the reason follows the colon),
   `STARTUP_DENIED`.
 
 ## Toggle rules
-- Binding: `seen` is a sha256 over the entry's id, state, bytes of the approved value and (service, task) the start type or Enabled. A different read refuses the change.
+- `seen` binds the entry identity, scope, raw command, file state, source details and exact setting. A changed task principal, trigger,
+  service account, delayed flag or approved bytes invalidate the review, even when the visible switch position is unchanged.
 - Journal: `<store>\startup\sc-<ms>.json`, a lock per store. The intent (`before`, intended `after`) is saved first, then the write, then the outcome from a re-read; a crash leaves a record
   that the next change settles (the own store's unfinished records are settled, the other store's are judged for display only). `by_us` on an entry names the record that switched it off,
   re-read after the rewrite. Ids never collide inside one millisecond (a loop). `uni startup --journal` lists the records.
@@ -54,7 +57,28 @@ Tab order: Программы, Автозагрузка, История. The lis
 A row: name, pills (Битая запись, Системная, Нужны права, Один раз, Политика, По событию, Для всех, Только просмотр, Защищено, Отключено), the command, the owner program, a switch `button[role=switch]` (report-only rows have none and say why on
 the second line). Search (`#sq`), the system filter, the "Удалить битые записи (N)" dialog, a toast with "Вернуть" after a switch. Keys: the list is one roving Tab stop (Up, Down, Home, End,
 PageUp, PageDown), Space or Enter on the switch toggles, Left and Right collapse or expand a group, Delete asks to delete a broken entry, Ctrl+F or a letter goes to the search, F5 reloads.
-A history row of a deleted-entries operation shows the pill "АВТОЗАГРУЗКА" and the entry names. Cut: a row menu (Shift+F10), list export, and a GUI journal view (S7; `uni startup --journal` stays).
+A deleted-entries operation in History still shows the pill "АВТОЗАГРУЗКА" and the entry names.
+
+## Change history (0.22 H-1)
+
+Open **Автозагрузка → Журнал изменений**. Each row shows the time, entry, program, source, scope, outcome, old setting,
+new setting (intended for an incomplete write) and live state. F5 reads the journal again. The local view merges both stores,
+reads each relevant source once and looks up services by distinct name. A missing original uses only a recognizable
+executable name from the record. No command from history is run or used to probe the disk.
+
+Only the unique newest completed change to the same entry can offer Undo. A tie across stores, an incomplete journal,
+an interrupted change, a missing or ambiguous entry, protection, an unknown setting or an older record without a binding
+prevents that action. The button and the switch notification retain the reviewed record, store and live binding.
+They never retarget an entry after refresh. A service change keeps its separate confirmation.
+
+The GUI checks the combined journal order before forwarding a protected request. The helper uses only its own journal
+and rechecks machine scope. Under the store lock, the writer re-reads the record and live entry, compares the full binding
+and requires the recorded after state. It performs an ordinary inverse switch and records the result. It never writes
+the old bytes from history. The directory is pinned before the lock is opened. Redirection or an intent too large for
+the 64 KiB record reader stops the operation before the system setting changes.
+
+The [private JSON preview](diagnostics.md#startup-summary) is the only export here. The detailed CLI journal stays local.
+See `crates/core/tests/startup_history.rs`, `startup_set_through_the_pipe` and the `startup22sb` and `startupkeyssb` UI fixtures.
 
 ## Tests
 - `crates/core/tests/startup.rs`: 19 tests plus the ignored `real_system_startup` (read only, `-- --ignored --nocapture`). Every write runs in the sandbox stand-ins: HKCU `uniinstaller-tests\<tag>`

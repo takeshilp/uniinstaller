@@ -271,7 +271,15 @@ fn the_exact_depth_only() {
     assert!(!uni_core::safety::registry_blocks(&f.env, &t(edge("not-an-id"))).is_empty(), "an invalid id");
     let list = key(&f, CHROME_LIST, Slot::Hklm64, "");
     let v = |n: &str| Target::RegValue { key: list.clone(), name: n.into() };
-    assert!(uni_core::safety::registry_blocks(&f.env, &v("2")).is_empty());
+    assert!(matches!(browser::shape_of(&f.env, &v("2")), Some(browser::Shape::Force { .. })));
+    assert!(browser::shape_of(&f.env, &v("two")).is_none());
+    assert!(browser::shape_of(&f.env, &v("")).is_none());
+    let revert = Target::RegRevert { key: list.clone(), name: "2".into(), previous: RegVal { name: "2".into(), kind: 1, data: vec![] } };
+    let parent = RegPath::new(list.hive, View::V32, list.path.rsplit_once('\\').unwrap().0);
+    let settings = Target::RegValue { key: parent.clone(), name: "ExtensionSettings".into() };
+    for target in [v("2"), t(list.clone()), t(list.child("nested")), t(parent.child("ExtensionInstallAllowlist")), t(parent), settings, revert] {
+        assert!(uni_core::safety::registry_blocks(&f.env, &target).iter().any(|b| b.code == BlockCode::BrowserPolicy));
+    }
     assert!(!uni_core::safety::registry_blocks(&f.env, &v("two")).is_empty(), "a name that is not a number");
     assert!(!uni_core::safety::registry_blocks(&f.env, &v("")).is_empty(), "the default value");
 }
@@ -400,16 +408,58 @@ fn policy_flow(f: &Fixture) -> Operation {
 }
 
 #[test]
-fn a_forcelist_value_of_the_programs_extension_is_offered_when_it_is_the_last_number() {
+fn even_the_last_forcelist_value_is_a_report_through_apply_and_an_explicit_lift() {
     let f = fixture();
     let k = forcelist(&f, CHROME_LIST, Slot::Hklm64, &[("1", &format!("{OTHER};https://x/u.xml")), ("2", &format!("{A};https://x/u.xml"))]);
     let op = policy_flow(&f);
     let c = cand_value(&op, &k, "2").expect("offered");
     assert_eq!(c.group, Group::Policies);
-    assert!(c.blocks.is_empty() && c.selected, "{c:?}");
+    assert!(!c.selected && !uni_core::safety::can_lift(c), "{c:?}");
     assert!(cand_value(&op, &k, "1").is_none(), "the other id is not ours");
-    ops::apply(&f.env, &op.id, std::slice::from_ref(&c.id)).unwrap();
-    assert!(registry::read_value(&k, "2").is_err() && registry::read_value(&k, "1").is_ok());
+    let before = registry::capture(&k).unwrap();
+    let ids = std::slice::from_ref(&c.id);
+    let applied = ops::apply_lifting(&f.env, &op.id, op.plan.as_ref().unwrap().created_ms, ids, ids).unwrap();
+    assert_eq!(applied.items[0].status, ItemStatus::Blocked);
+    assert_eq!(registry::capture(&k).unwrap(), before);
+}
+
+#[test]
+fn an_older_plan_with_a_selected_policy_is_rechecked_before_writing() {
+    let f = fixture();
+    let k = forcelist(&f, CHROME_LIST, Slot::Hklm64, &[("1", A)]);
+    let mut op = policy_flow(&f);
+    let c = op.plan.as_mut().unwrap().candidates.iter_mut().find(|c| c.group == Group::Policies).unwrap();
+    c.blocks.clear();
+    c.tier = Tier::Safe;
+    c.selected = true;
+    let id = c.id.clone();
+    ops::save(&f.env, &op).unwrap();
+    let before = registry::capture(&k).unwrap();
+    let op = ops::apply(&f.env, &op.id, &[id]).unwrap();
+    assert_eq!(op.items[0].status, ItemStatus::Blocked);
+    assert_eq!(registry::capture(&k).unwrap(), before);
+}
+
+#[test]
+fn legacy_approval_cannot_write_a_missing_policy_during_restore() {
+    let f = fixture();
+    let key = forcelist(&f, CHROME_LIST, Slot::Hklm64, &[("1", A)]);
+    let op = policy_flow(&f);
+    let id = cand_value(&op, &key, "1").unwrap().id.clone();
+    let mut op = ops::apply(&f.env, &op.id, &[id]).unwrap();
+    assert_eq!(op.items[0].status, ItemStatus::Blocked);
+    // Simulate an older journal with a manual exception. Only the stand-in registry is touched.
+    let val = registry::read_value(&key, "1").unwrap();
+    op.items[0].reg_backup = Some(Ident::Value { val });
+    op.items[0].status = ItemStatus::Removed;
+    op.items[0].unblocked_ms = Some(op.plan.as_ref().unwrap().created_ms);
+    registry::delete_value(&key, "1").unwrap();
+    ops::save(&f.env, &op).unwrap();
+    let before = registry::capture(&key).unwrap();
+    let restored = ops::restore(&f.env, &op.id).unwrap();
+    assert_eq!(restored.items[0].restore, Some(RestoreStatus::Failed));
+    assert_eq!(registry::capture(&key).unwrap(), before);
+    assert_eq!(restored.items[0].reg_backup, op.items[0].reg_backup);
 }
 
 #[test]
@@ -429,7 +479,7 @@ fn the_last_value_is_kept_while_another_hives_list_would_take_over() {
     let f = fixture();
     let ours = forcelist(&f, CHROME_LIST, Slot::Hkcu, &[("1", A)]);
     let op = policy_flow(&f);
-    assert!(blocked_by(cand_value(&op, &ours, "1").unwrap(), BlockCode::Unsupported) || cand_value(&op, &ours, "1").unwrap().blocks.is_empty());
+    assert!(!uni_core::safety::can_lift(cand_value(&op, &ours, "1").unwrap()));
     forcelist(&f, CHROME_LIST, Slot::Hklm64, &[("1", OTHER)]);
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
     let c = cand_value(&op, &ours, "1").unwrap();
@@ -458,6 +508,32 @@ fn managed_case(f: &Fixture, set: impl FnOnce(&uni_core::browser::ManagedPlaces)
 fn managed_block(op: &Operation, f: &Fixture) -> bool {
     let k = key(f, CHROME_LIST, Slot::Hklm64, "");
     cand_value(op, &k, "1").unwrap().blocks.iter().any(|b| b.code == BlockCode::ProtectedRegistry && b.detail.contains("managed by an organisation"))
+}
+
+#[test]
+fn a_managed_registration_is_also_read_only_in_the_ordinary_leftover_flow() {
+    for late in [false, true] {
+        let f = fixture();
+        let crx = notes_dir(&f.env).join("ext.crx");
+        write(&crx, "crx");
+        let k = key(&f, CHROME_EXT, Slot::Hklm64, A);
+        put(&k, &[("path", &crx.to_string_lossy())]);
+        let join = || put(f.env.browsers.managed.domain.as_ref().unwrap(), &[("Domain", "corp.example")]);
+        if !late { join(); }
+        let op = flow(&f);
+        let c = cand(&op, &k).unwrap();
+        if late {
+            assert!(c.selected);
+            join();
+        } else {
+            assert!(!c.selected && blocked_by(c, BlockCode::BrowserPolicy) && !uni_core::safety::can_lift(c));
+        }
+        let before = registry::capture(&k).unwrap();
+        let ids = std::slice::from_ref(&c.id);
+        let applied = ops::apply_lifting(&f.env, &op.id, op.plan.as_ref().unwrap().created_ms, ids, if late { &[] } else { ids }).unwrap();
+        assert_eq!(applied.items[0].status, ItemStatus::Blocked);
+        assert_eq!(registry::capture(&k).unwrap(), before);
+    }
 }
 
 #[test]
@@ -513,12 +589,13 @@ fn local_group_policy_writes_the_value_back() {
         let c = cand_value(&op, &k, "1").unwrap();
         assert!(c.blocks.iter().any(|b| b.code == BlockCode::ProtectedRegistry && b.detail.contains("local Group Policy")), "{place}: {:?}", c.blocks);
     }
-    // another key in the file does not block; an unreadable file does (fail closed)
+    // Another key does not add a Group Policy finding. An unreadable file still does (fail closed).
     let f = fixture();
     let gp = &f.env.browsers.gp;
     fs::write(gp.dir.join(r"Machine\Registry.pol"), pol(EDGE_LIST)).unwrap();
     let op = managed_case(&f, |_| {});
-    assert!(cand_value(&op, &key(&f, CHROME_LIST, Slot::Hklm64, ""), "1").unwrap().blocks.is_empty());
+    let c = cand_value(&op, &key(&f, CHROME_LIST, Slot::Hklm64, ""), "1").unwrap();
+    assert_eq!(c.blocks.iter().map(|b| b.code).collect::<Vec<_>>(), vec![BlockCode::BrowserPolicy]);
     fs::create_dir_all(gp.dir.join(r"User\Registry.pol")).unwrap();
     let op = ops::scan_leftovers(&f.env, &op.id).unwrap();
     let c = cand_value(&op, &key(&f, CHROME_LIST, Slot::Hklm64, ""), "1").unwrap();

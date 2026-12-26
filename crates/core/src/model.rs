@@ -661,6 +661,8 @@ pub enum BlockCode {
     SharedWithOtherApp,
     AppStillInstalled,
     ProtectedRegistry,
+    /// Browser policies and managed registrations are evidence only, even after an explicit lift.
+    BrowserPolicy,
     TooLarge,
     Unverifiable,
     OtherVolume,
@@ -1668,11 +1670,11 @@ pub enum ForceCheck {
         code: ForceRefusal,
         detail: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        apps: Vec<AppRef>,
+        apps: Vec<FinderCandidate>,
     },
 }
 
-/// A listed program named by id and name (what the finder offers when several programs claim a file).
+/// A listed program named by id and name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppRef {
@@ -1688,6 +1690,7 @@ pub enum FinderVia {
     List,
     Taskbar,
     Tray,
+    Shell,
     Drop,
 }
 
@@ -1731,12 +1734,28 @@ pub enum FinderHow {
     MsiShortcut,
 }
 
+/// Read-only alternatives, with the evidence that produced the tie. A publisher is display text, never an identity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinderCandidate {
+    pub id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    pub how: FinderHow,
+}
+
+impl FinderCandidate {
+    pub(crate) fn new(app: &InstalledApp, how: FinderHow) -> Self {
+        Self { id: app.id.clone(), name: app.display_name.clone(), publisher: app.publisher.clone(), how }
+    }
+}
+
 /// The finder's answer: always a value, never an error for "not a program" (`Err` is only for an unexpected read failure).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FinderAnswer {
     Program { app: AppRef, how: FinderHow, hidden: bool, facts: FinderFacts },
-    Several { apps: Vec<AppRef>, facts: FinderFacts },
+    Several { apps: Vec<FinderCandidate>, facts: FinderFacts },
     /// No listed program owns it: `found.forced.picked` is the path the forced removal would take. The caller keeps it and binds it to the request.
     Unlisted { found: Box<ForceFound>, facts: FinderFacts },
     /// A path under `steamapps\common` that no listed game claims: Steam's to remove, never a forced removal.
@@ -2369,6 +2388,9 @@ pub struct StartupChange {
     pub name: String,
     /// The raw command (for a service the raw `ImagePath`, which the enable check compares).
     pub command: String,
+    /// Binding of the original entry and setting. Older records are still readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
     /// The state the switch aimed at.
     pub on: bool,
     pub before: Setting,
@@ -2390,6 +2412,17 @@ pub struct StartupDelete {
 pub struct StartupSet {
     pub change: StartupChange,
     pub entry: Option<StartupEntry>,
+    #[serde(default)]
+    pub undo: Option<StartupUndo>,
+}
+
+/// Bound to one completed change in its original store. No command, entry or setting comes from the client.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartupUndo {
+    pub change: String,
+    pub protected: bool,
+    pub seen: String,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -2452,6 +2485,43 @@ pub struct ProfileExt {
     /// `store`, `external`, `policy`, `unpacked` or `unknown`; built-in components are not listed.
     pub kind: String,
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub sources: ExtensionSources,
+}
+
+/// Read-only associations for one exact browser, profile and extension id. No paths to act on.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionSources {
+    pub registrations: Vec<String>,
+    pub policies: Vec<String>,
+    pub hosts: Vec<String>,
+    pub owners: Vec<String>,
+    pub managed: bool,
+    pub ambiguous: bool,
+    pub limited: bool,
+    pub xpi: Option<XpiReport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XpiState {
+    Matched,
+    Unverified,
+    Mismatch,
+    Invalid,
+    TooLarge,
+    Unsafe,
+    Unreadable,
+    Limit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XpiReport {
+    pub state: XpiState,
+    pub name: Option<String>,
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

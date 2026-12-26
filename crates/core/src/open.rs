@@ -135,6 +135,36 @@ pub fn pipe_name(env: &Env, sid: &str, session: u32, integrity: u32, debug: bool
 
 // ---------- the server ----------
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    Serving,
+    HandedOff,
+    Standby,
+}
+
+/// Claim the first pipe instance *before* starting the webview. That same handle arbitrates simultaneous cold starts.
+/// Only a single, acknowledged path can end this process. A normal second window or a failed hand-off stays independent
+/// and can take over when the owner exits. Every attempt still uses the first-instance flag and the original ACL.
+pub fn route(pipe: String, own: Peer, path: Option<&OsStr>, on_path: impl Fn(PathBuf) + Send + 'static) -> Result<Route> {
+    if let Ok(file) = helper::create_pipe(&pipe, &own.sid) {
+        serve(file, own, on_path)?;
+        return Ok(Route::Serving);
+    }
+    if path.is_some_and(|p| hand_off(&pipe, &own, p, HAND_OFF_BOUND)) {
+        return Ok(Route::HandedOff);
+    }
+    // shortcut: only a second window polls for ownership, so takeover may take half a second. Upgrade to a waitable
+    // owner notification if multi-window use becomes common. No client data or failed click is retried.
+    std::thread::Builder::new().name("open-standby".into()).spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok(file) = helper::create_pipe(&pipe, &own.sid) {
+            let _ = serve(file, own, on_path);
+            return;
+        }
+    })?;
+    Ok(Route::Standby)
+}
+
 /// Creates the pipe now (so a failure, say another window owns the name, comes back to the caller) and serves it on a thread for the life of the
 /// process: one instance, created first of its name, local clients only, this account only; the same handle serves every client, so there is no gap for
 /// a squatter. A client is accepted only after `check_peer` on its token; a frame is read, handed to `on_path`, answered with one byte and the client
@@ -142,6 +172,10 @@ pub fn pipe_name(env: &Env, sid: &str, session: u32, integrity: u32, debug: bool
 // shortcut: the server has no stop and no second instance: one client at a time (a slow or silent one is cut after EXCHANGE), upgrade: more instances only if the cut delay is ever felt.
 pub fn start_server(pipe: &str, own: Peer, on_path: impl Fn(PathBuf) + Send + 'static) -> Result<()> {
     let file = helper::create_pipe(pipe, &own.sid)?;
+    serve(file, own, on_path)
+}
+
+fn serve(file: File, own: Peer, on_path: impl Fn(PathBuf) + Send + 'static) -> Result<()> {
     let deadline = Arc::new(AtomicU64::new(0));
     let t0 = Instant::now();
     let dl = deadline.clone();

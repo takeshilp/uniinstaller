@@ -104,6 +104,7 @@ pub enum Request {
     /// Switches one machine-scope startup entry or any task as it was shown (`startup::set_machine`, docs/startup.md): an id of 1 to 1024 characters with a
     /// known prefix and a `seen` of 64 hex characters. The helper reads the entry itself and compares `seen`; a user-scope id is refused (`STARTUP_SCOPE`).
     StartupSet { id: String, seen: String, on: bool },
+    StartupUndo { change: String, seen: String },
     /// Starts the deletion of broken startup entries (`ops::begin_startup`): 1 to 200 ids, each with the `seenDelete` it was shown with. Apply and restore
     /// are the existing requests.
     BeginStartup { items: Vec<SeenEntry> },
@@ -505,24 +506,14 @@ pub fn dispatch(env: &Env, s: &mut Session, req: Request) -> Reply {
         Request::ComponentDetails { kind, name } => wincomp::details(env, kind, &name).map(|details| Reply::ComponentDetails { details: Box::new(details) }),
         Request::StartupList {} => startup::list(env, Some(Scope::Machine)).map(|list| Reply::Startup { list }),
         Request::StartupSet { id, seen, on } => startup::set_machine(env, &id, &seen, on).map(|set| Reply::StartupSet { set: Box::new(set) }),
+        Request::StartupUndo { change, seen } => startup::undo_machine(env, change, seen).map(|set| Reply::StartupSet { set: Box::new(set) }),
         Request::BeginStartup { items } => op_reply(ops::begin_startup(env, &items)),
-        Request::BeginBrowser { items } => begin_browser(env, &items).map(|op| Reply::Op { op: Box::new(op) }),
+        Request::BeginBrowser { items } => ops::begin_browser_machine(env, &items).map(|op| Reply::Op { op: Box::new(op) }),
         Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed } => {
             settings::set(env, seen_ms, auto_delete, days, confirmed).map(|backups| Reply::Settings { backups })
         }
     };
     r.unwrap_or_else(|e| Reply::Error { message: e.0 })
-}
-
-/// The helper takes only the machine places: each entry must exist and need administrator rights (a user's own key is the client's to delete).
-fn begin_browser(env: &Env, items: &[SeenEntry]) -> Result<Operation> {
-    for it in items {
-        let e = crate::browser::read_entry(env, &it.id).ok_or_else(|| Error(crate::browser::BROWSER_CHANGED.into()))?;
-        if !e.needs_admin {
-            return Err(Error(crate::browser::BROWSER_SCOPE.into()));
-        }
-    }
-    ops::begin_browser(env, items)
 }
 
 /// Refuses the program the client itself lives in.

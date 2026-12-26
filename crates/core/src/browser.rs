@@ -2,8 +2,8 @@
 //! sideload values, native messaging host keys, force-install policy values), what a removed program left there, and the manager's read of them.
 //!
 //! Part 1 (leftovers) never reads a browser profile: a key is tied to a removed program by a path into its folder or by an extension id its own host
-//! manifests named before the uninstaller ran. Removing a key makes a browser uninstall the extension and its data, so such candidates are never
-//! preselected; native messaging host keys go with the program's other registry entries (removing one only stops the host from being found).
+//! manifests named before the uninstaller ran. Unblocked extension keys follow the ordinary review rule. Policy and managed
+//! entries are reports only. Native messaging hosts go with the program's other registry entries.
 //!
 //! Reading is plain and never writes. The destructive calls are the ordinary registry deletes of `ops`, which refuse a real system in a debug build.
 //
@@ -12,10 +12,8 @@
 // shortcut: forks outside the table are found only by the `StartMenuInternet` probe layouts (`User Data`, `..\Data`, `..\profile`); upgrade: more layouts when one shows up.
 // shortcut: policy roots are read in the 64-bit view only; upgrade: the 32-bit Policies view if a program writes there.
 // shortcut: a host whose manifest lies outside the program's folder is offered only when its exe lies inside; the manifest file itself is not offered; upgrade: offer it with the key.
-// shortcut: an HKCU forcelist value is marked as needing rights (`Software\Policies\` in both rights rules) and cannot be ticked in an operation without rights, so a per-user program's value goes only through a protected operation (rights granted before the uninstall); upgrade: the manager removes it.
-// shortcut: `ExtensionSettings`, `policies.json` and `ExtensionInstallAllowlist` are report only (not read); upgrade: JSON-valued policies need their own editor.
-// shortcut: only the highest forcelist number is removable (removing a lower one would leave a gap the browser may ignore); upgrade: renumber the list.
-// shortcut: a forcelist key that becomes empty stays (an empty key is harmless); upgrade: delete it when empty.
+// shortcut: `ExtensionSettings`, `policies.json` and `ExtensionInstallAllowlist` are not parsed. Add read-only associations when their formats are measured.
+// shortcut: read at most 5,000 names per registry root. Refuse manager changes on overflow. Revisit with large profile measurements.
 // shortcut: extension keys written before this release have no id tie (no `Operation.ext_ids`), only a path tie; upgrade: none (the trace or the path ties them).
 // shortcut: the extension's own data (`Local Extension Settings`) is not backed up; restore brings back the registry entry only; upgrade: none (the browser owns it).
 // shortcut: manifests are read at most 64 KB, a profile file at most 16 MiB, Registry.pol at most 4 MB and 64 files; a bigger one is unread, never "no extensions".
@@ -30,6 +28,7 @@ use crate::scan::Ctx;
 use serde::Deserialize;
 
 pub mod list;
+mod xpi;
 pub use list::*;
 pub mod open;
 pub use open::*;
@@ -132,7 +131,7 @@ pub struct Root {
     pub readers: &'static [&'static str],
     /// The readers were measured (strings of the browsers' DLLs); false means "from memory".
     pub verified: bool,
-    /// Changing it needs administrator rights: HKLM, and every policy root including HKCU's.
+    /// Rights classification for routing. Policies remain read-only at any level.
     pub needs_admin: bool,
     /// HKLM: machine-wide text is expanded in the system environment.
     pub machine: bool,
@@ -358,7 +357,7 @@ impl Shape {
         }
     }
 
-    /// The review group: hosts go with the program's other registry entries, extensions and policies have their own never-preselected groups.
+    /// Hosts go with the program's registry entries. Extensions and policies have separate groups.
     pub fn group(&self) -> Group {
         match self {
             Shape::Host { .. } => Group::Registry,
@@ -376,7 +375,30 @@ impl Shape {
     }
 }
 
-/// The shape of a registry target, if it is one. Recognised before the reserved-vendor and `Policies` refusals of `safety::registry_blocks`.
+/// A policy may also be reached through an old plan, a traced value revert or a parent key.
+/// Protect the whole browser policy branch, including sibling settings that we do not parse.
+/// The two views of Policies are shared. Do not rely on the candidate group or a valid list number.
+pub(crate) fn touches_policy(env: &Env, target: &Target) -> bool {
+    let (key, tree) = match target {
+        Target::RegKey { key } => (key, true),
+        Target::RegValue { key, .. } | Target::RegRevert { key, .. } => (key, false),
+        _ => return false,
+    };
+    let mut parts = key.path.split('\\').filter(|s| !s.is_empty()).peekable();
+    if parts.peek().is_none() {
+        return tree;
+    }
+    let path = parts.collect::<Vec<_>>().join("\\").to_lowercase();
+    let under = |child: &str, parent: &str| child == parent || child.strip_prefix(parent).is_some_and(|p| p.starts_with('\\'));
+    env.browsers.roots.iter().filter(|r| r.kind == RootKind::Policy && r.key.hive == key.hive).any(|r| {
+        let root = r.key.path.to_lowercase();
+        let suffix = if r.firefox { r"\extensions\install" } else { r"\extensioninstallforcelist" };
+        let branch = root.strip_suffix(suffix).unwrap_or(&root);
+        under(&path, branch) || tree && under(branch, &path)
+    })
+}
+
+/// The shape of a registry target, if it is one. Policy values are recognised for reporting only.
 pub fn shape_of(env: &Env, t: &Target) -> Option<Shape> {
     let roots = &env.browsers.roots;
     match t {
@@ -441,22 +463,30 @@ pub struct HostManifest {
 
 /// A host manifest, parsed with typed fields only (unknown fields are skipped, no value tree). `None` when it does not parse.
 pub fn parse_manifest(bytes: &[u8]) -> Option<HostManifest> {
+    manifest_sources(bytes).map(|(all, _, _)| all)
+}
+
+fn manifest_sources(bytes: &[u8]) -> Option<(HostManifest, Vec<String>, Vec<String>)> {
     let m: RawManifest = serde_json::from_slice(bytes).ok()?;
     let mut ids: Vec<String> = Vec::new();
     for o in &m.allowed_origins {
         if let Some(id) = o.strip_prefix("chrome-extension://").map(|r| r.trim_end_matches('/')).filter(|id| valid_chromium_id(id))
-            && !ids.iter().any(|x| x == id)
+            && ids.len() < MAX_IDS && !ids.iter().any(|x| x == id)
         {
             ids.push(id.to_string());
         }
     }
-    for e in &m.allowed_extensions {
-        if valid_firefox_id(e) && !ids.iter().any(|x| x == e) {
+    let chromium = ids.clone();
+    let mut firefox = Vec::new();
+    for e in m.allowed_extensions.into_iter().filter(|e| valid_firefox_id(e)) {
+        if ids.len() < MAX_IDS && !ids.contains(&e) {
             ids.push(e.clone());
         }
+        if firefox.len() < MAX_IDS && !firefox.contains(&e) {
+            firefox.push(e);
+        }
     }
-    ids.truncate(MAX_IDS);
-    Some(HostManifest { path: m.path, ids })
+    Some((HostManifest { path: m.path, ids }, chromium, firefox))
 }
 
 /// The manifest file at `p`, read capped and parsed; `None` when it is missing, a link, too big or not a manifest.
@@ -689,10 +719,19 @@ fn path_of(text: &str) -> Option<PathBuf> {
     is_local_abs(&p).then_some(p)
 }
 
-/// The subkeys of a root, valid shapes only; a missing root is empty. At most `MAX_ENTRIES`.
+/// An incomplete root might hide a policy or a second registration. Count one past the cap.
+fn bounded_entries<T>(iter: impl Iterator<Item = std::io::Result<T>>) -> std::io::Result<Vec<T>> {
+    let rows = iter.take(MAX_ENTRIES + 1).collect::<std::io::Result<Vec<_>>>()?;
+    if rows.len() > MAX_ENTRIES {
+        return Err(std::io::Error::other("too many browser registry entries"));
+    }
+    Ok(rows)
+}
+
+/// The subkeys of a root; a missing root is empty. At most `MAX_ENTRIES`.
 fn subkeys(root: &Root) -> std::io::Result<Vec<String>> {
     match registry::open(&root.key, KEY_READ) {
-        Ok(k) => Ok(k.enum_keys().take(MAX_ENTRIES).collect::<std::result::Result<Vec<_>, _>>()?),
+        Ok(k) => bounded_entries(k.enum_keys()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e),
     }
@@ -701,7 +740,7 @@ fn subkeys(root: &Root) -> std::io::Result<Vec<String>> {
 /// The values of a root as (name, text): REG_SZ and REG_EXPAND_SZ only, expanded. At most `MAX_ENTRIES`.
 fn values(root: &Root) -> std::io::Result<Vec<(String, Option<String>)>> {
     match registry::open(&root.key, KEY_READ) {
-        Ok(k) => Ok(k.enum_values().take(MAX_ENTRIES).collect::<std::result::Result<Vec<_>, _>>()?.into_iter().map(|(n, v)| (n, registry::raw_text(&v).map(|t| expand_in(root, &t)))).collect()),
+        Ok(k) => Ok(bounded_entries(k.enum_values())?.into_iter().map(|(n, v)| (n, registry::raw_text(&v).map(|t| expand_in(root, &t)))).collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e),
     }
@@ -720,6 +759,8 @@ pub struct HostEntry {
     /// The program it names (`manifest_exe`).
     pub exe: Option<PathBuf>,
     pub ids: Vec<String>,
+    /// Only the allow-list this browser family reads. Never used to capture removal anchors.
+    reader_ids: Vec<String>,
 }
 
 /// Every host key of every host root (HKCU once, HKLM both views). A root that cannot be read is skipped; `unread` collects their notes.
@@ -736,9 +777,12 @@ pub fn host_entries(env: &Env, unread: &mut Vec<String>) -> Vec<HostEntry> {
         for name in names.into_iter().filter(|n| valid_host_name(n)) {
             let key = r.key.child(&name);
             let manifest = text_at(r, &key, "").and_then(|t| path_of(&t));
-            let parsed = manifest.as_deref().and_then(|m| read_manifest(m).map(|p| (m.to_path_buf(), p)));
-            let exe = parsed.as_ref().and_then(|(m, p)| manifest_exe(m, p));
-            out.push(HostEntry { root: i, key, name, manifest, live: parsed.is_some(), exe, ids: parsed.map(|(_, p)| p.ids).unwrap_or_default() });
+            let parsed = manifest.as_deref().and_then(|m| manifest_sources(&paths::read_capped(m, MAX_MANIFEST).ok()?));
+            let exe = parsed.as_ref().and_then(|(p, _, _)| manifest_exe(manifest.as_deref()?, p));
+            let live = parsed.is_some();
+            let (all, chrome, firefox) = parsed.unwrap_or_default();
+            let reader_ids = if !manifest.as_deref().is_some_and(paths::is_canonical) { vec![] } else if r.firefox { firefox } else { chrome };
+            out.push(HostEntry { root: i, key, name, manifest, live, exe, ids: all.ids, reader_ids });
         }
     }
     out
@@ -910,7 +954,7 @@ fn windows_own(env: &Env, p: &Path) -> bool {
 
 /// Why a key or value of one of the shapes may not be removed, beyond what `safety::registry_blocks` says (scan and apply, the same rules):
 /// it must still be tied to the program (the manager's delete skips this rule), no other program may use it, it is not Windows' own, and a policy
-/// value must be one nothing else writes back. `ctx.anchors.ext_ids` are the ids the program's files named.
+/// value also reports any takeover or management risks. `ctx.anchors.ext_ids` are the ids the program's files named.
 pub fn problem(ctx: &Ctx, shape: &Shape, target: &Target) -> Vec<Block> {
     let env = ctx.env;
     let root = &env.browsers.roots[shape.root()];
@@ -978,12 +1022,22 @@ pub fn problem(ctx: &Ctx, shape: &Shape, target: &Target) -> Vec<Block> {
     }
     if matches!(shape, Shape::Force { .. }) {
         out.extend(policy_problem(env, root, key, name));
+    } else if !manager {
+        // The manager already checks this once per inventory. An ordinary scan and its apply
+        // must also respect management, including a change since the plan was displayed.
+        match managed(env) {
+            Managed::Yes(why) | Managed::Unverifiable(why) => out.push(block(BlockCode::BrowserPolicy, why)),
+            Managed::No => {}
+        }
+        if !unread.is_empty() {
+            out.push(block(BlockCode::Unverifiable, "incomplete browser registry inventory"));
+        }
     }
     out
 }
 
 /// The five rules of a force-install policy value (docs/browser-extensions.md, "Policies"): management, local Group Policy, a gap in the numbered list,
-/// another list that would take over, and data that does not parse. Applies to the manager's delete as well.
+/// another list that would take over, and data that does not parse. Additional detail alongside the permanent policy block.
 fn policy_problem(env: &Env, root: &Root, key: &RegPath, name: &str) -> Vec<Block> {
     let mut out = Vec::new();
     match managed(env) {

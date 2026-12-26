@@ -90,8 +90,12 @@ an unverifiable state. Deleting adds the Windows place block and the `revived` c
 broken-entry delete are Weak (`TargetMissing` +15); the apply is the manager's own dialog (`selected: false`). The registry rule accepts named values of the non-policy Run keys (`env.startup.keys`) as RegValue targets.
 
 ## Browser extensions (`browser.rs`, docs/browser-extensions.md)
-- Shapes: `browser::shape_of` recognises an extension key (`...\Extensions\<id>`), a Firefox sideload value, a native messaging host key and a numbered force-install value, each only at its exact depth and only in a place of the table. `registry_blocks` lets such a target through (no hard block) and `browser::problem` judges it: untied, claimed by another program, Windows' own, and the five policy rules (managed machine, local Group Policy, a gap in the numbered list, another hive's list, bad data).
-- Groups `Browser` and `Policies` are preselected like every unblocked row (D1); the window and the CLI ask before they act. Host keys are `Group::Registry`.
+- `browser::shape_of` recognizes an external extension key, a Firefox sideload value, a native host key and a numbered
+  installation policy at the exact registered depth. `browser::problem` checks program ties, sharing, Windows ownership
+  and management. `Browser` follows the ordinary unblocked selection rule. Hosts belong to `Registry`.
+- `BrowserPolicy` is permanent. It covers the browser branches of the known policy roots, including unparsed sibling
+  settings, values, reverts, subkeys, enclosing key deletions and either registry view. A policy is never selected.
+  Protected registrations are checked again at apply. Profile contents and archive metadata provide no deletion evidence.
 - A reading rule for everything here: the registry is read, a browser profile is read only by the manager and only in a non-elevated process; no browser is started by the scan.
 
 ## Package managers (`manager/`, docs/package-managers.md)
@@ -166,14 +170,15 @@ command and the helper's `Apply.unblock` carry the list; `ops::apply` and `apply
   `Blocked` with `LIFT_UNSEEN` ("scan again"). If the plan row had an identity the live one must equal it (`Changed` otherwise). If the plan row had none (`Unsupported` and
   `Unverifiable` rows are liftable) the identity is read at apply and used for the item and its backup; if it still cannot be read the item is `Failed` with
   `CANNOT_READ_NOW` and nothing is deleted.
-- **Never lifted** (`Blocked`, no `unblocked_ms`; the window and the CLI refuse them up front through `safety::can_lift`): a plan or live `NonCanonicalPath` (the path does not name
+- **Never lifted** (`Blocked`, no `unblocked_ms`; the window and the CLI refuse them up front through `safety::can_lift`): a plan or live `BrowserPolicy` or `NonCanonicalPath` (the path does not name
   the object it seems to); any `OtherVolume` block (including a reserved quarantine name or an unverified drive or store); Uniinstaller's own files
   (`ops::own_tree`: the data folder, the protected store and its folder, the folder of the running program; a path inside one of them or above one of them, `OWN_FILES`); a
   changed object; a link or junction in the path (the handle checks); `DATA_VOLUME_UNKNOWN`; a split Chocolatey record (below); and in a sandbox anything outside its own root and
   registry base (`Env.sandbox_scope`, `OUTSIDE_SANDBOX`; the key is compared by hive and path prefix at a backslash, so `<tag>x` is outside `<tag>`).
 - **Records.** A Chocolatey `together` record is one choice: when a chosen member's record has plan-blocked members, every blocked member must be lifted (explicitly or from the
   record), else `MANAGER_RECORD_SPLIT`; the "all members chosen" rule stays.
-- **Restore.** A lifted item comes back past `ProtectedPath`, `OutsideAllowedZone` and the registry-shape blocks (the user removed it past exactly these); `NonCanonicalPath`,
+- **Restore.** A prior approval cannot restore a browser policy, even from a legacy backup. The backup remains available.
+  A lifted item comes back past `ProtectedPath`, `OutsideAllowedZone` and the ordinary registry-shape blocks. `NonCanonicalPath`,
   `Unverifiable`, the quarantine-path check and the services' and tasks' own checks stay, and an object that cannot come back exactly (a firewall rule outside the folder, a
   driver service) answers `Failed` or `Conflict`, never `Restored`.
 - **Rights.** The scan probes `needs_rights` for blocked path rows too (not `NonCanonicalPath` or `OtherVolume`), so a lifted row that needs the store's rights is routed to it.

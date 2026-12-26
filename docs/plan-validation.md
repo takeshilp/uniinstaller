@@ -38,6 +38,30 @@ The [0.21 checks](batch-recovery.md#checks) cover G-1 through G-3 and the
 Only the untouched entries were eligible for new confirmation. At 2,000 rows the median synchronous wait
 update fell from 17.1 to 0.1 ms in the [offline harness](batch-recovery.md#renderer-measurements).
 
+### Local 0.22 checks
+
+- [H-1](startup.md#change-history-022-h-1) shows the journal and [aggregate export](diagnostics.md#startup-summary).
+  In a seeded Tauri window, switching off and reversing produced two completed records. Replacing the command
+  during confirmation left the new entry unchanged. The pipe test checks the protected route and replay refusal.
+- [H-2](browser-extensions.md#extension-sources-022-h-2) adds local associations and bounded Firefox metadata.
+  Stored, deflated, malformed, oversized and redirected inputs, policy controls and old approvals have fixture coverage.
+  The [regression notes](bugs-tools.md) include the 24-entry scope measurement. The new lab rule still needs a guest run.
+- [H-3](window-pick.md#shell-surfaces-and-choices-022-h-3) distinguishes shell surfaces and shows why each candidate
+  matched. [Explorer tests](explorer-menu.md#the-command-line-and-the-hand-off) cover two cold launches,
+  takeover, refusal on busy screens, reload and clean relaunch. The actual signed update remains a release check.
+
+On 2026-12-26 the locked workspace passed 1,391 tests across 73 suites. Of 59 ignored tests, the sandbox helper
+and five fixture measurements passed separately. Clippy denied warnings. The 19 Node tests, 29 Python tests,
+six PowerShell fixture sets and contrast checks passed. Each of 94 Edge scenarios ran in light and dark themes
+(1,297 checks per theme). The six affected scenarios passed at 720×496, 900×620 and 1180×800 in light, dark,
+transparent and high contrast modes. The three new scenarios passed at five scales from 100% to 200% with
+reduced motion. The three dependency audit warnings remain outside the Windows x64 tree.
+
+An isolated release-mode trial matched all eight 0.15.0 version entries. The unsigned NSIS payload matched
+the portable binaries byte for byte after accounting for the GUI bundle marker. Both executables were x64.
+The portable ZIP contained those two files and an empty marker. No installer was run on the host. Windows Sandbox
+was unavailable. The full lab, installed update, interactive owner checks and public release are outstanding.
+
 ### A worked review example
 
 A legacy D2 fixture has five choices. A folder and a two-part package record are selected with a backup. A second-volume file is
@@ -215,9 +239,8 @@ interactive checks remain open. No version bump, tag or publication. Earlier gue
 
 ## Decisions for the owner
 
-- **Next direction after G.** H covers startup history, browser reports and window matching. J needs approved launcher samples.
-  K covers update presentation, recovery and release staging. The audit fixed the existing offer check without selecting
-  a new integration or changing publication policy. Choose the next group and first release contents separately.
+- **Next direction after H.** J-1 needs approved GOG Galaxy and Ubisoft Connect examples.
+  K covers update presentation, recovery and release staging. Choose the next group and first release contents separately.
 
 - **Can the patch ride with 0.16?** Recommended if no urgent release is requested. Keep the existing public tag unchanged.
 - **Should a per-operation hold prevent expiry?** Recommend yes only when every supported writer respects it. Start with warnings.

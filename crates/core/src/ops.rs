@@ -27,7 +27,7 @@ mod broken;
 pub use broken::*;
 mod browser;
 pub use browser::begin_browser;
-pub(crate) use browser::judge;
+pub(crate) use browser::{begin_browser_machine, judge};
 mod package;
 pub use package::*;
 mod provision;
@@ -1293,7 +1293,7 @@ fn outside_sandbox(env: &Env, t: &Target) -> bool {
     }
 }
 
-/// Neither a path that does not name the expected object nor an unsafe or unsupported volume can be lifted.
+/// Path identity, volume safety and browser policy blocks survive an explicit lift.
 fn never_lifted(blocks: &[Block]) -> Option<&Block> {
     blocks.iter().find(|b| crate::safety::never_lifted_code(b.code))
 }
@@ -1343,6 +1343,7 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
     let pkg_root = crate::scan::package_root(&app);
     recover_in_progress(env, &mut op);
     let startup_op = is_startup_op(&op);
+    let browser_entries = is_browser_op(&op).then(|| browser::permissions(env));
 
     let mut chosen: Vec<&Candidate> = Vec::new();
     for id in candidate_ids {
@@ -1463,6 +1464,8 @@ fn apply_locked(env: &Env, op_id: &str, candidate_ids: &[String], seen: Option<u
             }
         } else if let Some(why) = if startup_op { crate::startup::revived(env, &c.id)? } else { None } {
             refuse(&mut rec, ItemStatus::Blocked, format!("{:?}: {why}", BlockCode::AppStillInstalled));
+        } else if browser_entries.as_ref().is_some_and(|map| !map.get(&c.id).is_some_and(Vec::is_empty)) {
+            refuse(&mut rec, ItemStatus::Blocked, "the browser entry is now protected, ambiguous or unavailable".into());
         } else {
             // a startup entry is judged against the folder its missing program lay in (one reference folder per candidate)
             let own_ref = if startup_op { broken::ref_dir(env, &c.id) } else { None };
@@ -2326,6 +2329,10 @@ fn restore_one(env: &Env, op: &Operation, idx: usize, q_root: &Path, install_dir
         t => match &item.reg_backup {
             None => None,
             Some(backup) => {
+                // A manual exception in an older backup must not grant write access to installation policies.
+                if crate::browser::touches_policy(env, t) {
+                    return Some((RestoreStatus::Failed, Some(format!("blocked: {}", first_block(&registry_blocks(env, t))))));
+                }
                 if let Some(result) = crate::mentions::review::restore_list_with(env, t, backup, registry::edit_value) {
                     return Some(result);
                 }

@@ -37,14 +37,14 @@ removes besides files and registry keys; the index and the other areas are in `d
   9. Security products are recognised only through Security Center; unlisted agents (VPN, backup) can be switched to manual.
   10. Orphan approved values of deleted entries stay (Windows leaves them too).
   11. Journal records are never purged. Upgrade: a size cap past 1 MB per store.
-  12. Owner by folder containment (`scan::own_folder`) and the package list; no MSI component or Steam mapping (at its line).
+  12. The unique deepest validated install folder or package folder supplies the owner. MSI components and Steam are outside this lookup.
   13. Without rights the admin-only tasks are not listed; with rights the machine rows come from the helper.
   14. HKCU `Wow6432Node` Run and HKCU `Run32` approved, and other users' Run keys, Startup folders and package states, are not read.
   15. A Task Manager change between our read and write is caught only by `seen`.
   16. Toggling never stops a running program or service.
   17. Deleting stored-password tasks and own-account services is refused in the startup flow.
   18. The sandbox's machine places are HKCU stand-ins; the real route is proven by the pipe tests and the lab (not run yet).
-  19. Signatures: see docs/signatures.md (a row and pills; the program files' signature column); the GUI has no journal view, row menu or export; `uni startup --journal` stays.
+  19. Signatures are described in docs/signatures.md. The GUI journal exports only the aggregate summary. Older records without the live binding remain view-only.
   20. Lab: `uni-lab startup` calls the core directly as the guest administrator; the helper pipe route of the same requests is covered by `tests/helper.rs` only (`lab/guest/startup.ps1`).
   21. A `StartupApproved` key created by a first switch stays after undo (an empty key is harmless). Upgrade: delete it when empty (`// shortcut:` in `write_setting`).
 

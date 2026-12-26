@@ -1,7 +1,6 @@
 // Only an explicit visit asks for a preview. Neither a history entry nor a saved view is input to this tool.
 export function createDiagnosticTool({ state, set, leave, invoke, readKey, $, esc, ic, strip, loadingBlock, S }) {
   const t = S.diagnostics;
-  let sequence = 0;
   const current = (d) => state.view === 'diagnostics' && state.diagnostics === d;
 
   function discard() {
@@ -13,7 +12,7 @@ export function createDiagnosticTool({ state, set, leave, invoke, readKey, $, es
   async function refresh() {
     if (state.busy || state.modal) return;
     if (state.diagnostics) discard();
-    const d = { read: readKey(++sequence), loading: true };
+    const d = { read: readKey(), loading: true };
     set({ view: 'diagnostics', diagnostics: d });
     try {
       const text = await invoke('diagnostic_preview', { read: d.read });
@@ -30,18 +29,17 @@ export function createDiagnosticTool({ state, set, leave, invoke, readKey, $, es
     set({});
   }
 
-  async function save() {
-    const d = state.diagnostics;
-    if (!d?.text || !current(d) || d.saving || d.saved || state.busy || state.modal) return;
+  async function savePreview(d, active) {
+    if (!d?.text || !active(d) || d.saving || d.saved || state.busy || state.modal) return;
     d.saving = true;
     d.error = '';
     set({ busy: true });
     try {
       const name = await invoke('diagnostic_save', { read: d.read, title: t.choose });
-      if (!current(d)) return;
+      if (!active(d)) return;
       d.saved = name || '';
     } catch (e) {
-      if (!current(d)) return;
+      if (!active(d)) return;
       const code = String(e);
       d.error = Object.hasOwn(t.errors, code) ? t.errors[code] : t.writeFailed;
       if (code === 'DIAGNOSTIC_CHANGED') { d.text = ''; d.doc = null; }
@@ -95,7 +93,7 @@ export function createDiagnosticTool({ state, set, leave, invoke, readKey, $, es
   const actions = {
     'diagnostic-open': () => { if (leave()) return refresh(); },
     'diagnostic-refresh': refresh,
-    'diagnostic-save': save,
+    'diagnostic-save': () => savePreview(state.diagnostics, current),
   };
-  return { actions, view, discard, refresh };
+  return { actions, view, discard, refresh, savePreview };
 }

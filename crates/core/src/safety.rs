@@ -112,16 +112,16 @@ pub fn default_selected(tier: Tier) -> bool {
     tier != Tier::Blocked
 }
 
-/// A path alias (`NonCanonicalPath`), unsafe store or unsupported volume (`OtherVolume`) always stops a lift.
+/// Path aliases, unsafe volumes and browser installation policies always stop a lift.
 /// See docs/safety.md "Lifting a block by hand".
 pub fn never_lifted_code(code: BlockCode) -> bool {
-    matches!(code, BlockCode::NonCanonicalPath | BlockCode::OtherVolume)
+    matches!(code, BlockCode::NonCanonicalPath | BlockCode::OtherVolume | BlockCode::BrowserPolicy)
 }
 
 /// Whether the window and the CLI may offer to lift the row's blocks at all. The apply judges it again with the live state (`ops::apply_lifting`): Uniinstaller's own files
 /// and the sandbox scope are refused there, as they need the environment.
 pub fn can_lift(c: &Candidate) -> bool {
-    !c.blocks.iter().any(|b| never_lifted_code(b.code))
+    c.group != Group::Policies && !c.blocks.iter().any(|b| never_lifted_code(b.code))
 }
 
 /// Top-level Classes keys that are no file type: never the base of a handler shell.
@@ -380,6 +380,9 @@ pub fn path_blocks(env: &Env, path: &Path, group: Group, install_dir: Option<&Pa
 /// from the closed table in docs/mentions.md. The ordinary shape rules stay in force everywhere else.
 pub fn registry_blocks(env: &Env, target: &Target) -> Vec<Block> {
     let block = |code, d: &str| vec![Block { code, detail: d.to_string(), path: None }];
+    if crate::browser::touches_policy(env, target) {
+        return block(BlockCode::BrowserPolicy, "browser installation policies are report-only");
+    }
     match target {
         // Services and tasks are removed only through the Service Control Manager and the Task Scheduler, never as registry keys (spec 9.7):
         // their Services keys stay `ProtectedRegistry` below, and nothing routes these targets here.

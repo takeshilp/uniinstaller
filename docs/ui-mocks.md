@@ -45,7 +45,13 @@ Startup tab (docs/startup.md): the sections are sidebar buttons (Програм�
 `startupkeyssb` (36 checks: tabs, switches, roving list, groups, search, the delete dialog, the service dialog, the toast undo, the denied retry strip); `startuprightssb`, `startupemptysb`, `startuploadsb`, `startupunreadsb`
 and `startuppkgsb` render only the tab. The self-test needs its budget in `BUDGET` of `selftest.py`. Harness note: `--dump-dom` of Edge returned an empty page on 2026-12-10 (transient, most likely while Edge 158 updated; fine again on 2026-12-11 with Edge 158.0.4370.61, verified by `selftest.py exportsb` PASS). If `selftest.py` prints "NO SELFTEST OUTPUT" again, rerun it after Edge finishes updating; a screenshot also works: `VT=30000 THEME=dark python shoot.py st-<shot> 1280 1500 <shot>` and view `target/ui-harness/st-<shot>-<shot>.png` (the PASS/FAIL lines are painted over the page).
 
-Explorer menu (docs/explorer-menu.md): `menusb` plays the switch in the settings popover (on, off, the busy state, an error, the other-user and debug notes, the repair button) and `findersb` has three more checks for a path that arrives from outside (`openPending`, the `finder-open` event, the busy toast); on 2026-12-11 all the listed sets gave 319 PASS, 0 FAIL. The shots are `popmenu`, `popmenuother`, `popmenuacct`, `popmenudebug` and `finderopensb`; the mock is `MENU-MOCK` (`window.__mn`) in `mock.js`.
+Explorer menu (docs/explorer-menu.md). `menusb` exercises the switch, busy state, repair and error messages.
+`findersb` checks `finder_ready`, the `finder-open` event and busy refusal. The shots are `popmenu`, `popmenuother`,
+`popmenuacct`, `popmenudebug` and `finderopensb`. The mock is `MENU-MOCK` (`window.__mn`) in `mock.js`.
+
+The 0.22 self-tests are `startup22sb`, `browser22sb` and `finder22sb`. Run them alongside `startupkeyssb`,
+`browserkeyssb` and `findersb`. For screenshots use `startup22`, `startup22preview`, `startup22confirm`,
+`browser22`, `browser22report`, `findershell`, `findertray`, `findertaskbar` and `finderseveralsb`.
 
 Installed together (3k, docs/installed-with.md): the mock block `IW-HANDLERS` (Blue Notes was installed by a traced bundle with Audio Studio and Cloud Sync Client; `window.__iwCalls` logs `installed_with`, `installed_with_after` and `batch_prepare`) and the shots `iwdlg`, `iwdlgon`, `iwwhy`, `iwbatch`, `iwresult`, `iwresulton`; the self-test `iwsb` (15 checks, needs its budget in `BUDGET`) plays the dialog block, the hand-off and the result block. With the other listed sets: 393 PASS, 0 FAIL on 2026-12-12.
 

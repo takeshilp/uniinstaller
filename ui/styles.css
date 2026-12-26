@@ -635,6 +635,7 @@ input[type=checkbox]:disabled { opacity: .4; }
 .keys { font-weight: 600; color: var(--text); }
 #popover .kv .btn { white-space: normal; word-break: normal; text-align: left; }
 #toast { position: fixed; bottom: 88px; left: 50%; transform: translateX(-50%); z-index: 60; width: max-content; max-width: calc(100% - 48px); }
+#toast[inert] { visibility: hidden; }
 #toast .t { background: var(--surface2); border: 1px solid var(--stroke); border-radius: var(--r-md); box-shadow: var(--shadow); padding: 12px 16px; display: flex; gap: 12px; align-items: center; max-width: 720px; word-break: break-all; animation: pop var(--t-fast) ease-out; }
 #toast .t .mono { flex: 1; }
 #toast .t .link { white-space: nowrap; }
@@ -669,6 +670,26 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
 .sgroup h3 { margin: 16px 0 8px; }
 .sgroup .group-toggle .muted { font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
 .srow { cursor: default; }
+.b-ext .nameline { flex-wrap: wrap; }
+.b-ext .b-sources { display: inline-flex; gap: 5px; align-items: center; flex: none; padding: 8px 4px; }
+.b-ext .b-sources .ic { font-size: 11px; }
+.b-report { min-height: 0; overflow: auto; overflow-wrap: anywhere; font-size: var(--fs-meta); padding-right: 8px; }
+.b-title { font-size: var(--fs-m); font-weight: 600; margin: 0 0 10px; }
+.b-report dl { margin: 14px 0; }
+.b-report dl > div { padding: 8px 0; display: grid; grid-template-columns: minmax(0, 34%) minmax(0, 1fr); gap: 12px; }
+.b-report dl > div + div { border-top: 1px solid var(--stroke); }
+.b-report dt { color: var(--muted); }
+.b-report dd { margin: 0; }
+.b-report dd bdi { display: block; }
+.b-report dd bdi + bdi { margin-top: 6px; }
+.b-note { padding: 8px 12px; margin: 4px 0; background: var(--info-soft); border-radius: var(--r-sm); }
+.dialog:has(.b-report) { max-width: 680px; display: flex; flex-direction: column; overflow: hidden; }
+.dialog:has(.b-report) .acts { margin-top: 16px; }
+
+.card.row.finder-candidate { padding-block: 9px; overflow-wrap: anywhere; }
+.finder-candidate .name, .finder-candidate .muted { display: block; }
+.finder-candidate .muted { margin-top: 3px; font-size: var(--fs-meta); }
+.finder-reason { max-width: 42%; color: var(--muted); font-size: var(--fs-meta); }
 .srow .sowner { width: 160px; flex: none; font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .srow .sline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srow .nameline .pill { flex: none; }
@@ -692,6 +713,25 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
 
 /* Private diagnostics. Always show the exact JSON alongside the summary or above it. */
 #main.diag-page { padding-bottom: 16px; }
+.head.startup-head > div:first-child { flex-basis: 290px; }
+.sh-tools, .sh-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.sh-tools { margin: 0 0 12px; }
+.sh-tools .count { margin: 0; }
+.sh-journal { margin: 0; padding: 0; list-style: none; }
+.sh-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(348px, 47%); gap: 12px 22px; align-items: center; overflow-wrap: anywhere; }
+.sh-meta, .sh-program, .sh-result, .sh-states dt { color: var(--muted); font-size: var(--fs-meta); }
+.sh-row h2, .sh-json-title { font-size: var(--fs-m); font-weight: 600; margin: 5px 0 3px; }
+.sh-program { margin: 0; }
+.sh-result { grid-column: 1 / -1; padding-top: 10px; border-top: 1px solid var(--stroke); }
+.sh-states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; gap: 8px; }
+.sh-states div + div { border-left: 1px solid var(--stroke); padding-left: 10px; }
+.sh-states dd { font-size: var(--fs-meta); margin: 3px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.sh-states div:last-child dd { color: var(--link); }
+.dialog .sh-states { margin: 16px 0; }
+.startup-journal #diag-json { width: 100%; max-height: 50vh; }
+@media (max-width: 965px) {
+  .sh-row { grid-template-columns: minmax(0, 1fr); }
+}
 .diagnostics .head { align-items: flex-start; gap: 12px; margin-bottom: 16px; }
 .diagnostics .head > div:first-child { flex-basis: 340px; }
 .diag-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(324px, 42%); gap: 22px; }

@@ -14,15 +14,25 @@ pub struct PageLaunch {
     pub args: Vec<String>,
 }
 
-/// The launch for one extension of one profile. Every part is checked against the live list: the browser and the profile must be listed, the id must be
-/// an extension id, the program must exist. A profile folder name never starts with `-`, so it cannot become a switch; the page address follows `--`.
+/// Only one current, unmanaged extension in that exact browser and profile. Recheck the read-only rules here in case
+/// the registry changed while the page was open. No name or path from a profile can choose the program to start.
 pub fn page_launch(env: &Env, browser: &str, profile: &str, ext_id: &str) -> Result<PageLaunch> {
-    let info = list::browsers(env, false).into_iter().find(|b| b.key == browser).ok_or_else(|| Error(format!("{BROWSER_REFUSED}:browser")))?;
+    if !env.sandbox && crate::elevation::is_elevated() {
+        return Err(Error(BROWSER_ELEVATED.into()));
+    }
+    let view = list::list_with(env, false);
+    let mut browsers = view.browsers.iter().filter(|b| b.key == browser);
+    let info = browsers.next().filter(|_| browsers.next().is_none()).ok_or_else(|| Error(format!("{BROWSER_REFUSED}:browser")))?;
+    let mut matches = info.profiles.iter().filter(|p| p.dir == profile).flat_map(|p| &p.extensions).filter(|x| x.id == ext_id);
+    let Some(x) = matches.next() else { return Err(Error(format!("{BROWSER_REFUSED}:profile"))) };
+    if matches.next().is_some() || x.kind == "policy" || x.sources.ambiguous || x.sources.managed || !x.sources.policies.is_empty() || x.sources.limited {
+        return Err(Error(format!("{BROWSER_REFUSED}:report")));
+    }
     let exe = exe_of(env, browser).filter(|e| crate::paths::look(e) == crate::paths::Look::File).ok_or_else(|| Error(format!("{BROWSER_REFUSED}:exe")))?;
     if !info.chromium {
         return Ok(PageLaunch { exe, args: vec!["about:addons".into()] });
     }
-    if !valid_chromium_id(ext_id) || !valid_profile_dir(profile) || !info.profiles.iter().any(|p| p.dir == profile) {
+    if !valid_chromium_id(ext_id) || !valid_profile_dir(profile) {
         return Err(Error(format!("{BROWSER_REFUSED}:profile")));
     }
     let scheme = BROWSERS.iter().find(|d| d.key == browser).map_or("chrome://", |d| d.scheme);

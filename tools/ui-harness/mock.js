@@ -396,7 +396,8 @@
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     window_theme: (a) => { window.__themeCalls.push(a.theme); return null; },
-    app_info: () => ({ readPage: 1, version: '0.3.0', sandbox: mentRows || /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, openPending: is('finderopensb'), menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
+    app_info: () => ({ readPage: 1, version: '0.3.0', sandbox: mentRows || /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
+    finder_ready: () => is('finderopensb'),
     // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
     explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
     explorer_menu_set: (a) => { mn.calls.push({ name: 'explorer_menu_set', on: a.on }); if (mn.fail) return Promise.reject(mn.fail); mn.menu.state = a.on ? 'on' : 'off'; return JSON.parse(JSON.stringify(mn.menu)); },
@@ -765,7 +766,10 @@
       findercardwebsb: { type: 'program', app: blue, how: 'folder', hidden: false, facts: facts({ name: 'msedge.exe', exe: 'C:\\Sandbox\\Edge\\msedge.exe', host: 'browser', webApp: true }) },
       findersteamsb: { type: 'steamUnlisted', facts: facts({ name: 'game.exe', exe: 'D:\\Games\\steamapps\\common\\Unknown\\game.exe' }) },
       finderunreadsb: { type: 'unreadable', facts: facts({ name: 'secure.exe', exe: null, title: 'Secure window', noHandle: true }) },
-      finderseveralsb: { type: 'several', apps: [{ id: apps[1].id, name: 'Blue Notes' }, { id: apps[0].id, name: 'Audio Studio' }], facts: facts({ name: 'shared.dll', exe: 'C:\\Sandbox\\Common\\shared.dll', title: null }) },
+      finderseveralsb: { type: 'several', apps: [{ id: apps[1].id, name: 'Blue Notes', publisher: 'Blue House', how: 'inside' }, { id: apps[0].id, name: 'Audio Studio', publisher: null, how: 'inside' }], facts: facts({ name: 'shared.dll', exe: 'C:\\Sandbox\\Common\\shared.dll', title: null }) },
+      findertray: { type: 'windows', facts: facts({ via: 'tray', name: 'explorer.exe', exe: 'C:\\Windows\\explorer.exe', title: null }) },
+      findertaskbar: { type: 'windows', facts: facts({ via: 'taskbar', name: 'explorer.exe', exe: 'C:\\Windows\\explorer.exe', title: null }) },
+      findershell: { type: 'windows', facts: facts({ via: 'shell', name: 'explorer.exe', exe: 'C:\\Windows\\explorer.exe', title: 'Документы' }) },
       finderwindowssb: { type: 'windows', facts: facts({ name: 'rundll32.exe', exe: 'C:\\Windows\\System32\\rundll32.exe', host: 'host', title: 'Settings' }) },
       finderunlistedsb: { type: 'unlisted', found: forceCheck().found, facts: facts() },
       finderdropsb: { type: 'notProgram', many: false, facts: facts({ via: 'drop', pid: null, name: 'notes.txt', exe: 'C:\\Sandbox\\notes.txt', title: null }) },
@@ -785,15 +789,21 @@
         if (is('finderwaitsb') || fx.pickHold) return new Promise((r) => { fx.releasePick = r; });
         return fx.pick;
       },
-      finder_windows: () => { log('finder_windows'); return is('finderlistsb') || fx.listed ? windows : []; },
-      finder_window: (a) => { log('finder_window', a); return fx.windowGone ? Promise.reject('FINDER_GONE') : null; },
+      finder_windows: () => {
+        log('finder_windows');
+        const generation = fx.generation = (fx.generation || 0) + 1;
+        const rows = (is('finderlistsb') || fx.listed ? windows : []).map((r) => ({ ...r, generation }));
+        return fx.holdList ? new Promise((resolve) => { fx.releaseList = () => resolve(rows); }) : rows;
+      },
+      finder_window: (a) => { log('finder_window', a); return a.generation !== fx.generation ? Promise.reject('FINDER_STALE') : fx.windowGone ? Promise.reject('FINDER_GONE') : null; },
+      finder_file: (a) => { log('finder_file', a); return fx.file ? { seq: ++fx.seq, answer: fx.file } : null; },
       finder_resolve: () => {
         log('finder_resolve');
         const r = () => ({ seq: fx.seq = fx.nextSeq ?? fx.seq + 1, answer: typeof fx.answer === 'function' ? fx.answer() : fx.answer });
         if (is('findermapsb') || fx.mapHold) return new Promise((res) => { fx.releaseMap = () => res(r()); });
         return r();
       },
-      finder_dropped: () => { log('finder_dropped'); return { seq: ++fx.seq, answer: is('finderopensb') ? answers.findercardsb : answers.finderdropsb }; },
+      finder_dropped: () => { log('finder_dropped'); return { seq: ++fx.seq, answer: fx.drop || (is('finderopensb') ? answers.findercardsb : answers.finderdropsb) }; },
       finder_forget: () => { log('finder_forget'); },
       finder_force: (a) => { log('finder_force', a); return fx.stale ? Promise.reject('FINDER_STALE') : forceCheck().found; },
     });
@@ -846,6 +856,7 @@
     if (is('startupsigsyssb')) sigByName['Windows Security Notification'] = { name: '', microsoft: false, state: 'none' };
     if (is('startupsigunchecksb')) { sigByName['Windows Security Notification'] = { name: '', microsoft: false, state: 'unchecked', why: 'denied' }; sigByName['Windows Maintenance'] = { name: '', microsoft: false, state: 'unchecked', why: 'denied' }; }
     if (is('startupsigcatsb')) sigByName['Windows Maintenance'] = { name: '', microsoft: false, state: 'unchecked', why: 'catalogUnavailable', code: 2164260864 };
+    sx.replace = (id) => Object.assign(entries.find((e) => e.id === id), { command: 'replacement.exe', seen: String(++n).padStart(64, '0') });
     const list = () => ({ entries: entries.map((e) => ({ ...e })), unread: is('startupunreadsb') ? ['HKLM Run: Access is denied. (os error 5)', 'scheduled tasks: Access is denied. (os error 5)'] : [], elevated: false, viaHelper: false });
     Object.assign(handlers, {
       startup_list: () => (sx.lists = (sx.lists || 0) + 1, is('startuploadsb') ? never() : sx.slow ? new Promise((r) => setTimeout(() => r(list()), sx.slow)) : list()),
@@ -856,7 +867,16 @@
         if (sx.mode === 'changed') return Promise.reject('STARTUP_CHANGED: it changed');
         if (sx.mode === 'denied' && !a.retry) return Promise.reject('STARTUP_DENIED: Access is denied. (os error 5)');
         e.state = a.on ? 'on' : 'off'; e.seen = String(++n).padStart(64, '0'); e.byUs = a.on ? null : 'sc-1';
-        return { change: { id: 'sc-' + n, outcome: 'done' }, entry: { ...e } };
+        const change = 'sc-' + n;
+        const undo = { change, protected: !!a.retry || e.scope === 'machine', seen: e.seen };
+        sx.undo = { undo, id: e.id, on: !a.on };
+        return { change: { id: change, outcome: 'done' }, entry: { ...e }, undo };
+      },
+      startup_undo: ({ request }) => {
+        const old = sx.undo;
+        const e = entries.find((x) => x.id === old?.id);
+        if (!e || request.change !== old.undo.change || request.seen !== e.seen) return Promise.reject('STARTUP_CHANGED: replaced');
+        return handlers.startup_set({ id: old.id, seen: request.seen, on: old.on, reversal: true });
       },
       startup_begin: (a) => {
         sx.calls.push({ begin: a });
@@ -873,6 +893,42 @@
     handlers.history = () => { const h = origHistory2(); return window.__sxOp ? [{ type: 'ok', op: summary('op-s1', 'Startup entries', 'completed', { startup: true, itemCount: 2 }) }, ...h] : h; };
   }
   // STARTUP-MOCK-END
+  if (shotName.startsWith('startup22')) {
+    const when = 1795533610000;
+    const token = (i) => ({ change: 'sc-' + (when - i * 7200000), protected: i === 1, seen: String(i).padStart(64, '0') });
+    const rows = [
+      ['Cloud Sync Client', 'Cloud Sync', 'run', 'on', 'off', 'off', 'ready'],
+      ['Fast Zip Update', 'Fast Zip', 'service', 'manual', 'delayed', 'delayed', 'ready'],
+      ['Notes Logon', 'Blue Notes', 'task', 'on', 'off', 'on', 'changed'],
+      ['Cloud Sync Client', 'Cloud Sync', 'run', 'off', 'on', 'off', 'older'],
+      ['Software Assistant', 'Office Tools', 'folder', 'on', 'off', 'off', 'blocked'],
+      ['Update Check', 'Tools', 'task', 'on', 'off', 'unknown', 'unfinished'],
+    ].map(([name, program, kind, before, after, current, reason], i) => ({
+      name, program, kind, before, after, current, reason, outcome: i === 5 ? null : 'done', scope: i === 1 ? 'machine' : 'user',
+      atMs: when - i * 7200000, protected: token(i).protected, undo: reason === 'ready' ? token(i) : null,
+    }));
+    if (is('startup22sb')) rows[4].name = '<img id="bad-history">' + 'a'.repeat(285);
+    sx.reads = []; sx.cancelled = []; sx.saves = []; sx.reversed = [];
+    sx.report = JSON.stringify({ schema: 1, total: rows.length, partial: false, startup: rows.map(({ kind, scope, before, after, current, reason, outcome }) => ({ count: 1, states: { kind, scope, before, after, current, reason, outcome } })) }, null, 2);
+    Object.assign(handlers, {
+      startup_history: ({ read }) => {
+        sx.reads.push(read);
+        const answer = [{ rows: structuredClone(rows), partial: false }, sx.report];
+        if (sx.defer) return new Promise((resolve) => { sx.finish = () => resolve(answer); });
+        if (sx.empty) return [{ rows: [], partial: false }, '{"schema":1,"total":0,"startup":[]}'];
+        return answer;
+      },
+      startup_undo: ({ request }) => {
+        sx.reversed.push(request);
+        const item = rows.find((r) => r.undo?.change === request.change);
+        item.reason = 'changed'; item.undo = null; item.current = item.before;
+        if (sx.stale) return Promise.reject('STARTUP_CHANGED: replaced');
+        return {};
+      },
+      diagnostic_cancel: ({ read }) => sx.cancelled.push(read),
+      diagnostic_save: (args) => { sx.saves.push(args); return sx.saves.length === 1 ? null : 'uniinstaller-startup.json'; },
+    });
+  }
   // BROWSER-MOCK-BEGIN: the browser extension manager (docs/browser-extensions.md). Test data only. window.__bx lets the self-test see the calls.
   const bx = window.__bx = { calls: [] };
   if (shotName.startsWith('browser') || shotName === 'reviewbrowsersb') {
@@ -900,6 +956,21 @@
       { key: 'edge', name: 'Microsoft Edge', chromium: true, exe: 'C:' + BSL + 'Edge' + BSL + 'msedge.exe', running: false, verified: true, unread: null, profiles: [{ dir: 'Default', name: 'Profile 1', unread: null, extensions: [] }] },
       { key: 'firefox', name: 'Mozilla Firefox', chromium: false, exe: null, running: false, verified: false, unread: null, profiles: [{ dir: 'abc.default', name: 'default', unread: null, extensions: [ext('uBlock0@raymondhill.net', 'uBlock Origin', 'store')] }] },
     ];
+    if (shotName.startsWith('browser22')) {
+      const xs = browsers[0].profiles[0].extensions;
+      xs[0].name = 'Notes for Chrome';
+      xs[0].id = entries[2].name;
+      entries[6].target = entries[6].target.replace(ID('d'), xs[0].id);
+      xs[0].sources = { policies: [entries[6].place + ' · 1'], registrations: [entries[2].place], hosts: [entries[3].name + ' · ' + entries[3].place], owners: ['Blue Notes'], managed: true };
+      xs[1].name = 'Document Viewer';
+      xs[1].sources = { ambiguous: true, owners: ['Atlas Reader', 'Office Tools'], limited: true };
+      const ff = browsers[2].profiles[0].extensions[0];
+      ff.name = 'Notes for Firefox';
+      ff.id = 'notes@example.test';
+      ff.sources = { xpi: { state: 'matched', name: is('browser22sb') ? '<img id="fake-xpi">' : 'Notes', version: '1.2.3' } };
+      // Simulate an old backend that still marked the policy editable.
+      entries[6].deletable = true; entries[6].blocks = [];
+    }
     const list = () => ({ browsers: browsers.map((b) => ({ ...b })), entries: entries.map((e) => ({ ...e })), unread: is('browserunreadsb') ? ['HKLM Policies: Access is denied. (os error 5)'] : [], elevated: is('browserelevsb') });
     Object.assign(handlers, {
       browser_list: () => (bx.lists = (bx.lists || 0) + 1, is('browserloadsb') ? never() : list()),
@@ -2409,7 +2480,7 @@
       if (s === 'themeabsentsb' || s === 'themejunksb') {
         const win = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         ok((s === 'themeabsentsb' ? 'absent theme' : 'junk value') + ': the Windows theme is written to uni-theme and applied', localStorage.getItem('uni-theme') === win && root.dataset.theme === win);
-        ok('the window theme was told to the shell', all.length >= 0 && (window.__themeCalls || []).length >= 0);
+        ok('the window theme was told to the shell', window.__themeCalls.at(-1) === win);
       }
       if (s === 'looksb') {
         await wait(300); q('#list').scrollTop = 300; await wait(100);
@@ -2419,7 +2490,10 @@
         q('[data-act="look"]').focus(); q('[data-act="look"]').click(); await wait(100);
         ok('the palette opens the appearance panel and the focus goes inside', !q('#popover').hidden && !!q('#popover.at-look') && q('#popover').contains(ae()));
         ok('the palette is named and exposes aria-expanded', !!q('[data-act="look"]').getAttribute('aria-label') && q('[data-act="look"]').getAttribute('aria-expanded') === 'true');
-        ok('three radios, the current one checked', qa('#popover input[name=theme]').length === 3 && qa('#popover input[name=theme]:checked').length === 1 && q('#th-dark').checked);
+        const initial = q0.get('theme') || 'dark';
+        ok('three radios, the requested theme applied and checked', root.dataset.theme === initial && qa('#popover input[name=theme]').length === 3 && qa('#popover input[name=theme]:checked').length === 1 && q('#th-' + initial).checked);
+        if (initial !== 'dark') await pickTheme('dark');
+        ok('the dark theme is checked', q('#th-dark').checked && root.dataset.theme === 'dark');
         ok('the slider is not shown in a solid theme', !q('#glassr'));
         await pickTheme('light');
         ok('a change of the radio applies the theme at once', root.dataset.theme === 'light');
@@ -4159,6 +4233,49 @@
     // PROV-SHOTS-END
     // STARTUP-SHOTS-BEGIN: the startup manager (docs/startup.md). Shots first, then the self-test `startupkeyssb`.
     if (s.startsWith('startup')) { await click('[data-act="tab"][data-tab="startup"]'); await wait(300); }
+    if (s.startsWith('startup22')) {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
+      const text = (sel) => q(sel)?.textContent || '';
+      const act = (cmd) => click('[data-act="sh-' + cmd + '"]');
+      const key = async (key) => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await wait(100); };
+      try {
+        ok('the list does not read the journal on its own', !sx.reads.length);
+        await click('[data-act="startup-history"]');
+        if (s === 'startup22preview') await act('preview');
+        if (s === 'startup22confirm') await act('ask');
+        if (s !== 'startup22sb') return;
+        ok('a single read with a current value, program and scope', sx.reads.length === 1 && qa('.sh-row').length === 6 && text('.sh-row').includes('Для меня') && text('.sh-row').includes('Программа · Cloud Sync') && qa('.sh-row')[0].querySelectorAll('dd').length === 3);
+        ok('only verified rows have inverse actions', qa('[data-act="sh-ask"]').length === 2 && !q('#bad-history') && text('#main').includes('Запись изменилась'));
+        ok('long untrusted names wrap', q('#main').scrollWidth <= q('#main').clientWidth + 1);
+        await click('[data-act="sh-ask"][data-index="1"]');
+        ok('manual service asks first, keyboard stays on cancel', document.activeElement.id === 'mcancel' && text('.dialog').includes('ручной запуск') && !sx.reversed.length);
+        await key('Escape');
+        ok('cancel changes nothing', !q('.dialog') && !sx.reversed.length);
+        await act('preview');
+        ok('the immutable preview contains no local names', text('#diag-json') === sx.report && !text('#main').includes('Cloud Sync') && !sx.saves.length);
+        await act('save');
+        ok('a cancelled save keeps the exact preview', q('#diag-save') && text('#diag-json') === sx.report && Object.keys(sx.saves[0]).sort().join() === 'read,title');
+        await act('save');
+        ok('saving uses the original read once', sx.saves[1].read.seq === sx.reads[0].seq && !q('#diag-save') && text('#bar').includes('uniinstaller-startup.json'));
+        await key('Escape');
+        ok('back from export restores the list', q('.sh-journal') && !q('#diag-json'));
+        sx.stale = true;
+        await act('ask'); await act('undo');
+        ok('a replacement gets no retry and the refreshed view shows why', sx.reads.length === 2 && !q('[data-act="sh-ask"][data-index="0"]') && text('#main').includes('изменилась с тех пор'));
+        ok('the only input to an inverse is its token', sx.reversed.length === 1 && Object.keys(sx.reversed[0]).sort().join() === 'change,protected,seen' && !sx.calls.length);
+        sx.stale = false;
+        await act('ask'); await act('undo');
+        ok('a confirmed change rereads the journal and retires the preview', sx.reversed.length === 2 && sx.reversed[1].protected && sx.reads.length === 3 && sx.cancelled.length === 2 && text('#toast').includes('восстановлена'));
+        sx.empty = true; await key('F5');
+        ok('empty journal has no actions or export', text('#main').includes('Пока нет изменений') && !q('.sh-row') && !q('[data-act="sh-preview"]'));
+        sx.empty = false; sx.defer = true; await key('F5'); await key('Escape');
+        sx.finish(); await wait(120);
+        ok('leaving retires pending reads and ignores late replies', q('#slist') && !q('.sh-journal') && sx.cancelled.length === sx.reads.length);
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
     if (s === 'startupsyssb') { await click('[data-act="show-system"]'); await wait(150); }
     if (s === 'startupdelsb') { await click('[data-act="startup-del-ask"]'); await wait(150); }
     if (s === 'startupsvcsb') { await click('[data-act="stoggle"][data-id="service:18"]'); await wait(150); }
@@ -4213,10 +4330,16 @@
       ok('switch off: aria-checked false and the focus stays', sw('run:1').getAttribute('aria-checked') === 'false' && document.activeElement === sw('run:1'));
       ok('toast: "Отключено" and the undo button', /Отключено: «Cloud Sync Client»/.test(txt('#toast')) && !!q('#toast [data-act="startup-undo"]'));
       q('#toast [data-act="startup-undo"]').click(); await wait(250);
-      ok('undo: the opposite call with the new binding', calls().length === 2 && calls()[1].on === true && calls()[1].seen !== calls()[0].seen && sw('run:1').getAttribute('aria-checked') === 'true');
+      ok('undo: the opposite call with the new binding', calls().length === 2 && calls()[1].reversal && calls()[1].on === true && calls()[1].seen !== calls()[0].seen && sw('run:1').getAttribute('aria-checked') === 'true');
       // a machine row without rights: no call
       const m = sw('run:7'); m.focus(); m.click(); await wait(150);
       ok('machine row without rights: no call, aria-disabled', calls().length === 2 && m.getAttribute('aria-disabled') === 'true');
+      // The toast survives a refresh, but can never authorise the replacement that now has the same id.
+      sw('run:1').click(); await wait(180);
+      sx.replace('run:1'); kd(document, 'F5'); await wait(300);
+      q('#toast [data-act="startup-undo"]')?.click(); await wait(250);
+      ok('undo after replacement: no switch of the new entry', calls().length === 3 && sw('run:1').getAttribute('aria-checked') === 'false');
+      q('[data-act="dismiss-error"]')?.click(); await wait(80);
       // a stale binding reloads the list and says why
       const lists = sx.lists; sx.mode = 'changed';
       sw('run:2').click(); await wait(400);
@@ -4262,6 +4385,10 @@
       const tick = (id) => q('.dialog input[data-id="' + id + '"]');
       ok('delete dialog: Run values and shortcuts ticked, tasks and services not', tick('run:3').checked && tick('folder:10').checked && !tick('task:16').checked && !tick('service:20').checked);
       ok('delete dialog: focus on Cancel', document.activeElement?.id === 'mcancel');
+      const beforeHelper = sx.lists;
+      emit('helper-state', { state: 'on' }); await wait(180);
+      ok('helper refresh cannot replace a startup deletion while it is being confirmed', sx.lists === beforeHelper && tick('run:3')?.checked);
+      emit('helper-state', { state: 'off' }); await wait(80);
       kd(document.activeElement, 'Escape'); await wait(150);
       ok('Esc closes it', !q('.dialog'));
       const broken = q('.srow.ro, .srow'); const row = qa('.srow').find((r) => r.dataset.id === 'run:3');
@@ -4304,6 +4431,41 @@
     // STARTUP-SHOTS-END
     // BROWSER-SHOTS-BEGIN: the browser extension manager (docs/browser-extensions.md). Shots first, then the self-test `browserkeyssb`.
     if (s.startsWith('browser')) { await click('[data-act="tab"][data-tab="browser"]'); await wait(300); }
+    if (s.startsWith('browser22')) {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector), qa = (selector) => [...document.querySelectorAll(selector)];
+      const text = (selector) => q(selector)?.textContent || '';
+      const key = async (key) => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await wait(140); };
+      const info = '[data-act="browser-sources"]';
+      try {
+        if (s === 'browser22') return;
+        ok('every profile extension gets a local report', qa(info).length === 5 && !bx.calls.length);
+        ok('managed and ambiguous rows only have a report', qa('.b-ext').slice(0, 2).every((el) => el.querySelectorAll('button').length === 1 && el.querySelector(info)));
+        ok('the profile list fits', q('#main').scrollWidth <= q('#main').clientWidth + 1);
+        const policy = q('.brow[data-id="bk:7"]'); policy.focus(); await key('Delete');
+        ok('even a stale policy flag cannot make it a delete action', !q('.dialog') && !policy.querySelector('button'));
+        q(info).focus(); await key('Delete');
+        ok('delete on a profile source is inert', !q('.dialog'));
+        await click(info);
+        if (s === 'browser22report') return;
+        ok('the report includes browser, profile, policy, host and owner', ['Google Chrome', 'Person 1', 'Default', 'ExtensionInstallForcelist', 'com.bluenotes.host', 'Blue Notes'].every((t) => text('.b-report').includes(t)));
+        ok('the only action is Close', qa('.dialog button').length === 1 && document.activeElement.id === 'mcancel' && q('#mcancel').textContent === 'Закрыть');
+        ok('long paths stay inside the dialog', q('.dialog').scrollWidth <= q('.dialog').clientWidth + 1);
+        const report = q('.b-report');
+        report.focus(); report.scrollTop = report.scrollHeight;
+        ok('keyboard can reach the last line without covering Close', document.activeElement === report && report.getBoundingClientRect().bottom <= q('#mcancel').getBoundingClientRect().top + 1);
+        await key('Escape');
+        ok('escape returns to the same report opener', document.activeElement === q(info));
+        await type('#bq', 'Atlas Reader'); await click(info);
+        ok('search by owner keeps conflicts and the limit visible', qa(info).length === 1 && ['Atlas Reader', 'Office Tools', 'расходятся', 'не все сведения'].every((t) => text('.dialog').includes(t)));
+        await key('Escape'); await type('#bq', 'notes@example'); await click(info);
+        ok('XPI stays escaped, read-only and profile-specific', text('.b-report').includes('Идентификатор совпадает') && text('.b-report').includes('<img') && !q('#fake-xpi') && !text('.b-report').includes('Blue Notes'));
+        await key('Escape'); await type('#bq', ''); await click('.toolbar [data-act="browser-del-ask"]');
+        ok('policy and report rows are absent from the delete dialog', !q('.dialog [data-id="bk:7"]') && !text('.dialog').includes('Notes for Firefox') && !bx.calls.length);
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
     if (s === 'browserbrokensb') { for (const g of ['b:chrome', 'b:edge', 'b:firefox']) await click('[data-act="bgroup"][data-group="' + g + '"]'); await wait(100); }
     if (s === 'browserdelsb') { await click('.toolbar [data-act="browser-del-ask"]'); await wait(150); }
     if (s === 'browsertoastsb') { await click('[data-act="browser-open"]'); await wait(200); }
@@ -4356,12 +4518,61 @@
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '<br>' + (window.__out || []).join('<br>') + '</pre>'); }
     // BROWSER-SHOTS-END
     // FINDER-SHOTS-BEGIN: find a program by its window (docs/window-pick.md). Shots first, then the self-test `findersb`.
-    if (['findercardsb', 'findercardwebsb', 'findersteamsb', 'finderunreadsb', 'finderseveralsb', 'finderwindowssb', 'finderunlistedsb', 'finderwaitsb', 'findermapsb'].includes(s)) {
+    if (['findercardsb', 'findercardwebsb', 'findersteamsb', 'finderunreadsb', 'finderseveralsb', 'finderwindowssb', 'finderunlistedsb', 'finderwaitsb', 'findermapsb', 'findertray', 'findertaskbar', 'findershell'].includes(s)) {
       await click('[data-act="finder-pick"]'); await wait(400);
     }
     if (s === 'finderlistsb') { await click('[data-act="more-menu"]'); await click('[data-act="finder-list"]'); await wait(300); }
     if (s === 'finderdropsb') { await wait(200); emit('tauri://drag-enter', {}); await wait(200); }
     if (s === 'finderdroprsb') { await wait(200); emit('finder-drop'); await wait(400); }
+    if (s === 'finder22sb') {
+      const fx = window.__fx, out = [], q = (sel) => document.querySelector(sel);
+      const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name);
+      const txt = (sel) => q(sel)?.textContent || '';
+      const calls = (n) => (window.__calls || []).filter((c) => c.name === n);
+      const act = (a) => click('[data-act="' + a + '"]');
+      const f5 = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true }));
+      const passive = () => !calls('finder_force').length && !q('#frun, [data-act="force-go"], [data-act="finder-review"]');
+      try {
+        for (const [name, hint] of [['findertaskbar', 'панель задач'], ['findershell', 'Проводника'], ['findertray', 'область уведомлений']]) {
+          fx.answer = fx.answers[name];
+          await act('finder-pick');
+          ok(name + ' offers files and windows without guessing the application', txt('#main').includes(hint) && q('#bar [data-act="finder-file"]') && q('#bar [data-act="finder-list"]') && !q('#bar [data-act="finder-search"]') && passive());
+          if (name !== 'findertray') await act('finder-cancel');
+        }
+        await act('finder-file');
+        ok('native file cancel restores the exact surface and focus', txt('#main').includes('область уведомлений') && document.activeElement.dataset.act === 'finder-file' && passive());
+        fx.file = fx.answers.finderseveralsb;
+        fx.file.apps[0].publisher = 'Blue House <img id="fake-publisher">\u202E';
+        await act('finder-file');
+        ok('file choice supplies dialog labels only', calls('finder_file').every((c) => Object.keys(c.args).sort().join() === 'filter,title'));
+        ok('a tie stays read-only and shows evidence, publisher and file', passive() && ['Blue House', 'Издатель не указан', 'вложенной папке', '⟨U+202E⟩'].every((t) => txt('#wlist').includes(t)) && txt('#main').includes('shared.dll') && !q('#fake-publisher'));
+        ok('answers and actions fit', ['#main', '#bar'].every((sel) => q(sel).scrollWidth <= q(sel).clientWidth + 1));
+        fx.listed = true; fx.holdList = true;
+        await click('#bar [data-act="finder-list"]');
+        fx.holdList = false; f5(); await wait(180);
+        const fresh = q('[data-act="finder-row"]').dataset.generation;
+        fx.releaseList(); await wait(120);
+        ok('out of order window lists cannot replace the latest page', fresh === '2' && q('[data-act="finder-row"]').dataset.generation === fresh);
+        const maps = calls('finder_resolve').length;
+        fx.generation++;
+        await act('finder-row'); await wait(160);
+        ok('stale row rejected and refreshed without resolving a new target', calls('finder_window')[0].args.generation === 2 && fx.generation === 4 && calls('finder_resolve').length === maps && passive());
+        fx.answer = fx.answers.finderseveralsb;
+        await act('finder-row'); await click('#wlist [data-act="finder-app"]');
+        ok('explicit choice opens a card with an ambiguity warning', txt('#ptitle').includes('Blue Notes') && txt('#panel .strip.warn').includes('несколько программ') && passive());
+        await act('home');
+        fx.drop = fx.answers.finderunlistedsb;
+        emit('finder-open'); await wait(250);
+        ok('handoff to an unlisted target only selects a file', q('[data-act="finder-review"]') && !q('#frun') && !calls('finder_force').length);
+        await act('finder-review');
+        ok('only an explicit click asks to bind this exact file, with no default removal', calls('finder_force').length === 1 && calls('finder_force')[0].args.seq === fx.seq && q('#frun')?.disabled);
+        const prior = calls('finder_dropped').length;
+        emit('finder-open'); await wait(160);
+        ok('a second handoff cannot overwrite a confirmation', calls('finder_dropped').length === prior && calls('finder_forget').length === 1 && q('#frun')?.disabled);
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
     if (s === 'findersb') try {
       const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
       let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
@@ -4460,8 +4671,13 @@
       await click('[data-act="finder-cancel"]'); await wait(150);
       await click('#list [data-act="open"]'); await wait(300);
       emit('finder-open'); await wait(400);
-      ok('open with a program selected: mapped like on the list (the panel is part of the list screen)', calls('finder_dropped').length === opened + 2 && calls('finder_forget').length === forgot2);
-      await click('[data-act="finder-cancel"]'); await wait(150);
+      if (matchMedia('(min-width: 800px)').matches) {
+        ok('open with a program selected: mapped like on the list (the panel is part of the list screen)', calls('finder_dropped').length === opened + 2 && calls('finder_forget').length === forgot2);
+        await click('[data-act="finder-cancel"]'); await wait(150);
+      } else {
+        ok('open on a narrow detail screen: the card stays and the path is discarded', calls('finder_dropped').length === opened + 1 && calls('finder_forget').length === forgot2 + 1 && !!document.querySelector('#ptitle') && !document.querySelector('#list'));
+        key('ArrowLeft', { altKey: true }); await wait(200);
+      }
       fx.pickHold = true;
       document.querySelector('#sidebar [data-act="finder-pick"]').click(); await wait(200);
       emit('finder-drop-busy'); await wait(150);

@@ -1,12 +1,13 @@
 # Host, read-only over guest output: manifest comparison, metrics and verdicts. Writes only under <RunDir>\_results.
 # It parses JSON and TSV and never executes, deletes or follows anything from the guest folders. Keep this file ASCII-only.
-# shortcut: rules 32, 45, 47 and 49-53 have focused tests, add synthetic runs for other rules if they change often.
+# shortcut: rules 30, 32, 45, 47 and 49-53 have focused tests, add synthetic runs for other rules if they change often.
 param([Parameter(Mandatory)][string]$RunDir)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\mention-rules.ps1"
 . "$PSScriptRoot\msi-tables.ps1"
 . "$PSScriptRoot\rescan-trees.ps1"
 . "$PSScriptRoot\volume-rules.ps1"
+. "$PSScriptRoot\browser-rules.ps1"
 $RunDir = (Resolve-Path -LiteralPath $RunDir).Path
 $results = Join-Path $RunDir '_results'
 $rank = @{ PASS = 0; RISK = 1; FAIL = 2; ERROR = 3 }
@@ -1186,11 +1187,12 @@ function Analyze-Scenario([string]$Dir, [string]$Name) {
     # D1: an unblocked service, task or file-type shell is pre-ticked (rule 47); the command line skips it without --confirm-system (rule 42, docs/cli.md).
     $res['systemRemoved'] = @($R | Where-Object { $_.target.type -eq 'service' -or $_.target.type -eq 'task' }).Count
 
-    # Rule 30 (browser scenarios, docs/browser-extensions.md): an extension key, a Firefox value and a forcelist value are pre-ticked when unblocked (D1, rule 47);
+    # Rule 30 (browser scenarios, docs/browser-extensions.md): extension keys and Firefox values are pre-ticked when unblocked (D1, rule 47);
     # the native-messaging host keys that are Safe are preselected (their manifest is gone); the id C that another program owns is SharedWithOtherApp; the Edge
     # forcelist value 1 is Unsupported (a higher number stands after it); no object is offered twice (the 32-bit HKCU view is the 64-bit one).
     if ($sc.browser) {
-        # D1: an unblocked extension key or policy value is pre-ticked (rule 47); a blocked one (C, Edge value 1) never is.
+        # Both policy matches must be reported, blocked and byte-identical across scan, apply and restore.
+        foreach ($why in @(Test-BrowserPolicies $cands $snap)) { Add-Reason 'FAIL' $why }
         foreach ($c in @($cands | Where-Object { $_.nid -match '\\nativemessaginghosts\\' -and $_.tier -eq 'safe' -and @($_.blocks).Count -eq 0 -and -not $_.selected })) { Add-Reason 'FAIL' "a Safe native-messaging host key is not preselected: $($c.nid)" }
         # App Paths is mirrored between the views and Norm-Id folds the two onto one id (docs/bugs-scan.md): only the browser places must not repeat.
         $dup = @($cands | Where-Object { $_.group -eq 'browser' -or $_.group -eq 'policies' -or $_.nid -match '\\nativemessaginghosts\\' } | Group-Object nid | Where-Object { $_.Count -gt 1 })

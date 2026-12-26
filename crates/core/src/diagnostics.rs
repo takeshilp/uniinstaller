@@ -175,7 +175,7 @@ pub fn inventory(env: &Env) -> Inventory {
 /// An immutable UTF-8 preview. Only this module can construct one. The webview never supplies its bytes.
 #[derive(Clone, Serialize)]
 #[serde(transparent)]
-pub struct Report(String);
+pub struct Report(String, #[serde(skip)] &'static str);
 
 impl Inventory {
     pub fn preview(
@@ -228,12 +228,29 @@ impl Inventory {
             error_codes,
         };
         serde_json::to_string_pretty(&document)
-            .map(Report)
+            .map(|text| Report(text, "diagnostics"))
             .map_err(|_| Error(FAILED.into()))
     }
 }
 
 impl Report {
+    /// Count identical transitions, discarding row order, names, ids, absolute times and raw settings.
+    pub fn startup(history: &crate::startup::History) -> Result<Self> {
+        let mut groups = std::collections::BTreeMap::new();
+        for row in &history.rows {
+            let key = serde_json::to_string(&row.states)?;
+            let (_, count) = groups.entry(key).or_insert((&row.states, 0usize));
+            *count += 1;
+        }
+        let transitions: Vec<_> = groups.into_values().map(|(states, count)| {
+            serde_json::json!({ "states": states, "count": count })
+        }).collect();
+        let document = serde_json::json!({
+            "schema": 1, "partial": history.partial, "total": history.rows.len(), "startup": transitions,
+        });
+        Ok(Report(serde_json::to_string_pretty(&document)?, "startup"))
+    }
+
     pub fn text(&self) -> &str {
         &self.0
     }
@@ -250,7 +267,7 @@ impl Report {
             } else {
                 format!("-{n}")
             };
-            let dest = dir.join(format!("uniinstaller-diagnostics{suffix}.json"));
+            let dest = dir.join(format!("uniinstaller-{}{suffix}.json", self.1));
             match paths::write_new_report(&dest, self.0.as_bytes()) {
                 Ok(()) => return Ok(dest),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,

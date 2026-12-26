@@ -58,6 +58,18 @@ existing file. The base name is `uniinstaller-diagnostics.json`. Occupied names 
 starting at `-2`. See the [limit](shortcuts-reports.md#private-diagnostic-export). Only the resulting file
 name goes back to the window. The name contains no account, operation ID or timestamp.
 
+## Startup summary
+
+The [startup journal](startup.md#change-history-022-h-1) has a separate schema 1 summary in `uniinstaller-startup.json`.
+`startup_history` returns local rows and the exact preview from one read. The JSON contains `partial`, `total` and
+`startup` groups with `states` and `count`. The closed fields in `states` are kind, scope, outcome, before, after, current
+and reason. Stable ordering combines identical transitions and hides their chronological order. Entry names, programs,
+commands, times, store paths, change IDs, raw settings, errors, hashes and undo tokens never enter the export.
+
+Both screens share one backend preview slot and a monotonically increasing request key. Refreshing or navigating
+away invalidates the previous preview. Saving uses the same native picker and new-file rules described above.
+`startup_history.rs` compares the complete JSON, the saved bytes and the output after substituting private fields.
+
 ## Checks
 
 ```powershell

@@ -293,6 +293,7 @@ fn interrupted_change_settles() {
         scope: e.scope,
         name: e.name.clone(),
         command: e.command.clone(),
+        binding: None,
         on: false,
         before: Setting::Approved { bytes: None },
         after: Setting::Approved { bytes: Some(startup::approved_bytes(false, 1_700_000_000_000)) },

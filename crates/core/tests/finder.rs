@@ -113,10 +113,23 @@ fn several_programs_are_offered_by_name() {
     put(&twin.join("a.dll"), b"x");
     list_app(&f, "TwinA", "Twin A", Some(&twin));
     list_app(&f, "TwinB", "Twin B", Some(&twin));
+    let b = f.env.uninstall_roots[0].child("TwinB");
+    registry::set_string(&registry::create(&b, KEY_ALL_ACCESS).unwrap(), "Publisher", "Twin House", false).unwrap();
+    put(&twin.join(r"bin\app.exe"), b"MZ");
+    let before = snapshot(&f);
     match path(&f, &twin) {
-        FinderAnswer::Several { apps, .. } => assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["HKCU64:TwinA", "HKCU64:TwinB"]),
+        FinderAnswer::Several { apps, .. } => {
+            assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["HKCU64:TwinA", "HKCU64:TwinB"]);
+            assert_eq!(apps[0].publisher, None);
+            assert_eq!(apps[1].publisher.as_deref(), Some("Twin House"));
+            assert!(apps.iter().all(|a| a.how == FinderHow::Folder));
+        }
         other => panic!("{other:?}"),
     }
+    let FinderAnswer::Several { apps, .. } = path(&f, &twin.join(r"bin\app.exe")) else { panic!("nested tie was resolved") };
+    assert_eq!(apps.len(), 2);
+    assert!(apps.iter().all(|a| a.how == FinderHow::Inside));
+    assert_eq!(snapshot(&f), before);
     // a refusal that names no program stays a refusal (rule 7)
     let group = f.root.join("vendor-group");
     put(&group.join(r"Grouped App\g.exe"), b"MZ");
@@ -194,6 +207,34 @@ fn a_sparse_package_gives_way_to_the_program_that_owns_the_files() {
     // an image outside the external folder keeps the package card
     let other = Child::start(&f.root.join(r"kids\ping.exe"));
     assert_eq!(program(process(&f, other.0.id(), Some(&sparse))).1, FinderHow::Package);
+}
+
+#[test]
+fn shell_surfaces_cannot_turn_a_title_or_a_package_id_into_a_target() {
+    let f = Fixture::new();
+    let child = Child::start(&notes_dir(&f.env).join("np.exe"));
+    let before = snapshot(&f);
+    let o = own();
+    let aumid = format!("{}!App", uni_core::msix::family_of(SPARSE_FULL).unwrap());
+    for (class, via) in [
+        ("Shell_TrayWnd", FinderVia::Taskbar),
+        ("Shell_SecondaryTrayWnd", FinderVia::Taskbar),
+        ("TrayNotifyWnd", FinderVia::Tray),
+        ("NotifyIconOverflowWindow", FinderVia::Tray),
+        ("TopLevelWindowForOverflowXamlIsland", FinderVia::Tray),
+        ("Progman", FinderVia::Shell),
+        ("WorkerW", FinderVia::Shell),
+        ("CabinetWClass", FinderVia::Shell),
+    ] {
+        assert_eq!(finder::surface(class, FinderVia::Window), via);
+        let src = Source::Process { pid: child.0.id(), aumid: Some(aumid.clone()), title: Some("Sandbox Notes".into()), via };
+        assert!(matches!(finder::resolve(&f.env, (o.0, &o.1), src).unwrap(), FinderAnswer::Windows { facts } if facts.via == via));
+    }
+    assert_eq!(finder::surface("Shell_TrayWnd", FinderVia::Tray), FinderVia::Tray);
+    assert_eq!(finder::surface("ApplicationFrameWindow", FinderVia::List), FinderVia::List);
+    assert_eq!(finder::surface("Windows.UI.Core.CoreWindow", FinderVia::Window), FinderVia::Window);
+    assert_eq!(program(process(&f, child.0.id(), None)).0, NOTES);
+    assert_eq!(snapshot(&f), before);
 }
 
 #[test]

@@ -52,7 +52,7 @@ pub(crate) struct PickStrings {
 }
 
 enum Ending {
-    Pick(isize, u32),
+    Pick(isize, u32, FinderVia),
     Cancel,
     List,
 }
@@ -455,11 +455,12 @@ fn pick_now() {
     let picked = with(|st| {
         st.wins = finder::windows(st.own_pid);
         st.snap = Instant::now();
-        finder::top_at(cursor(), &st.wins, st.own_pid).map(|i| (st.wins[i].hwnd, st.wins[i].pid))
+        let pt = cursor();
+        finder::top_at(pt, &st.wins, st.own_pid).map(|i| (st.wins[i].hwnd, st.wins[i].pid, pt))
     })
     .flatten();
-    if let Some((h, pid)) = picked {
-        end(Ending::Pick(h, pid));
+    if let Some((h, pid, pt)) = picked {
+        end(Ending::Pick(h, pid, finder::picked_via(h, pt)));
     }
 }
 
@@ -634,8 +635,8 @@ pub(crate) async fn finder_pick(app: AppHandle, slot: State<'_, FinderSlot>, bus
     Ok(match ending {
         Ending::Cancel => PickEnd::Cancelled { restored },
         Ending::List => PickEnd::List,
-        Ending::Pick(h, pid) => {
-            slot.get().target = Some((h, pid, FinderVia::Window));
+        Ending::Pick(h, pid, via) => {
+            slot.get().target = Some((h, pid, via));
             let own = std::process::id();
             let name = finder::process(pid).map(|p| p.name).unwrap_or_else(|| "?".into());
             let title = finder::window_facts(h, own).and_then(|f| f.title).filter(|t| !t.is_empty());
