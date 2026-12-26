@@ -349,18 +349,12 @@ fn valid_up_id(id: &str) -> bool {
 }
 
 pub fn save_upgrade(env: &Env, u: &Upgrade) -> Result<()> {
-    use std::io::Write;
     if !valid_up_id(&u.id) {
         return Err(Error("invalid upgrade id".into()));
     }
     std::fs::create_dir_all(dir(env))?;
     let target = dir(env).join(format!("{}.json", u.id));
-    let tmp = target.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(u)?.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, target)?;
+    crate::paths::write_record(&target, &[&serde_json::to_vec_pretty(u)?])?;
     Ok(())
 }
 

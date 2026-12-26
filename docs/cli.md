@@ -6,7 +6,7 @@ without `--out`, `startup`, `browser`, `orphans`, `mentions`, `provisioned`, `re
 window's confirmations in a file and a console.
 
 The [0.17 recovery summary](recovery.md#identity-and-outcomes) is shared by the two history JSON forms, the window
-and the exported report. A store read error is a separate `unavailable` entry. The `--out` token format is unchanged.
+and the exported report. A store read error is a separate `unavailable` entry. The history token format is unchanged.
 
 ## Commands
 
@@ -18,7 +18,8 @@ Use the exact ID returned by `uni list --hidden` for `uni show` and `uni plan`.
 
 | Command | What it does |
 |---|---|
-| `prepare <id>... [--managers] [--out f] [--json]` | lists what an uninstall of these programs would run (`batch::prepare`); `--out` writes the token file; changes nothing |
+| `prepare <id>... [--managers] [--out f] [--json]` | shows commands, [requirements and uncertainty](batch-recovery.md#preview). `--out` writes the token file. |
+| `batch <batch-id> [--json]` | reads a [version 1 summary](batch-recovery.md#read-only-report) with current evidence. Exit 0 on a readable report and 1 on error. No scan or resume. |
 | `uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json]` | runs the programs' own uninstallers as the batch queue; stops at the review, never applies |
 | `review <op> [--out f] [--elevate] [--json]` | rescans the operation, prints the plan (numbered rows, `*` = preselected), `--out` writes the token (op id and `planMs`) |
 | `apply <op> --seen f [--select default\|N,M] [--unblock N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--elevate] [--json]` | removes the selected rows (`ops::apply_lifting`; `--unblock` also removes blocked rows, see below) |
@@ -44,9 +45,12 @@ into `apply --seen` gets the window's guarantee against a changed plan and none 
 unread: an elevated console never parses more of a user-written file). It carries tokens only; the lists, the order and the statuses that decide what is acted on always come from
 the store or a live read.
 
+Regenerate a `prepare` token made before the 0.21 changes. A runnable row must include the approved program identity.
+The version 1 envelope and `review`, `history` and `holders` bindings are unchanged. A batch report cannot be used as a token.
+
 | Showing step | Token | Binding at the acting step |
 |---|---|---|
-| `prepare` | per program: app id, launch, exclusion, route, hidden kind | the live `batch::prepare` must give the same entry (`EntryToken::matches`, `Launch::same_run`), else exit 2 (`LIST_CHANGED` / `CHANGED`) |
+| `prepare` | app ID, identity digest, launch, exclusion, route, hidden kind | the live `batch::prepare` must give the same entry (`EntryToken::matches`, `Launch::same_run`), else exit 2 (`LIST_CHANGED` / `CHANGED`) |
 | `review` | op id and `planMs` | `apply_seen` refuses with `PLAN_CHANGED` unless the stored plan's `created_ms` is `planMs`; a later review makes the older token stale |
 | `history` | op id and per item `(id, atMs)` | `restore_items` refuses with `RESTORE_CHANGED` / `RESTORE_UNKNOWN` / `RESTORE_NEEDS`; the rows come from the stored op |
 | `holders` | op id and the holders shown | `close-retry` reads the holders again and refuses unless they equal the token's |
@@ -151,8 +155,8 @@ until it has a code). With several programs the process exit is the worst of the
 The batch queue takes `batches\queue.lock` of its store (cross-process, no wait): a second `uni uninstall` or a window's batch gets `RUNNING` (exit 5) and its record is marked
 `Interrupted`. `batch::interrupted` returns nothing while another process holds the lock, so a running CLI queue is not offered as "interrupted" by a window. Per-operation locks
 are the existing `ops::lock_op` (`OP_BUSY`, exit 5). `native::other_instance` is now by folder: `uniinstaller.exe` and `uni.exe` of the same folder count, so the retention sweep and
-the updater (`update_install`: "close the other Uniinstaller windows and uni.exe first") see a CLI run. The single-program GUI uninstall still takes no queue lock
-(`// shortcut:` in `batch.rs`).
+the updater (`update_install`) see a CLI run. A session mutex also excludes other batch and single GUI native clients across stores.
+`uni batch` reads the result even while the writer is active. Its exit code describes reading the report, regardless of the removal outcome.
 
 ## Safety rules that did not move
 The debug guard of `ops.rs`, `Env::from_sandbox_var`, `uni-lab`'s guest check, the helper's `--sandbox` rule and "debug builds never elevate" are unchanged. Agents never run `uni

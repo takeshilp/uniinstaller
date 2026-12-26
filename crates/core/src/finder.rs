@@ -649,6 +649,43 @@ unsafe extern "system" fn enum_cb(h: windows::Win32::Foundation::HWND, lp: windo
     true.into()
 }
 
+/// Only an observation for a running batch. No titles, window handles, focus changes or messages.
+/// A transient window, UAC on another desktop or an inaccessible process may not be observable.
+pub fn tracked_window(processes: &[crate::model::ProcInfo]) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if processes.is_empty() {
+        return false;
+    }
+    struct Probe<'a> {
+        processes: &'a [crate::model::ProcInfo],
+        found: bool,
+    }
+    unsafe extern "system" fn inspect(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        // SAFETY: EnumWindows is synchronous and the probe lives for the full iteration.
+        let probe = unsafe { &mut *(lp.0 as *mut Probe<'_>) };
+        let mut pid = 0u32;
+        // SAFETY: reads only. A window that vanished between calls does not qualify.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let Some(p) = probe.processes.iter().find(|p| p.pid == pid) else { return true.into() };
+            let mut r = RECT::default();
+            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && !dwm_cloaked(h)
+                && GetWindowRect(h, &mut r).is_ok() && r.right > r.left && r.bottom > r.top
+                && crate::native::alive(p) && window_pid(h.0 as isize) == Some(pid)
+            {
+                probe.found = true;
+                return false.into();
+            }
+        }
+        true.into()
+    }
+    let mut probe = Probe { processes, found: false };
+    // SAFETY: the stack probe and the process slice outlive all callbacks.
+    unsafe { let _ = EnumWindows(Some(inspect), LPARAM((&mut probe as *mut Probe<'_>) as isize)); }
+    probe.found
+}
+
 /// The visible top-level windows in z-order, topmost first, with physical bounds (the thread is made per-monitor-v2 aware while it runs).
 pub fn windows(own_pid: u32) -> Vec<Win> {
     use windows::Win32::Foundation::LPARAM;

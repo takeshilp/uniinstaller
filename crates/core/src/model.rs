@@ -79,7 +79,7 @@ impl RegPath {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledApp {
     pub id: String,
@@ -2029,6 +2029,8 @@ pub struct TraceSummary {
 #[serde(rename_all = "camelCase")]
 pub struct BatchEntry {
     pub app_id: String,
+    #[serde(default)]
+    pub preview: crate::batch::preview::Preview,
     /// None when the id is no longer listed.
     pub app: Option<InstalledApp>,
     pub launch: Option<Launch>,
@@ -2044,6 +2046,12 @@ pub struct BatchEntry {
 pub struct BatchItem {
     pub app_id: String,
     pub name: String,
+    /// Binding to the installed program behind the command. Old records are for display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    /// Evidence observed at the end of the wait. An exit code is not an uninstall result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<BatchRun>,
     /// The command the confirmation listed; the program is started only while its live command is exactly this one.
     pub launch: Launch,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2057,6 +2065,29 @@ pub struct BatchItem {
     /// The item runs the package manager's command (see `BatchEntry.via_manager`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub via_manager: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRun {
+    pub ended_ms: u64,
+    pub elapsed_ms: u64,
+    pub wait: BatchWait,
+    pub reboot_required: bool,
+    pub restart_finishes: usize,
+    pub restart_started: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchWait {
+    Ended,
+    TimedOut,
+    Stopped,
+    Untracked,
+    NotLaunched,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2077,6 +2108,13 @@ pub struct Batch {
     pub id: String,
     pub created_ms: u64,
     pub items: Vec<BatchItem>,
+    /// Continuations are separate, freshly confirmed queues. A child is valid only after the parent points back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_by: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dismissed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<BatchStop>,
     /// None while the queue runs, after a crash or a closed window, and after an uninstaller started a restart: the next start offers the rest.

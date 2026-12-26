@@ -342,6 +342,12 @@ fn a_batch_runs_manager_commands_and_the_box_decides_for_mapped_programs() {
     assert_eq!(off.iter().map(|e| e.via_manager).collect::<Vec<_>>(), [true, false, false], "a manager-only row always, a mapped row only with the box");
     assert_eq!(off[2].excluded.as_deref(), Some(MANAGER_GLOBAL));
     let on = uni_core::batch::prepare(&f.env, &ids, true);
+    use uni_core::batch::preview::{Interaction, Method, Quiet, Restart};
+    assert_eq!(off[0].preview.method, Method::Scoop);
+    assert_eq!(off[1].preview.interaction, Interaction::Installer);
+    assert_eq!(on[1].preview.method, Method::Chocolatey);
+    assert_eq!(on[1].preview.quiet, Quiet::Manager);
+    assert_eq!(on[1].preview.restart, Restart::Possible);
     assert_eq!(on.iter().map(|e| e.via_manager).collect::<Vec<_>>(), [true, true, false]);
     let mut b = uni_core::batch::create(&f.env, &on, false, true).unwrap();
     assert!(b.managers && b.items.len() == 2 && b.items.iter().all(|i| i.via_manager));
@@ -367,6 +373,19 @@ fn a_running_program_skips_a_manager_item_and_the_queue_goes_on() {
     assert!(b.items[0].skipped.as_deref().is_some_and(|s| s.starts_with(ops::QUIET_RUNNING)), "{:?}", b.items[0].skipped);
     assert!(b.stopped.is_none() && b.items[1].status.is_some());
     assert!(!m(&f).join(r"choco\lib\sandbox-portable").exists());
+}
+
+#[test]
+fn a_missing_manager_never_falls_back_to_the_programs_command() {
+    let f = seeded();
+    let ids = vec![MAPPED.to_string()];
+    let entries = uni_core::batch::prepare(&f.env, &ids, true);
+    assert!(entries[0].via_manager);
+    let mut b = uni_core::batch::create(&f.env, &entries, false, true).unwrap();
+    fs::remove_file(m(&f).join(r"choco\choco.cmd")).unwrap();
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    uni_core::batch::run(&f.env, &mut b, &flag, &flag, |_| panic!("no begin"), |_, _| panic!("no native call"), |_, _| {}).unwrap();
+    assert_eq!(b.items[0].skipped.as_deref(), Some(uni_core::batch::CHANGED));
 }
 
 #[test]

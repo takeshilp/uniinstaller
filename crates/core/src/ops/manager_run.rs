@@ -2,7 +2,7 @@
 //! command and `run_manager` the only place that starts one. The tools run in the GUI process only; nothing here asks for rights.
 use super::*;
 use crate::manager::{self, MANAGER_CHANGED, RunCtx};
-use crate::native::{CaptureMode, images_inside, run_tool, wait_msi_idle};
+use crate::native::{CaptureMode, images_inside, run_tool};
 use std::time::{Duration, Instant};
 
 /// Whether this launch is a manager-only command (`exe`, `args` and `raw` are the manager's): a Scoop or Chocolatey program without an Uninstall entry, or
@@ -44,16 +44,17 @@ pub(super) fn run_manager(env: &Env, app: Option<&InstalledApp>, launch: &Launch
     if !names.is_empty() {
         return Err(quiet_run::running_error(&names));
     }
-    let stopped = || {
-        let now = now_ms();
-        Ok(NativeRun { started_ms: now, ended_ms: now, stopped_by_user: true, quiet: true, ..Default::default() })
-    };
     if run.kind == ManagerKind::Winget {
         // a winget read holds winget's databases: wait for it to end, a bounded time
         let t = Instant::now();
+        let mut notified = false;
         while manager::winget::reading() {
+            if !notified {
+                opts.waiting(crate::native::NativeWait::Winget);
+                notified = true;
+            }
             if opts.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                return stopped();
+                return Ok(crate::native::cancelled(true));
             }
             if t.elapsed() > Duration::from_secs(60) {
                 return Err(Error(manager::UPGRADE_BUSY.into()));
@@ -61,8 +62,8 @@ pub(super) fn run_manager(env: &Env, app: Option<&InstalledApp>, launch: &Launch
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    if run.kind == ManagerKind::Chocolatey && !wait_msi_idle(&opts.stop) && opts.stop.load(std::sync::atomic::Ordering::Relaxed) {
-        return stopped();
+    if run.kind == ManagerKind::Chocolatey && !opts.wait_for_msi() && opts.stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(crate::native::cancelled(true));
     }
     let mut r = run_tool(&cmd, opts, CaptureMode::HeadTail { each: 32 * 1024 });
     if let Some(t) = r.tool.as_mut() {

@@ -56,7 +56,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - Store and MSIX apps (`msix.rs`, `inventory.rs`, one comment per item in the code, details in docs/store-apps.md):
   - Only [side-by-side frameworks](store-frameworks.md) have full-name selectors. Family lookups refuse ambiguity.
     Add read-only selectors for other package kinds if multiple ordinary registrations for the same user and family are observed.
-  - `NonRemovable` is not in WinRT: System-signed packages are blocked by their signature; two Store-signed families measured on build 26300 (`msix::NON_REMOVABLE`) get a warning only, so a build or a policy (`Set-NonRemovableAppsPolicy`) that differs shows a needless warning or none, and the batch confirmation does not show it. Upgrade: add or drop a family when the measurer (`real_system_packages`, lab rule 41) prints it.
+  - WinRT lacks `NonRemovable`. System-signed packages are blocked by their signature. Two Store-signed families measured on build 26300 (`msix::NON_REMOVABLE`) get a warning on the card and in batch confirmation. Different builds or `Set-NonRemovableAppsPolicy` can make the warning unnecessary or leave it missing. Review the families against `real_system_packages` and lab rule 41.
   - Only the current user's packages are listed. Upgrade: with other users' packages (roadmap 11).
   - Dependencies and the App Installer source are read for one package (card, `find_app`), not for the list; dependents are computed when a removal is confirmed. Upgrade: if the list needs them.
   - [Registry and package rows](store-apps.md#parallel-program-list) are read concurrently since 2026-12-17. The source merge order and final sort stay the same.

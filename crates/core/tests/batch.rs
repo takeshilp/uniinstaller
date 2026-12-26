@@ -56,6 +56,26 @@ fn untouched(b: &Batch, i: usize) {
     assert!(it.op_id.is_none() && it.status.is_none() && it.skipped.is_none(), "{it:?}");
 }
 
+#[test]
+fn saving_a_queue_and_its_manifest_never_writes_through_old_temp_names() {
+    let f = Fixture::new();
+    let b = batch_of(&f, &[NOTES]);
+    let op = ops::begin(&f.env, NOTES, false).unwrap();
+    let outside = f.env.data_dir.join("unrelated.txt");
+    fs::write(&outside, b"keep").unwrap();
+    let queue_tmp = f.env.data_dir.join("batches").join(format!("{}.json.tmp", b.id));
+    let operation_tmp = f.env.data_dir.join("operations").join(&op.id).join("manifest.json.tmp");
+    fs::hard_link(&outside, &queue_tmp).unwrap();
+    fs::hard_link(&outside, &operation_tmp).unwrap();
+    batch::save(&f.env, &b).unwrap();
+    ops::save(&f.env, &op).unwrap();
+    for p in [&outside, &queue_tmp, &operation_tmp] {
+        assert!(fs::read(p).is_ok_and(|bytes| bytes == b"keep"), "changed {}", p.display());
+    }
+    assert_eq!(batch::load(&f.env, &b.id).unwrap(), b);
+    assert_eq!(ops::load(&f.env, &op.id).unwrap().app.id, NOTES);
+}
+
 /// `prepare` reads the registry program list once for all its ids; every entry is what the per-id `ops::describe` makes of the same id: registry programs
 /// (with and without a command), a missing id, a package id, a Scoop id and a duplicate.
 #[test]
@@ -225,6 +245,109 @@ fn stop_after_and_restart() {
 }
 
 #[test]
+fn unchanged_command_does_not_authorize_a_replacement_or_a_new_hidden_entry() {
+    let f = Fixture::new();
+    let a = program(&f, "Replace", "Approved", &cmd(&f));
+    let h = program(&f, "HiddenLater", "Visible", &cmd(&f));
+    let mut b = batch_of(&f, &[&a, &h, NOTES]);
+    program(&f, "Replace", "Replacement", &cmd(&f));
+    let key = registry::create(&f.env.uninstall_roots[0].child("HiddenLater"), KEY_ALL_ACCESS).unwrap();
+    registry::set_dword(&key, "SystemComponent", 1).unwrap();
+    let mut started = vec![];
+    let mut begun = vec![];
+    batch::run(
+        &f.env, &mut b, &AtomicBool::new(false), &AtomicBool::new(false),
+        |it| {
+            begun.push(it.app_id.clone());
+            let mut op = ops::begin(&f.env, &it.app_id, true)?;
+            // A replacement may also arrive between the live read and the helper's begin.
+            if it.app_id == NOTES { op.app.display_version = Some("replaced".into()); }
+            Ok(op)
+        },
+        |it, op| {
+            started.push(it.app_id.clone());
+            let mut result = op.clone();
+            result.native = Some(NativeRun::default());
+            Ok(result)
+        },
+        |_, _| {},
+    ).unwrap();
+    assert!(started.is_empty(), "{started:?}");
+    assert_eq!(begun, [NOTES]);
+    assert!(b.items.iter().all(|i| i.skipped.as_deref() == Some(batch::CHANGED)));
+}
+
+#[test]
+fn inspecting_an_interrupted_queue_does_not_take_a_write_lock_or_race_its_writer() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let b = batch_of(&f, &[NOTES]);
+    let dir = f.env.data_dir.join("batches");
+    let lock = dir.join("queue.lock");
+    assert!(!lock.exists());
+    assert_eq!(batch::interrupted(&f.env).unwrap(), std::slice::from_ref(&b));
+    assert!(!lock.exists(), "opening the list must not create a lock");
+    // The writer holds just its record before it takes the store lock, and on a busy refusal.
+    let held = fs::OpenOptions::new().write(true).create_new(true).share_mode(0)
+        .open(dir.join(format!("{}.lock", b.id))).unwrap();
+    assert!(batch::interrupted(&f.env).unwrap().is_empty());
+    assert_eq!(batch::close(&f.env, &b.id).unwrap_err(), Error(batch::RUNNING.into()));
+    assert_eq!(batch::load(&f.env, &b.id).unwrap(), b);
+    drop(held);
+    assert!(batch::close(&f.env, &b.id).unwrap().dismissed);
+}
+
+#[test]
+fn only_the_operation_seen_at_begin_may_start_from_the_record() {
+    let f = Fixture::new();
+    let id = program(&f, "QBind", "Fixture", &format!("{} /c exit 0", cmd(&f)));
+    let approved = ops::begin(&f.env, &id, false).unwrap();
+    for change in 0..3 {
+        let mut stored = approved.clone();
+        match change {
+            0 => stored.launch.args = "/c exit 1".into(),
+            1 => stored.app.display_version = Some("new".into()),
+            _ => stored.created_ms += 1,
+        }
+        ops::save(&f.env, &stored).unwrap();
+        let result = ops::run_confirmed_native(&f.env, &approved, &opts(5000));
+        assert_eq!(result.unwrap_err(), Error(batch::LIST_CHANGED.into()), "changed record {change} must not start");
+        assert!(ops::load(&f.env, &approved.id).unwrap().native.is_none());
+    }
+    ops::save(&f.env, &approved).unwrap();
+    let done = ops::run_confirmed_native(&f.env, &approved, &opts(5000)).unwrap();
+    assert_eq!(done.native.unwrap().exit_code, Some(0));
+    assert!(ops::run_confirmed_native(&f.env, &approved, &opts(5000)).is_err());
+}
+
+#[test]
+fn a_live_queue_cannot_be_dismissed_or_replayed_by_a_second_window() {
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES]);
+    let mut stale = b.clone();
+    let stop = AtomicBool::new(false);
+    let mut close_result = None;
+    batch::run(
+        &f.env, &mut b, &stop, &stop, |it| ops::begin(&f.env, &it.app_id, false),
+        |_, _| Err(Error("helper connection lost".into())),
+        |b, current| {
+            if current.is_some() {
+                close_result = Some(batch::close(&f.env, &b.id).map(|_| ()));
+            }
+        },
+    ).unwrap();
+    let mut launched = false;
+    let result = batch::run(
+        &f.env, &mut stale, &stop, &stop,
+        |_| { launched = true; Err(Error("replayed".into())) },
+        |_, _| panic!("no native call"), |_, _| {},
+    );
+    assert_eq!(close_result, Some(Err(Error(batch::RUNNING.into()))));
+    assert!(result.is_err() && !launched);
+    assert_eq!(batch::load(&f.env, &b.id).unwrap(), b);
+}
+
+#[test]
 fn changed_or_gone_is_skipped() {
     let f = Fixture::new();
     let mut b = batch_of(&f, &[NOTES, SUITE, ORPHAN]);
@@ -267,6 +390,42 @@ fn changed_or_gone_is_skipped() {
     assert_eq!(b.items[0].skipped.as_deref(), Some(batch::CHANGED));
     assert_eq!(natives.load(SeqCst), 0);
     assert!(notes_exe(&f).exists());
+}
+
+#[test]
+fn another_native_client_cannot_overlap_a_queue_even_in_a_different_store() {
+    let f = Fixture::new();
+    let mut other = f.env.clone();
+    other.data_dir = other.data_dir.join("second-store");
+    let lease = batch::reserve(&f.env).unwrap();
+    let list = batch::prepare(&other, &ids(&[NOTES]), false);
+    let mut b = batch::create(&other, &list, false, false).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let flag = AtomicBool::new(false);
+            assert_eq!(batch::run(&other, &mut b, &flag, &flag, |_| panic!("no begin"),
+                |_, _| panic!("no native call"), |_, _| {}), Err(Error(batch::RUNNING.into())));
+        }).join().unwrap();
+    });
+    drop(lease);
+    assert!(b.ended_ms.is_some());
+    untouched(&b, 0);
+    let _ready = batch::reserve(&other).unwrap();
+}
+
+#[test]
+fn losing_the_helper_during_begin_stops_before_the_next_program() {
+    let f = Fixture::new();
+    let mut b = batch_of(&f, &[NOTES, SUITE]);
+    let flag = AtomicBool::new(false);
+    let mut began = vec![];
+    batch::run(&f.env, &mut b, &flag, &flag, |it| {
+        began.push(it.app_id.clone());
+        Err(Error(format!("{}: fixture", uni_core::helper::LOST)))
+    }, |_, _| panic!("should not launch"), |_, _| {}).unwrap();
+    assert_eq!(began, [NOTES]);
+    assert!(matches!(b.stopped, Some(BatchStop::Failed { .. })));
+    untouched(&b, 1);
 }
 
 #[test]
@@ -380,6 +539,28 @@ fn shared_files_follow_the_live_list() {
 // ---- quiet queues (roadmap 3e, docs/quiet.md) ----
 
 const QUIET_APP: &str = "HKCU64:SandboxQuiet";
+
+#[test]
+fn preview_describes_the_evidence_without_creating_a_queue() {
+    use batch::preview::{Interaction, Method, Preview, Quiet, Restart, Rights};
+    let f = Fixture::new();
+    seed_quiet(&f.env).unwrap();
+    let plain = program(&f, "QPlain", "Q Plain Runtime", &cmd(&f));
+    let entries = batch::prepare(&f.env, &ids(&[&plain, QUIET_APP, "HKCU64:missing", &plain]), false);
+    assert_eq!(entries.len(), 3);
+    let first = &entries[0].preview;
+    assert_eq!(first.method, Method::Uninstaller);
+    assert_eq!(first.quiet, Quiet::NotOffered);
+    assert_eq!(first.rights, Rights::Unknown);
+    assert_eq!(first.restart, Restart::Unknown);
+    assert_eq!(first.shared_hint, Some(true));
+    assert_eq!(first.interaction, Interaction::Installer);
+    assert_eq!(entries[1].preview.quiet, Quiet::Available);
+    assert_eq!(entries[1].preview.restart, Restart::Possible);
+    assert_eq!(entries[2].preview, Preview::default());
+    assert!(!f.env.data_dir.join("batches").exists());
+    assert!(!quiet_dir(&f.env).join("ran.marker").exists());
+}
 
 /// prepare + create for a quiet queue (the box ticked) on a fixture that also has Sandbox Quiet.
 fn quiet_batch(f: &Fixture, list: &[&str], quiet: bool) -> Batch {

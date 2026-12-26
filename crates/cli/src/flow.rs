@@ -248,7 +248,7 @@ impl Ctx {
     fn native(&mut self, op: &Operation, opts: &RunOptions) -> uni_core::Result<Operation> {
         let fail_text = |f: Fail| uni_core::Error(f.msg);
         if self.client.is_none() {
-            return ops::run_native(&self.own, &op.id, opts).map(|o| protected(o, self.own.protected));
+            return ops::run_confirmed_native(&self.own, op, opts).map(|o| protected(o, self.own.protected));
         }
         // The operation lives in the protected store: the helper removes a package itself; the uninstaller runs here, unelevated, and its result goes back.
         if ops::is_package_op(op) {
@@ -269,11 +269,17 @@ fn protected(mut op: Operation, p: bool) -> Operation {
 // ---------- prepare ----------
 
 fn entry_line(e: &BatchEntry) -> String {
-    let Some(app) = &e.app else { return format!("{}\t(not in the list)\t{}", e.app_id, e.excluded.as_deref().unwrap_or("")) };
+    let p = &e.preview;
+    let details = format!("method={:?} quiet={:?} rights={:?} interaction={:?} restart={:?}", p.method, p.quiet, p.rights, p.interaction, p.restart);
+    let Some(app) = &e.app else { return format!("{}\t(not in the list)\t{}\t{details}", e.app_id, e.excluded.as_deref().unwrap_or("")) };
     let how = match (&e.launch, &e.excluded) {
         (Some(l), _) => {
-            let mut s = if e.via_manager { "via the package manager".to_string() } else { l.raw.clone() };
-            if let Some(q) = &l.quiet {
+            let mut s = if let Some(m) = l.manager.as_ref().filter(|_| e.via_manager) {
+                m.display.clone()
+            } else if let Some(full) = &l.package_full_name {
+                full.clone()
+            } else { l.raw.clone() };
+            if let Some(q) = l.quiet.as_ref().filter(|_| !e.via_manager) {
                 s += &format!("  [quiet: {} {}]", l.exe.display(), q.args);
             }
             s
@@ -283,7 +289,9 @@ fn entry_line(e: &BatchEntry) -> String {
     };
     let hidden = app.hidden.map(|h| format!("  [hidden: {h:?}, needs --hidden-ok]")).unwrap_or_default();
     let shared = if app.shared_component { "  [looks like a shared component: other programs may need it]" } else { "" };
-    format!("{}\t{}\t{how}{hidden}{shared}", e.app_id, app.display_name)
+    let warning = if p.package_warning { "  [Windows may refuse removal]" } else { "" };
+    let manager = p.manager_refused.as_ref().map(|why| format!("  [manager unavailable: {why}]")).unwrap_or_default();
+    format!("{}\t{}\t{how}{hidden}{shared}{warning}{manager}\t{details}", e.app_id, app.display_name)
 }
 
 fn package_lines(ctx: &Ctx, entries: &[BatchEntry]) -> Vec<String> {
@@ -386,8 +394,7 @@ pub fn uninstall(ctx: &mut Ctx, o: &Opts) -> R<i32> {
     if o.restore_point {
         ctx.restore_point(&ids)?;
     }
-    let confirmed: Vec<BatchEntry> = entries.clone();
-    let mut b = batch::create(&ctx.own, &confirmed, o.quiet, o.managers)?;
+    let mut b = batch::create(&ctx.own, &entries, o.quiet, o.managers)?;
     ctx.stop.store(false, Ordering::SeqCst);
     let (stop, stop_after) = (ctx.stop.clone(), AtomicBool::new(false));
     let mut opts = RunOptions { stop: stop.clone(), keep_data: !o.no_keep_data, show_window: !ctx.hidden_windows, poll: std::time::Duration::from_millis(if ctx.hidden_windows { 40 } else { 150 }), ..Default::default() };
@@ -402,7 +409,7 @@ pub fn uninstall(ctx: &mut Ctx, o: &Opts) -> R<i32> {
         |it| shared.borrow_mut().begin(&it.app_id, hidden_ok),
         |it, op| {
             // a quiet queue runs the quiet command of the items that have one; the others show their own window; a manager item runs the manager's command
-            opts.quiet = quiet && op.launch.quiet.is_some();
+            opts.quiet = quiet && !it.via_manager && op.launch.quiet.is_some();
             opts.via_manager = it.via_manager;
             shared.borrow_mut().native(op, &opts)
         },
@@ -414,6 +421,7 @@ pub fn uninstall(ctx: &mut Ctx, o: &Opts) -> R<i32> {
         },
     );
     run?;
+    ctx.say(format!("Batch {} (read-only report: uni batch {})", b.id, b.id));
     let mut code = b.stopped.as_ref().map_or(DONE, of_stop);
     for it in &b.items {
         let line = match (&it.skipped, it.status, &it.op_id) {

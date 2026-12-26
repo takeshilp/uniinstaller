@@ -250,15 +250,25 @@ fn stop_and_timeout_keep_the_operation_running_until_steam_is_done() {
     steam_is_cmd(&f);
     let op = ops::begin(&f.env, GAME_ID, false).unwrap();
     run_args(&f, &op, "/c exit 0");
-    let o = fast(60_000);
+    // The operation lock can delay dispatch longer than the stop timer. Exercise a
+    // real hand-off first, separately from the pre-launch cancellation test.
+    let mut o = fast(60_000);
+    let (started, waiting) = std::sync::mpsc::sync_channel(1);
+    o.on_wait = Some(Box::new(move |phase| {
+        if phase == uni_core::native::NativeWait::Launcher {
+            started.try_send(()).unwrap();
+        }
+    }));
     let stop = o.stop.clone();
     let th = std::thread::spawn(move || {
+        waiting.recv_timeout(Duration::from_secs(60)).expect("the launcher wait never started");
         std::thread::sleep(Duration::from_millis(500));
         stop.store(true, SeqCst);
     });
     let done = ops::run_native(&f.env, &op.id, &o).unwrap();
     th.join().unwrap();
     assert!(done.native.as_ref().unwrap().stopped_by_user);
+    assert_eq!(BatchRun::from(done.native.as_ref().unwrap()).wait, BatchWait::Stopped);
     assert_eq!(done.status, OpStatus::Running);
     let err = ops::scan_leftovers(&f.env, &op.id).unwrap_err().0;
     assert!(err.contains("still installed"), "{err}");
@@ -431,6 +441,8 @@ fn a_queue_of_steam_games_waits_on_each_library() {
     // two Steam games and one normal program
     let list = [GAME_ID, CONTROL_ID, "HKCU64:SandboxOrphan"].map(String::from);
     let entries = batch::prepare(&f.env, &list, false);
+    assert_eq!(entries[0].preview.method, batch::preview::Method::Steam);
+    assert_eq!(entries[0].preview.interaction, batch::preview::Interaction::Launcher);
     assert!(entries.iter().all(|e| e.launch.is_some() && e.excluded.is_none()), "{entries:?}");
     let mut b = batch::create(&f.env, &entries, false, false).unwrap();
     let env = f.env.clone();

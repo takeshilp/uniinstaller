@@ -138,8 +138,9 @@ store, the sandbox's `pstore` stand-in). It sits next to `operations\`, inherits
 - **Writing** (`settings::set`), under `settings.lock` (`ops::hold_lock_file`, 2 s, else `SETTINGS_BUSY`; the process mutex `OP_LOCK` is not taken):
   `ops::guard` (debug builds: sandbox only; elevated: protected store only), `days` in 7 to 3650 else `SETTINGS_DAYS` (never clamped on write), the
   store folder is created, the file is read again and its `changedMs` must equal `seen_ms` (0 for a missing or unreadable file) else `SETTINGS_CHANGED`,
-  a **less safe** value (turning it on, or a shorter period) than the own file holds needs `confirmed` else `SETTINGS_CONFIRM`, then `settings.json.tmp`,
-  `sync_all`, rename; the new `changedMs` is `max(now, stored + 1)`. With the monotone merge that one check is exact for both stores.
+  a **less safe** value (turning it on, or a shorter period) than the own file holds needs `confirmed` else `SETTINGS_CONFIRM`.
+  The [record writer](architecture.md#storage) publishes the file with `changedMs = max(now, stored + 1)`.
+  With the monotone merge that one check is exact for both stores.
 - **Helper.** `Request::SetBackupSettings { seen_ms, auto_delete, days, confirmed }` writes the protected store's file (docs/helper.md); the
   unelevated side reads that file without the helper. An elevated window writes only the protected file and never the user store's.
 - **Older builds** ignore the file and delete after 90 days: a downgrade with "off" or "365" set deletes sooner. Release text: the stored period applies

@@ -23,6 +23,14 @@ use windows::core::{PCWSTR, PWSTR, w};
 
 pub type PollCallback = Box<dyn Fn(&[ProcInfo]) + Send + Sync>;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NativeWait {
+    WindowsInstaller,
+    Winget,
+    Starting,
+    Launcher,
+}
+
 pub struct RunOptions {
     pub timeout: Duration,
     pub poll: Duration,
@@ -31,6 +39,8 @@ pub struct RunOptions {
     pub stop: Arc<AtomicBool>,
     /// Called after every poll with the live tracked processes.
     pub on_poll: Option<PollCallback>,
+    /// State changes outside the process-tree poll (a pre-launch wait or a launcher hand-off).
+    pub on_wait: Option<Box<dyn Fn(NativeWait) + Send + Sync>>,
     /// A package removal keeps the app's data (moves its data folder into the backup first, docs/store-apps.md, D5); other operations ignore it.
     pub keep_data: bool,
     /// Called with the percent Windows reports while a package is removed.
@@ -50,12 +60,47 @@ pub type ProgressCallback = Box<dyn Fn(u32) + Send + Sync>;
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, keep_data: true, on_progress: None, after_keep: None, after_intent: None, quiet: false, via_manager: false }
+        RunOptions { timeout: Duration::from_secs(60 * 60), poll: Duration::from_millis(150), show_window: true, stop: Arc::new(AtomicBool::new(false)), on_poll: None, on_wait: None, keep_data: true, on_progress: None, after_keep: None, after_intent: None, quiet: false, via_manager: false }
+    }
+}
+
+impl RunOptions {
+    pub(crate) fn waiting(&self, phase: NativeWait) {
+        if let Some(cb) = &self.on_wait {
+            cb(phase);
+        }
+    }
+
+    pub(crate) fn wait_for_msi(&self) -> bool {
+        watch_mutex(MSI_MUTEX, MSI_WAIT, Duration::from_millis(500), &self.stop, || self.waiting(NativeWait::WindowsInstaller))
     }
 }
 
 pub fn reboot_required(code: Option<u32>) -> bool {
     matches!(code, Some(3010) | Some(1641))
+}
+
+const NO_HANDLE: &str = "no process handle";
+const NO_QUERY: &str = "cannot query the process";
+const NOT_LAUNCHED: &str = "stopped before launch";
+
+/// Positive evidence that the stop arrived before dispatch. An empty process list alone
+/// cannot prove this, e.g. after a launcher hand-off or a missing process handle.
+pub(crate) fn cancelled(quiet: bool) -> NativeRun {
+    let now = now_ms();
+    NativeRun { started_ms: now, ended_ms: now, quiet, stopped_by_user: true,
+        launch_error: Some(NOT_LAUNCHED.into()), ..Default::default() }
+}
+
+pub(crate) fn not_launched(n: &NativeRun) -> bool {
+    n.stopped_by_user && n.launch_error.as_deref() == Some(NOT_LAUNCHED)
+        && n.processes.is_empty() && n.exit_code.is_none() && n.package.is_none() && !n.timed_out
+}
+
+/// The launch succeeded but no reliable wait was possible. Older manager runs could also
+/// lose the child while opening a second handle or starting the output reader after launch.
+pub(crate) fn untracked(n: &NativeRun) -> bool {
+    matches!(n.launch_error.as_deref(), Some(NO_HANDLE | NO_QUERY | "cannot open the process" | "cannot start the output reader"))
 }
 
 struct Tracked {
@@ -223,6 +268,10 @@ pub fn run_command(launch: &Launch, exe: &Path, args: &str, opts: &RunOptions) -
     };
     // shortcut: a UAC prompt blocks this call, so "stop waiting" and the timeout cannot end it, and a prompt answered with another account's credentials runs the
     // uninstaller as that account (docs/quiet.md); upgrade: start it on a thread and let the wait end.
+    opts.waiting(NativeWait::Starting);
+    if opts.stop.load(Ordering::SeqCst) {
+        return cancelled(opts.quiet);
+    }
     // SAFETY: all string buffers outlive the call.
     if let Err(e) = unsafe { ShellExecuteExW(&mut sei) } {
         run.launch_error = Some(if (e.code().0 as u32 & 0xFFFF) == 1223 { "cancelled at UAC prompt".to_string() } else { e.message() });
@@ -237,10 +286,11 @@ pub fn run_command(launch: &Launch, exe: &Path, args: &str, opts: &RunOptions) -
                 let _ = CloseHandle(sei.hProcess);
             }
         }
+        opts.waiting(NativeWait::Launcher);
         return wait_for_launcher(launch, opts, run);
     }
     if sei.hProcess.is_invalid() {
-        run.launch_error = Some("no process handle".into());
+        run.launch_error = Some(NO_HANDLE.into());
         run.ended_ms = now_ms();
         return run;
     }
@@ -257,7 +307,7 @@ pub(crate) fn wait_tree(root: HANDLE, image: String, opts: &RunOptions, mut run:
     // SAFETY: a valid process handle owned by the caller.
     let pid = unsafe { GetProcessId(root) };
     let Some(root) = track(pid, root, image) else {
-        run.launch_error = Some("cannot query the process".into());
+        run.launch_error = Some(NO_QUERY.into());
         run.ended_ms = now_ms();
         return run;
     };
@@ -413,6 +463,7 @@ pub(crate) fn clean_output(s: &str) -> String {
 /// draining. `NativeRun.quiet` is true and `tool` holds the output.
 // shortcut: the output is kept as the first and last 32 KB (the middle is counted, not kept); upgrade: spill the whole output to a file next to the manifest.
 pub fn run_tool(cmd: &crate::manager::ToolCmd, opts: &RunOptions, mode: CaptureMode) -> NativeRun {
+    use std::os::windows::io::IntoRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::Mutex;
@@ -426,6 +477,24 @@ pub fn run_tool(cmd: &crate::manager::ToolCmd, opts: &RunOptions, mode: CaptureM
         Ok(p) => p,
         Err(e) => return fail(run, e.to_string()),
     };
+    // Start the reader first. If it cannot start, no uninstall has been launched. On any
+    // later failure dropping the writers gives the reader EOF.
+    let cap = Arc::new(Mutex::new(Capture::new(mode)));
+    let reader_cap = cap.clone();
+    let spawned = std::thread::Builder::new().spawn(move || {
+        use std::io::Read;
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => reader_cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(buf.get(..n).unwrap_or_default()),
+            }
+        }
+        reader_cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done = true;
+    });
+    if let Err(e) = spawned {
+        return fail(run, e.to_string());
+    }
     let child = {
         let mut c = Command::new(&cmd.exe);
         c.args(&cmd.args).current_dir(&cmd.cwd).stdin(Stdio::null()).creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */);
@@ -440,30 +509,17 @@ pub fn run_tool(cmd: &crate::manager::ToolCmd, opts: &RunOptions, mode: CaptureM
             c.env_remove(k);
         }
         // `c` (and the write ends it holds) drops at the end of this block: only the child keeps them, so the reader sees the end of the output
+        opts.waiting(NativeWait::Starting);
+        if opts.stop.load(Ordering::SeqCst) {
+            return cancelled(true);
+        }
         match c.spawn() {
             Ok(ch) => ch,
             Err(e) => return fail(run, e.to_string()),
         }
     };
-    let cap = Arc::new(Mutex::new(Capture::new(mode)));
-    let reader_cap = cap.clone();
-    let spawned = std::thread::Builder::new().spawn(move || {
-        use std::io::Read;
-        let mut buf = [0u8; 8192];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => reader_cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(buf.get(..n).unwrap_or_default()),
-            }
-        }
-        reader_cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done = true;
-    });
-    if spawned.is_err() {
-        return fail(run, "cannot start the output reader".into());
-    }
-    // SAFETY: opens a second handle on the child for the wait; `wait_tree` owns and closes it.
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, child.id()) };
-    let Ok(handle) = handle else { return fail(run, "cannot open the process".into()) };
+    // Transfer the exact child handle to `wait_tree`. Never lose a live child to a PID reopen.
+    let handle = HANDLE(child.into_raw_handle());
     let image = cmd.exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     run = wait_tree(handle, image, opts, run);
     run.quiet = true;
@@ -474,7 +530,6 @@ pub fn run_tool(cmd: &crate::manager::ToolCmd, opts: &RunOptions, mode: CaptureM
         }
     }
     run.tool = Some(cap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).snapshot());
-    drop(child);
     run
 }
 
@@ -486,8 +541,13 @@ pub const MSI_WAIT: Duration = Duration::from_secs(120);
 /// Waits while the named mutex exists, i.e. another owner holds it: opened with `SYNCHRONIZE` only, never created, so this process never takes the
 /// name. Polls every `poll`, at most `max`; the stop flag ends it. True when the name was free at the end, false after the maximum or a stop.
 pub fn wait_mutex_free(name: &str, max: Duration, poll: Duration, stop: &AtomicBool) -> bool {
+    watch_mutex(name, max, poll, stop, || {})
+}
+
+fn watch_mutex(name: &str, max: Duration, poll: Duration, stop: &AtomicBool, waiting: impl FnOnce()) -> bool {
     let n = wide(name);
     let start = Instant::now();
+    let mut notify = Some(waiting);
     loop {
         // SAFETY: a NUL-terminated name; a handle that is opened is closed at once.
         match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(n.as_ptr())) } {
@@ -495,6 +555,9 @@ pub fn wait_mutex_free(name: &str, max: Duration, poll: Duration, stop: &AtomicB
                 let _ = CloseHandle(h);
             },
             Err(_) => return true,
+        }
+        if let Some(notify) = notify.take() {
+            notify();
         }
         if stop.load(Ordering::Relaxed) || start.elapsed() >= max {
             return false;
@@ -579,13 +642,33 @@ fn wait_for_launcher(launch: &Launch, opts: &RunOptions, mut run: NativeRun) -> 
 
 /// True while the recorded process is still running (same PID and creation time).
 pub fn alive(p: &ProcInfo) -> bool {
+    process_running(p) == Some(true)
+}
+
+/// A denied query cannot prove that a timed-out process is gone. Keep this distinction when
+/// deciding whether a different installer may be started after an interrupted wait.
+pub(crate) fn process_running(p: &ProcInfo) -> Option<bool> {
+    if p.pid == 0 || p.created == 0 {
+        return None;
+    }
     // SAFETY: opens, queries and closes a process handle.
     unsafe {
-        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, p.pid) else { return false };
-        let same = times(h).is_some_and(|(c, _)| c == p.created);
-        let running = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        let h = match OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, p.pid) {
+            Ok(h) => h,
+            Err(e) if e.code() == windows::core::HRESULT::from_win32(87) => return Some(false), // no process with this PID
+            Err(_) => return None,
+        };
+        let state = match times(h) {
+            Some((created, _)) if created != p.created => Some(false),
+            Some(_) => match WaitForSingleObject(h, 0) {
+                WAIT_TIMEOUT => Some(true),
+                WAIT_OBJECT_0 => Some(false),
+                _ => None,
+            },
+            None => None,
+        };
         let _ = CloseHandle(h);
-        same && running
+        state
     }
 }
 

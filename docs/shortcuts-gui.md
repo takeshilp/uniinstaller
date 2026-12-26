@@ -16,7 +16,9 @@ Explorer menu and the portable copy; the index and the other areas are in `docs/
 
 - Icons (`icon.rs`): monochrome icons get the letter. An MSI program without `DisplayIcon` shows the `ProductIcon` of its `Installer\Products\<squished code>` key (since R3; measured 2026-12-13: 8 of the 26 visible MSI entries have one), a local file only, read as data; an MSI program whose `ProductIcon` is missing still gets the letter.
 - Icon cache (`main.rs`): it lasts the session, an updated program shows its old icon until restart.
-- Updater (`main.rs`, `release.yml`): no rollback; verified end to end 0.1.0 -> 0.1.1 only by hand (see `docs/development.md`).
+- The updater (`updates.rs`, `main.rs`, `release.yml`) binds the shown version, URL and signature and rechecks activity before installation.
+  Automatic rollback remains unavailable. Revisit after a tested recovery across journal versions. The old manual 0.1.0 to 0.1.1
+  transition predates these checks. A [new signed transition](development.md#release) is still required.
 - Window (`src-tauri/src/main.rs`, `tauri-plugin-window-state`): the custom maximize button has no Snap Layouts flyout (Windows draws it only for the native button). Upgrade: when Tauri exposes `HTMAXBUTTON` hit-testing for undecorated windows. The saved state covers size, position and the maximized flag only; a window restored onto a monitor that is gone is moved by the plugin to a visible place, not verified here.
 - Mica backdrop (`main.rs` `apply_backdrop`, `app.js` `applyTheme`, `styles.css` `html.backdrop`): the backdrop exists only on Windows 11 build 22621 or newer (an own `DwmSetWindowAttribute` call; older builds and Remote Desktop get the opaque cream Прозрачная). Upgrade: none planned for Windows 10.
 - Mica floor (`tools/ui-harness/contrast.py`): the glass contrast is measured over the cream window colour and a stand-in floor `#CBCBCB`, not over the real backdrop, which follows the wallpaper. Upgrade: measure over a real dark wallpaper (owner's check in `docs/manual-checks.md`) and add its colour to the script.

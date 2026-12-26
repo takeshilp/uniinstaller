@@ -230,18 +230,20 @@ fn restore_rejects_replaced_parent_and_does_not_merge_an_occupied_folder() {
 
 #[test]
 fn no_write_before_intent_and_no_implicit_delete_when_the_vault_is_unsafe() {
+    use std::os::windows::fs::OpenOptionsExt;
     let Some(f) = two() else { return };
     let plan = scan(&f);
     let at = dest(&plan);
     let id = paths::file_id(&at).unwrap();
     let file = manifest(&f, &plan);
     let before = fs::read(&file).unwrap();
-    let temp = file.with_extension("json.tmp");
-    fs::create_dir(&temp).unwrap(); // the journal cannot accept even the intent
+    // Let apply read the plan but deny replacement of the journal itself. This exercises the
+    // failed intent write independently of which private temporary name the writer picks.
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
     assert!(apply(&f, &plan).is_err());
     assert_eq!(fs::read(&file).unwrap(), before);
     assert_eq!(paths::file_id(&at).unwrap(), id);
-    fs::remove_dir(&temp).unwrap();
+    drop(held);
     let dir = vault(&f);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     fs::rename(&dir, f.root.join("unused")).unwrap();

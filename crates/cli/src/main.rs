@@ -341,6 +341,27 @@ fn run() -> Result<(), String> {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             println!("{}", uni_cli::shared_log::run(&env, &args[1..])?);
         }
+        "batch" => {
+            let (id, json) = match &args[1..] {
+                [id] => (id, false),
+                [id, flag] if flag == "--json" => (id, true),
+                _ => return Err("usage: uni batch <batch-id> [--json]".into()),
+            };
+            uni_core::batch::valid_id(id).map_err(|e| e.0)?;
+            let env = Env::from_process_env().map_err(|e| e.0)?;
+            let report = uni_core::batch::summary(&env, &store::other_reader(&env), id).map_err(|e| e.0)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+            } else {
+                println!("{}  {:?}  can continue: {}", report.id, report.reason, report.can_continue);
+                for row in report.items {
+                    let name = uni_core::finder::mark_invisible(&uni_core::paths::show_text(&row.name, 240));
+                    let status = row.status.map(|s| format!("{s:?}")).unwrap_or_default();
+                    let op = row.op_id.as_deref().filter(|id| uni_core::ops::valid_op_id(id).is_ok()).unwrap_or("");
+                    println!("{name}\t{:?}\t{:?}\t{status}\t{op}", row.state, row.reason);
+                }
+            }
+        }
         "history" => {
             let env = Env::from_process_env().map_err(|e| e.0)?;
             if args.iter().any(|a| a == "--out") {
@@ -357,7 +378,7 @@ fn run() -> Result<(), String> {
             println!("{}", json.map_err(|e| e.to_string())?);
         }
         _ => println!(
-            "uni {}\nusage: uni --version | list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | shared-log check|export|import|list|remove (see docs/shared-logs.md) | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | sandbox-seed | sandbox-clean\n\
+            "uni {}\nusage: uni --version | list [--json|--csv] [--hidden] | show <id> | plan <id> | provisioned [--json] | refs <path> | sig <path>... | startup [--journal] | browser | orphans [--json|--csv] [--days N] | lookalikes [--json|--csv] | shared-log check|export|import|list|remove (see docs/shared-logs.md) | mentions <op-id>|--app <id> [--json|--csv] | history [<op-id> [--out <file>]] | batch <batch-id> [--json] | sandbox-seed | sandbox-clean\n\
              acting (docs/cli.md): prepare <id>... [--managers] [--out f] [--json] | uninstall <id>... [--seen f] [--quiet] [--managers] [--hidden-ok] [--no-keep-data] [--restore-point] [--elevate] [--json] | review <op> [--out f] [--elevate] [--json] | apply <op> --seen f [--select default|N,M] [--unblock N,M] [--retry] [--confirm-system] [--confirm-reverts] [--confirm-no-copy] [--confirm-lookalike (no longer needed)] [--elevate] [--json] | restore <op> --seen f [--select default|N,M] [--elevate] [--json] | holders <op> [--out f] [--elevate] [--json] | close-retry <op> --seen f [--elevate] [--json]",
             env!("CARGO_PKG_VERSION")
         ),

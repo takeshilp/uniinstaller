@@ -3139,7 +3139,10 @@ function renderModal(fk) {
   const rewrote = setHtml(m, state.modal ? modalHtml() : '');
   if (rewrote && viewTop) $('.view-body').scrollTop = viewTop;
   if (rewrote && inner) refocus(inner);
-  for (const sel of ['#sidebar', '#titlebar', '#banner', '#main', '#bar', '#popover']) $(sel).inert = !!state.modal;
+  for (const sel of ['#sidebar', '#titlebar', '#banner', '#main', '#bar', '#popover', '#toast']) {
+    $(sel).inert = !!state.modal || (state.updating && sel !== '#titlebar');
+  }
+  $('#titlebar [data-act="look"]').disabled = !!state.updating;
   shownModal = state.modal;
   if (opened) $(['restore-links', 'reinstall'].includes(state.modal) ? '#mgo' : '#mcancel').focus();
   if (closed) { const k = modalReturn; modalReturn = null; return k; }
@@ -3185,15 +3188,15 @@ function renderBanner() {
   if (state.updating) list.push(bannerStrip(S.updating));
   else if (state.update) {
     const off = state.busy || state.op?.status === 'running' ? 'disabled' : '';
-    list.push(bannerStrip(S.updateAvailable(state.update), `<button class="btn secondary" data-act="update-install" ${off}>${S.updateNow}</button><button class="link" data-act="update-later">${S.later}</button>`));
+    list.push(bannerStrip(S.updateAvailable(state.update, state.info.version), `<button class="btn secondary" data-act="update-install" ${off}>${S.updateNow}</button><button class="link" data-act="update-later">${S.later}</button>`));
   }
   if (state.continuations.length && !state.contHidden) {
     const c = state.continuations;
     list.push(bannerStrip(S.rebootBanner(c[0].app.displayName, c.length - 1), `<button class="btn secondary" data-act="continue-op" ${dis()}>${S.continueOp}</button><button class="link" data-act="continue-later">${S.later}</button><button class="link" data-act="continue-off">${S.retryAfterRebootOff}</button>`));
   }
-  if (state.batchInterrupted.length && state.batch?.phase !== 'running' && !(state.view === 'batch' && state.batch?.record?.id === state.batchInterrupted[0].id)) {
-    const n = state.batchInterrupted[0].items.filter((i) => !i.opId && !i.skipped).length;
-    list.push(bannerStrip(S.batchBanner(n), `<button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button><button class="link" data-act="batch-int-close">${S.batchClose}</button>`));
+  if (state.batchInterrupted.length && !state.batch) {
+    const n = state.batchInterrupted[0].items.filter((i) => !i.opId && !i.skipped && !i.status && !i.run).length;
+    list.push(bannerStrip(S.batchBanner(n), `<button class="btn secondary" data-act="batch-int-show" ${dis()}>${S.batchShow}</button><button class="link" data-act="batch-int-close" ${dis()}>${S.batchClose}</button>`));
   }
   if (state.retention) {
     const { purged, failed } = state.retention;
@@ -3239,13 +3242,34 @@ const cmdText = (l) => [l.exe, l.args].filter(Boolean).join(' ');
 const skipText = (r) => (/^PKG_RUNNING/.test(String(r)) ? S.skipRunning : quietNames(r) != null ? S.skipQuietRunning(quietNames(r)) : reasonText(r));
 const subLine = (a) => esc([a.publisher, a.displayVersion].filter(Boolean).join(' · ') || '—');
 
-async function batchPrepare(ids) {
-  set({ view: 'loading', loading: S.batchPreparing, busy: true });
+let batchRequest = 0;
+async function batchPrepare(ids, managers = false, previous = null, origin = previous?.origin) {
+  if (state.busy || !ids.length) return;
+  const read = readKey(++batchRequest), helper = helperOn();
+  set(previous ? { busy: true } : { view: 'loading', loading: S.batchPreparing, busy: true });
   try {
-    const entries = await invoke('batch_prepare', { ids, managers: false });
-    set({ view: 'batch', batch: { phase: 'confirm', entries, hiddenOk: false, keepData: true, quiet: false, managers: false, rpWant: rpStored() }, busy: false, loading: null });
-    loadRpStatus();
-  } catch (e) { set({ view: 'list', tab: 'programs', batch: null, busy: false, loading: null, error: errText(e) }); }
+    const entries = await invoke('batch_prepare', { ids, managers, read, resume: origin?.id });
+    if (read.seq !== batchRequest || (previous && state.batch !== previous)) return;
+    // Reordering and changing the route both read the live list again. Approvals never transfer
+    // to newly hidden programs, newly detected quiet commands or a different Store version.
+    set({ view: 'batch', batch: { phase: 'confirm', entries, read, helper, origin, hiddenOk: false, keepData: true, quiet: false, managers, rpWant: previous?.rpWant ?? rpStored() }, busy: false, loading: null });
+    if (!previous) loadRpStatus();
+    return entries;
+  } catch (e) {
+    if (read.seq !== batchRequest) return;
+    if (origin) showBatchSummary(origin, errText(e));
+    else set({ view: 'list', tab: 'programs', batch: null, busy: false, loading: null, error: errText(e) });
+  }
+}
+
+function batchFacts(e, quiet) {
+  const p = e.preview;
+  if (!p) return '';
+  const text = (table, key) => Object.hasOwn(table, key) ? table[key] : table.unknown;
+  const facts = [text(S.batchMethod, p.method), text(S.batchSilent, p.quiet), text(S.batchRights, p.rights),
+    text(S.batchInteraction, quiet && p.quiet === 'available' ? 'quiet' : p.interaction), text(S.batchRestart, p.restart)];
+  const note = p.managerRefused && !e.viaManager && e.launch ? S.batchManagerBlocked(reasonText(p.managerRefused)) : '';
+  return `<div class="batchfacts">${facts.map((f) => `<span>${esc(f)}</span>`).join('')}</div>${note ? `<div class="muted">${esc(note)}</div>` : ''}${p.packageWarning ? `<div class="bl">${esc(S.pkgNonRemovable)}</div>` : ''}`;
 }
 
 // Confirmation: every program in order with the exact command that will be started; the core runs only what is shown here.
@@ -3261,14 +3285,15 @@ function batchConfirm(b) {
   const cards = b.entries.map((e) => {
     if (!e.launch) {
       return `<div class="card row"><span style="min-width:28px"></span>${e.app ? appTile(e.app, 'sm') : '<span class="tile letter sm">?</span>'}
-        <span class="grow"><div class="name">${esc(e.app ? e.app.displayName : e.appId)}</div><div class="bl">${esc(S.batchExcluded(reasonText(e.excluded)))}</div></span></div>`;
+        <span class="grow"><div class="name">${esc(e.app ? e.app.displayName : e.appId)}</div><div class="bl">${esc(S.batchExcluded(reasonText(e.excluded)))}</div>${batchFacts(e, false)}</span></div>`;
     }
     ++n;
     const mv = (dir, label, glyph, off) => `<button class="iconbtn" tabindex="-1" data-act="batch-move" data-dir="${dir}" data-id="${esc(e.appId)}" title="${label} (Alt+${dir < 0 ? '↑' : '↓'})" aria-label="${label}" ${off || state.busy ? 'disabled' : ''}>${ic(glyph)}</button>`;
     return `<div class="card row" tabindex="-1" data-act="brow" data-id="${esc(e.appId)}" aria-label="${esc(S.batchRowLabel(e.app.displayName, n, ready.length))}"><span class="sizeval muted" style="min-width:28px;text-align:center">${n}</span>${appTile(e.app, 'sm')}
       <span class="grow"><div class="name">${esc(e.app.displayName)}</div><div class="muted">${subLine(e.app)}</div>
-        <div class="mono muted" style="word-break:break-all">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : e.viaManager ? e.launch.manager.display : qOn && e.launch.quiet ? quietCmd(e.launch) : cmdText(e.launch))}</div></span>
-      ${e.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[e.launch.manager.kind] || '')]) : ''}${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}${e.app.sharedComponent ? pill(['warn', S.componentPill]) : ''}
+        ${batchFacts(e, qOn && !e.viaManager)}
+        <div class="mono muted">${esc(e.app.package ? `${S.pkgWill} ${e.app.package.fullName}` : e.viaManager ? e.launch.manager.display : qOn && e.launch.quiet ? quietCmd(e.launch) : cmdText(e.launch))}</div>
+        <div class="batchflags">${e.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[e.launch.manager.kind] || '')]) : ''}${e.app.package ? sourcePill(e.app) : ''}${e.app.hidden ? `<span class="pill warn" title="${esc(S.hiddenReason[e.app.hidden] || e.app.hidden)}">${S.hiddenPill}</span>` : ''}${e.app.sharedComponent ? pill(['warn', S.componentPill]) : ''}</div></span>
       <span class="rowend">${mv(-1, S.moveUp, '\uE70E', n === 1)}${mv(1, S.moveDown, '\uE70D', n === ready.length)}</span></div>`;
   }).join('');
   const hiddenBox = hidden.length
@@ -3283,11 +3308,13 @@ function batchConfirm(b) {
     ? `<label class="check" style="white-space:normal;margin-bottom:12px"><input type="checkbox" data-act="batch-keep-data" ${b.keepData ? 'checked' : ''}> ${S.batchKeepData}</label>${b.keepData ? '' : strip('warn', S.keepDataOff)}` : '';
   // packages are removed by Windows and a point does not bring them back: a queue of them only has no box, a mixed one says so
   const rpBoxHtml = ready.some((e) => !e.app.package) ? rpBox('batch-rp-want', b.rpWant, ready.some((e) => e.app.package) ? `<div class="muted">${S.rpBatchPackages}</div>` : '') : '';
-  const ok = ready.length > 0 && (!hidden.length || b.hiddenOk) && !state.busy;
-  const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="batch-back">${S.cancel}</button>
+  const changed = b.helper !== helperOn();
+  const ok = ready.length > 0 && (!hidden.length || b.hiddenOk) && !state.busy && !changed && state.helper.state !== 'starting';
+  const bar = `<div></div><div class="acts"><button class="btn secondary" data-act="batch-back" ${dis()}>${S.cancel}</button>
     <button class="btn primary" data-act="batch-run" ${ok ? '' : 'disabled'}>${S.batchRun(ready.length)}</button></div>`;
-  const html = `<div class="col"><button class="link back" data-act="batch-back">${ic('\uE76B')} ${S.back}</button>
+  const html = `<div class="col"><button class="link back" data-act="batch-back" ${dis()}>${ic('\uE76B')} ${S.back}</button>
     <div class="head"><div><h1 class="display">${esc(S.batchTitle(ready.length))}</h1></div></div>
+    ${changed ? strip('warn', S.batchRightsChanged, `<button class="btn secondary" data-act="batch-refresh" ${dis()}>${S.batchRefresh}</button>`) : ''}
     ${strip('warn', S.batchNote)}${strip('info', S.batchSharedNote)}${perMachine ? strip('warn', S.batchPerMachineWarn, grantBtn()) : ''}${deps.length ? strip('warn', S.dependsWarn(deps.map((e) => e.app.displayName).join(', '))) : ''}${ready.some((e) => e.app.sharedComponent && !deps.includes(e)) ? strip('warn', S.componentWarn) : ''}${ready.length ? '' : strip('warn', S.batchNothing)}
     <div id="batchlist" data-rove=".card.row[data-act=brow]">${cards}</div><div class="muted" style="margin:8px 0">${esc(S.batchOrderNote)}</div><div class="muted" style="margin-bottom:16px">${esc(S.batchBundleNote)}</div>${mgrBox}${mgrStrips}${quietBox}${quietStrips}${keepBox}${rpBoxHtml}${hiddenBox}</div>`;
   return { html, bar };
@@ -3303,18 +3330,18 @@ async function batchMove(id, dir) {
   const ids = b.entries.map((e) => e.appId);
   const [from, to] = [ids.indexOf(ready[i]), ids.indexOf(ready[j])];
   [ids[from], ids[to]] = [ids[to], ids[from]];
-  set({ busy: true });
-  try {
-    const entries = await invoke('batch_prepare', { ids, managers: !!b.managers });
-    set({ batch: { ...b, entries }, busy: false });
+  const entries = await batchPrepare(ids, !!b.managers, b);
+  if (entries?.some((e) => e.appId === id && e.launch)) {
     announce(S.batchMoved(entries.find((e) => e.appId === id)?.app?.displayName || '', entries.filter((e) => e.launch).findIndex((e) => e.appId === id) + 1));
     $(`[data-act="brow"][data-id="${CSS.escape(id)}"]`)?.focus();
-  } catch (e) { fail(e); }
+  }
 }
 
 async function batchRun(noPoint = false) {
   const b = state.batch;
+  if (!b || b.phase !== 'confirm' || state.busy || b.helper !== helperOn() || state.helper.state === 'starting') return;
   const ready = b.entries.filter((e) => e.launch);
+  if (!ready.length || (!b.hiddenOk && ready.some((e) => e.app.hidden))) return;
   // one point for the whole queue, before the first program (docs/restore-point.md, D6)
   if (!noPoint && ready.some((e) => !e.app.package) && rpAvail()) {
     rpSave(!!b.rpWant);
@@ -3323,59 +3350,148 @@ async function batchRun(noPoint = false) {
       if (!await ensurePoint(ready.map((e) => e.appId), ready.length > 1 ? S.rpBatchName(first, ready.length - 1) : first, 'batch', () => batchRun(true), true)) return;
     }
   }
-  const quiet = !!b.quiet && ready.some((e) => e.launch.quiet);
-  set({ view: 'batch', batch: { phase: 'running', record: { items: ready.map((e) => ({ appId: e.appId, name: e.app.displayName })) }, current: 0, stopAfter: false, launchers: new Set(ready.filter((e) => e.launch?.launcher).map((e) => e.appId)), quietIds: new Set(quiet ? ready.filter((e) => e.launch.quiet && !e.viaManager).map((e) => e.appId) : []), mgrIds: new Set(ready.filter((e) => e.viaManager).map((e) => e.appId)) }, busy: true, elapsed: 0, procs: [] });
+  const quiet = !!b.quiet && ready.some((e) => e.launch.quiet && !e.viaManager);
+  const started = performance.now();
+  const items = ready.map((e) => ({ appId: e.appId, name: e.app.displayName, launch: e.launch, viaManager: e.viaManager }));
+  set({ view: 'batch', batch: { phase: 'running', read: b.read, helper: b.helper, record: { items, quiet }, current: 0, wait: 'checking',
+    started, itemStarted: started, stopAfter: false, stopRequested: false }, busy: true, elapsed: 0, procs: [] });
   timer = setInterval(tickElapsed, 1000);
   let record;
-  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), hiddenOk: b.hiddenOk, keepData: b.keepData !== false, quiet, managers: !!b.managers }); }
+  try { record = await invoke('batch_run', { ids: ready.map((e) => e.appId), read: b.read, hiddenOk: b.hiddenOk, keepData: b.keepData !== false, quiet, managers: !!b.managers }); }
   catch (e) {
     clearInterval(timer);
     set({ view: 'list', tab: 'programs', batch: null, pick: null, busy: false, error: errText(e) });
-    loadHistory(); loadApps();
+    loadHistory(); loadApps(); refreshInterrupted();
     return;
   }
   clearInterval(timer);
-  set({ batch: { phase: 'done', record }, busy: false, pick: null });
-  loadHistory(); loadApps();
+  if (b.origin) state.batchInterrupted = state.batchInterrupted.filter((r) => r.id !== b.origin.id);
+  showBatchSummary(record);
+  loadApps();
+  if (record.stopped || b.origin) refreshInterrupted();
 }
 
+const batchElapsed = (start) => Math.max(0, Math.round((performance.now() - start) / 1000));
+function batchRestartNote(run) {
+  if (!run || (run.endedMs && state.info.bootMs > run.endedMs)) return '';
+  if (run.rebootRequired || run.restartStarted) return S.batchRestartAsked;
+  return run.restartFinishes > 0 ? S.batchRestartFiles(run.restartFinishes) : '';
+}
+
+function batchActivity(b) {
+  const { items, quiet } = b.record, n = items.length, i = b.current, current = items[i];
+  const phase = S.batchPhase[b.wait] || S.batchWaitUnknown;
+  const percent = b.wait === 'package' && b.percent != null ? S.pkgPercent(b.percent) : '';
+  const slow = quiet && current.launch.quiet && !current.viaManager && b.wait === 'processes' && state.elapsed >= QUIET_SLOW_S;
+  const note = b.wait === 'launcher' ? S.waitingSteamSub : slow ? S.quietSlow : '';
+  const processes = state.procs.map((p) => esc(p.image)).join(' · ');
+  return { title: S.batchRunningTitle(i + 1, n, current.name), wait: percent ? `${phase} ${percent}` : phase, note,
+    images: processes ? `<div class="mono muted" id="procs">${processes}</div>` : '' };
+}
+function batchLiveRow(it, current) {
+  const label = it.skipped ? S.batchSkipped(skipText(it.skipped)) : it.status ? batchRestartNote(it.run) : current ? S.batchNow : S.batchQueued;
+  return `<div class="child" ${current ? 'aria-current="step"' : ''}><span class="grow"><div class="t">${esc(it.name)}</div>${label ? `<div class="s">${esc(label)}</div>` : ''}</span>${it.status ? pill(S.opStatusPill[it.status] || ['muted', it.status]) : ''}</div>`;
+}
 function batchRunning(b) {
-  const items = b.record.items, n = items.length, i = Math.min(b.current ?? 0, n - 1);
-  const stopAfter = `<button class="btn secondary" data-act="batch-stop-after" ${b.stopAfter ? 'disabled' : ''}>${S.batchStopAfter}</button>${b.stopAfter ? `<div class="muted">${S.batchStopAfterSet}</div>` : ''}`;
-  const rows = items.map((it, k) => {
-    const note = it.skipped ? S.batchSkipped(skipText(it.skipped)) : it.status ? '' : k === i ? S.batchNow : S.batchQueued;
-    return `<div class="child"><span class="grow"><div class="t">${esc(it.name)}</div>${note ? `<div class="s">${esc(note)}</div>` : ''}</span>${it.status ? pill(S.opStatusPill[it.status] || ['muted', it.status]) : ''}</div>`;
-  }).join('');
-  const steam = !!b.launchers?.has(items[i].appId), quiet = !!b.quietIds?.has(items[i].appId), mgr = !!b.mgrIds?.has(items[i].appId);
-  return runningView(esc(S.batchRunningTitle(i + 1, n, items[i].name)), steam ? S.waitingSteamSub : mgr ? S.mgrRunning(S.mgrName[items[i].launch?.manager?.kind] || '') : quiet ? quietSub() : S.waitingSub, S.batchStopWait, S.batchStopWaitNote,
-    `${stopAfter}<div class="card" style="min-width:420px;text-align:left">${rows}</div>`, steam);
+  const { title, wait, note, images } = batchActivity(b);
+  const packageHelper = b.wait === 'package' && b.helper;
+  const rows = b.record.items.map((it, k) => batchLiveRow(it, k === b.current)).join('');
+  return { html: `<div class="col batchlive">
+    <div class="head"><div class="spinner" aria-hidden="true"></div><div><h1 class="display" id="batchtitle">${esc(title)}</h1>
+      <p class="subtitle" role="status" id="batchwait">${esc(wait)}</p><p class="subtitle" id="batchnote" ${note ? '' : 'hidden'}>${esc(note)}</p></div></div>
+    <div class="card"><div class="batchclock">${S.batchElapsed} <strong id="elapsed">${fmtElapsed(state.elapsed)}</strong>
+      ${S.batchTotalElapsed} <strong id="batchtotal">${fmtElapsed(batchElapsed(b.started))}</strong></div>
+      <div id="batchimages">${images}</div>
+      <div class="batchstops">
+        <div><button class="btn secondary" data-act="batch-stop-after" aria-describedby="after-note" ${b.stopAfter || b.stopRequested ? 'disabled' : ''}>${S.batchStopAfter}</button>
+        <div class="muted" id="after-note">${b.stopAfter ? S.batchStopAfterSet : S.batchStopAfterNote}</div></div>
+        <div>${packageHelper ? '' : `<button class="btn secondary" data-act="stop-wait" aria-describedby="wait-note" ${b.stopRequested ? 'disabled' : ''}>${b.stopRequested ? S.batchStopPending : S.batchStopWait}</button>`}
+        <div class="muted" id="wait-note">${packageHelper ? S.batchWaitHelper : S.batchStopWaitNote}</div></div>
+      </div></div><div class="card" id="batchrows">${rows}</div></div>`, bar: '' };
+}
+
+// Keep live regions, keyboard focus and the rest of the queue intact between native events.
+function refreshBatchActivity(b, previous, oldWait) {
+  const rows = $('#batchrows')?.children, i = b.current;
+  if (rows?.length !== b.record.items.length || i > previous + 1 ||
+      (b.helper && (oldWait === 'package') !== (b.wait === 'package'))) return render();
+  const { title, wait, note, images } = batchActivity(b);
+  if (previous !== i) {
+    $('#batchtitle').textContent = title;
+    $('#elapsed').textContent = fmtElapsed(state.elapsed);
+    rows[previous].outerHTML = batchLiveRow(b.record.items[previous], false);
+    rows[i].outerHTML = batchLiveRow(b.record.items[i], true);
+  }
+  $('#batchwait').textContent = wait;
+  $('#batchnote').textContent = note;
+  $('#batchnote').hidden = !note;
+  $('#batchimages').innerHTML = images;
+}
+
+let interruptedRequest = 0;
+async function refreshInterrupted() {
+  const seq = ++interruptedRequest;
+  try {
+    const records = await invoke('batch_interrupted');
+    if (seq === interruptedRequest) set({ batchInterrupted: records });
+  } catch (e) {
+    if (seq === interruptedRequest) set({ error: errText(e) });
+  }
+}
+
+async function showBatchSummary(record, error = null) {
+  const seq = ++openSeq;
+  const b = { phase: 'done', record, loading: true };
+  set({ view: 'batch', batch: b, busy: false, loading: null, pick: null, popover: false, error });
+  const current = () => seq === openSeq && state.view === 'batch' && state.batch === b;
+  try {
+    const summary = await invoke('batch_summary', { id: record.id });
+    if (!current()) return;
+    if (summary?.version !== 1 || summary.id !== record.id || summary.items.length !== record.items.length
+      || !summary.items.every((it, i) => Object.hasOwn(S.batchStates, it.state) && it.appId === record.items[i].appId
+        && (it.opId || null) === (record.items[i].opId || null))) {
+      throw new Error(S.batchSummaryFailed);
+    }
+    set({ batch: { ...b, loading: false, summary } });
+  } catch {
+    if (current()) set({ batch: { ...b, loading: false, failed: true } });
+  }
 }
 
 // Summary: the hub. Leftovers are reviewed per program, opened from here after every uninstaller has finished.
 // shortcut: one review per program; leftovers that two batch programs shared are offered by both reviews once both are gone, and the second apply
 // reports them already gone. Upgrade: a combined review, if that confuses users.
 function batchSummary(b) {
-  const r = b.record;
+  const r = b.record, report = b.summary;
   const stopped = !!r.stopped || !r.endedMs;
-  const reason = r.stopped ? (r.stopped.type === 'failed' ? S.batchStopFailed(errText(r.stopped.error)) : S.batchStop[r.stopped.type] || '') : (!r.endedMs ? S.batchStop.interrupted : '');
-  const live = (it) => (it.opId ? state.history?.find((h) => h.type === 'ok' && h.op.id === it.opId)?.op : null);
-  const rows = r.items.map((it) => {
-    const op = live(it);
-    const status = it.status ? (op?.status || it.status) : null; // a run that was never recorded shows as interrupted, not as the live "running" status
-    let note = '', pl = '';
-    if (it.skipped) note = S.batchSkipped(skipText(it.skipped));
-    else if (status) pl = (it.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[it.launch?.manager?.kind] || '')]) : r.quiet && it.launch?.quiet ? pill(['muted', S.quietPill]) : '') + pill(S.opStatusPill[status] || ['muted', status]);
-    else if (it.opId) note = S.batchBroke;
-    else note = S.batchNotStarted;
-    const btn = it.opId ? `<button class="btn secondary" data-act="batch-open" data-id="${esc(it.opId)}" ${state.history && !state.busy ? '' : 'disabled'}>${op?.status === 'awaitingReview' ? S.batchReview : S.batchOpen}</button>` : '';
-    return `<div class="card row"><span class="tile letter sm">${letter(it.name)}</span><span class="grow"><div class="name">${esc(it.name)}</div>${note ? `<div class="muted">${esc(note)}</div>` : ''}</span>${pl}${btn}</div>`;
+  const resolved = r.stopped?.type === 'stillRunning' && (report?.reason === 'waitEnded' || report?.canContinue);
+  const reason = resolved ? '' : S.batchReason[report?.reason] || (r.stopped ? (r.stopped.type === 'failed' ? S.batchStopFailed(errText(r.stopped.error)) : S.batchStop[r.stopped.type] || '') : (!r.endedMs ? S.batchStop.interrupted : ''));
+  const reboot = [];
+  const rows = r.items.map((it, i) => {
+    const row = report?.items[i], run = row?.run || it.run;
+    const status = row ? row.status : it.status;
+    const note = it.skipped && (!row || row.state === 'skipped') ? S.batchSkipped(skipText(it.skipped)) : S.batchReason[row?.reason] || '';
+    const kind = row?.state, wait = kind && ['uncertain', 'running'].includes(kind);
+    let labels = '';
+    if (row && kind !== 'completed') labels += pill([wait ? 'warn' : 'muted', S.batchStates[kind] || S.batchStates.uncertain]);
+    if (status && !wait && kind !== 'stopped' && kind !== 'skipped' && !it.skipped) {
+      labels += (it.viaManager ? pill(['muted', S.mgrBatchRow(S.mgrName[it.launch?.manager?.kind] || '')]) : r.quiet && it.launch?.quiet ? pill(['muted', S.quietPill]) : '') + pill(S.opStatusPill[status] || ['muted', status]);
+    }
+    const restart = batchRestartNote(run);
+    if (restart === S.batchRestartAsked || (status === 'pendingReboot' && (!run?.endedMs || state.info.bootMs <= run.endedMs))) reboot.push(it.name);
+    const details = [note, restart].filter(Boolean).map((text) => `<div class="muted">${esc(text)}</div>`).join('');
+    const btn = row?.canOpen && row.opId ? `<button class="btn secondary" data-act="batch-open" data-id="${esc(row.opId)}" ${dis()}>${status === 'awaitingReview' ? S.batchReview : S.batchOpen}</button>` : '';
+    return `<div class="card row batchresult" data-state="${esc(kind || 'pending')}"><span class="tile letter sm">${letter(it.name)}</span><span class="grow"><div class="name">${esc(it.name)}</div>${details}<div class="batchflags">${labels}</div></span>${btn}</div>`;
   }).join('');
-  const cont = r.items.some((i) => !i.opId && !i.skipped);
-  const reboot = r.items.filter((it) => it.status === 'pendingReboot' || live(it)?.status === 'pendingReboot').map((it) => it.name);
+  const cont = report?.canContinue;
+  const review = report?.items.some((it) => ['running', 'uncertain'].includes(it.state));
   const bar = `<div></div><div class="acts">${cont ? `<button class="btn secondary" data-act="batch-continue" ${dis()}>${S.batchContinue}</button>` : ''}
     <button class="btn primary" data-act="batch-home">${S.toPrograms}</button></div>`;
-  const html = `<div class="col"><div class="head"><div><h1 class="display">${stopped ? S.batchStoppedTitle : S.batchDoneTitle}</h1><p class="subtitle">${S.batchDoneSub}</p></div></div>
-    ${reason ? strip('warn', reason) : ''}${reboot.length ? strip('warn', S.batchReboot(reboot.join(', '))) : ''}${rows}</div>`;
+  const html = `<div class="col"><div class="head"><div><h1 class="display">${stopped ? S.batchStoppedTitle : S.batchDoneTitle}</h1><p class="subtitle">${S.batchDoneSub}</p></div>
+    <button class="btn secondary" data-act="batch-recheck" ${b.loading || state.busy ? 'disabled' : ''}>${S.batchCheckAgain}</button></div>
+    ${b.loading ? strip('info', S.batchSummaryLoading) : b.failed ? strip('warn', S.batchSummaryFailed) : ''}
+    ${reason ? strip('warn', reason) : ''}${reboot.length ? strip('warn', S.batchReboot(reboot.join(', '))) : ''}
+    ${review ? strip('info', S.batchPendingWait) : cont ? strip('info', S.batchResumeHint) : ''}${rows}</div>`;
   return { html, bar };
 }
 
@@ -3762,10 +3878,14 @@ async function doPreview() {
 let timer;
 // One second of a wait; a quiet run that is still going after 10 minutes says so (UI only, nothing is stopped).
 function tickElapsed() {
-  state.elapsed++;
+  const before = state.elapsed;
+  const batch = state.batch?.phase === 'running' ? state.batch : null;
+  state.elapsed = batch ? batchElapsed(batch.itemStarted) : before + 1;
+  const total = $('#batchtotal');
+  if (total && batch) total.textContent = fmtElapsed(batchElapsed(batch.started));
   const el = $('#elapsed');
   if (el) el.textContent = fmtElapsed(state.elapsed);
-  if (state.elapsed === QUIET_SLOW_S && (state.runQuiet || state.batch?.phase === 'running')) render();
+  if (before < QUIET_SLOW_S && state.elapsed >= QUIET_SLOW_S && (state.runQuiet || batch)) render();
 }
 // Asks Windows for the restore point before anything is begun. A point that was made, or that Windows answered with its earlier one, lets the flow go on; anything
 // else asks first (`pointfail`: "Удалить без точки" calls `proceed`, Cancel leaves everything as it was, nothing has begun).
@@ -3840,7 +3960,9 @@ async function afterNative(op) {
   if (n.tool?.output) Object.assign(o, { output: n.tool.output, outputName: S.mgrOutput(S.mgrName[n.tool.kind] || ''), dropped: n.tool.dropped });
   const broken = !op.forced; // the program is still installed: a leftover preview and a removal by path are the ways on
   if (isPkgOp(op)) return set({ view: 'outcome', outcome: pkgOutcome(op), op, busy: false });
-  if (n.launchError) { o.title = S.outNotStarted; o.sub = S.outNotStartedSub; if (broken) o.next = ['force', 'preview', 'home']; }
+  if (n.launchError && op.recovery?.native === 'unknown') { o.title = S.batchReason.untracked; o.sub = S.outUntrackedSub; }
+  else if (n.launchError && n.stoppedByUser) { o.title = S.batchReason.stoppedBeforeLaunch; }
+  else if (n.launchError) { o.title = S.outNotStarted; o.sub = S.outNotStartedSub; if (broken) o.next = ['force', 'preview', 'home']; }
   else if (op.status === 'pendingReboot') { o.title = S.outReboot; o.sub = S.outRebootSub; }
   else if (forcedDoubt) { o.title = n.timedOut ? S.outTimeout : n.stoppedByUser ? S.outRunning : S.forceUnFailed(n.exitCode); o.sub = S.forceUnFailedSub; o.next = ['scan', 'home']; }
   else if (op.launch?.launcher && (op.status === 'running' || !op.native)) { o.title = S.outSteamWait; o.sub = S.outSteamWaitSub; o.next = ['launcherRecheck', 'home']; }
@@ -4370,7 +4492,7 @@ const actions = {
   'rp-want': (el) => { state.rpWant = el.checked; },
   'batch-rp-want': (el) => { state.batch.rpWant = el.checked; },
   'point-go': () => { const f = state.pointFail; set({ modal: null, pointFail: null }); f?.proceed(); },
-  'stop-wait': () => invoke('stop_waiting'),
+  'stop-wait': () => state.batch?.phase === 'running' ? requestBatchStop(false) : invoke('stop_waiting'),
   expand: (el, e) => {
     if (e.target.closest('input')) return;
     const g = el.dataset.group;
@@ -4464,7 +4586,7 @@ const actions = {
   'toast-close': () => set({ toast: null }),
   'retention-ok': () => set({ retention: null }),
   'check-update': () => checkUpdate(true),
-  'update-later': () => set({ update: null }),
+  'update-later': () => { ++updateRequest; set({ update: null }); },
   'update-install': () => installUpdate(),
   'pick-start': () => set({ pick: new Set() }),
   'more-menu': () => { if (!canNav()) return; set({ menu: state.menu === 'tools' ? false : 'tools' }); (state.menu ? $('#toolsmenu .menuitem:not(:disabled)') : $('#moremenu'))?.focus(); },
@@ -4475,57 +4597,78 @@ const actions = {
   pick: (el) => { if (el.checked) state.pick.add(el.dataset.id); else state.pick.delete(el.dataset.id); render(); },
   'batch-prepare': () => batchPrepare([...state.pick]),
   'batch-move': (el) => batchMove(el.dataset.id, +el.dataset.dir),
-  'batch-back': () => set({ ...leaveCurrent(), view: 'list', tab: 'programs' }),
+  'batch-back': () => {
+    if (state.busy) return;
+    if (state.batch?.origin) showBatchSummary(state.batch.origin);
+    else set({ ...leaveCurrent(), view: 'list', tab: 'programs' });
+  },
+  'batch-refresh': () => batchPrepare(state.batch.entries.map((e) => e.appId), state.batch.managers, state.batch),
   'batch-hidden-ok': (el) => { state.batch.hiddenOk = el.checked; render(); },
   'batch-quiet': (el) => { state.batch.quiet = el.checked; render(); },
-  'batch-mgr': async (el) => {
-    const b = state.batch, want = el.checked;
-    set({ busy: true });
-    try {
-      const entries = await invoke('batch_prepare', { ids: b.entries.map((e) => e.appId), managers: want });
-      set({ batch: { ...b, entries, managers: want }, busy: false });
-    } catch (e) { fail(e); }
-  },
+  'batch-mgr': (el) => batchPrepare(state.batch.entries.map((e) => e.appId), el.checked, state.batch),
   'batch-keep-data': (el) => { state.batch.keepData = el.checked; render(); },
   'batch-run': () => batchRun(),
-  'batch-stop-after': () => { invoke('batch_stop_after').catch(() => {}); state.batch.stopAfter = true; render(); },
-  'batch-show': () => { set({ view: 'batch' }); loadHistory(); },
-  'batch-home': () => set({ ...leaveCurrent(), view: 'list', tab: 'programs' }),
+  'batch-stop-after': () => requestBatchStop(true),
+  'batch-show': () => showBatchSummary(state.batch.record),
+  'batch-recheck': () => showBatchSummary(state.batch.record),
+  'batch-home': () => { if (!state.busy) set({ ...leaveCurrent(), view: 'list', tab: 'programs' }); },
   'batch-open': async (el) => {
-    const seq = ++openSeq;
+    const b = state.batch, opId = el.dataset.id;
+    if (state.busy || !b?.summary?.items.some((it) => it.opId === opId && it.canOpen)) return;
+    const seq = ++openSeq, current = () => seq === openSeq && state.view === 'batch' && state.batch === b;
     let op;
-    try { op = await invoke('load_op', { opId: el.dataset.id }); } catch { if (seq === openSeq) set({ error: S.batchOpMissing }); return; }
-    if (seq !== openSeq) return;
+    try { op = await invoke('batch_operation', { id: b.record.id, opId }); }
+    catch { if (current()) showBatchSummary(b.record, S.batchOpMissing); return; }
+    if (!current()) return;
+    if (op?.id !== opId) { showBatchSummary(b.record, S.batchOpMissing); return; }
     if (op.items.length && op.status !== 'awaitingReview') { set({ op, plan: op.plan, view: 'result', closeInfo: null }); loadLocks(op); } else afterNative(op);
   },
-  'batch-continue': async () => {
-    const r = state.batch.record;
-    const ids = r.items.filter((i) => !i.opId && !i.skipped).map((i) => i.appId);
-    if (!r.endedMs) {
-      try { await invoke('batch_close', { id: r.id }); } catch (e) { fail(e); return; }
-      state.batchInterrupted = state.batchInterrupted.filter((x) => x.id !== r.id);
-    }
-    state.pick = new Set(ids);
-    batchPrepare(ids);
+  'batch-continue': () => {
+    const b = state.batch;
+    if (!b?.summary?.canContinue || state.busy) return;
+    const ids = b.summary.items.filter((i) => i.state === 'notStarted').map((i) => i.appId);
+    batchPrepare(ids, false, null, b.record);
   },
-  'batch-int-show': () => { set({ view: 'batch', batch: { phase: 'done', record: state.batchInterrupted[0] }, popover: false }); loadHistory(); },
-  'batch-int-close': () => {
+  'batch-int-show': () => { if (state.batchInterrupted.length && !state.busy) showBatchSummary(state.batchInterrupted[0]); },
+  'batch-int-close': async () => {
     const first = state.batchInterrupted[0];
-    invoke('batch_close', { id: first.id }).then(() => set({ batchInterrupted: state.batchInterrupted.slice(1) })).catch(fail);
+    if (!first || state.busy) return;
+    ++interruptedRequest;
+    set({ busy: true });
+    try {
+      await invoke('batch_close', { id: first.id });
+      set({ busy: false, batchInterrupted: state.batchInterrupted.filter((r) => r.id !== first.id) });
+    } catch (e) { fail(e); }
   },
 };
 
+let updateRequest = 0;
 async function checkUpdate(manual) {
+  if (state.updating || state.info.portable) return;
+  const request = ++updateRequest;
   const msg = (t) => { const el = $('#upmsg'); if (el) el.textContent = t; };
+  if (state.update) set({ update: null });
+  if (manual) msg(S.updateChecking);
   try {
-    const v = await invoke('update_check');
-    if (v) set({ update: v }); else if (manual) msg(S.upToDate);
-  } catch (e) { if (manual) msg(S.updateCheckFailed); }
+    const v = await invoke('update_check', { read: readKey(request) });
+    if (request !== updateRequest) return;
+    if (v) set({ update: v });
+    if (manual) msg(v ? '' : S.upToDate);
+  } catch { if (manual && request === updateRequest) msg(S.updateCheckFailed); }
 }
 
 async function installUpdate() {
-  set({ updating: true });
-  try { await invoke('update_install'); } catch (e) { set({ updating: false, error: errText(e) }); }
+  const version = state.update;
+  if (!version || state.info.portable || state.updating || state.busy || state.modal || state.op?.status === 'running') return;
+  set({ updating: true, busy: true, menu: false, popover: false });
+  try {
+    await invoke('update_install', { version, read: readKey(updateRequest) });
+    set({ updating: false, busy: false, update: null });
+  } catch (e) {
+    const retired = ['UPDATE_CHANGED', 'UPDATE_WITHDRAWN'].includes(String(e));
+    set({ updating: false, busy: false, update: retired ? null : version, error: errText(e) });
+    $(retired ? '[data-act=dismiss-error]' : '[data-act=update-install]')?.focus();
+  }
 }
 
 const MENU_ACTS = ['more-menu', 'res-menu', 'source-menu', 'sort-menu'];
@@ -4681,6 +4824,7 @@ async function uninstallFromList(id) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (state.updating) { e.preventDefault(); return; }
   if (e.key === 'Tab') { trapTab(e); return; }
   if (e.key === 'Escape') { escapeKey(e); return; }
   // the page must never reload (that would drop the state of a running operation) or open the browser's find bar
@@ -4754,6 +4898,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 T.event.listen('native-progress', (ev) => {
+  if (state.batch?.phase === 'running') return;
   state.procs = ev.payload;
   const el = $('#procs');
   if (el) el.innerHTML = state.procs.map((p) => esc(p.image)).join('<br>') || '…';
@@ -4789,12 +4934,38 @@ T.event.listen('finder-open', () => {
 
 T.event.listen('helper-state', (ev) => { set({ helper: ev.payload }); if (ev.payload.state === 'on') { bkReload(); if (state.view === 'list' && state.tab === 'startup') loadStartup(); if (state.view === 'list' && state.tab === 'browser') loadBrowser(); } });
 
-T.event.listen('batch-progress', (ev) => {
+function activeBatch(read) {
   const b = state.batch;
-  if (!b || b.phase !== 'running') return;
-  const { batch: record, current } = ev.payload;
-  if (current != null && current !== b.current) { state.elapsed = 0; state.procs = []; }
-  set({ batch: { ...b, record, current: current ?? b.current } });
+  return b?.phase === 'running' && read && read.page === b.read.page && read.seq === b.read.seq ? b : null;
+}
+async function requestBatchStop(after) {
+  const b = state.batch, key = after ? 'stopAfter' : 'stopRequested';
+  if (b?.phase !== 'running' || b[key] || b.stopRequested) return;
+  b[key] = true;
+  render();
+  try { await invoke(after ? 'batch_stop_after' : 'batch_stop_wait', { read: b.read }); }
+  catch (e) {
+    if (activeBatch(b.read)) { state.batch[key] = false; set({ error: errText(e) }); }
+  }
+}
+T.event.listen('batch-progress', (ev) => {
+  const { read, current, previous } = ev.payload, b = activeBatch(read);
+  if (!b || !Number.isInteger(current) || current <= b.current || current >= b.record.items.length) return;
+  if (previous?.appId === b.record.items[current - 1].appId) b.record.items[current - 1] = previous;
+  const prev = b.current, oldWait = b.wait;
+  Object.assign(b, { current, itemStarted: performance.now(), wait: 'checking', percent: null });
+  state.elapsed = 0;
+  state.procs = [];
+  refreshBatchActivity(b, prev, oldWait);
+});
+T.event.listen('batch-wait', (ev) => {
+  const { read, appId, phase, images, percent } = ev.payload, b = activeBatch(read);
+  if (!b || b.record.items[b.current].appId !== appId) return;
+  const pct = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : null;
+  const oldWait = b.wait;
+  Object.assign(b, { wait: phase, percent: pct });
+  state.procs = (images || []).map((image) => ({ image }));
+  refreshBatchActivity(b, b.current, oldWait);
 });
 
 appWindow.onResized?.(async () => {
@@ -4815,7 +4986,7 @@ appWindow.onResized?.(async () => {
   if (state.info.openPending) finderMap('finder_dropped', ''); // started by the Explorer menu: the path waits in the core
   if (!state.info.portable) checkUpdate(false); // a portable copy never updates itself
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});
-  invoke('batch_interrupted').then((b) => set({ batchInterrupted: b })).catch(() => {});
+  refreshInterrupted();
   // the sweep of backups unchanged for 90 days: a background call, so the window never waits for it (docs/backups.md "Retention")
   invoke('retention_run').then((r) => {
     bkReload();

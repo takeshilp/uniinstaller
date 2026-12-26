@@ -11,7 +11,8 @@ Environment variables do not survive between separate shell calls; set what a co
 The [mock window](ui-mocks.md) uses Python 3 and headless Edge. Node's built-in test runner checks the
 standalone UI modules. Use `npm.cmd` in PowerShell when local policy prevents running the npm script.
 See [snapshots](snapshots.md#checks), [views](program-views.md#checks) and [diagnostics](diagnostics.md#checks)
-for the isolated 0.20 checks. The Windows Sandbox lab is separate from the seeded development sandbox.
+for the isolated 0.20 checks. The [0.21 batch checks](batch-recovery.md#checks) include the timing harness and seeded window.
+The Windows Sandbox lab is separate from the seeded development sandbox.
 
 See [performance checks](performance.md#checks) for the offline UI timing page, disposable history and journal
 fixtures, and the read-only measurement of deferred icons and package sizes. Digest mode compares both the

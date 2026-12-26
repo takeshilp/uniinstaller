@@ -2,7 +2,7 @@
 //! a quiet command line, and `run_quiet` the only place that starts one. Nothing here asks for rights: the uninstaller's own manifest (or msiexec's
 //! `/qb-!` prompt) does, as in every other run.
 use super::*;
-use crate::native::{run_command, wait_msi_idle};
+use crate::native::run_command;
 use crate::quiet::msi_args;
 
 pub const QUIET_CHANGED: &str = "the command without windows changed after it was shown; look at it again";
@@ -69,10 +69,9 @@ pub(super) fn run_quiet(env: &Env, app: &InstalledApp, launch: &Launch, opts: &R
     if !names.is_empty() {
         return Err(running_error(&names));
     }
-    if launch.kind == Some(InstallerKind::Msi) && !wait_msi_idle(&opts.stop) && opts.stop.load(std::sync::atomic::Ordering::Relaxed) {
+    if launch.kind == Some(InstallerKind::Msi) && !opts.wait_for_msi() && opts.stop.load(std::sync::atomic::Ordering::Relaxed) {
         // "do not wait" pressed while another Windows Installer run goes on: nothing was started
-        let now = now_ms();
-        return Ok(NativeRun { started_ms: now, ended_ms: now, stopped_by_user: true, quiet: true, ..Default::default() });
+        return Ok(crate::native::cancelled(true));
     }
     let mut run = run_command(launch, &exe, &args, opts);
     run.quiet = true;

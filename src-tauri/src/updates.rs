@@ -1,0 +1,150 @@
+//! The second feed read can withdraw the displayed offer, but cannot replace what the user approved.
+use crate::read_job::{Key, Reads};
+use crate::{Res, lock, own_portable, update_guard, update_ready};
+use std::sync::Mutex;
+use tauri::{AppHandle, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+const CHANGED: &str = "UPDATE_CHANGED";
+
+#[derive(PartialEq)]
+struct Package {
+    version: String,
+    url: String,
+    signature: String,
+}
+
+impl From<&Update> for Package {
+    fn from(u: &Update) -> Self {
+        Self {
+            version: u.version.clone(),
+            url: u.download_url.to_string(),
+            signature: u.signature.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Offers {
+    shown: Mutex<Option<(Key, Package)>>,
+    installing: tokio::sync::Mutex<()>,
+}
+
+impl Offers {
+    fn confirm(&self, read: Key, version: &str, fresh: &Package) -> Res<()> {
+        if version != fresh.version
+            || !lock(&self.shown)
+                .as_ref()
+                .is_some_and(|(key, shown)| *key == read && shown == fresh)
+        {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+}
+
+async fn check(app: &AppHandle) -> Res<Option<Update>> {
+    app.updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_check(
+    app: AppHandle,
+    reads: State<'_, Reads>,
+    offers: State<'_, Offers>,
+    read: Key,
+) -> Res<Option<String>> {
+    update_guard(own_portable().is_some())?;
+    let flag = reads.updates.begin(read)?;
+    let result = check(&app).await?;
+    let mut shown = lock(&offers.shown);
+    flag.check()?;
+    *shown = result.as_ref().map(|u| (read, Package::from(u)));
+    Ok(result.map(|u| u.version))
+}
+
+// shortcut: the updater has no automatic rollback. Revisit after a tested recovery across journal versions.
+#[tauri::command]
+pub async fn update_install(
+    app: AppHandle,
+    reads: State<'_, Reads>,
+    offers: State<'_, Offers>,
+    read: Key,
+    version: String,
+) -> Res<()> {
+    let _exclusive = offers
+        .installing
+        .try_lock()
+        .map_err(|_| "operation in progress")?;
+    update_ready(&app)?;
+    let flag = reads.updates.follow(read).map_err(|_| CHANGED)?;
+    let Some(update) = check(&app).await? else {
+        return Err("UPDATE_WITHDRAWN".into());
+    };
+    offers.confirm(read, &version, &Package::from(&update))?;
+    flag.check().map_err(|_| CHANGED)?;
+    update_ready(&app)?;
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    // A long download can outlive the page or overlap a new helper, CLI, trace or queue.
+    flag.check().map_err(|_| CHANGED)?;
+    update_ready(&app)?;
+    update.install(bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_shown_release_of_the_current_page_can_be_downloaded() {
+        let offers = Offers::default();
+        let reads = Reads::default();
+        let page = reads.new_page();
+        let key =
+            |seq| serde_json::from_value(serde_json::json!({"page": page, "seq": seq})).unwrap();
+        let first = key(1);
+        let flag = reads.updates.begin(first).unwrap();
+        let package = || Package {
+            version: "2.0.0".into(),
+            url: "local-test".into(),
+            signature: "test".into(),
+        };
+        assert!(offers.confirm(first, "2.0.0", &package()).is_err());
+        *lock(&offers.shown) = Some((first, package()));
+        assert!(offers.confirm(first, "2.0.0", &package()).is_ok());
+        assert!(offers.confirm(key(2), "2.0.0", &package()).is_err());
+        assert!(offers.confirm(first, "1.0.0", &package()).is_err());
+        for changed in [
+            Package {
+                version: "3.0.0".into(),
+                ..package()
+            },
+            Package {
+                url: "other".into(),
+                ..package()
+            },
+            Package {
+                signature: "different".into(),
+                ..package()
+            },
+        ] {
+            assert_eq!(
+                offers.confirm(first, &changed.version, &changed),
+                Err(CHANGED.into())
+            );
+        }
+        let _held = offers.installing.try_lock().unwrap();
+        assert!(offers.installing.try_lock().is_err());
+        let next = reads.updates.begin(key(2)).unwrap();
+        assert!(flag.check().is_err());
+        reads.new_page();
+        assert!(next.check().is_err());
+    }
+}

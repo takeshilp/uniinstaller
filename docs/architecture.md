@@ -47,8 +47,16 @@ chooses a local directory, requests another preview or leaves the tool.
 The [secondary quarantine module](volume-quarantine.md) handles fixed NTFS drives outside the store volume.
 It journals a slot in the same manifest, flushes each move's outcome immediately and keeps the payload on its own drive.
 The following layout describes the primary store.
-`%LOCALAPPDATA%\uniinstaller-data` (sandbox: `<root>\data`): `operations\op-<ms>\manifest.json` (+ `.tmp`, synced then renamed) and `q\<n>_<name>`
-quarantine payloads; `plans\` and `reports\` exports (registry payloads and a revert's previous data stripped). Op ids match `^op-[0-9]{1,20}$`.
+`%LOCALAPPDATA%\uniinstaller-data` (sandbox `<root>\data`) holds `operations\op-<ms>\manifest.json` and `q\<n>_<name>`
+quarantine payloads. Exports in `plans\` and `reports\` omit registry payloads and previous revert data. Operation IDs match `^op-[0-9]{1,20}$`.
+
+`paths::write_record` publishes mutable manifests, settings, batch records, traces, startup changes and upgrade records.
+It expands the [long spelling of a short parent](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlongpathnamew),
+pins the directory, exclusively creates a sibling, checks both handle paths, flushes the bytes and renames by handle.
+A failed rename cleans up that same temporary file. Only a mutable record can request replacement.
+If the ordinary rename returns access denied, the [extended rename flags](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+let a shared reader finish on the previous bytes. The writer never requests a read-only attribute override.
+New reports, new batches, quarantine moves and restores keep their no-replacement rules.
 `operations\op-<ms>\lock` (created empty on first use) is the per-operation lock across processes (`ops::lock_op`): `OP_LOCK` of this process first, then an exclusive handle on that file
 (no sharing, a reparse point is not followed, released by the OS when the process dies). Every entry point that loads and saves an existing manifest takes it before the load: `run_native`, `record_native`,
 `scan_leftovers`, `apply`, `apply_seen`, `close_and_retry`, `remind_after_reboot`, `purge`, `restore`, `restore_items` and each operation of the retention sweep. Another window or helper holding it makes the caller retry
@@ -65,10 +73,11 @@ The quarantine folder `q` is deleted by a purge, by hand or by the start-up swee
 `settings.json` and `settings.lock` sit next to `operations\` in each store (`settings.rs`, docs/backups.md "Settings file"): the backups switch and period, written under the lock (tmp, `sync_all`, rename), read with one hard link, at most 64 KB, a link not followed; the sweep merges the two stores' files to the safer value. An older build ignores both.
 An elevated process uses `<ProgramData>\uniinstaller\<user SID>` instead (sandbox: `<root>\pstore`), created with an exact admin-only DACL; same layout inside. See docs/elevation.md.
 `traces\tr-<ms>.json` (sandbox: `<root>\data\traces`): one install trace journal each, ids `^tr-[0-9]{1,20}$`. Line 1 is
-`uniinstaller-trace <version> sha256:<hex>`, the rest is compact JSON and the hash covers exactly those bytes; written to `.tmp`, synced, renamed.
+`uniinstaller-trace <version> sha256:<hex>`. The rest is compact JSON and the hash covers exactly those bytes. The writer publishes both parts together.
 `trace::load` rejects a bad header, a newer header or schema, a checksum mismatch, invalid JSON and an id that differs from the file name. `trace::find_for` reads journals only where `ops::store_guard` allows (an elevated process: the protected store) and marks a journal whose kept previous value does not hash to its `before` as `Distrust::Altered` (docs/tracing.md).
 Journals are never deleted; the newest journal linked to a program supersedes older ones.
-`batches\b-<ms>.json` (sandbox: `<root>\data\batches`): one batch uninstall record each, ids `^b-[0-9]{1,20}$`, in the store of the process that ran it, never purged. See docs/batch.md.
+`batches\b-<ms>.json` (sandbox `<root>\data\batches`) holds one record per [batch](batch.md), IDs `^b-[0-9]{1,20}$`,
+in the store of the process that ran it. Records are never purged. See [recovery and reporting](batch-recovery.md).
 
 ## Program icons
 - `icon::source(app, env)`: the DisplayIcon file and index (`path[,index]`, negative = resource id) when it is a local existing file, else (Windows Installer programs) the `ProductIcon` of `Installer\Products\<squished product code>` (`msi::squish`, `Env.installer_products`: the machine's key, or the user's for a per-user program; the same local-file checks), else the uninstaller when it is an `.exe`

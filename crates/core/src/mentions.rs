@@ -20,7 +20,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
-use windows::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows::Win32::System::Registry::*;
 use windows::core::{PCWSTR, PWSTR};
 
@@ -1107,14 +1106,6 @@ fn run(env: &Env, ctx: &Ctx, measure: Option<&places::Rules>, limits: &Limits, c
 
 // ---------- spellings of the folder ----------
 
-fn long_name(p: &str) -> Option<String> {
-    let w = crate::wide(p);
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: `w` is NUL-terminated and the buffer is passed with its length.
-    let n = unsafe { GetLongPathNameW(PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
-    (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
-}
-
 /// The long spelling of an existing path and every mix of its long and 8.3 component names (at most `MAX_FORMS`; past four components with a distinct
 /// short name only all-long and all-short). None when no component has a distinct short name.
 pub(crate) fn forms_of(path: &Path) -> Option<PathForms> {
@@ -1171,7 +1162,7 @@ fn spellings(path: &Path, recorded: Option<&PathForms>) -> (Vec<String>, Vec<Str
             continue;
         }
         // a spelling that resolves now must resolve to this folder; one that does not resolve (the folder is gone) is kept
-        if long_name(f).is_some_and(|r| crate::paths::norm(Path::new(&r)) != crate::paths::norm(path)) {
+        if crate::paths::long_name(f).is_some_and(|r| crate::paths::norm(Path::new(&r)) != crate::paths::norm(path)) {
             dropped.push(f.clone());
         } else {
             forms.push(f.clone());

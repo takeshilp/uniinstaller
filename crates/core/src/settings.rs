@@ -8,7 +8,6 @@ use crate::{Error, Result, now_ms, ops};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs;
-use std::io::Write as _;
 use std::path::PathBuf;
 
 /// The shortest period the core takes (a hand edit or a later build); the GUI offers 30 and more.
@@ -195,12 +194,7 @@ pub fn set(env: &Env, seen_ms: u64, auto_delete: bool, days: u32, confirmed: boo
 }
 
 fn write_doc(env: &Env, doc: &Map<String, Value>) -> Result<()> {
-    let (file, tmp) = (path(env), env.data_dir.join("settings.json.tmp"));
-    let mut f = fs::File::create(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(doc)?.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, file)?;
+    crate::paths::write_record(&path(env), &[&serde_json::to_vec_pretty(doc)?])?;
     Ok(())
 }
 

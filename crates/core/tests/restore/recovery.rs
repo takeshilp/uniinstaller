@@ -293,6 +293,9 @@ fn restart_and_native_outcomes_follow_the_operation_not_unrelated_pending_rename
     op.native.as_mut().unwrap().launch_error = Some("failed".into());
     assert_eq!(describe(&op).native, NativeOutcome::LaunchFailed);
     assert_eq!(describe(&op).next, Next::CheckProgram);
+    op.native.as_mut().unwrap().launch_error = Some("no process handle".into());
+    assert_eq!(describe(&op).native, NativeOutcome::Unknown);
+    assert_eq!(describe(&op).next, Next::CheckProgram);
 }
 
 #[test]

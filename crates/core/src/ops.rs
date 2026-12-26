@@ -15,7 +15,6 @@ use crate::sysobj;
 use crate::trace;
 use crate::{Error, Result, now_ms};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
@@ -209,12 +208,7 @@ pub fn save(env: &Env, op: &Operation) -> Result<()> {
     };
     let dir = op_dir(env, &op.id);
     fs::create_dir_all(&dir).map_err(journal_error)?;
-    let tmp = dir.join("manifest.json.tmp");
-    let mut f = fs::File::create(&tmp).map_err(journal_error)?;
-    f.write_all(serde_json::to_string_pretty(op)?.as_bytes()).map_err(journal_error)?;
-    f.sync_all().map_err(journal_error)?;
-    drop(f);
-    fs::rename(&tmp, manifest_path(env, &op.id)).map_err(journal_error)?;
+    paths::write_record(&manifest_path(env, &op.id), &[&serde_json::to_vec_pretty(op)?]).map_err(journal_error)?;
     Ok(())
 }
 
@@ -795,10 +789,23 @@ fn native_runnable(op: &Operation) -> Result<()> {
 }
 
 pub fn run_native(env: &Env, op_id: &str, opts: &RunOptions) -> Result<Operation> {
+    run_native_inner(env, op_id, opts, None)
+}
+
+/// The UI and CLI keep the approved operation in memory. Recheck that exact launch under
+/// the same operation lock as dispatch, including quiet, manager and forced choices.
+pub fn run_confirmed_native(env: &Env, approved: &Operation, opts: &RunOptions) -> Result<Operation> {
+    run_native_inner(env, &approved.id, opts, Some(approved))
+}
+
+fn run_native_inner(env: &Env, op_id: &str, opts: &RunOptions, approved: Option<&Operation>) -> Result<Operation> {
     guard(env)?;
     valid_op_id(op_id)?;
     let _g = lock_op(env, op_id)?;
     let op = load_generic(env, op_id)?;
+    if approved.is_some_and(|a| a.created_ms != op.created_ms || a.app != op.app || a.launch != op.launch || a.forced != op.forced) {
+        return Err(Error(crate::batch::LIST_CHANGED.into()));
+    }
     // A package is removed through Windows' package manager, not by running a command (docs/store-apps.md, D11).
     if is_package_op(&op) {
         return package::remove_locked(env, op, opts.keep_data, opts);

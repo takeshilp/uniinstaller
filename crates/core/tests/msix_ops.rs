@@ -587,6 +587,11 @@ fn batch_with_packages() {
     let excluded: Vec<(&str, Option<&str>)> = entries.iter().map(|e| (e.app_id.as_str(), e.excluded.as_deref())).collect();
     assert_eq!(excluded, [(runtime.as_str(), Some("PKG_FRAMEWORK")), (id().as_str(), None), (system.as_str(), Some("PKG_SYSTEM"))]);
     let entry = entries.iter().find(|e| e.app_id == id()).unwrap();
+    use uni_core::batch::preview::{Interaction, Method, Quiet, Rights};
+    assert_eq!(entry.preview.method, Method::Store);
+    assert_eq!(entry.preview.quiet, Quiet::NotApplicable);
+    assert_eq!(entry.preview.interaction, Interaction::System);
+    assert_eq!(entry.preview.rights, Rights::CurrentUser);
     assert!(entry.launch.as_ref().and_then(|l| l.package_full_name.as_deref()) == Some(STORE_NOTES_FULL), "the confirmation binds the full name");
     let ids = vec![id()];
     let confirmed = uni_core::batch::confirmed(Some(entries.clone()), &ids).unwrap();

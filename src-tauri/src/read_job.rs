@@ -10,7 +10,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 const CANCELLED: &str = "READ_CANCELLED";
 
 /// Page numbers come from app_info. A reload may restart the JS counters and an older command may arrive late.
-#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Key {
     page: u64,
     seq: u64,
@@ -121,6 +121,8 @@ pub struct Reads {
     pub preview: Lane,
     pub history: Lane,
     pub diagnostics: Lane,
+    pub updates: Lane,
+    pub batch: Lane,
     pub inventories: Arc<Semaphore>,
     pub markers: Arc<Semaphore>,
     pub sizes: Arc<Semaphore>,
@@ -136,6 +138,8 @@ impl Default for Reads {
             preview: Lane::default(),
             history: Lane::default(),
             diagnostics: Lane::default(),
+            updates: Lane::default(),
+            batch: Lane::default(),
             // Leave room for one new inventory when an earlier Windows read is slow.
             inventories: Arc::new(Semaphore::new(2)),
             markers: Arc::new(Semaphore::new(1)),
@@ -149,7 +153,7 @@ impl Default for Reads {
 impl Reads {
     pub fn new_page(&self) -> u64 {
         let page = self.page.fetch_add(1, Ordering::Relaxed) + 1;
-        for lane in [&self.list, &self.preview, &self.history, &self.diagnostics] {
+        for lane in [&self.list, &self.preview, &self.history, &self.diagnostics, &self.updates, &self.batch] {
             lane.new_page(page);
         }
         page

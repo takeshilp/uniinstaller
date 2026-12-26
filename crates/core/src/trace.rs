@@ -24,7 +24,6 @@ use crate::safety::{RESERVED_SOFTWARE, protected_reason, registry_blocks, text_r
 use crate::{Error, Result, now_ms};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -547,13 +546,8 @@ pub fn save(env: &Env, j: &TraceJournal) -> Result<PathBuf> {
     let header = format!("{HEADER} {TRACE_SCHEMA} sha256:{}\n", sha256_hex(&body)?);
     let dir = traces_dir(env);
     fs::create_dir_all(&dir)?;
-    let (path, tmp) = (dir.join(format!("{}.json", j.id)), dir.join(format!("{}.json.tmp", j.id)));
-    let mut f = fs::File::create(&tmp)?;
-    f.write_all(header.as_bytes())?;
-    f.write_all(&body)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, &path)?;
+    let path = dir.join(format!("{}.json", j.id));
+    crate::paths::write_record(&path, &[header.as_bytes(), &body])?;
     Ok(path)
 }
 

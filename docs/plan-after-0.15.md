@@ -4,7 +4,8 @@ Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
 See [0.16 review](review.md), [0.17 recovery](recovery.md), [0.18 performance](performance.md),
-[0.19 quarantine](volume-quarantine.md) and the [0.20 checks](plan-validation.md#first-work-queue) for local development and verification.
+[0.19 quarantine](volume-quarantine.md), [0.20 checks](plan-validation.md#first-work-queue) and
+[0.21 batch recovery](batch-recovery.md) for local development and verification.
 These development milestones leave the published baseline unchanged.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
@@ -26,10 +27,10 @@ a large one needs a new trust boundary, storage contract or integration. They im
 | D | 0.18 | Faster interaction at scale, same decisions | P1 | Medium | [Local measurements and remaining checks](performance.md) |
 | E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | [Both stores verified in Windows Sandbox](lab-volumes.md) |
 | F | 0.20 | Compare inventories, save views and review a private report | P1 | Medium | Local checks passed for [F-1](snapshots.md#checks), [F-2](program-views.md#checks) and [F-3](diagnostics.md#checks). |
-| G | 0.21 | Predict and resume a batch safely | P1 | Medium | Stop rules and records exist |
+| G | 0.21 | Predict and resume a batch safely | P1 | Medium | [Local G-1 to G-3 checks](batch-recovery.md#checks) and [measured queue updates](batch-recovery.md#renderer-measurements) |
 | H | 0.22 | Understand startup changes, extension sources and window matches | P2 | Medium | Partly covered, new adapters need samples |
 | J | 0.23 | Decide support for each game launcher separately | P2 | Large | Steam tested, other launchers unmeasured |
-| K | 0.24 | Understand, install and verify an update | P1 | Medium | Version-only banner, old end-to-end check |
+| K | 0.24 | Understand, install and verify an update | P1 | Medium | [Offer binding repaired](bugs-audit.md#an-update-check-could-replace-the-approved-offer). Signed transition still open. |
 | Z | 1.0 candidate and stable | A tested compatibility and recovery promise | P0 | Large | Depends on the supported scope |
 
 P0 covers the proposed minimum for a stable build. P1 improves a central task. P2 expands coverage when its own evidence is ready.
@@ -202,6 +203,9 @@ and a seeded secret appears nowhere in the private report. A saved view or impor
 
 ## G. Predict batch outcomes
 
+Implemented locally. See [the queue contract](batch-recovery.md), [audit findings](bugs-audit.md) and
+[outstanding release checks](plan-validation.md#release-checks).
+
 **G-1. Before the queue.** Extend `batch::prepare` with one row per program for native method, quiet support, rights,
 possible interaction, shared components and restart uncertainty. Keep unknowns visible. Recheck the approved program and launch method at execution.
 
@@ -289,6 +293,7 @@ A release decision is separate from preparing this plan.
 The [overview](../README.md) covers A-3. See [review](review.md) for B, [recovery](recovery.md) for C and
 [performance](performance.md) for D. See [quarantine](volume-quarantine.md) and [lab results](lab-volumes.md) for E.
 [F-1](snapshots.md), [F-2](program-views.md) and [F-3](diagnostics.md) complete the local 0.20 milestone.
-Next is G-1 in 0.21, the read-only preview of what each queued program may require before starting.
+[G-1 through G-3](batch-recovery.md) complete the local 0.21 queue work. The
+[next direction](plan-validation.md#decisions-for-the-owner) is open. The update fix covers the existing confirmation only.
 Repeat D-1 after a normal reboot and on a second machine. Check physical display latency and screen reader behavior
 interactively. Retain the release and owner checks in the [validation plan](plan-validation.md#first-work-queue).

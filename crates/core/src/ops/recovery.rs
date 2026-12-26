@@ -81,6 +81,12 @@ fn native_outcome(op: &Operation) -> NativeOutcome {
     if n.uninstaller_missing {
         return Missing;
     }
+    if crate::native::untracked(n) {
+        return Unknown;
+    }
+    if crate::native::not_launched(n) {
+        return Stopped;
+    }
     if n.launch_error.is_some() {
         return LaunchFailed;
     }

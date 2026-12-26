@@ -21,11 +21,14 @@ pub struct EntryToken {
     pub excluded: Option<String>,
     pub via_manager: bool,
     pub hidden: Option<HiddenReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 impl EntryToken {
     pub fn of(e: &BatchEntry) -> EntryToken {
-        EntryToken { app_id: e.app_id.clone(), launch: e.launch.clone(), excluded: e.excluded.clone(), via_manager: e.via_manager, hidden: e.app.as_ref().and_then(|a| a.hidden) }
+        let identity = e.app.as_ref().and_then(|a| uni_core::batch::identity(a, e.via_manager).ok());
+        EntryToken { app_id: e.app_id.clone(), launch: e.launch.clone(), excluded: e.excluded.clone(), via_manager: e.via_manager, hidden: e.app.as_ref().and_then(|a| a.hidden), identity }
     }
 
     /// Whether a fresh entry is the one that was shown: the same program, exclusion, route and hidden kind, and the same command (a quiet queue's quiet
@@ -38,6 +41,7 @@ impl EntryToken {
             _ => false,
         };
         same_launch && self.app_id == live.app_id && self.excluded == live.excluded && self.via_manager == live.via_manager && self.hidden == live.hidden
+            && self.identity == live.identity && (live.launch.is_none() || live.identity.is_some())
     }
 }
 

@@ -99,6 +99,66 @@ fn a_token_of_another_program_or_an_edited_one_starts_nothing() {
 }
 
 #[test]
+fn batch_report_is_versioned_read_only_and_refuses_action_flags() {
+    let f = Fx::new();
+    let root = f.env.data_dir.parent().unwrap();
+    let call = |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_uni"))
+        .env("UNIINSTALLER_SANDBOX", root).args(args).output().unwrap();
+    let directory = f.env.data_dir.join("batches");
+    assert_eq!(call(&["batch", "b-99"]).status.code(), Some(1));
+    assert!(!directory.exists());
+    let prepared = batch::prepare(&f.env, &[NOTES.into(), "HKCU64:SandboxSuite".into()], false);
+    let mut b = batch::create(&f.env, &prepared, false, false).unwrap();
+    b.items[0].skipped = Some(batch::CHANGED.into());
+    batch::save(&f.env, &b).unwrap();
+    let file = directory.join(format!("{}.json", b.id));
+    let before = std::fs::read(&file).unwrap();
+    let r = call(&["batch", &b.id, "--json"]);
+    assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["reason"], "interrupted");
+    assert_eq!(json["items"][0]["state"], "skipped");
+    assert_eq!(json["items"][0]["reason"], "changed");
+    assert_eq!(json["items"][1]["state"], "notStarted");
+    assert_eq!(json["canContinue"], true);
+    assert!(!String::from_utf8_lossy(&r.stdout).contains("cmd.exe"));
+    let plain = call(&["batch", &b.id]);
+    assert!(plain.status.success() && String::from_utf8_lossy(&plain.stdout).contains("NotStarted"));
+    for bad in ["--elevate", "--seen", "--out", "--apply", "--json-extra"] {
+        assert_eq!(call(&["batch", &b.id, bad]).status.code(), Some(1));
+    }
+    assert_eq!(call(&["batch", "..\\b-1"]).status.code(), Some(1));
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+    assert_eq!(ops_count(&f), 0);
+    b.items[0].op_id = Some("op-1\nextra line".into());
+    batch::save(&f.env, &b).unwrap();
+    let malformed = call(&["batch", &b.id]);
+    let plain = String::from_utf8_lossy(&malformed.stdout);
+    assert!(malformed.status.success() && plain.contains("InvalidRecord"));
+    assert!(!plain.contains("extra line"));
+}
+
+#[test]
+fn reused_key_and_command_or_legacy_token_requires_a_new_preview() {
+    let f = Fx::new();
+    let mut c = f.ctx(false, &[]);
+    let tok = f.tok("approved.json");
+    let old = f.tok("legacy.json");
+    assert_eq!(code(flow::prepare(&mut c, &Opts { out: Some(tok.clone()), ..opts(&[NOTES]) })), 0);
+    let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&tok).unwrap()).unwrap();
+    data["entries"][0].as_object_mut().unwrap().remove("identity").unwrap();
+    std::fs::write(&old, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(old), ..opts(&[NOTES]) })), REFUSED);
+    let k = registry::create(&f.env.uninstall_roots[0].child("SandboxNotes"), KEY_ALL_ACCESS).unwrap();
+    registry::set_string(&k, "DisplayVersion", "replacement", false).unwrap();
+    assert_eq!(code(flow::uninstall(&mut c, &Opts { seen: Some(tok), ..opts(&[NOTES]) })), REFUSED);
+    assert_eq!(ops_count(&f), 0);
+    assert!(!f.env.data_dir.join("batches").exists());
+}
+
+#[test]
 fn a_changed_uninstall_command_is_refused_before_anything_starts() {
     let f = Fx::new();
     let mut c = f.ctx(false, &[]);

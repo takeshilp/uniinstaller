@@ -33,6 +33,11 @@ The controlled lifecycle fixture adds an install, update, move, ambiguous pair, 
 [F-3](diagnostics.md#checks) verifies the hostile-input boundary and byte equality of the preview and local file.
 All three paths also ran through a seeded Tauri development window. These checks do not authorize a release.
 
+The [0.21 checks](batch-recovery.md#checks) cover G-1 through G-3 and the
+[audit regressions](bugs-audit.md). The seeded window and CLI showed the same running and stopped queue.
+Only the untouched entries were eligible for new confirmation. At 2,000 rows the median synchronous wait
+update fell from 17.1 to 0.1 ms in the [offline harness](batch-recovery.md#renderer-measurements).
+
 ### A worked review example
 
 A legacy D2 fixture has five choices. A folder and a two-part package record are selected with a backup. A second-volume file is
@@ -179,6 +184,18 @@ The restore-point step did record a created point in `nsis-machine-svc`. The own
 The `20261220-035455` run of the original 0.15.0 assets passed four checks in a single guest session (37 seconds from launch through guest exit).
 It checked both package digests, versions, a visible Settings control and distinct profiles. It did not test a transition from a previous installation.
 
+**Local 0.21 trial, 2026-12-26.** The locked workspace passed 1,364 tests. Of 59 ignored tests, the sandbox helper
+and five fixture measurements also passed separately. Clippy with warnings denied, 19 Node tests, 29 Python tests,
+five PowerShell fixture checks, contrast checks and 1,253 assertions in 91 browser scenarios passed.
+The [dependency audit](bugs-audit.md#lockfile-evidence) had three warnings outside the Windows dependency tree.
+An isolated release-mode build retained 0.15.0 in all eight version entries. The unsigned NSIS payload matched
+the portable binaries after the expected GUI bundle marker change from `UNK` to `NSS`. Both were x64 without
+a `vcruntime140.dll` import. The ZIP had exactly two executables and the empty marker. Neither package was run on the host.
+
+Windows Sandbox was absent, so the 41-scenario lab and package windows have no new result. The machine also
+lacked local signing material and an authenticated GitHub CLI. The signed upgrade, Windows CI and the owner's
+interactive checks remain open. No version bump, tag or publication. Earlier guest results apply to their own builds only.
+
 1. For a change run relevant Rust tests, UI harness cases and any required guest scenarios. Include keyboard, forced colors,
    light, dark and transparent themes, reduced motion, narrow windows and 100 to 200% scaling for an interface change.
    Record failures with symptom, cause, fix and verification in the [appropriate area](bugs.md).
@@ -197,6 +214,10 @@ It checked both package digests, versions, a visible Settings control and distin
    A manual check beyond the supported scope may be deferred with its limitation documented. No agent elevates on the host.
 
 ## Decisions for the owner
+
+- **Next direction after G.** H covers startup history, browser reports and window matching. J needs approved launcher samples.
+  K covers update presentation, recovery and release staging. The audit fixed the existing offer check without selecting
+  a new integration or changing publication policy. Choose the next group and first release contents separately.
 
 - **Can the patch ride with 0.16?** Recommended if no urgent release is requested. Keep the existing public tag unchanged.
 - **Should a per-operation hold prevent expiry?** Recommend yes only when every supported writer respects it. Start with warnings.

@@ -60,19 +60,33 @@ fn timeout_does_not_kill() {
     std::thread::sleep(Duration::from_secs(4)); // let it finish so nothing outlives the test
 }
 
-#[test]
-fn stop_flag_returns_without_killing() {
+// Start the user's stop timer only after a live process has actually been observed.
+fn stop_after_launch(delay_ms: u64) -> (RunOptions, std::thread::JoinHandle<()>, Arc<AtomicUsize>) {
     let seen = Arc::new(AtomicUsize::new(0));
     let s2 = seen.clone();
-    let o = RunOptions { on_poll: Some(Box::new(move |p| { s2.fetch_max(p.len(), Ordering::SeqCst); })), ..opts() };
+    let (started, waiting) = std::sync::mpsc::sync_channel(1);
+    let mut o = opts();
+    o.on_poll = Some(Box::new(move |p| {
+        if !p.is_empty() && s2.fetch_max(p.len(), Ordering::SeqCst) == 0 {
+            started.try_send(()).unwrap();
+        }
+    }));
     let stop = o.stop.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
+    let th = std::thread::spawn(move || {
+        waiting.recv_timeout(Duration::from_secs(5)).expect("never saw a live process");
+        std::thread::sleep(Duration::from_millis(delay_ms));
         stop.store(true, Ordering::SeqCst);
     });
+    (o, th, seen)
+}
+
+#[test]
+fn stop_flag_returns_without_killing() {
+    let (o, th, seen) = stop_after_launch(300);
     let t = Instant::now();
     let run = run_uninstaller(&launch("/c ping -n 4 127.0.0.1 >nul"), &o);
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    th.join().unwrap();
     assert!(run.stopped_by_user);
     assert!(!run.timed_out);
     assert!(seen.load(Ordering::SeqCst) >= 1, "on_poll saw a live process");
@@ -172,6 +186,19 @@ fn each(n: usize) -> CaptureMode {
 }
 
 #[test]
+fn a_stop_while_preparing_skips_both_kinds_of_launch() {
+    let o = opts();
+    o.stop.store(true, Ordering::SeqCst);
+    for run in [
+        run_uninstaller(&launch("/c exit 0"), &o),
+        run_tool(&tool(&["/c", "exit 0"]), &o, each(50)),
+    ] {
+        assert!(run.stopped_by_user && run.processes.is_empty() && run.exit_code.is_none());
+        assert_eq!(uni_core::model::BatchRun::from(&run).wait, uni_core::model::BatchWait::NotLaunched);
+    }
+}
+
+#[test]
 fn a_tool_run_reports_the_exit_code_and_the_output() {
     let run = run_tool(&tool(&["/c", "echo hello & exit 3010"]), &opts(), each(1024));
     assert_eq!((run.exit_code, run.launch_error.as_deref(), run.quiet), (Some(3010), None, true));
@@ -212,14 +239,11 @@ fn a_tool_gets_the_environment_it_was_given_and_nothing_else_added() {
 
 #[test]
 fn the_stop_flag_stops_waiting_and_kills_nothing() {
-    let o = opts();
-    let stop = o.stop.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
-        stop.store(true, Ordering::Relaxed);
-    });
+    let (o, th, seen) = stop_after_launch(400);
     let t = Instant::now();
     let run = run_tool(&tool(&["/c", "ping -n 8 127.0.0.1 >nul"]), &o, each(1024));
     assert!(run.stopped_by_user && t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    th.join().unwrap();
+    assert!(seen.load(Ordering::SeqCst) >= 1 && run.processes.iter().any(alive));
     assert!(run.exit_code.is_none());
 }

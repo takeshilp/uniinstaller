@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Thin Tauri commands over `uni-core`. All logic lives in the core crate.
+mod batch_progress;
 mod diagnostics;
 mod finder;
 mod mention_slot;
 mod picker;
 mod read_job;
+mod updates;
 mod watchdog;
 
 use serde::Serialize;
@@ -96,13 +98,55 @@ fn clamp_to_work_area(w: &tauri::WebviewWindow) {
     }
 }
 
-/// The batch confirmation (what `batch_prepare` returned; the UI sends back only the ids), the "stop after this program" flag, and whether
+struct ShownBatch {
+    read: read_job::Key,
+    entries: Vec<BatchEntry>,
+    source: Option<batch::Resume>,
+    managers: bool,
+    via_helper: bool,
+}
+
+/// The batch confirmation (what `batch_prepare` returned; the UI sends back only the ids and generation), the "stop after this program" flag, and whether
 /// a queue runs (an update install is refused meanwhile).
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct BatchSlot {
-    shown: Arc<Mutex<Option<Vec<BatchEntry>>>>,
-    stop_after: Arc<AtomicBool>,
+    shown: Mutex<Option<ShownBatch>>,
+    active: Mutex<Option<(read_job::Key, BatchControls)>>,
     running: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Default)]
+struct BatchControls {
+    stop: Arc<AtomicBool>,
+    after: Arc<AtomicBool>,
+}
+
+impl BatchSlot {
+    fn controls(&self, read: read_job::Key) -> BatchControls {
+        let flags = BatchControls::default();
+        *lock(&self.active) = Some((read, flags.clone()));
+        flags
+    }
+
+    fn stop(&self, read: read_job::Key, after: bool) -> Res<()> {
+        let active = lock(&self.active);
+        let (_, flags) = active.as_ref().filter(|(key, _)| *key == read && self.running.load(Ordering::SeqCst))
+            .ok_or(batch::LIST_CHANGED)?;
+        let flag = if after { &flags.after } else { &flags.stop };
+        flag.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn confirm(&self, read: read_job::Key, ids: &[String], managers: bool, via_helper: bool, hidden_ok: bool) -> Res<(Vec<BatchEntry>, Option<batch::Resume>)> {
+        let mut shown = lock(&self.shown);
+        let current = shown.as_ref().filter(|v| v.read == read && v.managers == managers && v.via_helper == via_helper)
+            .ok_or(batch::LIST_CHANGED)?;
+        if !hidden_ok && current.entries.iter().any(|e| e.launch.is_some() && e.app.as_ref().is_some_and(|a| a.hidden.is_some())) {
+            return Err(batch::LIST_CHANGED.into());
+        }
+        let current = shown.take().ok_or(batch::LIST_CHANGED)?;
+        Ok((s(batch::confirmed(Some(current.entries), ids))?, current.source))
+    }
 }
 
 /// The Windows restore point asked for before the uninstalls that follow (docs/restore-point.md): the record the local route attaches to the operations
@@ -128,13 +172,6 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BatchProgress {
-    batch: Batch,
-    current: Option<usize>,
 }
 
 /// Why the protected store could not be opened in an elevated process (nothing is then changed).
@@ -1120,8 +1157,9 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
     let helper = helper.inner().clone();
     let pending = points.pending.clone();
     let flag = stop.0.clone();
-    flag.store(false, Ordering::SeqCst);
     blocking(move || {
+        let _native = s(batch::reserve(&env))?;
+        flag.store(false, Ordering::SeqCst);
         let progress = app.clone();
         let opts = RunOptions {
             stop: flag,
@@ -1153,7 +1191,7 @@ async fn uninstall(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
         }
         let op = attach_point(&env, &pending, &id, s(ops::begin(&env, &id, hidden_ok))?);
         s(shown_checks(&op, &quiet, &via))?;
-        s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
+        s(ops::run_confirmed_native(&env, &op, &opts)).map(|o| mark(o, protected))
     })
     .await
 }
@@ -1216,48 +1254,64 @@ fn stop_waiting(stop: State<StopFlag>) {
 
 /// Describes the ticked programs for the confirmation screen and remembers what was shown (read-only).
 #[tauri::command]
-async fn batch_prepare(env: State<'_, Env>, slot: State<'_, BatchSlot>, ids: Vec<String>, managers: Option<bool>) -> Res<Vec<BatchEntry>> {
+#[allow(clippy::too_many_arguments)]
+async fn batch_prepare(env: State<'_, Env>, other: State<'_, Other>, slot: State<'_, BatchSlot>, helper: State<'_, HelperSlot>, reads: State<'_, read_job::Reads>, read: read_job::Key, ids: Vec<String>, managers: Option<bool>, resume: Option<String>) -> Res<Vec<BatchEntry>> {
+    if slot.running.load(Ordering::SeqCst) {
+        return Err(batch::RUNNING.into());
+    }
+    let flag = reads.batch.begin(read)?;
     let env = env.inner().clone();
     let managers = managers.unwrap_or(false);
-    let entries = blocking(move || Ok(batch::prepare(&env, &ids, managers))).await?;
-    *lock(&slot.shown) = Some(entries.clone());
+    let via_helper = helper.connected();
+    let other = other.inner().clone();
+    let (source, entries) = flag.clone().run(&reads.inventories, move |_| match resume {
+        Some(id) => s(batch::prepare_remaining(&env, &other, &id, &ids, managers)).map(|(r, e)| (Some(r), e)),
+        None => Ok((None, batch::prepare(&env, &ids, managers))),
+    }).await?;
+    let mut shown = lock(&slot.shown);
+    flag.check()?;
+    if via_helper != helper.connected() {
+        return Err(batch::LIST_CHANGED.into());
+    }
+    *shown = Some(ShownBatch { read, entries: entries.clone(), managers, via_helper, source });
     Ok(entries)
 }
 
 /// The confirmed queue: each program's `begin` and uninstaller one after another (`batch::run`); progress goes out as `batch-progress` and
-/// the uninstaller's processes as `native-progress`. Only ids come back from the UI; they must be exactly the runnable ids that were shown.
+/// the uninstaller's observed states as `batch-wait`. Only the ids and generation come back from the UI, never commands.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, slot: State<'_, BatchSlot>, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<bool>, managers: Option<bool>) -> Res<Batch> {
-    let entries = s(batch::confirmed(lock(&slot.shown).take(), &ids))?;
+async fn batch_run(app: AppHandle, env: State<'_, Env>, other: State<'_, Other>, helper: State<'_, HelperSlot>, points: State<'_, PointSlot>, slot: State<'_, BatchSlot>, reads: State<'_, read_job::Reads>, read: read_job::Key, ids: Vec<String>, hidden_ok: bool, keep_data: Option<bool>, quiet: Option<bool>, managers: Option<bool>) -> Res<Batch> {
     if slot.running.swap(true, Ordering::SeqCst) {
         return Err(batch::RUNNING.into());
     }
     let running = Running(slot.running.clone());
+    let managers = managers.unwrap_or(false);
+    let via_helper = helper.connected();
+    reads.batch.follow(read).map_err(|_| batch::LIST_CHANGED)?;
+    let (entries, source) = slot.confirm(read, &ids, managers, via_helper, hidden_ok)?;
+    let other = other.inner().clone();
     let env = env.inner().clone();
     let protected = env.protected;
     let helper = helper.inner().clone();
     let pending = points.pending.clone();
-    let flag = stop.0.clone();
-    flag.store(false, Ordering::SeqCst);
-    let stop_after = slot.stop_after.clone();
-    stop_after.store(false, Ordering::SeqCst);
+    let BatchControls { stop: flag, after: stop_after } = slot.controls(read);
     blocking(move || {
         let _running = running;
-        let via_helper = helper.connected();
-        let poll = app.clone();
+        use batch_progress::{Phase, Reporter};
         let mut opts = RunOptions {
             stop: flag.clone(),
-            on_poll: Some(Box::new(move |p| {
-                let _ = poll.emit("native-progress", p.to_vec());
-            })),
             // a package of the queue keeps its data unless the confirmation said otherwise
             keep_data: keep_data.unwrap_or(true),
             ..Default::default()
         };
         let quiet = quiet.unwrap_or(false);
-        let mut b = s(batch::create(&env, &entries, quiet, managers.unwrap_or(false)))?;
+        let mut b = s(match source {
+            Some(source) => batch::continue_from(&env, &other, source, &entries, quiet, managers),
+            None => batch::create(&env, &entries, quiet, managers),
+        })?;
         let begin = |it: &BatchItem| {
+            Reporter::new(&app, read, it).phase(Phase::Preparing);
             if via_helper {
                 helper.op(&app, &Request::Begin { app_id: it.app_id.clone(), hidden_ok }).map_err(uni_core::Error)
             } else {
@@ -1266,21 +1320,25 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
         };
         let native = |it: &BatchItem, op: &Operation| {
             // a quiet queue runs the quiet command of the items that have one; the others show their own window; a manager item runs the manager's command
-            opts.quiet = quiet && op.launch.quiet.is_some();
+            opts.quiet = quiet && !it.via_manager && op.launch.quiet.is_some();
             opts.via_manager = it.via_manager;
+            if via_helper && !helper.connected() {
+                return Err(uni_core::Error(helper::LOST.into()));
+            }
+            let reporter = Reporter::new(&app, read, it);
+            reporter.watch(&mut opts, op);
             if via_helper && ops::is_package_op(op) {
                 // a package is removed by the helper itself, in one request (docs/store-apps.md, D11)
                 helper.op(&app, &Request::RemovePackage { op_id: op.id.clone(), keep_data: opts.keep_data }).map_err(uni_core::Error)
             } else if via_helper {
                 let run = ops::run_launch_op(&env, op, &opts)?;
+                reporter.phase(Phase::Recording);
                 helper.report_native(&app, op.id.clone(), run).map_err(uni_core::Error)
             } else {
-                ops::run_native(&env, &op.id, &opts).map(|o| mark(o, protected))
+                ops::run_confirmed_native(&env, op, &opts).map(|o| mark(o, protected))
             }
         };
-        let progress = |b: &Batch, current: Option<usize>| {
-            let _ = app.emit("batch-progress", BatchProgress { batch: b.clone(), current });
-        };
+        let progress = |b: &Batch, current: Option<usize>| batch_progress::advance(&app, read, b, current);
         s(batch::run(&env, &mut b, &flag, &stop_after, begin, native, progress))?;
         Ok(b)
     })
@@ -1288,8 +1346,13 @@ async fn batch_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
 }
 
 #[tauri::command]
-fn batch_stop_after(slot: State<BatchSlot>) {
-    slot.stop_after.store(true, Ordering::SeqCst);
+fn batch_stop_after(slot: State<BatchSlot>, read: read_job::Key) -> Res<()> {
+    slot.stop(read, true)
+}
+
+#[tauri::command]
+fn batch_stop_wait(slot: State<BatchSlot>, read: read_job::Key) -> Res<()> {
+    slot.stop(read, false)
 }
 
 /// winget's data for the program list: the installed version, its id and the upgrade it offers, per program id (docs/package-managers.md). Read-only;
@@ -1339,7 +1402,7 @@ async fn upgrade_record(env: State<'_, Env>, id: String) -> Res<Upgrade> {
     blocking(move || s(uni_core::manager::winget::load_upgrade(&env, &id))).await
 }
 
-/// Records that never ended, in this process's own store only (docs/batch.md shortcut 5); none while a queue runs.
+/// Interrupted and stopped records in the current store. Nothing is resumed automatically.
 #[tauri::command]
 async fn batch_interrupted(env: State<'_, Env>, slot: State<'_, BatchSlot>) -> Res<Vec<Batch>> {
     if slot.running.load(Ordering::SeqCst) {
@@ -1353,6 +1416,18 @@ async fn batch_interrupted(env: State<'_, Env>, slot: State<'_, BatchSlot>) -> R
 async fn batch_close(env: State<'_, Env>, id: String) -> Res<Batch> {
     let env = env.inner().clone();
     blocking(move || s(batch::close(&env, &id))).await
+}
+
+#[tauri::command]
+async fn batch_summary(env: State<'_, Env>, other: State<'_, Other>, id: String) -> Res<batch::Summary> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || s(batch::summary(&env, &other, &id))).await
+}
+
+#[tauri::command]
+async fn batch_operation(env: State<'_, Env>, other: State<'_, Other>, id: String, op_id: String) -> Res<Operation> {
+    let (env, other) = (env.inner().clone(), other.inner().clone());
+    blocking(move || s(batch::operation(&env, &other, &id, &op_id)).map(|(o, p)| mark(o, p))).await
 }
 
 /// Display-only data. Neither the persisted operation nor the helper's protocol contains these fields.
@@ -1734,9 +1809,10 @@ async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
     let protected = env.protected;
     let helper = helper.inner().clone();
     let flag = stop.0.clone();
-    flag.store(false, Ordering::SeqCst);
     let path = slot.get().take_for_run()?;
     blocking(move || {
+        let _native = uninstaller.as_ref().map(|_| s(batch::reserve(&env))).transpose()?;
+        flag.store(false, Ordering::SeqCst);
         let via_helper = helper.connected();
         // With rights the helper begins the operation (it re-checks the pick), so the record is protected from the start.
         let op = if via_helper {
@@ -1759,7 +1835,7 @@ async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
             let run = s(ops::run_launch(&env, &op.launch, &opts))?;
             return helper.report_native(&app, op.id, run);
         }
-        s(ops::run_native(&env, &op.id, &opts)).map(|o| mark(o, protected))
+        s(ops::run_confirmed_native(&env, &op, &opts)).map(|o| mark(o, protected))
     })
     .await
 }
@@ -1996,35 +2072,19 @@ fn update_guard(portable: bool) -> Res<()> {
     if portable { Err(PORTABLE_NO_UPDATE.into()) } else { Ok(()) }
 }
 
-/// The UI ignores errors here (offline, no release yet).
-#[tauri::command]
-async fn update_check(app: AppHandle) -> Res<Option<String>> {
-    use tauri_plugin_updater::UpdaterExt;
+fn update_ready(app: &AppHandle) -> Res<()> {
     update_guard(own_portable().is_some())?;
-    let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
-    Ok(u.map(|u| u.version))
-}
-
-/// On Windows the plugin launches the NSIS installer and exits the process itself.
-// shortcut: the updater has no rollback and its end-to-end check (0.1.0 -> 0.1.1) is manual,
-// add a rollback path if a broken release ever ships.
-#[tauri::command]
-async fn update_install(app: AppHandle, slot: State<'_, TraceSlot>, helper: State<'_, HelperSlot>, batch: State<'_, BatchSlot>, points: State<'_, PointSlot>) -> Res<()> {
-    use tauri_plugin_updater::UpdaterExt;
-    update_guard(own_portable().is_some())?;
-    if helper.connected() {
+    if app.state::<HelperSlot>().connected() {
         return Err("close the administrator session first".into());
     }
     // Between two programs of a batch `OP_LOCK` is free, so `is_busy()` alone would let an update kill the queue.
-    if ops::is_busy() || slot.get().session.is_some() || batch.running.load(Ordering::SeqCst) || points.creating.load(Ordering::SeqCst) {
+    if ops::is_busy() || app.state::<TraceSlot>().get().session.is_some()
+        || app.state::<BatchSlot>().running.load(Ordering::SeqCst) || app.state::<PointSlot>().creating.load(Ordering::SeqCst) {
         return Err("operation in progress".into());
     }
     // A second window, or a `uni.exe` of this install (it may be running a queue), would be killed or left on the old files by the installer.
     if uni_core::native::other_instance_running(&[]) {
         return Err("close the other Uniinstaller windows and uni.exe first".into());
-    }
-    if let Some(u) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? {
-        u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -2136,6 +2196,7 @@ fn main() {
         .manage(helper_slot)
         .manage(StopFlag(Arc::new(AtomicBool::new(false))))
         .manage(BatchSlot::default())
+        .manage(updates::Offers::default())
         .manage(PointSlot::default())
         .manage(TraceSlot(Mutex::new(TraceState::default())))
         .manage(ForceSlot(Mutex::new(ForceState::default())))
@@ -2253,8 +2314,11 @@ fn main() {
             batch_prepare,
             batch_run,
             batch_stop_after,
+            batch_stop_wait,
             batch_interrupted,
             batch_close,
+            batch_summary,
+            batch_operation,
             scan_leftovers,
             apply,
             lock_holders,
@@ -2303,8 +2367,8 @@ fn main() {
             trace_install,
             trace_finish,
             trace_cancel,
-            update_check,
-            update_install
+            updates::update_check,
+            updates::update_install
         ])
         .run(context)
         .expect("error while running the application");
@@ -2373,6 +2437,34 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    #[test]
+    fn a_stale_batch_or_another_route_cannot_consume_the_live_approval() {
+        let slot = BatchSlot::default();
+        let reads = read_job::Reads::default();
+        let page = reads.new_page();
+        let key = |seq| serde_json::from_value(serde_json::json!({"page": page, "seq": seq})).unwrap();
+        let first = reads.batch.begin(key(1)).unwrap();
+        let current = reads.batch.begin(key(2)).unwrap();
+        assert!(first.check().is_err());
+        *lock(&slot.shown) = Some(ShownBatch { read: key(2), entries: vec![], managers: true, via_helper: false, source: None });
+        for (seq, managers, via_helper) in [(1, true, false), (2, false, false), (2, true, true)] {
+            assert!(slot.confirm(key(seq), &[], managers, via_helper, false).is_err());
+        }
+        assert!(slot.confirm(key(2), &[], true, false, false).is_ok());
+        assert!(slot.confirm(key(2), &[], true, false, false).is_err());
+        reads.new_page();
+        assert!(current.check().is_err() && reads.batch.follow(key(2)).is_err());
+        slot.running.store(true, Ordering::SeqCst);
+        let first = slot.controls(key(1));
+        slot.stop(key(1), true).unwrap();
+        assert!(first.after.load(Ordering::SeqCst) && !first.stop.load(Ordering::SeqCst));
+        let second = slot.controls(key(2));
+        assert!(slot.stop(key(1), false).is_err());
+        assert!(!second.stop.load(Ordering::SeqCst) && !second.after.load(Ordering::SeqCst));
+        slot.stop(key(2), false).unwrap();
+        assert!(second.stop.load(Ordering::SeqCst) && !first.stop.load(Ordering::SeqCst));
+    }
 
     /// A sandbox environment on a fresh temp folder (no registry or sandbox seed is needed to route by manifest files).
     fn store_env(tag: &str) -> (Env, PathBuf) {

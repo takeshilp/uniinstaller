@@ -988,14 +988,8 @@ fn save_new(env: &Env, rec: &mut StartupChange) -> Result<()> {
 
 /// Rewrites the record of an existing id (the outcome), under the same lock.
 fn rewrite(env: &Env, rec: &StartupChange) -> Result<()> {
-    use std::io::Write;
     let dir = journal_dir(env);
-    let tmp = dir.join(format!("{}.new", rec.id));
-    let mut f = fs::File::create(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(rec)?.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, change_path(&dir, &rec.id))?;
+    crate::paths::write_record(&change_path(&dir, &rec.id), &[&serde_json::to_vec_pretty(rec)?])?;
     Ok(())
 }
 

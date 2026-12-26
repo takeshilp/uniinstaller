@@ -91,6 +91,8 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/portable.md`: portable mode (roadmap 3p): the `portable` marker contract, where each piece of data lives, the location rule for grants of rights, the zip, the window place, tests, shortcuts.
 - `docs/quiet.md`: quiet uninstall (roadmap 3e): the model, detection rules, the run and its checks, the quiet batch, GUI, measurements, lab, shortcuts.
 - `docs/batch.md`: batch uninstall: the queue and its stop rules, the confirmation binding, the batch record, crash and restart, GUI, shortcuts.
+- [Batch recovery](docs/batch-recovery.md) covers 0.21 previews, waiting, continuation, CLI reports and checks.
+- [Queue and update audit](docs/bugs-audit.md) records the verified 2026-12-26 regressions and fixes.
 - `docs/store-apps.md`: Store and MSIX packages (row 3a): the package read, kinds hidden or blocked, the sandbox stand-in, keep data, restore and reinstall, facts and guesses, measurements.
 - `docs/provisioned.md`: packages Windows installs for every new user (row 3a2): the `AppxAllUserStore` read, the provisioned-only hidden kind, "do not install for new users" (deprovision) and its undo, schema 4, the loss gate, the helper requests, the GUI, the lab scenario, the shortcuts.
 - `docs/redesign.md`: the owner's redesign specification (roadmap row R): layout, navigation, detail panel, removal steps, window sizes, three themes, colours, type, checks.

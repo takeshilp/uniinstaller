@@ -9,7 +9,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use windows::Wdk::Storage::FileSystem::{FileRenameInformation, NtSetInformationFile};
+use windows::Wdk::Storage::FileSystem::{FileRenameInformation, FileRenameInformationEx, NtSetInformationFile, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS};
 use windows::Win32::Foundation::{HANDLE, RtlNtStatusToDosError};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
@@ -28,6 +28,16 @@ fn strip_verbatim(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+/// Expand 8.3 components without accepting a junction's resolved target as the intended folder.
+pub(crate) fn long_name(p: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+    let w = crate::wide(p);
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `w` is NUL-terminated and the buffer is passed with its length.
+    let n = unsafe { GetLongPathNameW(windows::core::PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
 }
 
 /// Normal form for comparison only: separators, verbatim prefix, `.`/`..`, trailing `\`, lowercase.
@@ -625,21 +635,34 @@ fn final_name(f: &File, volume: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<Pa
 /// Renames the object `f` (opened with DELETE) into the folder `dir` as `name`, relative to that folder's handle: no path is resolved again, so a
 /// folder or link swapped into the path after `dir` was opened cannot redirect it. Never replaces (183), never copies across volumes (17).
 pub(crate) fn rename_into(f: &File, dir: &File, name: &OsStr) -> io::Result<()> {
+    rename_at(f, dir, name, false)
+}
+
+fn rename_at(f: &File, dir: &File, name: &OsStr, replace: bool) -> io::Result<()> {
     let name: Vec<u16> = name.encode_wide().collect();
     if name.is_empty() || name.iter().any(|&c| c == u16::from(b'\\') || c == u16::from(b'/')) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let head = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
     let len = (head + name.len() * 2).max(std::mem::size_of::<FILE_RENAME_INFO>()); // shorter is refused with 24
-    let mut buf = vec![0u64; len.div_ceil(8)]; // zeroed: Flags (ReplaceIfExists) is 0; 8-byte aligned for the HANDLE field
+    let mut buf = vec![0u64; len.div_ceil(8)]; // zeroed, 8-byte aligned for the HANDLE field
     let ri = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
     // SAFETY: `buf` holds at least `len` bytes and is aligned for FILE_RENAME_INFO; the name is copied within it; both handles are valid.
     let status = unsafe {
+        (*ri).Anonymous.ReplaceIfExists = replace;
         (*ri).RootDirectory = HANDLE(dir.as_raw_handle());
         (*ri).FileNameLength = (name.len() * 2) as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(), std::ptr::addr_of_mut!((*ri).FileName) as *mut u16, name.len());
         let mut iosb = IO_STATUS_BLOCK::default();
-        NtSetInformationFile(HANDLE(f.as_raw_handle()), &mut iosb, ri as *const _, len as u32, FileRenameInformation)
+        let status = NtSetInformationFile(HANDLE(f.as_raw_handle()), &mut iosb, ri as *const _, len as u32, FileRenameInformation);
+        // A shared reader of a mutable record can still have the old version open. Leave that
+        // handle on the old bytes. Never request replacement for a move, restore or new export.
+        if replace && status.0 < 0 && RtlNtStatusToDosError(status) == 5 {
+            (*ri).Anonymous.Flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+            NtSetInformationFile(HANDLE(f.as_raw_handle()), &mut iosb, ri as *const _, len as u32, FileRenameInformationEx)
+        } else {
+            status
+        }
     };
     if status.0 < 0 {
         // SAFETY: converts a status code; no memory is involved.
@@ -651,6 +674,24 @@ pub(crate) fn rename_into(f: &File, dir: &File, name: &OsStr) -> io::Result<()> 
 /// Publish a newly generated report only after the bytes are on disk. Pin the selected directory
 /// and use the same file handle for the location check, write, rename and any cleanup on error.
 pub(crate) fn write_new_report(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish(path, &path.with_extension("tmp"), &[bytes], false)
+}
+
+/// Only for our own mutable records, never for a quarantine move, restore or a new export.
+/// A fresh, exclusively opened sibling avoids truncating a linked temp or sharing a writer's file.
+pub(crate) fn write_record(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // An 8.3 TEMP is common on Windows. The handle checks below still reject redirected folders.
+    let expanded = path.parent().and_then(Path::to_str).filter(|s| s.contains('~'))
+        .and_then(long_name).and_then(|dir| path.file_name().map(|name| Path::new(&dir).join(name)));
+    let path = expanded.as_deref().unwrap_or(path);
+    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".uni-{:x}-{:x}-{token:x}.tmp", std::process::id(), crate::now_ms()));
+    publish(path, &tmp, parts, true)
+}
+
+fn publish(path: &Path, tmp: &Path, parts: &[&[u8]], replace: bool) -> io::Result<()> {
     use std::io::Write;
     use windows::Win32::Foundation::GENERIC_WRITE;
 
@@ -660,16 +701,17 @@ pub(crate) fn write_new_report(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if info(&dir)?.dwFileAttributes & REPARSE_ATTR != 0 || norm(&final_path(&dir)?) != norm(parent) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let tmp = path.with_extension("tmp");
     let mut f = fs::OpenOptions::new().create_new(true).write(true).share_mode(0)
-        .access_mode(GENERIC_WRITE.0 | READ_ATTRIBUTES | DELETE).open(&tmp)?;
+        .access_mode(GENERIC_WRITE.0 | READ_ATTRIBUTES | DELETE).open(tmp)?;
     let mut publish = || {
-        if norm(&final_path(&f)?) != norm(&tmp) {
+        if norm(&final_path(&f)?) != norm(tmp) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        f.write_all(bytes)?;
+        for bytes in parts {
+            f.write_all(bytes)?;
+        }
         f.sync_all()?;
-        rename_into(&f, &dir, name)
+        rename_at(&f, &dir, name, replace)
     };
     let result = publish();
     if result.is_err() {
@@ -1312,6 +1354,31 @@ mod tests {
         make_junction(&link, &dir).unwrap();
         assert!(write_new_report(&link.join("elsewhere.csv"), b"no").is_err());
         assert_eq!(entries(&dir), 1);
+    }
+
+    #[test]
+    fn replacing_a_record_preserves_readers_and_never_redirects_or_overwrites_an_export() {
+        use std::io::Read;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("store");
+        fs::create_dir(&dir).unwrap();
+        let record = dir.join("settings.json");
+        write_record(&record, &[b"old"]).unwrap();
+        let mut reader = File::open(&record).unwrap();
+        write_record(&record, &[b"n", b"ew"]).unwrap();
+        let mut old = String::new();
+        reader.read_to_string(&mut old).unwrap();
+        assert_eq!(old, "old");
+        let canonical = canonical(&record).unwrap();
+        assert!(write_new_report(&canonical, b"export").is_err());
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&record).unwrap();
+        assert!(write_record(&record, &[b"locked"]).is_err());
+        drop(held);
+        let link = t.path().join("alias");
+        make_junction(&link, &dir).unwrap();
+        assert!(write_record(&link.join("settings.json"), &[b"redirected"]).is_err());
+        assert_eq!(fs::read(&record).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]

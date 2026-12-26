@@ -1293,6 +1293,36 @@
     return { ...result, liftable: result.plan.candidates.filter((r) => r.blocks.length && !r.blocks.some((b) =>
       ['otherVolume', 'nonCanonicalPath'].includes(b.code))).map((r) => r.id) };
   };
+  const updateCalls = [], updateReads = [], installs = [];
+  const queueReads = [], queueStarts = [];
+  const queueStops = [];
+  if (is('batchwaitsb', 'batchwaitlight')) {
+    handlers.batch_run = (args) => { queueStarts.push(args); return never(); };
+    for (const cmd of ['batch_stop_after', 'batch_stop_wait', 'stop_waiting']) handlers[cmd] = (args) => queueStops.push({ cmd, args });
+  }
+  if (is('batch21sb', 'batch21light')) {
+    const prepare = handlers.batch_prepare;
+    handlers.batch_prepare = (args) => {
+      queueReads.push(args);
+      return prepare(args).map((e) => {
+        const hidden = e.appId === 'HKCU64:b';
+        const app = { ...e.app, ...(hidden ? { hidden: 'systemComponent', sharedComponent: true } : {}) };
+        const launch = { ...e.launch, ...(hidden ? { quiet: { from: 'registered', args: '/QUIET' } } : {}) };
+        const preview = { method: hidden ? 'nsis' : 'uninstaller', quiet: hidden ? 'available' : 'notOffered',
+          rights: hidden ? 'mayPrompt' : 'unknown', restart: hidden ? 'possible' : 'unknown', interaction: 'installer',
+          sharedHint: hidden, packageWarning: false };
+        return { ...e, app, launch, preview };
+      });
+    };
+    handlers.batch_run = (args) => { queueStarts.push(args); return batchRecord; };
+  }
+  if (is('updatechecksb')) {
+    handlers.update_check = (args) => new Promise((resolve) => updateReads.push({ args, resolve }));
+    handlers.update_install = (args) => {
+      updateCalls.push(args);
+      return new Promise((resolve, reject) => installs.push({ resolve, reject }));
+    };
+  }
   const diagCalls = [], diagPending = [], diagSaves = [];
   function diagnosticText(version) {
     const gap = is('diagnostic20gap', 'diagnostic20sb');
@@ -1424,6 +1454,59 @@
   }
   // Older fixtures predate selective restore. The real backend stamps every record.
   op.items.forEach((i, k) => { i.atMs ??= op.createdMs + k + 1; });
+  let latestQueue;
+  const makeSummary = (record) => ({ id: record.id, version: 1, reason: record.stopped?.type || 'finished', canContinue: false,
+    items: record.items.map((it) => ({ ...it, state: it.skipped ? 'skipped' : it.status ? 'completed' : it.opId ? 'uncertain' : 'notStarted',
+      reason: it.skipped ? 'skipped' : it.status ? 'recorded' : it.opId ? 'noResult' : 'notStarted', canOpen: !!it.status && !!it.opId })) });
+  const originalQueue = handlers.batch_run;
+  handlers.batch_run = async (args) => { latestQueue = await originalQueue(args); return latestQueue; };
+  handlers.batch_summary = () => makeSummary(latestQueue || batchRecord);
+  handlers.batch_operation = ({ opId }) => handlers.load_op({ opId });
+  const resumed = { reads: 0, closed: [], opened: [], starts: [], prepared: [], scanned: [] };
+  if (is('batchresumesb', 'batchresumelight', 'batchresumeerrorsb')) {
+    const suspended = { id: 'b-41', createdMs: 1710000000000, stopped: { type: 'stillRunning' }, endedMs: 1710000200000, quiet: true, managers: true, items: [
+      { appId: 'HKCU64:z', name: 'Reader', opId: 'op-100', status: 'partiallyCompleted', run: { restartFinishes: 3 } },
+      { appId: 'HKCU64:y', name: '<img id=unsafe>', skipped: 'the program is no longer in the list' },
+      { appId: 'HKCU64:x', name: 'Wait', opId: 'op-102', status: 'running' },
+      { appId: 'HKCU64:b', name: 'Blue Notes' }, { appId: 'HKCU64:a', name: 'Audio Studio' },
+    ] };
+    const older = { ...suspended, id: 'b-31' };
+    handlers.batch_interrupted = () => latestQueue ? [older] : [suspended, older].filter((r) => !resumed.closed.includes(r.id));
+    handlers.batch_close = ({ id }) => { resumed.closed.push(id); return suspended; };
+    handlers.batch_summary = ({ id }) => {
+      if (latestQueue && id === latestQueue.id) return makeSummary(latestQueue);
+      const report = makeSummary(id === older.id ? older : suspended);
+      const step = ++resumed.reads;
+      if (is('batchresumeerrorsb') && step === 1) throw Error('unavailable');
+      if (is('batchresumeerrorsb') && step === 2) return { ...report, version: 2, canContinue: true };
+      if (is('batchresumeerrorsb') && step === 3) return { ...report, id: older.id, canContinue: true };
+      if (is('batchresumeerrorsb') && step === 4) {
+        report.items[1].state = 'newState';
+        return { ...report, canContinue: true };
+      }
+      if (is('batchresumeerrorsb') && step === 5) {
+        Object.assign(report.items[1], { state: 'uncertain', reason: 'invalidRecord' });
+        return report;
+      }
+      Object.assign(report.items[2], step === 1 ? { state: 'running', reason: 'timedOut', canOpen: false }
+        : step === 2 ? { state: 'uncertain', reason: 'noResult', canOpen: false } : { state: 'stopped', reason: 'waitEnded', canOpen: true });
+      report.canContinue = step > 2;
+      return report;
+    };
+    const prep = handlers.batch_prepare;
+    handlers.batch_prepare = (args) => {
+      resumed.prepared.push(args);
+      if (is('batchresumeerrorsb')) throw Error('the list changed; look at it again');
+      return prep(args);
+    };
+    handlers.batch_run = (args) => {
+      resumed.starts.push(args);
+      latestQueue = { id: 'b-42', endedMs: 1710000500000, items: args.ids.map((appId) => ({ appId, name: appId, skipped: 'the program is no longer in the list' })) };
+      return latestQueue;
+    };
+    handlers.batch_operation = (args) => { resumed.opened.push(args); throw Error('unavailable'); };
+    for (const cmd of ['scan_leftovers', 'apply']) handlers[cmd] = () => { resumed.scanned.push(cmd); };
+  }
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
     window: { getCurrentWindow: () => ({ onResized: async () => {}, isMaximized: async () => false, minimize() {}, close() {}, toggleMaximize() {} }) },
@@ -1442,6 +1525,170 @@
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {
     await wait(250);
+    if (['batchresumesb', 'batchresumelight', 'batchresumeerrorsb'].includes(s)) {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const button = (cmd) => q('[data-act="' + cmd + '"]');
+      const act = async (cmd) => { if (!button(cmd)) throw Error('no button ' + cmd); await click('[data-act="' + cmd + '"]'); await wait(140); };
+      try {
+        await act('batch-int-show');
+        if (s === 'batchresumeerrorsb') {
+          for (const why of ['failed', 'unknown version', 'different id', 'unknown state']) {
+            ok(why + ' report grants no action', !button('batch-continue') && !button('batch-open'));
+            await act('batch-recheck');
+          }
+          const uncertain = q('[data-state=uncertain]')?.textContent || '';
+          ok('contradictory skip shows the journal disagreement', /противоречат/.test(uncertain) && !/Пропущена/.test(uncertain) && !button('batch-continue'));
+          await act('batch-recheck');
+          await act('batch-continue');
+          ok('failed preparation leaves the original queue untouched', !!button('batch-recheck') && !resumed.closed.length && !resumed.starts.length);
+          await act('batch-home'); await act('batch-int-close');
+          ok('dismiss closes only the clicked id', resumed.closed.join() === 'b-41' && !!button('batch-int-show'));
+        } else {
+          ok('the interrupted queue opens without a scan, close, launch or preparation', !resumed.opened.length && !resumed.scanned.length && !resumed.closed.length && !resumed.prepared.length && !resumed.starts.length);
+          ok('completed, skipped, running and untouched rows are distinct', [...document.querySelectorAll('.batchresult')].map((r) => r.dataset.state).join() === 'completed,skipped,running,notStarted,notStarted');
+          ok('no running operation or markup is actionable', !q('#unsafe') && !button('batch-continue') && !q('[data-act="batch-open"][data-id="op-102"]'));
+          ok('a partial operation and its pending files stay visible', !!q('[data-state=completed] .pill') && /файлами \(3\)/.test(q('#main').textContent));
+          ok('summary fits the viewport', q('#main').scrollWidth <= q('#main').clientWidth + 1);
+          await act('batch-recheck');
+          ok('uncertain is not the same as never started', !!q('[data-state=uncertain]') && !button('batch-continue'));
+          if (s === 'batchresumelight') return;
+          await act('batch-recheck');
+          ok('a verified end enables a new confirmation only', !!q('[data-state=stopped]') && !!button('batch-continue') && !resumed.prepared.length);
+          ok('the top warning no longer contradicts a verified end', !/возможно, ещё работает/.test(q('#main').textContent));
+          await act('batch-open');
+          ok('a missing operation is handled without touching a different program', resumed.opened[0].opId === 'op-100' && resumed.opened[0].id === 'b-41' && !resumed.scanned.length);
+          await act('batch-continue');
+          ok('new preview includes only the untouched suffix with defaults', resumed.prepared[0].ids.join() === 'HKCU64:b,HKCU64:a' && resumed.prepared[0].resume === 'b-41' && !resumed.prepared[0].managers && !!button('batch-run') && !resumed.starts.length);
+          await act('batch-back');
+          ok('cancel returns to the intact interruption', !!button('batch-continue') && !resumed.closed.length && !resumed.starts.length);
+          await act('batch-continue');
+          await click('[data-act="batch-move"][data-dir="1"][data-id="HKCU64:b"]'); await wait(120);
+          ok('the parent binding survives reordering', resumed.prepared.at(-1).resume === 'b-41');
+          await act('batch-run');
+          ok('only the final click launches one newly bound queue', resumed.starts.length === 1 && resumed.starts[0].ids.join() === 'HKCU64:a,HKCU64:b' && !resumed.starts[0].quiet && !resumed.starts[0].hiddenOk && resumed.starts[0].keepData && !resumed.closed.length && !resumed.scanned.length);
+        }
+      } catch (e) { ok('queue recovery ' + e, false); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
+    if (s === 'batchwaitsb' || s === 'batchwaitlight') {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const act = (cmd) => click('[data-act="' + cmd + '"]');
+      try {
+        await act('pick-start');
+        for (const id of ['b', 'a', 'c']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]');
+        await act('batch-prepare'); await wait(180); await act('batch-run'); await wait(160);
+        const { read, ids } = queueStarts[0];
+        const phase = (appId, value, data) => emit('batch-wait', { read, appId, phase: value, ...data });
+        const status = () => q('#batchwait').textContent;
+        const farRow = q('#batchrows .child:last-child'), stop = q('[data-act="batch-stop-after"]');
+        stop.focus();
+        ok('checking precedes any claim that a process exists', /Сверяем/.test(status()) && !q('#procs'));
+        phase(ids[0], 'windowsInstaller');
+        ok('Windows Installer is a distinct wait', /Windows Installer/.test(status()));
+        phase(ids[0], 'winget');
+        ok('the winget reader is visible', /winget/.test(status()));
+        phase(ids[0], 'window', { images: ['<img id=unsafe>', 'fixture.exe'] });
+        ok('the observed window names only tracked processes as text', /Обнаружено окно/.test(status()) && !q('#unsafe') && /fixture.exe/.test(q('#procs').textContent));
+        phase(ids[0], 'launcher');
+        ok('the hand-off waits for Steam, not for process exit', /Steam/.test(status()) && !q('#procs'));
+        phase(ids[0], 'package', { percent: 42 });
+        ok('only Windows supplies package progress', /42/.test(status()));
+        await wait(1050);
+        ok('the two clocks tick', q('#elapsed').textContent !== '0:00' && q('#batchtotal').textContent !== '0:00');
+        const previous = { appId: ids[0], name: 'Audio', status: 'failed', run: { rebootRequired: true, endedMs: 2000 } };
+        emit('batch-progress', { read, current: 1, previous });
+        ok('a restart request survives a failed uninstall', /Запрошена перезагрузка/.test(q('#main').textContent));
+        ok('only the item clock resets', q('#elapsed').textContent === '0:00' && q('#batchtotal').textContent !== '0:00');
+        phase(ids[1], 'processes', { images: ['new.exe'] });
+        phase(ids[0], 'window', { images: ['old.exe'] });
+        phase(ids[1], 'window', { read: { ...read, page: 0 } });
+        emit('native-progress', [{ image: 'unrelated.exe' }]);
+        emit('batch-progress', { read, current: 0 });
+        ok('a previous program, page and unrelated wait cannot overwrite the row', q('#procs').textContent === 'new.exe' && /процессов/.test(status()));
+        ok('both stops have an accessible explanation', q('#after-note') && q('#wait-note') && q('[data-act="stop-wait"]').getAttribute('aria-describedby') === 'wait-note');
+        ok('the waiting controls fit the viewport', q('#main').scrollWidth <= q('#main').clientWidth + 1);
+        ok('progress preserves the focused stop button and unrelated rows', document.activeElement === stop && farRow && farRow === q('#batchrows .child:last-child'));
+        if (s === 'batchwaitlight') return;
+        await act('batch-stop-after'); await wait(60);
+        ok('stop after does not end the wait', queueStops.length === 1 && queueStops[0].cmd === 'batch_stop_after' && queueStops[0].args.read.seq === read.seq && !q('[data-act="stop-wait"]').disabled);
+        await act('stop-wait'); await wait(60);
+        ok('ending the wait never invokes a process close', queueStops.length === 2 && queueStops[1].cmd === 'batch_stop_wait' && q('[data-act="stop-wait"]').disabled);
+      } catch (e) { ok('queue progress ' + e, false); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
+    if (s === 'batch21sb' || s === 'batch21light') {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const act = (cmd) => click('[data-act="' + cmd + '"]');
+      try {
+        await act('pick-start');
+        for (const id of ['b', 'a']) await click('[data-act="pick"][data-id="HKCU64:' + id + '"]');
+        await act('batch-prepare'); await wait(240);
+        const row = (id) => q('#batchlist [data-act="brow"][data-id="HKCU64:' + id + '"]');
+        const label = (id) => row(id).textContent;
+        ok('every row has a forecast, no operation has started', q('#batchlist').querySelectorAll('.batchfacts').length === 2 && !queueStarts.length);
+        ok('the forecast marks possible rights and restart', /NSIS/.test(label('b')) && /запрос прав/.test(label('b')) && /перезагрузка возможна/.test(label('b')));
+        ok('absence of evidence stays explicit', /тихий режим не найден/.test(label('a')) && /неизвестно, потребуется ли перезагрузка/.test(label('a')));
+        ok('a shared hidden component still blocks Run', /общий компонент/.test(label('b')) && q('[data-act="batch-run"]').disabled);
+        ok('row text fits the window', q('#batchlist').scrollWidth <= q('#batchlist').clientWidth + 1);
+        if (s === 'batch21light') return;
+        await act('batch-quiet'); await act('batch-hidden-ok');
+        ok('quiet changes only an eligible command', label('b').includes('/QUIET') && !label('a').includes('/QUIET') && !q('[data-act="batch-run"]').disabled);
+        await click('[data-act="batch-move"][data-dir="1"][data-id="HKCU64:b"]'); await wait(160);
+        ok('a fresh list requires fresh consent', !q('[data-act="batch-hidden-ok"]').checked && q('[data-act="batch-run"]').disabled);
+        ok('stale approvals do not survive a reorder', queueReads[1].read?.seq > queueReads[0].read?.seq && !queueStarts.length);
+        emit('helper-state', { state: 'on', version: 'test' }); await wait(80);
+        ok('a changed helper requires a new preview', !!q('[data-act="batch-refresh"]') && q('[data-act="batch-run"]').disabled);
+        if (q('[data-act="batch-refresh"]')) await act('batch-refresh');
+        await wait(180);
+        if (!q('[data-act="batch-hidden-ok"]').checked) await act('batch-hidden-ok');
+        await act('batch-run'); await wait(250);
+        ok('run consumes just the latest order and page', queueStarts.length === 1 && queueStarts[0].ids.join() === 'HKCU64:a,HKCU64:b'
+          && queueStarts[0].read?.page === 1 && queueStarts[0].read?.seq === queueReads.at(-1).read?.seq);
+      } catch (e) { ok('queue preview ' + e, false); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
+    if (s === 'updatechecksb') {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const text = () => q('#banner').textContent;
+      const act = (cmd) => click('[data-act="' + cmd + '"]');
+      try {
+        await act('settings'); await act('check-update');
+        ok('a manual check can supersede the startup request', updateReads.length === 2);
+        updateReads[1].resolve('1.2.3'); await wait(60);
+        updateReads[0].resolve('1.2.2'); await wait(60);
+        ok('a stale response cannot replace the newest offer', text().includes('1.2.3') && !text().includes('1.2.2'));
+        await act('update-install');
+        ok('only the displayed version can be requested', updateCalls.length === 1 && updateCalls[0]?.version === '1.2.3'
+          && JSON.stringify(updateCalls[0].read) === JSON.stringify(updateReads[1].args.read));
+        ok('an active install prevents conflicting controls', q('#main').inert && q('#sidebar').inert);
+        ok('other banners and the appearance panel cannot change state mid-install', q('#banner').inert && q('[data-act=look]').disabled);
+        ok('a pending undo cannot change startup settings while updating', q('#toast').inert);
+        installs[0].reject('UPDATE_CHANGED'); await wait(80);
+        ok('a changed release needs a fresh check and a new click', !q('[data-act=update-install]') && !q('#main').inert && updateCalls.length === 1);
+        ok('the refusal restores banner and title bar actions', !q('#banner').inert && !q('[data-act=look]').disabled);
+        if (!q('[data-act=check-update]')) await act('settings');
+        await act('check-update');
+        updateReads.at(-1).resolve('1.2.4'); await wait(80);
+        await act('update-install');
+        installs[1].reject('UPDATE_WITHDRAWN'); await wait(60);
+        ok('a withdrawn offer cannot leave a permanent download banner', !text().includes('Скачиваем') && !q('[data-act=update-install]') && !q('#main').inert);
+        if (!q('[data-act=check-update]')) await act('settings');
+        await act('check-update'); updateReads.at(-1).resolve('1.2.5'); await wait(60);
+        await act('update-install'); installs[2].reject('operation in progress'); await wait(60);
+        ok('a temporary refusal leaves the same version retryable', text().includes('1.2.5') && !q('[data-act=update-install]').disabled);
+        await act('update-install'); installs[3].resolve(null); await wait(60);
+        ok('returning from the installer always clears the busy screen', !q('#main').inert && !q('[data-act=update-install]'));
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
     if (s.startsWith('diagnostic20')) {
       const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
       const q = (selector) => document.querySelector(selector);
