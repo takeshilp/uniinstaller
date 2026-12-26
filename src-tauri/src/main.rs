@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Thin Tauri commands over `uni-core`. All logic lives in the core crate.
+mod diagnostics;
 mod finder;
 mod mention_slot;
 mod picker;
@@ -2145,6 +2146,7 @@ fn main() {
         .manage(SigSlot::default())
         .manage(OrphanSlot::default())
         .manage(MentionSlot::default())
+        .manage(diagnostics::Previews::default())
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
         .manage(read_job::Reads::default())
@@ -2199,6 +2201,9 @@ fn main() {
             snapshot_create,
             snapshot_inspect,
             snapshot_remove,
+            diagnostics::diagnostic_preview,
+            diagnostics::diagnostic_save,
+            diagnostics::diagnostic_cancel,
             app_icon,
             package_sizes,
             dead_entries,

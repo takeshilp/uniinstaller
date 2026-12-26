@@ -9,6 +9,11 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
 - Each Scoop source checks at most 2,000 directory entries and Chocolatey checks 5,000. Each manifest is limited to 1 MiB and each manager source to 64 MiB of manifest data. A cut makes the source partial. Revisit the budgets with a larger package tree.
 - Scoop versions require a validated `current` target. Keep the version unknown when it is missing until Scoop provides an authoritative alternative to folder dates.
 
+## Private diagnostic export
+
+- [Diagnostics](diagnostics.md) uses a fixed local file name and numeric suffixes up to 100. If a folder
+  already holds that many reports, choose another folder. Consider a native name picker for larger collections.
+
 ## Orphans (docs/orphans.md)
 - `orphans.rs`: depth 1 only; a container folder is owned whole (18 depth-2 rows on the owner's machine, no orphan among them); upgrade when the owner's machines show orphans one level down.
 - `orphans.rs`: only the seven known folders of the current user are scanned; other drives, drive tops, Documents and other users' profiles are not; upgrade on the owner's word.

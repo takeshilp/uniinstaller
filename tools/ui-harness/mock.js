@@ -1293,6 +1293,68 @@
     return { ...result, liftable: result.plan.candidates.filter((r) => r.blocks.length && !r.blocks.some((b) =>
       ['otherVolume', 'nonCanonicalPath'].includes(b.code))).map((r) => r.id) };
   };
+  const diagCalls = [], diagPending = [], diagSaves = [];
+  function diagnosticText(version) {
+    const gap = is('diagnostic20gap', 'diagnostic20sb');
+    const source = (count, status = 'complete') => ({ status, count });
+    return JSON.stringify({
+      schema: 1, build: { version: '0.15.0', windows: 26100, architecture: 'x86_64', debug: true, sandbox: true },
+      durationsMs: { inventory: 230 + version, history: 16 },
+      sources: {
+        user: source(12), machine64: source(26), machine32: source(8), store: gap ? source(null, 'unavailable') : source(32),
+        scoopUser: source(2, gap ? 'partial' : 'complete'), scoopGlobal: source(null, 'notDetected'), chocolatey: source(null, 'notDetected'),
+      },
+      history: { user: 'complete', protected: gap ? 'unavailable' : 'complete', operations: 4, items: 28, broken: 0,
+        states: { completed: 3, pendingReboot: 1 }, upgrades: {} },
+      errorCodes: gap ? { HISTORY_UNAVAILABLE: 1, SOURCE_PARTIAL: 1, SOURCE_UNAVAILABLE: 1 } : {},
+    }, null, 2);
+  }
+  if (shotName.startsWith('diagnostic20')) {
+    handlers.diagnostic_preview = (args) => {
+      diagCalls.push(['preview', args]);
+      return is('diagnostic20latesb', 'diagnostic20errorsb', 'diagnostic20wait')
+        ? new Promise((resolve, reject) => diagPending.push({ resolve, reject })) : diagnosticText(args.read.seq);
+    };
+    handlers.diagnostic_save = (args) => {
+      diagCalls.push(['save', args]);
+      return is('diagnostic20saved') ? 'uniinstaller-diagnostics.json' : new Promise((resolve, reject) => diagSaves.push({ resolve, reject }));
+    };
+    handlers.diagnostic_cancel = (args) => { diagCalls.push(['cancel', args]); };
+    for (const cmd of ['export_report', 'export_list', 'export_plan', 'mentions_export', 'snapshot_create', 'snapshot_inspect', 'helper_start', 'apply']) {
+      handlers[cmd] = () => { diagCalls.push(['unexpected', cmd]); };
+    }
+  }
+  const viewCalls = [], viewSizes = [], viewMarkers = [];
+  if (shotName.startsWith('views20')) {
+    const now = new Date();
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('');
+    const studio = { ...apps[0], estimatedSizeKb: 1048576, installDate: today };
+    const demo = [
+      studio, { ...studio, id: 'previous', displayVersion: '3.0', installDate: '20030810' },
+      { ...apps[1], estimatedSizeKb: null, installDate: '20250334' },
+      { ...apps[2], estimatedSizeKb: 0, installDate: null },
+      { ...pk('Reader', 'Book Reader', 'Grove', 'store'), installDate: today },
+    ];
+    const late = is('views20latesb');
+    handlers.list_apps = () => ({ apps: demo, packagesError: null });
+    handlers.describe_app = ({ id }) => ({ app: demo.find((a) => a.id === id), launch: { exe, args: '' }, launchError: null });
+    handlers.package_sizes = () => late ? new Promise((resolve) => viewSizes.push(resolve)) : [[demo[4].id, 14]];
+    handlers.dead_entries = () => late ? new Promise((resolve, reject) => viewMarkers.push({ resolve, reject })) : [[demo[2].id, 'C:\\gone.exe']];
+    for (const cmd of ['batch_prepare', 'uninstall', 'apply', 'restore', 'preview_plan', 'snapshot_create', 'snapshot_inspect']) {
+      handlers[cmd] = () => { viewCalls.push(cmd); return null; };
+    }
+    if (is('views20safesb')) {
+      localStorage.setItem('uni-views-v1', JSON.stringify([null, { name: '<img src=x>', filters: {
+        query: '"><svg onload=alert(1)>', source: 'store', age: 'any', size: 'any', missing: false, multiple: false,
+        appId: 'previous', selected: [12], modal: 'uninstall', pick: ['previous'], showHidden: true, hiddenOk: true,
+      } }]));
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'uni-views-v1') throw Error('Storage disabled');
+        return write.call(this, key, value);
+      };
+    }
+  }
   // Invented inventories only. A source outage is one unknown, not one missing row per package.
   const snapshotCalls = [], snapshotPending = [];
   if (shotName.startsWith('snapshot20')) {
@@ -1368,7 +1430,7 @@
     event: { listen: async (name, cb) => { listeners[name] = cb; return () => {}; } },
   };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const inMenu = (sel) => /data-act="(who-open|orph-open|force-open|trace-open|finder-pick|finder-list|snapshots-open)"/.test(sel);
+  const inMenu = (sel) => /data-act="(who-open|orph-open|force-open|trace-open|finder-pick|finder-list|snapshots-open|diagnostic-open)"/.test(sel);
   const click = async (sel) => { if (inMenu(sel) && !document.querySelector(sel)) { const mm = document.querySelector('#moremenu'); if (mm) { mm.click(); await wait(100); } } for (let i = 0; i < 40; i++) { const el = document.querySelector(sel); if (el && !el.disabled) { el.click(); await wait(120); return; } await wait(50); } };
   const techOpen = async () => { if (!document.querySelector('#ptech')) { await click('[data-act="tech-toggle"]'); await wait(80); } };
   const srcPick = async (x) => { await click('[data-act="source-menu"]'); await click('[data-act="source"][data-source="' + x + '"]'); };
@@ -1380,6 +1442,201 @@
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
   window.addEventListener('load', async () => {
     await wait(250);
+    if (s.startsWith('diagnostic20')) {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const text = (selector) => q(selector)?.textContent || '';
+      const calls = (cmd) => diagCalls.filter(([c]) => c === cmd).map(([, args]) => args);
+      const act = (cmd) => click('[data-act="diagnostic-' + cmd + '"]');
+      const key = async (key) => {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        await wait(100);
+      };
+      try {
+        ok('startup never asks for diagnostics', !diagCalls.length);
+        await click('[data-act="more-menu"]');
+        ok('the private preview is a separate command from the two detailed list exports',
+          q('#toolsmenu [data-act=diagnostic-open]') && q('#toolsmenu [data-act=export-csv]') && q('#toolsmenu [data-act=export-html]'));
+        ok('the entire tools menu fits the viewport', q('#toolsmenu').getBoundingClientRect().top >= 0);
+        await act('open');
+        ok('opening asks only for a preview', calls('preview').length === 1 && !calls('save').length);
+        if (s === 'diagnostic20sb') {
+          ok('the preview is the exact UTF-8 document, including indentation', text('#diag-json') === diagnosticText(1));
+          ok('partial, unavailable and undetected sources are distinct', ['Частично', 'Недоступен', 'Не обнаружен'].every((t) => text('.diag-grid dl:last-of-type').includes(t)));
+          ok('private scope and manual sharing are visible', text('.diagnostics').includes('имён пользователей') && text('#bar').includes('не отправляет отчёт'));
+          ok('accessible exact text is not editable', q('#diag-json').tabIndex === 0 && !q('#diag-json').isContentEditable);
+          ok('the action bar fits the screen', q('#diag-save').getBoundingClientRect().right <= innerWidth && q('#diag-save').getBoundingClientRect().bottom <= innerHeight);
+          q('#diag-json').scrollTop = 90;
+          await act('save'); await act('save'); await key('F5'); await key('Escape');
+          ok('pending save blocks duplicate clicks, navigation and refresh', diagSaves.length === 1 && calls('preview').length === 1 && q('#diag-save').getAttribute('aria-busy') === 'true');
+          const args = calls('save')[0];
+          ok('save sends only the picker title and the displayed read key', Object.keys(args).sort().join() === 'read,title'
+            && JSON.stringify(args.read) === JSON.stringify(calls('preview')[0].read) && !JSON.stringify(args).includes('26100'));
+          diagSaves[0].resolve(null); await wait(80);
+          ok('picker cancellation preserves preview, position and focus', !text('#bar').includes('сохранён') && text('#diag-json') === diagnosticText(1)
+            && q('#diag-json').scrollTop === 90 && document.activeElement.id === 'diag-save');
+          await key('F5');
+          ok('refresh replaces the preview with a new generation', calls('cancel')[0].read.seq === 1 && text('#diag-json') === diagnosticText(2));
+          await act('save'); diagSaves[1].resolve('uniinstaller-diagnostics.json'); await wait(80);
+          ok('success names the file once and retires the save button', text('#bar').includes('uniinstaller-diagnostics.json') && !q('#diag-save'));
+          ok('success belongs to the newer generation', calls('save')[1].read.seq === 2);
+          await key('Escape');
+          ok('leaving retires the displayed preview', q('#list') && calls('cancel').at(-1).read.seq === 2);
+        } else if (s === 'diagnostic20latesb') {
+          ok('no save while loading', !q('#diag-save') && !q('#diag-json'));
+          await key('F5');
+          diagPending[1].resolve(diagnosticText(2)); await wait(80);
+          diagPending[0].resolve(diagnosticText(1)); await wait(80);
+          ok('an older result never replaces a newer one', text('#diag-json') === diagnosticText(2));
+          await act('refresh'); await key('Escape'); await act('open');
+          diagPending[2].reject('stale CANARY'); await wait(80);
+          ok('reopening keeps a late failure off screen', !q('#diag-json') && !q('.diagnostics [role=alert]') && !q('#diag-save'));
+          diagPending[3].resolve(diagnosticText(4)); await wait(80);
+          ok('the second visit uses its own preview', text('#diag-json') === diagnosticText(4));
+          await act('refresh'); await click('[data-tab=history]');
+          diagPending[4].resolve(diagnosticText(5)); await wait(80);
+          ok('navigation retires a pending read without switching back', !!q('#hq') && !q('#diag-json') && calls('cancel').at(-1).read.seq === 5);
+        } else if (s === 'diagnostic20errorsb') {
+          const hostile = 'C:\\Users\\CANARY\\attack <img src=x>';
+          diagPending[0].reject(hostile); await wait(80);
+          ok('read failures have a fixed explanation and no save action', q('.diagnostics [role=alert]') && !q('#diag-save') && !text('#main').includes('CANARY'));
+          await act('refresh'); diagPending[1].resolve(hostile); await wait(80);
+          ok('a malformed reply cannot become a report', !q('#diag-json') && !q('#diag-save') && !q('#main img'));
+          await act('refresh'); diagPending[2].resolve(diagnosticText(3)); await wait(80);
+          await act('save'); diagSaves[0].reject(hostile); await wait(80);
+          ok('write errors cannot inject a name or path, the same preview is retryable', !text('#main').includes('CANARY') && q('#diag-save') && text('#diag-json') === diagnosticText(3));
+          await act('save'); diagSaves[1].reject('DIAGNOSTIC_CHANGED'); await wait(80);
+          ok('stale backend reports require a fresh preview', !q('#diag-save') && !q('#diag-json') && text('#main').includes('устарел'));
+        } else if (s === 'diagnostic20saved') await act('save');
+        ok('no detailed export, helper, snapshot or operation is involved', !calls('unexpected').length);
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      if (s.endsWith('sb')) {
+        const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      }
+      return;
+    }
+    if (s.startsWith('views20')) {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = (selector) => document.querySelector(selector);
+      const text = (selector) => q(selector)?.textContent || '';
+      const rows = () => document.querySelectorAll('#list .prow').length;
+      const saved = () => JSON.parse(localStorage.getItem('uni-views-v1') || '[]');
+      const act = (cmd) => click('[data-act="views-' + cmd + '"]');
+      const quick = (k) => click('[data-act=views-quick][data-key=' + k + ']');
+      const open = async () => { q('#viewfilters').focus(); await act('open'); };
+      const choose = async (id, value) => {
+        q(id).value = value;
+        q(id).dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(60);
+      };
+      const key = async (key) => {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        await wait(100);
+      };
+      try {
+        ok('startup never applies a saved view', rows() === 5 && !q('#q').value && !q('#modal .dialog'));
+        if (s === 'views20sb' || s === 'views20' || s === 'views20list') {
+          await open();
+          ok('the filter editor opens with cancel focused', q('#main').inert && document.activeElement.id === 'mcancel');
+          await type('#vquery', 'a'); await type('#vname', 'Temporary'); await act('clear');
+          ok('reset clears both edited fields even if the original markup is unchanged', !q('#vquery').value && !q('#vname').value);
+          const small = document.createElement('style');
+          small.textContent = '.view-body { max-height: 180px }';
+          document.head.append(small);
+          q('#vsource').focus();
+          q('.view-body').scrollTop = 55;
+          await choose('#vsource', 'programs');
+          ok('a short editor keeps the focused field and scroll position across a redraw',
+            document.activeElement.id === 'vsource' && q('.view-body').scrollTop === 55);
+          await type('#vquery', 'a'.repeat(513)); await type('#vname', 'Long'); await act('save');
+          ok('a long query keeps focus on its field and shows a storage warning without saving',
+            document.activeElement.id === 'vquery' && text('#vmessage').includes('512') && !saved().length);
+          small.remove(); await act('clear');
+          await quick('age'); await quick('size');
+          ok('quick presets show their numeric bounds and the count', q('#vage').value === '30' && q('#vsize').value === '1g' && text('#vcount').includes('1 '));
+          await quick('multiple'); await choose('#vsource', 'programs');
+          await type('#vquery', 'Audio'); await type('#vname', 'Аудио за месяц'); await act('save');
+          const item = saved()[0];
+          ok('only six search fields are saved', saved().length === 1 && item.name === 'Аудио за месяц'
+            && JSON.stringify(item.filters) === JSON.stringify({ query: 'Audio', source: 'programs', age: '30', size: '1g', multiple: true, missing: false }));
+          ok('saving alone leaves the list unchanged', !q('#q').value && rows() === 5 && !q('#modal img'));
+          ok('the editor fits the viewport', q('.view-editor').scrollWidth <= q('.view-editor').clientWidth
+            && q('.view-body').scrollWidth <= q('.view-body').clientWidth && q('[data-act=views-apply]').getBoundingClientRect().bottom <= innerHeight);
+          if (s === 'views20') return;
+          await act('apply');
+          ok('combined view shows date, version and dependency note', rows() === 1 && text('#list').includes('4.2.1') && text('.view-summary').includes('Старая версия'));
+          ok('focus comes back to the filter button', document.activeElement.id === 'viewfilters');
+          await key('F5');
+          ok('refresh keeps filters and re-evaluates rows', rows() === 1 && q('#q').value === 'Audio' && q('.view-summary'));
+          ok('F5 restores keyboard focus to the filter control', document.activeElement.id === 'viewfilters');
+          await open(); await quick('age'); await act('apply');
+          ok('both versions are individually visible', rows() === 2 && text('#list').includes('3.0'));
+          if (s === 'views20list') return;
+          await click('[data-act=reset-filters]');
+          ok('reset also evicts cached version labels', rows() === 5 && !text('#list').includes('4.2.1') && !q('#q').value);
+          for (const dir of ['descending', 'ascending']) {
+            await click('[data-act=sort-menu]'); await click('[data-act=sort][data-key=date]');
+            const last = [...document.querySelectorAll('#list .name')].slice(-2).map((el) => el.textContent);
+            ok('malformed dates sort with unknowns ' + dir, last.join('|') === 'Blue Notes|Cloud Sync Client');
+          }
+          await open(); await choose('#vsaved', '0');
+          ok('saved search, source and relative conditions load together', q('#vquery').value === 'Audio' && q('#vsource').value === 'programs' && q('#vage').value === '30');
+          await key('Escape');
+          ok('Escape discards the draft, without reapplying a saved view', rows() === 5 && !q('#q').value && document.activeElement.id === 'viewfilters');
+          await click('[data-act=pick-start]'); await click('#list input[data-act=pick]');
+          await open(); await quick('missing'); await type('#vname', 'аудио за месяц'); await act('save');
+          ok('duplicate names cannot silently replace a view', saved().length === 1 && text('#vmessage').includes('занято'));
+          await type('#vname', 'Не найден'); await act('save');
+          ok('saving in batch mode cannot capture a selection or an app id', saved().length === 2 && !/HKCU|previous|pick|selected|hiddenOk|uninstall/.test(JSON.stringify(saved())));
+          await key('Escape'); await click('[data-act=pick-cancel]');
+          await open(); await choose('#vsaved', '1'); await act('apply');
+          ok('only the confirmed missing file matches and there are no ticks', rows() === 1 && text('#list').includes('Blue Notes') && !q('#list input'));
+          await open(); await act('clear'); await choose('#vsize', 'unknown'); await act('apply');
+          ok('an unknown size is not a known zero', rows() === 1 && text('#list').includes('Blue Notes'));
+          await open(); await choose('#vsize', 'any'); await choose('#vage', 'unknown'); await act('apply');
+          ok('an invalid date and an absent date are unknown', rows() === 2 && text('#list').includes('Cloud Sync'));
+          await open(); await choose('#vsaved', '1'); await type('#vname', 'Файл'); await choose('#vage', '7'); await act('save');
+          ok('editing a selected view updates it in place', saved().length === 2 && saved()[1].name === 'Файл' && saved()[1].filters.age === '7');
+          await act('ask'); await act('keep');
+          ok('cancel deletion keeps the saved view', saved().length === 2);
+          await act('ask'); await act('remove');
+          ok('confirmed deletion removes only the named view', saved().length === 1 && saved()[0].name === item.name);
+          await act('apply');
+          ok('an empty intersection has a visible way to reset', rows() === 0 && q('[data-act=reset-filters]'));
+        } else if (s === 'views20safesb') {
+          await open(); await choose('#vsaved', '0');
+          ok('names and queries are plain text even in attributes', q('#vname').value === '<img src=x>' && q('#vquery').value.includes('svg') && !q('#modal img, #modal svg'));
+          await act('save');
+          ok('denied storage is an explicit failure, not a successful save', text('#vmessage').includes('Не удалось') && saved().length === 2);
+          await act('apply');
+          ok('injected fields cannot change visibility, confirm or start an operation', !q('#modal .dialog') && !q('#list input')
+            && !q('[data-act=show-hidden]').checked && q('#q').value.includes('svg') && rows() === 0 && !q('#main svg'));
+          await click('[data-act=reset-filters]');
+          ok('a malformed entry cannot disable filtering', rows() === 5);
+        } else if (s === 'views20latesb') {
+          await open(); await quick('missing'); await act('apply');
+          ok('a pending check is visible', !rows() && text('.view-summary').includes('Проверяем'));
+          await key('F5');
+          viewMarkers[0].resolve([['previous', 'old']]); viewSizes[0]([['msix:Reader_8wekyb3d8bbwe', 2 ** 31]]); await wait(80);
+          ok('stale markers cannot revive an earlier list', !rows() && text('.view-summary').includes('Проверяем'));
+          viewMarkers[1].reject('secret'); await wait(80);
+          ok('a failed check is distinct from an empty set and exposes no raw error', text('.view-summary').includes('Не удалось') && !text('#main').includes('secret'));
+          await open(); await act('clear'); await choose('#vsize', 'unknown'); await choose('#vsource', 'store'); await act('apply');
+          ok('a pending size is labeled and the stale size was dropped', rows() === 1 && text('.view-summary').includes('уточняются'));
+          if (innerWidth >= 800) { await click('#list .prow'); await open(); }
+          viewSizes[1]([['msix:Reader_8wekyb3d8bbwe', 2 ** 31]]); await wait(80);
+          if (innerWidth >= 800) await key('Escape');
+          ok('a late known size removes the row and its open card', !rows() && !text('.view-summary').includes('уточняются') && !text('#panel').includes('Book Reader'));
+          await open(); await quick('size'); await act('apply');
+          ok('the same measurement now satisfies the large-size threshold', rows() === 1 && text('#list').includes('Book Reader'));
+        }
+        ok('views never run scans, snapshots or changes', !viewCalls.length);
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      if (s.endsWith('sb')) {
+        const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      }
+      return;
+    }
     if (s.startsWith('snapshot20')) {
       const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
       const q = (selector) => document.querySelector(selector);

@@ -1,6 +1,6 @@
 # Evidence and checks for the post-0.15 plan
 
-Supports the [proposed sequence](plan-after-0.15.md). Updated 2026-12-20. A missing measurement stays open.
+Supports the [proposed sequence](plan-after-0.15.md). Updated 2026-12-26. A missing measurement stays open.
 A sample in the lab cannot stand in for the owner's observation on an independent machine.
 
 ## First work queue
@@ -28,6 +28,10 @@ The [schema check](volume-quarantine.md#format-and-checks) also ran with a real 
 
 The [0.20 F-1 checks](snapshots.md#checks) compare synthetic inventories in both directions. Losing the
 Store provider with 5,000 known packages leaves those changes unknown. A readable registry update still appears.
+The controlled lifecycle fixture adds an install, update, move, ambiguous pair, unavailable source and removal.
+[F-2](program-views.md#checks) covers named views with no persisted ticks or consent.
+[F-3](diagnostics.md#checks) verifies the hostile-input boundary and byte equality of the preview and local file.
+All three paths also ran through a seeded Tauri development window. These checks do not authorize a release.
 
 ### A worked review example
 
@@ -141,6 +145,7 @@ Never operate against the user's live system as part of this plan.
 | Restore and rights | `crash-resume`, `nsis-machine-svc`, `other-users`, `cli-flow` | Crash before and after each journal commit, failed save, conflicting destination, access lost, protected store, user store and partial operations. No writes into another profile. |
 | Two volumes | [`volume-quarantine`](lab-volumes.md) and `tests/volume.rs` | Two distinct fixed NTFS volumes, swapped letters, volume removed or replaced, junction, changed ACL, duplicate identity claim, low space, interrupted move, recovery, purge, older reader. A second letter on the same volume cannot prove this. |
 | Manual inventories | [Snapshot fixtures and mock UI](snapshots.md#checks) | Missing, empty or truncated Store, damaged registry value, redirected root, late reply, reversed pair and no comparable sources. |
+| Views and diagnostic export | [Filter tests](program-views.md#checks) and [report tests](diagnostics.md#checks) | Unknown dates and sizes, conflicting names, poisoned storage, failed reads, a secret in text and metadata, stale previews, picker cancellation and occupied names. |
 | Lists, tools and diagnostics | `msix-user`, `msix-provisioned`, `browser-ext`, `startup-toggle`, `sig-container`, `sig-offline` | F5 while an old reply is pending, missing source, wrong publisher, siblings, large text, unsafe archive and diagnostic privacy. |
 | Queue and games | `batch-quiet`, `quiet-nsis`, `scoop-app`, `choco-batch`, `steam-handoff`, `steam-cold` | Changed target or manager, ambiguous state, reboot and lost helper. No implicit resume or interaction with save files. Add separate launcher fixtures. |
 | Windows inventory | `wincomp-list`, `wincomp-probe` | Preserve read-only behavior. A write experiment would need a servicing-capable disposable VM and a separate owner decision. |

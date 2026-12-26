@@ -39,6 +39,11 @@ The GUI never sends a plan back to Rust (ids and file indices would lose precisi
 [Manual snapshots](snapshots.md) use a separate `snapshots` directory in the active data store. The four
 `snapshot_*` commands never use operation manifests, restore links, selection tickets or the helper.
 
+[Named program views](program-views.md) are predicates in `ui/filters.js`. Their only storage is the
+current WebView profile. [Diagnostics](diagnostics.md) independently reads snapshot coverage and combined
+history in the core. The three `diagnostic_*` commands keep one aggregate in memory until the user
+chooses a local directory, requests another preview or leaves the tool.
+
 The [secondary quarantine module](volume-quarantine.md) handles fixed NTFS drives outside the store volume.
 It journals a slot in the same manifest, flushes each move's outcome immediately and keeps the payload on its own drive.
 The following layout describes the primary store.

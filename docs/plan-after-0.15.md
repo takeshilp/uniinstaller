@@ -4,7 +4,7 @@ Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
 See the [validation plan](plan-validation.md) for measurements, conditional work and release criteria.
 See [0.16 review](review.md), [0.17 recovery](recovery.md), [0.18 performance](performance.md),
-[0.19 quarantine](volume-quarantine.md) and [0.20 manual snapshots](snapshots.md) for local development and verification.
+[0.19 quarantine](volume-quarantine.md) and the [0.20 checks](plan-validation.md#first-work-queue) for local development and verification.
 These development milestones leave the published baseline unchanged.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
@@ -25,7 +25,7 @@ a large one needs a new trust boundary, storage contract or integration. They im
 | C | 0.17 | Find interrupted work and check recovery options | P0 | Large | [Recovery checks](recovery.md), dates and warnings only for C-3 |
 | D | 0.18 | Faster interaction at scale, same decisions | P1 | Medium | [Local measurements and remaining checks](performance.md) |
 | E | 0.19 | Reversible cleanup on a second local NTFS volume | P1 | Large | [Both stores verified in Windows Sandbox](lab-volumes.md) |
-| F | 0.20 | Compare two inventories and share a private diagnostic summary | P1 | Medium | [F-1 tested locally](snapshots.md#checks). F-2 and F-3 pending. |
+| F | 0.20 | Compare inventories, save views and review a private report | P1 | Medium | Local checks passed for [F-1](snapshots.md#checks), [F-2](program-views.md#checks) and [F-3](diagnostics.md#checks). |
 | G | 0.21 | Predict and resume a batch safely | P1 | Medium | Stop rules and records exist |
 | H | 0.22 | Understand startup changes, extension sources and window matches | P2 | Medium | Partly covered, new adapters need samples |
 | J | 0.23 | Decide support for each game launcher separately | P2 | Large | Steam tested, other launchers unmeasured |
@@ -188,11 +188,11 @@ updated, moved and ambiguous installations. Track scope, source, versions, packa
 An unreadable source becomes unknown. A temporarily missing Store must produce no apparent mass removal.
 Keep this separate from [traced installer changes](tracing.md). A difference alone says nothing about causation or ownership.
 
-**F-2. Saved views.** Start with recent changes, broken launch commands, multiple installed versions and large apps with known sizes.
+**F-2. Saved views.** [Implemented locally](program-views.md). Start with recent changes, broken launch commands, multiple installed versions and large apps with known sizes.
 Allow local named filter combinations. Omit unknown dates and sizes from numeric comparisons and expose them as a separate filter.
 Avoid persisting selections or confirmations. An older version can be required by another program.
 
-**F-3. Private diagnostic export.** Offer a preview of a new, allow-listed report with build, source availability, durations, counts,
+**F-3. Private diagnostic export.** [Implemented locally](diagnostics.md). Offer a preview of a new, allow-listed report with build, source availability, durations, counts,
 operation states and stable error codes. Exclude raw paths, account names, identifiers, registry contents, commands and backup bytes by default.
 Use file-local aliases where necessary. Test adversarial text and metadata. Export only on request, with no automatic upload,
 and keep the existing detailed local exports distinct.
@@ -288,7 +288,7 @@ A release decision is separate from preparing this plan.
 
 The [overview](../README.md) covers A-3. See [review](review.md) for B, [recovery](recovery.md) for C and
 [performance](performance.md) for D. See [quarantine](volume-quarantine.md) and [lab results](lab-volumes.md) for E.
-[F-1](snapshots.md) covers manual inventory snapshots and the limits of each comparison. Next is F-2,
-named local filter combinations. The F-3 private diagnostic report remains separate.
+[F-1](snapshots.md), [F-2](program-views.md) and [F-3](diagnostics.md) complete the local 0.20 milestone.
+Next is G-1 in 0.21, the read-only preview of what each queued program may require before starting.
 Repeat D-1 after a normal reboot and on a second machine. Check physical display latency and screen reader behavior
 interactively. Retain the release and owner checks in the [validation plan](plan-validation.md#first-work-queue).

@@ -16,6 +16,55 @@ fn notes(f: &Fixture, version: &str, path: &str) {
 }
 
 #[test]
+fn controlled_lifecycle_never_turns_a_twin_or_lost_source_into_a_removal() {
+    let f = Fixture::new();
+    sandbox::seed_packages(&f.env).unwrap();
+    let capture = || snapshots::create(&f.env).unwrap().id;
+    let diff = |a: &str, b: &str| snapshots::inspect(&f.env, a, Some(b)).unwrap();
+    let expect = |a: &str, b: &str, kind: Kind| {
+        let changes = diff(a, b).changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!((changes[0].source, changes[0].kind), (Source::User, kind));
+    };
+    let initial = capture();
+    notes(&f, "1.0", r"D:\Notes");
+    let installed = capture();
+    expect(&initial, &installed, Kind::Added);
+    notes(&f, "2.0", r"D:\Notes");
+    let updated = capture();
+    expect(&installed, &updated, Kind::Updated);
+    notes(&f, "2.0", r"E:\Notes");
+    let moved = capture();
+    expect(&updated, &moved, Kind::Moved);
+
+    // Two new registrations share the old display name. None owns the original identity.
+    let root = &f.env.uninstall_roots[0];
+    registry::delete_key(&root.child("snapshot-secret-key")).unwrap();
+    for key in ["twin-a", "twin-b"] {
+        let k = registry::create(&root.child(key), KEY_ALL_ACCESS).unwrap();
+        registry::set_string(&k, "DisplayName", "Snapshot Notes", false).unwrap();
+    }
+    let twins = capture();
+    expect(&moved, &twins, Kind::Ambiguous);
+    assert_eq!(diff(&moved, &twins).changes[0].after.len(), 2);
+    let mut offline = f.env.clone();
+    offline.packages = None;
+    let gap = snapshots::create(&offline).unwrap().id;
+    let unknown = diff(&twins, &gap);
+    assert!(unknown.changes.is_empty());
+    assert!(unknown.sources.iter().any(|r| r.source == Source::Store && r.unknown));
+    for key in ["twin-a", "twin-b"] {
+        registry::delete_key(&root.child(key)).unwrap();
+    }
+    let removed = capture();
+    let changes = diff(&twins, &removed).changes;
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|c| c.kind == Kind::Missing && c.source == Source::User));
+    assert!(diff(&initial, &removed).changes.is_empty());
+    assert!(!paths::present(&f.env.data_dir.join("operations")));
+}
+
+#[test]
 fn explicit_capture_persists_only_minimal_data_and_a_missing_provider_is_unknown() {
     let f = Fixture::new();
     sandbox::seed_packages(&f.env).unwrap();

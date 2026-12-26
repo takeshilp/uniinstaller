@@ -222,3 +222,9 @@ Symptom (shots of 30 screens at 900x620, the minimum, and 720x496, the minimum a
 - Cause. The clipped first line allowed for text but missed the extra height of the borders in forced colors.
 - Fix. Reserve the height of a padded badge with both borders. Keep wrapped badges below the clip.
 - Verified. The original size check failed under forced colors. `pkgsiblingssb` checks each first line and a long name that wraps the marker. Both standard and forced colors passed.
+
+## Stale program filters and dates (2026-12-26)
+- Symptom. A reset could leave typed fields on screen. A short editor could scroll away from its focused button. A late size could leave a card for a row that no longer matched. An invalid date could appear as a day in a different month.
+- Cause. Live input values differed from the cached markup. A redraw replaced the scroll container. The size reply arrived while the list was inert. JavaScript normalizes out-of-range calendar days.
+- Fix. Invalidate the editor markup after typing, retain scroll position, recheck the selected row when the unknown-size view returns and validate calendar dates for the comparison, order and card.
+- Verified. `views20sb` checks reset, keyboard focus and both sort directions. `views20latesb` resolves the size while the dialog is open. `filters.test.mjs` checks malformed dates and leap days.

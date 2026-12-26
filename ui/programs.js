@@ -1,11 +1,11 @@
 // An inventory reply and its rows are immutable. F5 replaces the array, including when ids remain the same.
 const orders = new WeakMap();
 export function programOrder(apps, sort, sizes, order) {
-  const sizeKey = sort.key === 'size' ? sizes : null;
+  const extra = sort.key === 'size' ? sizes : sort.key === 'date' ? new Date().toDateString() : null;
   const last = orders.get(apps);
-  if (last && last.key === sort.key && last.dir === sort.dir && last.sizes === sizeKey) return last.rows;
+  if (last && last.key === sort.key && last.dir === sort.dir && last.extra === extra) return last.rows;
   const rows = order(apps);
-  orders.set(apps, { key: sort.key, dir: sort.dir, sizes: sizeKey, rows });
+  orders.set(apps, { key: sort.key, dir: sort.dir, extra, rows });
   return rows;
 }
 
@@ -34,14 +34,15 @@ export function programRows(list, apps, state, sizeBytes, row) {
     lists.set(list, slot);
   }
   const picked = state.pick && new Map([...state.pick].map((id, i) => [id, i + 1]));
+  const fields = state.filters?.age + ':' + state.filters?.multiple;
   const changed = [];
   const next = apps.map((app) => {
     const id = app.id, old = slot.cache.get(app);
     // A boolean marks the selected card. A number is the checkbox order, including 0 for an unchecked row.
     const active = picked ? picked.get(id) || 0 : id === state.appId;
     const size = sizeBytes(app), dead = state.deadEntries[id], winget = state.winget?.byApp?.[id];
-    if (old && old.active === active && old.size === size && old.dead === dead && old.winget === winget) return old;
-    const entry = { app, active, size, dead, winget };
+    if (old && old.active === active && old.size === size && old.dead === dead && old.winget === winget && old.fields === fields) return old;
+    const entry = { app, active, size, dead, winget, fields };
     changed.push(entry);
     slot.cache.set(app, entry);
     return entry;

@@ -10,7 +10,8 @@ The [0.16 development build](docs/review.md) adds a recovery summary, searchable
 The [0.17 development build](docs/recovery.md) adds history filters, backup dates and a read-only check before restore.
 The [0.18 development build](docs/performance.md) speeds up large lists and lets you cancel a preview with Escape.
 The [0.19 development build](docs/volume-quarantine.md) keeps recoverable files on their original fixed NTFS drive.
-The [first part of 0.20](docs/snapshots.md) compares two manually saved program lists and flags incomplete sources.
+The 0.20 development build compares [manual snapshots](docs/snapshots.md), stores [named program filters](docs/program-views.md)
+and previews a [private diagnostic report](docs/diagnostics.md) before saving a local file.
 
 ## Safety model
 - The program's uninstaller and the cleanup are separate decisions. [Unblocked leftovers](docs/safety.md) normally start

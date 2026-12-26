@@ -3,6 +3,17 @@
 Every known limit is a `// shortcut: <the limit>, <when to upgrade>` comment in the code (CLAUDE.md rule 4). This file lists the ones of the window, themes, icons, the
 Explorer menu and the portable copy; the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged from docs/shortcuts.md on 2026-12-13 (that file was over 30 KB).
 
+## Program views
+
+- [Saved filters](program-views.md) use at most 40 local entries, names of up to 60 UTF-16 code units and
+  queries of up to 512. Revisit these limits with a searchable library.
+- A recent date only means that Windows has a recent installation date. Use two manual snapshots when
+  installers keep the original date on update.
+- Multiple versions are hints based on a reported name and publisher, package family or manager ID.
+  Adopt verified product families when available. A sibling supplies no permission to remove anything.
+
+## Other window limits
+
 - Icons (`icon.rs`): monochrome icons get the letter. An MSI program without `DisplayIcon` shows the `ProductIcon` of its `Installer\Products\<squished code>` key (since R3; measured 2026-12-13: 8 of the 26 visible MSI entries have one), a local file only, read as data; an MSI program whose `ProductIcon` is missing still gets the letter.
 - Icon cache (`main.rs`): it lasts the session, an updated program shows its old icon until restart.
 - Updater (`main.rs`, `release.yml`): no rollback; verified end to end 0.1.0 -> 0.1.1 only by hand (see `docs/development.md`).

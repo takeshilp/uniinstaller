@@ -41,7 +41,7 @@ window.addEventListener('load', async () => {
       const expected = terms.map((q) => apps.filter((a) =>
         [a.displayName, a.publisher].some((v) => v.toLowerCase().includes(q.toLowerCase())))
         .sort((a, b) => comparer.compare(a.displayName, b.displayName)).map((a) => a.id).join('|'));
-      Object.assign(state, { apps, source: 'all', appId: null, sort: { key: 'name', dir: 'asc' }, query: '', tab: 'programs', view: 'list' });
+      Object.assign(state, { apps, filters: defaultFilters(), appId: null, sort: { key: 'name', dir: 'asc' }, tab: 'programs', view: 'list' });
       const start = time();
       render();
       const cold = elapsed(start);

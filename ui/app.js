@@ -3,6 +3,8 @@ import { programOrder, programRows, visiblePrograms, sameInstallation, sizeBatch
 import { backupWindow, historyMatches, checkedSelection, hasBackup } from './recovery.js';
 import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './review.js';
 import { createSnapshotTool } from './snapshots.js';
+import { createProgramViews, defaultFilters, installedDay, programPredicate, programSources } from './filters.js';
+import { createDiagnosticTool } from './diagnostics.js';
 
 const T = window.__TAURI__;
 // An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
@@ -157,7 +159,7 @@ function loadSort() {
 }
 const state = {
   view: 'list', tab: 'programs',
-  info: null, apps: null, appsError: null, query: '', menuBusy: false, menuError: '',
+  info: null, apps: null, appsError: null, filters: defaultFilters(), menuBusy: false, menuError: '',
   details: null, detailsError: null,
   history: null, historyError: null, hfilter: 'all', hstore: 'all', fromHistory: null,
   browser: null, browserError: null, bquery: '', bclosed: new Set(), bdel: null, bbusy: false, busage: [],
@@ -170,10 +172,10 @@ const state = {
   update: null, updating: false,
   trace: null,
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
-  source: 'all', pkgSizes: {}, deadEntries: {}, packagesError: null, pkg: null,
+  pkgSizes: {}, deadEntries: {}, sizing: false, deadRead: '', packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null, prov: null,
   mentions: null, mopen: new Set(['g:program']),
-  snapshots: null, force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
+  snapshots: null, diagnostics: null, force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
   sh: null, shAsk: null, shx: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
@@ -630,10 +632,10 @@ function viewPrograms() {
   const ready = state.apps && !state.appsError;
   if (focused) return { html: `<div class="pws"><div class="stripbox"><button class="link back" data-act="home">${ic('\uE76B')} ${S.back}</button></div><div class="pbody solo">${panelHtml()}</div></div>`, bar: '', cls: 'fixed' };
   const refresh = `<button class="iconbtn edge" data-act="reload" aria-label="${S.refresh}" title="${S.refreshTip}" aria-keyshortcuts="F5" ${dis()}>${ic('\uE72C')}</button>`;
-  const head = `<div class="phead"><div class="ttl"><h1 class="display">${S.homeTitle}</h1><span class="cbadge num" id="cbadge" aria-hidden="true"></span></div><div class="acts">${pickBtn()}${refresh}</div></div>
+  const head = `<div class="phead"><div class="ttl"><h1 class="display">${S.homeTitle}</h1><span class="cbadge num" id="cbadge" aria-hidden="true"></span></div><div class="acts">${ready ? programViews.button() : ''}${pickBtn()}${refresh}</div></div>
     <p class="subtitle hideshort">${S.homeSub}</p><p class="sr" id="count" role="status"></p>`;
   const hiddenToggle = `<label class="check"><input type="checkbox" data-act="show-hidden" ${state.showHidden ? 'checked' : ''} ${dis()}> ${S.showHidden}</label>`;
-  const searchHtml = ready ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('\uE721')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.query)}"><span class="kbdhint" aria-hidden="true">${S.searchHint}</span></div>` : '';
+  const searchHtml = ready ? `<div class="search"><label class="sr" for="q">${S.searchPlaceholder}</label>${ic('\uE721')}<input id="q" type="search" autocomplete="off" placeholder="${S.searchPlaceholder}" title="${S.tipSearch}" value="${esc(state.filters.query)}"><span class="kbdhint" aria-hidden="true">${S.searchHint}</span></div>` : '';
   let body;
   if (state.appsError) {
     body = `<div class="strip danger"><span>${S.loadError}: ${esc(state.appsError)}</span><button class="btn secondary" data-act="reload">${S.retry}</button></div>`;
@@ -643,11 +645,10 @@ function viewPrograms() {
     body = `<div id="list" data-rove="button[data-act=open], input[data-act=pick]" data-before="#q" aria-label="${S.homeTitle}"></div>`;
   }
   return { html: `<div class="pws"><div class="stripbox">${storeStrip()}${helperStrip()}</div>${head}<div class="toolbar">${searchHtml}${sourceMenu()}${hiddenToggle}${sortMenu()}</div>
-    <div class="stripbox">${packagesErrorLine()}${pickHint()}</div><div class="pbody ${side ? '' : 'solo'}"><div id="listcol">${body}</div>${side ? panelHtml() : ''}</div></div>`, bar: side ? '' : pickBar(), cls: 'fixed' };
+    <div class="stripbox">${ready ? programViews.summary() : ''}${packagesErrorLine()}${pickHint()}</div><div class="pbody ${side ? '' : 'solo'}"><div id="listcol">${body}</div>${side ? panelHtml() : ''}</div></div>`, bar: side ? '' : pickBar(), cls: 'fixed' };
 }
 
 // The source filter and the sort order are menus (role=menu, arrows, Escape returns to the button); the source one is shown when the list has packages.
-const SOURCES = ['all', 'programs', 'store', 'scoop', 'choco'];
 const mgrKind = (a) => a.manager?.kind || null;
 const menuBtn = (id, act, label, open, extra = '') => `<button class="btn secondary" id="${id}" data-act="${act}" aria-haspopup="menu" aria-expanded="${open}" ${extra} ${dis()}>${label} ${ic('\uE70D')}</button>`;
 const menuItem = (act, attrs, label, checked) => `<button role="menuitemradio" class="menuitem" aria-checked="${checked}" data-act="${act}" ${attrs}>${esc(label)}${checked ? `<span class="tick ic" aria-hidden="true">\uE73E</span>` : ''}</button>`;
@@ -655,12 +656,13 @@ const sourceMenu = () => {
   if (!state.apps || state.appsError) return '';
   const has = { all: true, programs: true, store: state.apps.some((a) => a.package), scoop: state.apps.some((a) => mgrKind(a) === 'scoop'), choco: state.apps.some((a) => mgrKind(a) === 'chocolatey') };
   // A refresh can lose the last package or manager entry. Keep the current filter visible and reversible.
-  const ids = SOURCES.filter((id) => has[id] || id === state.source);
-  if (ids.length < 3 && state.source === 'all') return '';
-  const label = { all: S.allSources, programs: S.filterPrograms, store: S.filterPackages, scoop: S.filterScoop, choco: S.filterChoco };
+  const { source } = state.filters;
+  const ids = programSources.filter((id) => has[id] || id === source);
+  if (ids.length < 3 && source === 'all') return '';
+  const label = programViews.sourceLabels;
   const open = state.menu === 'source';
-  return `<div class="menuwrap">${menuBtn('srcmenu', 'source-menu', esc(label[state.source] || S.allSources), open, `aria-label="${esc(S.filterLabel)}: ${esc(label[state.source] || S.allSources)}"`)}${open
-    ? `<div class="menu left" id="srcmenulist" role="menu" aria-label="${S.filterLabel}" data-rove="button[role=menuitemradio]">${ids.map((id) => menuItem('source', `data-source="${id}" data-id="${id}"`, label[id], state.source === id)).join('')}</div>` : ''}</div>`;
+  return `<div class="menuwrap">${menuBtn('srcmenu', 'source-menu', esc(label[source] || S.allSources), open, `aria-label="${esc(S.filterLabel)}: ${esc(label[source] || S.allSources)}"`)}${open
+    ? `<div class="menu left" id="srcmenulist" role="menu" aria-label="${S.filterLabel}" data-rove="button[role=menuitemradio]">${ids.map((id) => menuItem('source', `data-source="${id}" data-id="${id}"`, label[id], source === id)).join('')}</div>` : ''}</div>`;
 };
 const sortLabels = () => ({ name: S.sortName, size: S.sortSize, date: S.sortDate });
 const sortMenu = () => {
@@ -1083,7 +1085,9 @@ const nameCollator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base
 // Missing values (no size, no date) go last in both directions; equal values fall back to the name.
 const sortApps = (apps) => {
   const { key, dir } = state.sort, m = dir === 'asc' ? 1 : -1;
-  const val = { name: (a) => a.displayName, size: (a) => sizeBytes(a), date: (a) => a.installDate || null }[key];
+  // Validate a date once per row, not for each comparison.
+  const days = key === 'date' && new Map(apps.map((a) => [a, installedDay(a.installDate)]));
+  const val = { name: (a) => a.displayName, size: (a) => sizeBytes(a), date: (a) => days.get(a) }[key];
   const byName = (a, b) => nameCollator.compare(a.displayName, b.displayName);
   return [...apps].sort((a, b) => {
     const x = val(a), y = val(b);
@@ -1101,16 +1105,14 @@ function sizeBytes(a) {
   const current = a.package, saved = state.pkgSizes[a.id];
   return current && saved && sameInstallation(current, saved) ? saved.bytes : null;
 }
-const inSource = (a) => state.source === 'all' || (state.source === 'scoop' ? mgrKind(a) === 'scoop' : state.source === 'choco' ? mgrKind(a) === 'chocolatey' : (state.source === 'store') === !!a.package);
 const frameworkFields = (a) => a.package?.framework ? [a.package.arch, a.package.version].filter(Boolean) : [];
-const listPublisher = (a) => [...frameworkFields(a), a.publisher || S.unknown].join(' · ');
+const listPublisher = (a) => [...frameworkFields(a), state.filters.multiple && !a.package?.framework && (a.displayVersion || a.package?.version || a.manager?.version),
+  state.filters.age !== 'any' && state.filters.age !== 'unknown' && longYmd(a.installDate), a.publisher || S.unknown].filter(Boolean).join(' · ');
 const exactFramework = (a) => a?.package?.framework && a.id === 'msix:' + a.package.fullName;
 function filtered() {
-  const q = state.query.trim().toLowerCase();
   if (!state.apps) return [];
   const ordered = programOrder(state.apps, state.sort, state.pkgSizes, sortApps);
-  return ordered.filter((a) => inSource(a) && (!q || a.displayName.toLowerCase().includes(q) || (a.publisher || '').toLowerCase().includes(q)
-    || (a.package?.framework && [a.displayName, ...frameworkFields(a), a.package.fullName].join(' ').toLowerCase().includes(q))));
+  return ordered.filter(programPredicate(state.apps, state.filters, sizeBytes, state.deadEntries));
 }
 // The "hidden" pill sits beside the name, so the columns on the right keep their place.
 // A game that Steam removes: told from the uninstall command alone (no describe per row), the card reads the launcher's own files.
@@ -1155,12 +1157,16 @@ function renderList(refreshIcons = true) {
   const list = $('#list');
   if (!list) return;
   const apps = filtered();
-  const text = S.found(apps.length) + (state.showHidden ? S.hiddenCount(apps.filter((a) => a.hidden).length) : '') + (state.source === 'all' && apps.some((a) => a.package) ? S.storeCount(apps.filter((a) => a.package).length) : '');
+  const text = S.found(apps.length) + (state.showHidden ? S.hiddenCount(apps.filter((a) => a.hidden).length) : '') + (state.filters.source === 'all' && apps.some((a) => a.package) ? S.storeCount(apps.filter((a) => a.package).length) : '');
   $('#count').textContent = text;
   const badge = $('#cbadge');
   if (badge) { badge.textContent = nf.format(apps.length); badge.title = text; }
   programRows(list, apps, state, sizeBytes, state.pick ? pickRow : progRow);
-  if (!apps.length) list.innerHTML = `<div class="empty">${S.noMatch}${state.query || state.source !== 'all' ? `<br><button class="btn secondary" data-act="reset-filters">${S.resetFilters}</button>` : ''}</div>`;
+  if (!apps.length) {
+    const pending = state.filters.missing && state.deadRead || state.filters.size !== 'any' && state.sizing;
+    const reset = (state.filters.query || state.filters.source !== 'all') && !$('.view-summary');
+    list.innerHTML = pending ? '' : `<div class="empty">${S.noMatch}${reset ? `<br><button class="btn secondary" data-act="reset-filters">${S.resetFilters}</button>` : ''}</div>`;
+  }
   roveApply(list);
   list.scrollTop = listTop;
   if (refreshIcons) loadIcons();
@@ -1181,7 +1187,14 @@ function dropStale() {
   return true;
 }
 // Show a program that was opened from elsewhere (a window answer, a trace, a forced removal, history): filters that would hide it are cleared.
-function revealInList() { state.query = ''; state.source = 'all'; topList(); }
+function revealInList() { state.filters = defaultFilters(); topList(); }
+function applyFilters(filters) {
+  state.filters = filters;
+  state.modal = null;
+  topList();
+  dropStale();
+  render();
+}
 
 // ---- the detail panel ----
 const panelRegion = (inner, foot = '', cls = '') => `<aside id="panel" class="${cls}" role="region" aria-labelledby="ptitle"><div class="pscroll">${inner}</div>${foot}</aside>`;
@@ -1205,7 +1218,7 @@ function cardPanel(d) {
   const path = pkg ? a.package.installedPath : a.installLocation;
   const sourceName = pkg ? S.srcStoreFull + (a.package.provisioned && !po ? S.provSrcSuffix : '') : a.manager ? (S.mgrName[a.manager.kind] || a.manager.kind) : S.srcWindows;
   const kv = [[S.kVersion, a.displayVersion ? esc(a.displayVersion) : S.unknown], [S.kSize, sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : S.unknown],
-    [S.kDate, esc(longYmd(a.installDate) || S.unknown)], [S.kAccess, a.perUser ? S.onlyMe : S.forAll], [S.kSource, esc(sourceName)]];
+    [S.kDate, installedDay(a.installDate) == null ? S.unknown : esc(longYmd(a.installDate))], [S.kAccess, a.perUser ? S.onlyMe : S.forAll], [S.kSource, esc(sourceName)]];
   if (a.package?.framework) kv.splice(1, 0, [S.kArch, esc(a.package.arch)]);
   const warn = !a.perUser && !state.info.elevated && !state.info.sandbox && !helperOn() ? strip('warn', S.perMachineWarn, grantBtn()) : '';
   const gone = d.uninstallerGone && !pkg ? d.uninstallerGone : null;
@@ -2830,6 +2843,7 @@ const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '',
   <button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button></div></div></div>`;
 
 function modalHtml() {
+  if (state.modal === 'views') return programViews.modal();
   if (state.modal === 'snapshots-remove') return snapshotsTool.modal();
   if (state.modal === 'bk-confirm') {
     const a = state.bkAsk, im = bkImpact(a);
@@ -3121,7 +3135,9 @@ function renderModal(fk) {
   if (opened) modalReturn = fk;
   // a tick inside a dialog rewrites it: the control that had the focus gets it back (a keyboard user ticks the next row without starting over)
   const inner = !opened && state.modal && m.contains(document.activeElement) ? focusKey(document.activeElement) : null;
+  const viewTop = !opened && state.modal === 'views' && $('.view-body')?.scrollTop;
   const rewrote = setHtml(m, state.modal ? modalHtml() : '');
+  if (rewrote && viewTop) $('.view-body').scrollTop = viewTop;
   if (rewrote && inner) refocus(inner);
   for (const sel of ['#sidebar', '#titlebar', '#banner', '#main', '#bar', '#popover']) $(sel).inert = !!state.modal;
   shownModal = state.modal;
@@ -3425,6 +3441,7 @@ function leaveCurrent() {
       if (state.trace?.phase !== 'done') invoke('trace_cancel').catch(() => {});
       return { trace: null };
     case 'snapshots': return { snapshots: null };
+    case 'diagnostics': return diagnosticsTool.discard();
     case 'force': return { force: null };
     case 'finder': return { finder: null, busy: false };
     case 'batch': return state.batch?.phase === 'confirm' ? { batch: null } : state.batch?.phase === 'done' ? { batch: null, pick: null } : {};
@@ -3437,7 +3454,7 @@ function leave() {
   Object.assign(state, leaveCurrent(), { popover: false, menu: false });
   return true;
 }
-const navCurrent = () => (['trace', 'force', 'orphans', 'finder'].includes(state.view) ? state.view : ['who', 'snapshots'].includes(state.view) ? 'more' : state.tab);
+const navCurrent = () => (['trace', 'force', 'orphans', 'finder'].includes(state.view) ? state.view : ['who', 'snapshots', 'diagnostics'].includes(state.view) ? 'more' : state.tab);
 function renderSidebar() {
   const rail = railMq.matches, off = !canNav(), cur = navCurrent();
   const btn = (act, glyph, label, key, attrs = '') => {
@@ -3447,7 +3464,7 @@ function renderSidebar() {
   const open = state.menu === 'tools';
   const mi = (act, glyph, label, off2 = '') => `<button role="menuitem" class="menuitem" data-act="${act}" ${off2}>${ic(glyph)} ${label}</button>`;
   const noList = state.apps ? '' : 'disabled';
-  const menu = open ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]:not(:disabled)">${mi('who-open', '\uE721', S.whoStart)}${mi('finder-list', '\uE8A1', S.finderMenuList)}${mi('snapshots-open', '\uE722', S.snapshots.title)}${mi('export-csv', '\uE74E', S.exportCsv, noList)}${mi('export-html', '\uE74E', S.exportHtml, noList)}</div>` : '';
+  const menu = open ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]:not(:disabled)">${mi('who-open', '\uE721', S.whoStart)}${mi('finder-list', '\uE8A1', S.finderMenuList)}${mi('snapshots-open', '\uE722', S.snapshots.title)}${mi('diagnostic-open', '\uE9D9', S.diagnostics.title)}${mi('export-csv', '\uE74E', S.exportCsv, noList)}${mi('export-html', '\uE74E', S.exportHtml, noList)}</div>` : '';
   const more = `<div class="navmenu"><button class="navbtn ${open ? 'menu-open' : ''}" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${open}" ${cur === 'more' ? 'aria-current="page"' : ''} ${off ? 'aria-disabled="true"' : ''} ${rail ? `aria-label="${S.toolMore}"` : ''} ${off ? `title="${S.navWait}"` : rail ? `title="${S.toolMore}"` : ''}>${ic('\uE712')}<span class="navlbl">${S.toolMore}</span></button>${menu}</div>`;
   const html = `<nav class="snav" aria-label="${S.navSections}">${NAV_SECTIONS.map(([id, k, g]) => btn('tab', g, S[k], id, `data-tab="${id}"`)).join('')}</nav>
     <div class="navlabel" id="navtools">${S.navTools}</div>
@@ -3465,6 +3482,8 @@ let shownScreen, lastView;
 function render() {
   stopHistoryBatch();
   mentionsGuard();
+  // A package size can arrive while a different tab or an inert dialog hides the selected row.
+  if (state.appId && state.tab === 'programs' && state.filters.size === 'unknown') dropStale();
   // A failed apply returns to the same selection. All other departures can release the index and its old plan rows.
   if (state.review && state.view !== 'review' && state.view !== 'working') {
     state.review = null;
@@ -3486,8 +3505,10 @@ function render() {
   const restoreHistory = top > 0 || !!document.activeElement?.closest?.('#hlist');
   const l0 = document.getElementById('list');
   if (l0) listTop = l0.scrollTop;
+  const diagTop = state.view === 'diagnostics' && $('#diag-json')?.scrollTop;
   main.className = v.cls || '';
   main.innerHTML = v.html;
+  if (diagTop && $('#diag-json')) $('#diag-json').scrollTop = diagTop;
   // Keep the live row cache across changes to the panel, theme and lazy metadata.
   if (l0) main.querySelector('#list')?.replaceWith(l0);
   main.scrollTop = top;
@@ -3527,11 +3548,11 @@ const readKey = (seq) => ({ page: state.info.readPage, seq });
 let listRequest = 0;
 async function loadApps() {
   const hidden = state.showHidden, request = ++listRequest;
-  set({ apps: null, appsError: null, packagesError: null, deadEntries: {} });
+  set({ apps: null, appsError: null, packagesError: null, deadEntries: {}, deadRead: 'pending', sizing: false });
   try {
     const { apps, packagesError } = await invoke('list_apps', { includeHidden: hidden, read: readKey(request) });
     if (request !== listRequest || hidden !== state.showHidden) return;
-    Object.assign(state, { apps, packagesError });
+    Object.assign(state, { apps, packagesError, sizing: apps.some((a) => a.package && sizeBytes(a) == null) });
     dropStale();
     render();
     loadPackageExtras(apps, request);
@@ -3548,11 +3569,12 @@ async function loadPackageExtras(apps, request) {
   const read = readKey(request);
   // Late list metadata must not replace a focused control on an unrelated screen.
   const redraw = () => { if (state.tab === 'programs' && ['list', 'card'].includes(state.view)) render(); };
-  invoke('dead_entries', { read }).then((got) => {
-    if (request !== listRequest || !got?.length) return;
-    state.deadEntries = Object.fromEntries(got);
-    redraw();
-  }).catch(() => { /* no marker */ });
+  invoke('dead_entries', { read }).catch(() => null).then((got) => {
+    if (request !== listRequest) return;
+    state.deadRead = got ? '' : 'failed';
+    state.deadEntries = Object.fromEntries(got || []);
+    if (got?.length || state.filters.missing || state.modal === 'views') redraw();
+  });
   const pending = new Map(apps.filter((a) => a.package && sizeBytes(a) == null).map((a) => [a.id, a.package]));
   if (!pending.size) return;
   const batches = sizeBatches(pending, [state.appId, ...visiblePrograms($('#list'))], state.sort.key === 'size');
@@ -3566,11 +3588,12 @@ async function loadPackageExtras(apps, request) {
     }
     // The user can change sort order during the first walk. Avoid two reshuffles of the list.
     if (ids !== batches.at(-1) && state.sort.key === 'size') continue;
+    state.sizing = ids !== batches.at(-1);
     if (Object.keys(updates).length) {
       state.pkgSizes = { ...state.pkgSizes, ...updates };
       updates = {};
       redraw();
-    }
+    } else if (!state.sizing && (state.filters.size !== 'any' || state.modal === 'views')) redraw();
   }
 }
 
@@ -3661,7 +3684,7 @@ async function refreshListFromKeyboard() {
   const history = tab === 'history', el = document.activeElement;
   const row = !!el.closest(history ? '#hlist' : '#list');
   const box = history ? '#main' : '#list';
-  const saved = row || el.matches(history ? '#hq, #hfilter, #hstore' : '#q')
+  const saved = row || el.matches(history ? '#hq, #hfilter, #hstore' : '#q, #viewfilters')
     ? { key: focusKey(el), top: $(box)?.scrollTop, row }
     : el === document.body && refreshFocus?.tab === tab ? refreshFocus.saved : null;
   const job = refreshFocus = { tab, saved };
@@ -4142,10 +4165,15 @@ function reviewFilter(query, filter, focus = false) {
 
 let openSeq = 0; // only the latest open of an operation is shown
 const snapshotsTool = createSnapshotTool({ state, set, leave, $, invoke, esc, ic, errText, strip, dialogHtml, S });
+const programViews = createProgramViews({ state, set, $, esc, ic, S, sizeBytes, apply: applyFilters });
+const diagnosticsTool = createDiagnosticTool({ state, set, leave, invoke, readKey, $, esc, ic, strip, loadingBlock, S });
+views.diagnostics = diagnosticsTool.view;
 views.snapshots = snapshotsTool.view;
 
 const actions = {
   ...snapshotsTool.actions,
+  ...programViews.actions,
+  ...diagnosticsTool.actions,
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
   'win-close': () => appWindow.close(),
@@ -4160,7 +4188,7 @@ const actions = {
   'menu-fix': () => menuSet(true),
   'bk-confirm-go': () => { const a = state.bkAsk; set({ modal: null, bkAsk: null }); if (a) bkRun(a.want, a.targets, true); },
   reload: loadApps,
-  source: (el) => { state.source = el.dataset.source; topList(); dropStale(); set({ menu: false }); $('#srcmenu')?.focus(); },
+  source: (el) => { state.filters.source = el.dataset.source; topList(); dropStale(); set({ menu: false }); $('#srcmenu')?.focus(); },
   'pkg-recheck': () => loadPkgCard(state.appId),
   'pkg-reconcile': async () => {
     set({ busy: true });
@@ -4235,7 +4263,7 @@ const actions = {
     const query = state.op.app.displayName;
     if (!leave()) return;
     topList();
-    set({ view: 'list', tab: 'programs', source: 'all', query, fromHistory: null, rsel: null, rlinks: null });
+    set({ view: 'list', tab: 'programs', filters: { ...defaultFilters(), query }, fromHistory: null, rsel: null, rlinks: null });
     loadApps();
   },
   'history-refresh': () => loadHistory(),
@@ -4286,7 +4314,7 @@ const actions = {
   },
   'finder-app': (el) => { const a = state.finder.reply.answer; openCard(el.dataset.id, { id: el.dataset.id, name: el.dataset.name, how: 'several', facts: a.facts }, true); set({ finder: null }); },
   'finder-who': () => { const exe = state.finder.reply.answer.facts.exe; set({ view: 'who', finder: null, who: { path: exe || '', report: null, error: null, busy: false } }); },
-  'finder-search': () => { const stem = finderStem(state.finder.reply.answer.facts); state.query = stem; set({ view: 'list', tab: 'programs', finder: null }); },
+  'finder-search': () => { const stem = finderStem(state.finder.reply.answer.facts); revealInList(); state.filters.query = stem; set({ view: 'list', tab: 'programs', finder: null }); },
   'force-pick-file': () => forcePick(false),
   'force-pick-folder': () => forcePick(true),
   'force-un': (el) => { state.force.un = Number(el.dataset.i); render(); },
@@ -4309,7 +4337,7 @@ const actions = {
   'back-card': () => (state.details?.app.id === state.appId ? set({ view: 'card', preview: false }) : openCard(state.appId)),
   'card-retry': () => openCard(state.appId, state.cardFinder),
   'tech-toggle': () => set({ techOpen: !state.techOpen }),
-  'reset-filters': () => { state.query = ''; state.source = 'all'; topList(); dropStale(); render(); },
+  'reset-filters': () => { applyFilters(defaultFilters()); $('#q')?.focus(); },
   'outcome-preview': () => { state.appId = state.op.app.id; doPreview(); },
   'outcome-force': (el) => forceFromOp(el.dataset.op || state.op.id),
   confirm: () => openUninstall(),
@@ -4518,6 +4546,7 @@ document.addEventListener('click', (e) => {
 // the choice of the theme is live and kept; the "Клавиши" disclosure keeps its state over a redraw of the popover
 document.addEventListener('toggle', (e) => snapshotsTool.toggle(e.target), true);
 document.addEventListener('change', (e) => {
+  if (state.modal === 'views') return programViews.change(e.target);
   if (state.view === 'snapshots') snapshotsTool.change(e.target);
   if (['hfilter', 'hstore'].includes(e.target.id)) {
     ++openSeq;
@@ -4543,7 +4572,8 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'snapq' && !e.isComposing) snapshotsTool.search(e.target.value);
   if (e.target.id === 'rq' && !e.isComposing) reviewFilter(e.target.value, state.review.filter);
   if (e.target.id === 'glassr') { setGlassPct(e.target.value, false); const t = S.glassPct(e.target.value); $('#glassv').textContent = t; e.target.setAttribute('aria-valuetext', t); }
-  if (e.target.id === 'q') { state.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
+  if (state.modal === 'views') return programViews.input(e.target);
+  if (e.target.id === 'q') { state.filters.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
   if (e.target.id === 'hq') { ++openSeq; state.hquery = e.target.value; renderHistoryList(); }
   if (e.target.id === 'sq') { state.squery = e.target.value; renderStartupList(); }
   if (e.target.id === 'bq') { state.bquery = e.target.value; renderBrowserList(); }
@@ -4659,6 +4689,7 @@ document.addEventListener('keydown', (e) => {
     const box = searchBox();
     if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') refreshListFromKeyboard();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'snapshots') snapshotsTool.refresh();
+    else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'diagnostics') diagnosticsTool.refresh();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'review' && !state.preview) actions['scan-op']();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
     else if (e.key !== 'F5' && e.key.toLowerCase() === 'f' && box && !state.modal) { box.focus(); box.select(); }

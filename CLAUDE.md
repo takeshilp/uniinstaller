@@ -34,6 +34,9 @@ Stage 1 plus install tracing (stage 2) and Store/MSIX packages (row 3a): core cr
 - `docs/development.md`: setup, commands, sandbox, lab, release and key management.
 - `docs/ui.md`: screenshots, running the UI harness and its self-tests, the UI style, the redesign notes.
 - `docs/ui-mocks.md`: what each feature's harness mock and self-test holds.
+- `docs/snapshots.md` covers local inventory snapshots and their comparison rules.
+- `docs/program-views.md` covers named search filters, unknown values and version groups.
+- `docs/diagnostics.md` covers the private report schema, preview binding and local export.
 - `docs/manual-checks.md`: the owner's manual checks on the real machine.
 - `docs/manual-checks-sandbox.md`: the manual GUI walks in sandbox mode.
 - `docs/architecture.md`: crates, pipeline, storage, statuses, icons, services and tasks.

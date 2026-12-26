@@ -1720,7 +1720,7 @@ fn rescan_may_find(env: &Env, plan: Option<&Plan>, items: &[ItemRecord]) -> u32 
     let mut counted: Vec<String> = vec![];
     for c in &plan.candidates {
         let removed = items.iter().any(|i| i.candidate_id == c.id && i.status == ItemStatus::Removed);
-        let all_freed = !c.blocks.is_empty() && c.blocks.iter().all(|b| b.code == BlockCode::AppStillInstalled && b.path.as_deref().is_some_and(&freed));
+        let all_freed = !c.blocks.is_empty() && c.blocks.iter().all(|b| b.code == BlockCode::AppStillInstalled && b.path.as_deref().is_some_and(freed));
         if !removed && all_freed {
             counted.push(target_key(&c.target));
         }

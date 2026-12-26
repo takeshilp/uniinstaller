@@ -120,6 +120,7 @@ pub struct Reads {
     pub list: Lane,
     pub preview: Lane,
     pub history: Lane,
+    pub diagnostics: Lane,
     pub inventories: Arc<Semaphore>,
     pub markers: Arc<Semaphore>,
     pub sizes: Arc<Semaphore>,
@@ -134,6 +135,7 @@ impl Default for Reads {
             list: Lane::default(),
             preview: Lane::default(),
             history: Lane::default(),
+            diagnostics: Lane::default(),
             // Leave room for one new inventory when an earlier Windows read is slow.
             inventories: Arc::new(Semaphore::new(2)),
             markers: Arc::new(Semaphore::new(1)),
@@ -147,7 +149,7 @@ impl Default for Reads {
 impl Reads {
     pub fn new_page(&self) -> u64 {
         let page = self.page.fetch_add(1, Ordering::Relaxed) + 1;
-        for lane in [&self.list, &self.preview, &self.history] {
+        for lane in [&self.list, &self.preview, &self.history, &self.diagnostics] {
             lane.new_page(page);
         }
         page

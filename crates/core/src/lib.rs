@@ -3,6 +3,7 @@
 pub mod batch;
 pub mod browser;
 pub mod command;
+pub mod diagnostics;
 pub mod elevation;
 pub mod env;
 pub mod expand;

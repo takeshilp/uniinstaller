@@ -232,13 +232,13 @@ fn incomplete_and_oversized_captures_leave_the_previous_snapshot_intact() {
     let original = fs::read(path(&first.id)).unwrap();
     fs::write(folder.join(format!("inventory-{}.json.tmp", first.id)), b"{").unwrap();
     fs::write(folder.join("inventory-1-2-3-short.json"), b"{}").unwrap();
-    assert_eq!(list(&env).unwrap(), [first.clone()]);
+    assert_eq!(list(&env).unwrap(), std::slice::from_ref(&first));
 
     s.created_ms += 1;
     let sample = s.sources[&Source::Store].rows[0].clone();
     s.sources.get_mut(&Source::Store).unwrap().rows = vec![sample.clone(); MAX_ROWS + 1];
     assert_eq!(files::save(&env, &s).unwrap_err().0, LIMIT);
-    assert_eq!(list(&env).unwrap(), [first.clone()]);
+    assert_eq!(list(&env).unwrap(), std::slice::from_ref(&first));
 
     s.sources.get_mut(&Source::Store).unwrap().rows = vec![sample];
     let second = files::save(&env, &s).unwrap();

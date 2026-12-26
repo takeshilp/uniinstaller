@@ -91,6 +91,11 @@ struct Snapshot {
     sources: BTreeMap<Source, Records>,
 }
 
+/// Only per-source coverage crosses into diagnostics. No saved file, labels, or fingerprints.
+pub(crate) fn totals(env: &Env) -> BTreeMap<Source, Totals> {
+    capture::read(env).sources.into_iter().map(|(source, records)| (source, Totals::from(&records))).collect()
+}
+
 /// A separate explicit read. No timer, refresh, launch, trace or install operation calls this.
 pub fn create(env: &Env) -> Result<Summary> {
     crate::ops::guard(env)?;

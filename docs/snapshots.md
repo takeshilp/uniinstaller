@@ -95,3 +95,9 @@ and confirmed deletion. The window also rendered a pair of serialized Rust fixtu
 display name, a simultaneous version and location change, and an unavailable Store in both directions.
 These checks use invented data. A live inventory, real install or uninstall and release packaging are outside
 this local verification.
+
+On 2026-12-26 a sixth integration test exercised a controlled lifecycle in the fixture. The same key
+was added, updated and moved. Two replacement keys with that name gave one ambiguous group. A lost
+package source produced no missing programs. Removing both fixture keys restored the initial inventory.
+In a seeded Tauri window, two consecutive captures each contained 19 registrations and no differences.
+The [private report](diagnostics.md) reuses source totals without saving or reading snapshot files.

@@ -8,6 +8,12 @@ The [0.20 F-1 checks](snapshots.md#checks) use `snapshot20sb` for comparison, fi
 The matching screenshots are `snapshot20empty`, `snapshot20one`, `snapshot20full`, `snapshot20gap`,
 `snapshot20coverage`, `snapshot20unknown` and `snapshot20remove`. The stand-in never reads installed software.
 
+The [F-2 views](program-views.md#checks) use `views20sb`, `views20safesb` and `views20latesb` for the
+editor, hostile or unwritable storage and delayed list metadata. Screenshots are `views20` and `views20list`.
+The [F-3 diagnostic preview](diagnostics.md#checks) uses `diagnostic20sb`, `diagnostic20latesb` and
+`diagnostic20errorsb` for preview and save, cancellation and supersession, malformed replies and retry.
+Use `diagnostic20`, `diagnostic20gap`, `diagnostic20wait` and `diagnostic20saved` for screenshots.
+
 For [0.19](volume-quarantine.md) run `python -B tools/ui-harness/selftest.py volume19sb volume19checksb`.
 The first checks the summary, row, non-liftable block and exact apply request. The second checks a stopped
 restore and a fresh check. Screenshot names are `volume19info`, `volume19detail`, `volume19result` and
