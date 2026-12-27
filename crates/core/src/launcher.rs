@@ -7,6 +7,8 @@ use crate::paths::{file_id, is_local_abs, norm};
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod epic;
+
 pub const STEAM_NOT_INSTALLED: &str = "STEAM_NOT_INSTALLED";
 pub const STEAM_AMBIGUOUS: &str = "STEAM_AMBIGUOUS";
 
