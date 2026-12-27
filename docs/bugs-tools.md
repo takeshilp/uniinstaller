@@ -51,6 +51,14 @@ and files. Live installation and signed upgrade checks are separate.
 - `tests/browser.rs` covers lists, settings beside them, stale plans, explicit lifts and legacy restores.
   `lab/test-browser-rules.ps1` rejects missing, duplicated, actionable or changed policy controls.
 
+## Restore preview offered a blocked browser policy (2026-12-27)
+
+- A missing policy value with an old manual exception appeared ready in the preview. The actual restore already refused it.
+- The preview skipped ordinary registry blocks for a lifted item without first checking the permanent policy restriction.
+- Check the same browser policy boundary as the writer before considering a list merge or a previous exception.
+- The sandbox regression in `tests/browser.rs` reproduced `Ready / Clear` and now requires `Unavailable / Blocked`.
+  The stand-in registry stays unchanged during both preview and restore, and the original backup is retained.
+
 ## The registry view and a reviewed action could disagree
 
 - A well-formed extension ID could still open a browser page after leaving its profile. Other cases included a

@@ -442,6 +442,8 @@ fn an_older_plan_with_a_selected_policy_is_rechecked_before_writing() {
 
 #[test]
 fn legacy_approval_cannot_write_a_missing_policy_during_restore() {
+    use ops::restore_check::{Reason, State, routed};
+
     let f = fixture();
     let key = forcelist(&f, CHROME_LIST, Slot::Hklm64, &[("1", A)]);
     let op = policy_flow(&f);
@@ -456,6 +458,12 @@ fn legacy_approval_cannot_write_a_missing_policy_during_restore() {
     registry::delete_value(&key, "1").unwrap();
     ops::save(&f.env, &op).unwrap();
     let before = registry::capture(&key).unwrap();
+    let seen = SeenItem { id: op.items[0].candidate_id.clone(), at_ms: op.items[0].at_ms };
+    let other = uni_core::store::other_reader(&f.env);
+    let check = routed(&f.env, &other, &op.id, false, &[seen], false).unwrap();
+    assert_eq!(check.rows.len(), 1);
+    assert_eq!((check.rows[0].state, check.rows[0].reason), (State::Unavailable, Reason::Blocked));
+    assert_eq!(registry::capture(&key).unwrap(), before);
     let restored = ops::restore(&f.env, &op.id).unwrap();
     assert_eq!(restored.items[0].restore, Some(RestoreStatus::Failed));
     assert_eq!(registry::capture(&key).unwrap(), before);

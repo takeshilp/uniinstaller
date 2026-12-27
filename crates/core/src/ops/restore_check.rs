@@ -313,6 +313,7 @@ fn settings_check(env: &Env, op: &Operation, item: &ItemRecord, needs_parent: bo
         }
         Target::FirewallRule { .. } => return crate::firewall::check_restore(env, op, t, backup, item.status).map_or_else(outcome, |_| READY),
         Target::RegKey { key } | Target::RegRevert { key, .. } | Target::RegValue { key, .. } if key.hive == Hive::Hku => return BLOCKED,
+        _ if crate::browser::touches_policy(env, t) => return BLOCKED,
         _ => {}
     }
     // Compute the live list merge with the same checks, but no editor.
