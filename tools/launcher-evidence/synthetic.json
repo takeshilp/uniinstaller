@@ -1,0 +1,84 @@
+[
+  {
+    "schema": 1,
+    "case": "sample-001",
+    "provider": "gog",
+    "clientVersion": "example-1",
+    "origin": "synthetic",
+    "mode": "standalone",
+    "game": "game-01",
+    "events": [
+      {"ms": 0, "library": "lib-01", "state": "listed"},
+      {"ms": 40, "library": "lib-01", "state": "request"},
+      {"ms": 100, "library": "lib-01", "state": "inProgress"},
+      {"ms": 500, "library": "lib-01", "state": "childExit"},
+      {"ms": 550, "library": "lib-01", "state": "registrationGone"},
+      {"ms": 2700, "library": "lib-01", "state": "stable"}
+    ],
+    "expected": "complete"
+  },
+  {
+    "schema": 1,
+    "case": "sample-002",
+    "provider": "steam",
+    "clientVersion": "example-2",
+    "origin": "synthetic",
+    "mode": "cold",
+    "game": "game-02",
+    "events": [
+      {"ms": 0, "library": "lib-01", "state": "listed"},
+      {"ms": 0, "library": "lib-02", "state": "listed"}
+    ],
+    "expected": "stillListed"
+  },
+  {
+    "schema": 1,
+    "case": "sample-003",
+    "provider": "gog",
+    "clientVersion": "example-1",
+    "origin": "synthetic",
+    "mode": "running",
+    "game": "game-01",
+    "events": [
+      {"ms": 0, "library": "lib-01", "state": "listed"},
+      {"ms": 30, "library": "lib-01", "state": "request"},
+      {"ms": 480, "library": "lib-01", "state": "cancelled"},
+      {"ms": 600, "library": "lib-01", "state": "listed"}
+    ],
+    "expected": "cancelled"
+  },
+  {
+    "schema": 1,
+    "case": "sample-004",
+    "provider": "steam",
+    "clientVersion": "example-2",
+    "origin": "synthetic",
+    "mode": "running",
+    "game": "game-03",
+    "events": [
+      {"ms": 0, "library": "lib-01", "state": "listed"},
+      {"ms": 100, "library": "lib-01", "state": "moving"},
+      {"ms": 900, "library": "lib-01", "state": "missing"},
+      {"ms": 910, "library": "lib-02", "state": "listed"}
+    ],
+    "expected": "moved"
+  },
+  {
+    "schema": 1,
+    "case": "sample-005",
+    "provider": "ubisoft",
+    "clientVersion": "example-3",
+    "origin": "synthetic",
+    "mode": "offline",
+    "game": "game-04",
+    "events": [
+      {"ms": 0, "library": "lib-01", "state": "listed"},
+      {"ms": 40, "library": "lib-01", "state": "request"},
+      {"ms": 80, "library": "lib-01", "state": "childExit"},
+      {"ms": 100, "library": "lib-01", "state": "missing"},
+      {"ms": 800, "library": "lib-01", "state": "unreadable"},
+      {"ms": 30000, "library": "lib-01", "state": "timeout"}
+    ],
+    "expected": "unknown"
+  }
+]
