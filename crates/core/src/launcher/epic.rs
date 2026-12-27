@@ -1,8 +1,10 @@
-//! Epic report input only (docs/epic-parser.md). No filesystem, registry or client access.
+//! Epic report input (docs/epic-parser.md). Parsing never opens a location.
 use serde::de::{Deserializer, Error, MapAccess, Visitor};
 use serde_json::{Map, Value};
 use std::fmt;
 use std::path::PathBuf;
+
+pub mod links;
 
 const MAX_FILE: usize = 16 * 1024;
 const MAX_ENTRIES: usize = 512;
