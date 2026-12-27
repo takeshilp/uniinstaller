@@ -7,6 +7,7 @@ import { createProgramViews, defaultFilters, installedDay, programPredicate, pro
 import { createDiagnosticTool } from './diagnostics.js';
 import { createStartupHistory } from './startup-history.js';
 import { prepareUpdateOffer, reviewUpdateOffer, updateOfferHtml } from './update-offer.js';
+import { startUpdateProgress, advanceUpdate, refuseUpdate, progressMarkup } from './update-progress.js';
 
 const T = window.__TAURI__;
 // An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
@@ -171,7 +172,7 @@ const state = {
   selected: new Set(), expanded: new Set(), review: null,
   busy: false, menu: false, techOpen: false, keysOpen: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
-  update: null, updateReview: null, updateMessage: '', updateNotice: '', updating: false,
+  update: null, updateReview: null, updateMessage: '', updateNotice: '', updateLocked: '', updating: false,
   trace: null,
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
   pkgSizes: {}, deadEntries: {}, sizing: false, deadRead: '', packagesError: null, pkg: null,
@@ -2870,7 +2871,7 @@ function renderPopover() {
     <dt>${S.appearanceRow}</dt><dd><span>${esc(themeName)}</span><button class="btn secondary" data-act="look-from-settings">${S.appearanceOpen}</button></dd></dl>
     ${i.portable ? `<p class="muted" id="portablenote">${esc(S.portableNote(i.portable))}</p>` : ''}
     ${bkMarkup()}${menuMarkup()}${wingetMarkup()}${keys}
-    ${i.portable ? `<p class="muted" id="updatesoff" style="margin-top:14px">${S.updatesOff}</p>`
+    ${i.portable || state.updateLocked ? `<p class="muted" id="updatesoff" style="margin-top:14px">${i.portable ? S.updatesOff : state.updateLocked}</p>`
       : `<div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
     <div class="muted" id="upmsg" role="status" style="margin-top:8px"></div>`}</div>`;
   }
@@ -3220,7 +3221,7 @@ function renderModal(fk) {
   const inner = !opened && state.modal && m.contains(document.activeElement) ? focusKey(document.activeElement) : null;
   const scroll = !opened && (state.modal === 'views' ? '.view-body' : state.modal === 'update-offer' ? '#update-notes' : null);
   const top = scroll && $(scroll)?.scrollTop;
-  const rewrote = setHtml(m, state.modal ? modalHtml() : '');
+  const rewrote = setHtml(m, state.updating ? progressMarkup : state.modal ? modalHtml() : '');
   if (rewrote && top) $(scroll).scrollTop = top;
   if (rewrote && inner && !refocus(inner) && state.modal === 'update-offer') $('#mcancel').focus();
   for (const sel of ['#sidebar', '#titlebar', '#banner', '#main', '#bar', '#popover', '#toast']) {
@@ -3270,14 +3271,15 @@ function renderBanner() {
   const b = $('#banner');
   const list = [];
   if (state.error) list.push(`<div class="strip danger"><span>${S.error}: ${esc(state.error)}${moreBlock(rawOf(state.error))}</span><span class="stripact"><button class="btn secondary" data-act="dismiss-error">${S.close}</button></span></div>`);
-  if (state.updating) list.push(bannerStrip(S.updating));
-  else if (state.update || state.updateNotice) {
+  if (!state.updating && (state.update || state.updateNotice)) {
     const { current, offered, waitReason } = state.update || {};
     const version = current && offered ? S.updateAvailable(current, offered) : '';
     const reason = state.update && (updateBlocker() || waitReason);
-    const text = [state.updateNotice, version, reason && S.updateOffer.wait[reason]].filter(Boolean).join(' ');
+    const checking = pendingUpdate?.source === 'retry';
+    const pending = checking && state.updateNotice !== S.updateChecking ? S.updateChecking : '';
+    const text = [state.updateNotice, version, reason && S.updateOffer.wait[reason], pending].filter(Boolean).join(' ');
     const review = state.update ? `<button class="btn secondary" data-act="update-review" aria-haspopup="dialog" ${dis()}>${S.updateReview}</button>` : '';
-    const refresh = !state.update || waitReason ? `<button class="link" data-act="update-refresh" ${dis()}>${S.checkUpdates}</button>` : '';
+    const refresh = !state.updateLocked && (!state.update || waitReason) ? `<button class="link" data-act="update-refresh" aria-disabled="${checking}" ${dis()}>${S.updateRetry}</button>` : '';
     list.push(bannerStrip(text, `${review}${refresh}<button class="link" data-act="update-later">${S.later}</button>`));
   }
   if (state.continuations.length && !state.contHidden) {
@@ -4783,7 +4785,7 @@ function updateBlocker() {
   if (state.runPhase === 'point') return 'restorePoint';
   if (state.batch?.phase === 'running') return 'batch';
   if (state.view === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return 'trace';
-  if (state.busy || state.sbusy || state.bbusy || state.bkBusy || state.menuBusy || state.previewJob || state.op?.status === 'running') return 'operation';
+  if ((state.busy && !state.updating) || state.sbusy || state.bbusy || state.bkBusy || state.menuBusy || state.previewJob || state.op?.status === 'running') return 'operation';
   return null;
 }
 
@@ -4793,24 +4795,26 @@ function updateView() {
 
 async function checkUpdate(source) {
   const manual = source === 'settings', retry = source === 'retry';
-  if (state.updating || state.modal || state.info.portable) return;
+  if (state.updating || state.updateLocked || state.modal || state.info.portable || (retry && pendingUpdate)) return;
   const read = readKey(++updateRequest);
   pendingUpdate = { read, source };
   if (manual) set({ update: null, updateNotice: '', updateMessage: S.updateChecking });
-  else if (retry && state.update) set({ update: null, updateNotice: S.updateChecking });
-  let data;
+  else if (retry) set({ update: null, updateNotice: state.updateNotice || S.updateChecking });
+  let data, failed = false;
   try {
     data = await invoke('update_check', { read });
   } catch {
-    if (!currentUpdateRead(read)) return;
-    if (manual) set({ updateMessage: S.updateCheckFailed });
-    else if (retry) set({ updateNotice: S.updateCheckFailed });
-    return;
+    failed = true;
   } finally {
     // Successful manual checks close Settings below. Only an abandoned request needs cancellation.
     if (pendingUpdate?.read === read) pendingUpdate = null;
   }
   if (!currentUpdateRead(read)) return;
+  if (failed) {
+    if (manual) set({ updateMessage: S.updateCheckFailed });
+    else if (retry) set({ updateNotice: S.updateCheckFailed });
+    return;
+  }
   const update = prepareUpdateOffer(data, read);
   if (!update) {
     if (manual) set({ updateMessage: S.upToDate });
@@ -4823,33 +4827,103 @@ async function checkUpdate(source) {
   if (focus) $('[data-act=update-review]')?.focus();
 }
 
+function paintUpdate(progress) {
+  const panel = $('.update-progress');
+  if (panel.dataset.phase !== progress.phase) {
+    panel.dataset.phase = progress.phase;
+    $('#update-phase').textContent = progress.errorCode ? S.updateReason(progress.errorCode) : S.updatePhase[progress.phase];
+  }
+  const meter = $('#update-meter'), bytes = $('#update-bytes');
+  meter.hidden = !!progress.errorCode;
+  if (progress.percent === null) meter.removeAttribute('value');
+  else meter.value = progress.percent;
+  const { received, total, percent } = progress;
+  bytes.hidden = progress.phase !== 'download';
+  if (!bytes.hidden) bytes.textContent = S.updateBytes(nf.format(received), total === null ? null : nf.format(total), percent);
+  else bytes.textContent = '';
+}
+
 async function installUpdate(el) {
-  if (state.modal !== 'update-offer' || state.updating || el !== $('#update-confirm') || el.disabled) return;
+  if (state.modal !== 'update-offer' || state.updating || state.updateLocked || el !== $('#update-confirm') || el.disabled) return;
   const view = updateView();
   if (!view?.canInstall) return render();
   const { offered: version, read } = view;
-  set({ modal: null, update: null, updating: true, busy: true, menu: false, popover: false });
+  let progress = startUpdateProgress(read);
+  if (!progress) return;
+  set({ modal: null, update: null, updating: read, busy: true, menu: false, popover: false });
+  paintUpdate(progress);
+  $('.update-progress').focus({ preventScroll: true });
+
+  let unlisten, timer, requested = false, legacyBusy = false;
+  const current = () => state.updating === read && currentUpdateRead(read);
+  const draw = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (current()) paintUpdate(progress);
+  };
+  const receive = ({ payload }) => {
+    if (!requested || !current()) return;
+    const next = advanceUpdate(progress, payload);
+    if (next === progress) return;
+    const changed = next.phase !== progress.phase;
+    progress = next;
+    // Keep the lock across pagehide and a possible restoration of this document from the browser cache.
+    if (progress.phase === 'installing' || progress.errorCode === 'UPDATE_INSTALL') state.updateLocked = S.updateHandoff;
+    if (changed) draw();
+    else timer ??= setTimeout(draw, 50);
+  };
+  const dispose = () => {
+    window.removeEventListener('pagehide', leave);
+    clearTimeout(timer);
+    const off = unlisten;
+    unlisten = null;
+    if (typeof off === 'function') {
+      try { Promise.resolve(off()).catch(() => {}); } catch { /* the WebView can already be closing */ }
+    }
+  };
+  const leave = () => {
+    dispose();
+    cancelUpdate(read);
+    if (state.updating === read) set({ updating: false, busy: false });
+  };
+  window.addEventListener('pagehide', leave);
   try {
-    await invoke('update_install', { version, read });
-    if (currentUpdateRead(read)) set({ updating: false, busy: false });
+    const target = { kind: 'WebviewWindow', label: appWindow.label };
+    unlisten = await T.event.listen('update-progress', receive, { target });
+    if (!current()) return;
+    const blocker = updateBlocker();
+    if (blocker || typeof unlisten !== 'function') progress = refuseUpdate(progress, blocker);
+    else {
+      requested = true;
+      await invoke('update_install', { version, read });
+    }
   } catch (e) {
-    if (!currentUpdateRead(read)) return;
-    // Keep platform errors, URLs and installer details outside user-visible messages.
-    const code = e === 'operation in progress' ? 'operation' : typeof e === 'string' ? e : '';
-    const blocked = Object.hasOwn(S.updateOffer.wait, code);
-    const error = blocked ? S.updateOffer.wait[code] : code === 'UPDATE_CHECK' ? S.updateCheckFailed
-      : ['UPDATE_CHANGED', 'UPDATE_WITHDRAWN', 'UPDATE_DOWNLOAD', 'UPDATE_INSTALL'].includes(code) ? S.errors[code] : S.updateFailed;
-    set({ updating: false, busy: false, updateNotice: error });
-    $('[data-act=update-refresh]')?.focus();
-    // Refresh availability once. Installation always needs another review and an explicit click.
-    if (code === 'UPDATE_CHANGED' || blocked) checkUpdate('retry');
+    if (!current()) return;
+    legacyBusy = e === 'operation in progress';
+    if (e === 'UPDATE_INSTALL') state.updateLocked = S.updateHandoff;
+    progress = refuseUpdate(progress, legacyBusy ? 'operation' : e);
+  } finally {
+    dispose();
+    if (state.updating === read && !current()) set({ updating: false, busy: false });
   }
+  if (!current()) return;
+  if (!requested) cancelUpdate(read);
+  // A normal Windows hand-off exits the app. A returned command alone cannot prove installation.
+  const code = progress.errorCode;
+  const updateLocked = code === 'portable' ? S.updateOffer.wait.portable : state.updateLocked || (progress.retry ? '' : S.updateHandoff);
+  const updateNotice = updateLocked && code !== 'UPDATE_INSTALL' && (code === 'unknown' || !Object.hasOwn(S.updateOffer.wait, code))
+    ? updateLocked : S.updateReason(code);
+  set({ updating: false, busy: false, updateLocked, updateNotice });
+  ($('[data-act=update-refresh]') || $('[data-act=update-later]'))?.focus();
+  // Preserve the earlier replacement check. Only a new review can authorize another install.
+  if (!updateLocked && (code === 'UPDATE_CHANGED' || (legacyBusy && code === 'operation'))) checkUpdate('retry');
 }
 
 const MENU_ACTS = ['more-menu', 'res-menu', 'source-menu', 'sort-menu'];
+const updateWindowButtons = '#titlebar button:enabled:is([data-act=win-min], [data-act=win-max], [data-act=win-close])';
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
-  if (!el || el.disabled) return;
+  if (!el || el.disabled || (state.updating && !el.matches(updateWindowButtons))) return;
   const fn = actions[el.dataset.act];
   if (state.menu && !MENU_ACTS.includes(el.dataset.act)) state.menu = false;
   if (fn) fn(el, e);
@@ -4999,8 +5073,22 @@ async function uninstallFromList(id) {
   if (state.appId === id && d?.app.id === id && !state.detailsError && (!d.launchError || d.uninstallerGone)) openUninstall();
 }
 
+// Only the progress group and the three window controls remain available during an update.
+function updateKeys(e) {
+  const plain = !e.altKey && !e.ctrlKey && !e.metaKey;
+  // Let the browser generate one native button click for Enter or Space.
+  if (plain && !e.shiftKey && !e.repeat && (e.key === 'Enter' || e.key === ' ')
+      && e.target === document.activeElement && e.target.matches(updateWindowButtons)) return;
+  e.preventDefault();
+  if (!plain || e.key !== 'Tab') return;
+  const items = [$('#modal .update-progress'), ...document.querySelectorAll(updateWindowButtons)];
+  const i = items.indexOf(document.activeElement);
+  const next = i < 0 ? 0 : (i + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+  items[next].focus({ preventScroll: true });
+}
+
 document.addEventListener('keydown', (e) => {
-  if (state.updating) { e.preventDefault(); return; }
+  if (state.updating) return updateKeys(e);
   if (e.key === 'Tab') { trapTab(e); return; }
   if (e.key === 'Escape') { escapeKey(e); return; }
   // the page must never reload (that would drop the state of a running operation) or open the browser's find bar

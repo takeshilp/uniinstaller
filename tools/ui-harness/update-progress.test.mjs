@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startUpdateProgress, advanceUpdate, progressMarkup } from '../../ui/update-progress.js';
+import { startUpdateProgress, advanceUpdate, refuseUpdate, progressMarkup } from '../../ui/update-progress.js';
 
 const start = () => startUpdateProgress({ page: 4, seq: 2 });
 const event = (seq, phase, more) => ({ page: 4, attempt: 2, seq, phase, errorCode: null, ...more });
@@ -71,6 +71,34 @@ test('do not manufacture a percentage for an invalid, missing, or changing lengt
   }
   assert.equal(advanceUpdate(start(), chunk(1, max - 1, max)).percent, 99);
   assert.equal(advanceUpdate(start(), chunk(1, 0, 10)).percent, 0);
+});
+
+test('percentage floors exactly at decimal boundaries without leaking BigInts into the UI', () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  for (const [received, total, expected] of [
+    [29_000_000, 100_000_000, 29], [57_000_000, 100_000_000, 57], [58_000_000, 100_000_000, 58],
+    [900_719_925_474_099, max, 9], [900_719_925_474_100, max, 10],
+    [8_917_127_262_193_581, max, 98], [max - 1, max, 99], [max, max, 100],
+  ]) {
+    const result = advanceUpdate(start(), chunk(1, received, total));
+    assert.equal(result.percent, expected);
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
+  }
+  for (const bad of [1n, Symbol(), {}, NaN, max + 1]) {
+    assert.equal(advanceUpdate(start(), chunk(1, bad, max)).percent, null);
+    assert.equal(advanceUpdate(start(), chunk(1, 0, bad)).percent, null);
+  }
+});
+
+test('a rejected command cannot replace a terminal reason or allow a retry after hand-off', () => {
+  const failed = advanceUpdate(start(), event(1, 'failed', { errorCode: 'UPDATE_VERIFY' }));
+  assert.equal(refuseUpdate(failed, 'UPDATE_DOWNLOAD'), failed);
+  const handed = advanceUpdate(start(), event(Number.MAX_SAFE_INTEGER, 'installing'));
+  for (const code of ['UPDATE_INSTALL', 'UPDATE_DOWNLOAD', 'helper', 'private', null]) {
+    assert.equal(refuseUpdate(handed, code).retry, false);
+  }
+  assert.equal(refuseUpdate(start(), { message: 'private' }).errorCode, 'unknown');
+  assert.equal(refuseUpdate(start(), 'UPDATE_INSTALL').retry, false);
 });
 
 test('a late success after cancellation or failure cannot continue or re-arm the old attempt', () => {

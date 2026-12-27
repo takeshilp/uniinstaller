@@ -40,7 +40,23 @@ export const S = {
   updateChecking: 'Проверяем обновления…',
   upToDate: 'Установлена последняя версия',
   updateCheckFailed: 'Не удалось проверить обновления. Проверьте подключение и повторите проверку.',
-  updateFailed: 'Не удалось завершить обновление. Проверьте обновления ещё раз в настройках.',
+  updateFailed: 'Не удалось завершить обновление. Проверьте обновления ещё раз.',
+  updateRetry: 'Проверить заново',
+  updateHandoff: 'Если открылся установщик, дождитесь завершения его работы. Перед новой проверкой перезапустите Uniinstaller.',
+  updatePhase: {
+    checking: 'Сверяем версию обновления…',
+    download: 'Скачиваем обновление…',
+    verifying: 'Проверяем подпись обновления…',
+    preparingInstall: 'Готовимся к установке…',
+    installing: 'Запускаем установщик…',
+  },
+  updateBytes: (received, total, percent) => total === null
+    ? `Получено ${received} Б` : `${percent}% · ${received} из ${total} Б`,
+  updateReason(code) {
+    if (code === 'UPDATE_CHECK') return this.updateCheckFailed;
+    if (code === 'unknown') return this.updateFailed;
+    return this.updateOffer.wait[code] || this.errors[code] || this.updateFailed;
+  },
 
   // Update review
   updateAvailable: (current, offered) => `Установлена версия ${current}. Доступна ${offered}.`,
@@ -74,7 +90,6 @@ export const S = {
   portableNote: (p) => `Переносная версия: настройки окна хранятся в ${p}. Удаления и резервные копии хранятся на этом компьютере.`,
   updatesOff: 'Обновления выключены: скачайте новый архив со страницы выпусков.',
   later: 'Позже',
-  updating: 'Скачиваем обновление…',
 
   // programs
   homeTitle: 'Программы',
@@ -873,8 +888,10 @@ export const S = {
   errors: {
     UPDATE_CHANGED: 'Предложение изменилось. Сравните версии ещё раз перед установкой.',
     UPDATE_WITHDRAWN: 'Эта версия больше не предлагается. Установка не началась.',
-    UPDATE_DOWNLOAD: 'Не удалось скачать или проверить обновление. Повторите проверку в настройках.',
-    UPDATE_INSTALL: 'Не удалось запустить установку. Повторите проверку в настройках.',
+    UPDATE_DOWNLOAD: 'Не удалось скачать обновление. Проверьте подключение и повторите проверку.',
+    UPDATE_VERIFY: 'Подпись обновления не прошла проверку. Установка не началась. Проверьте обновления позже.',
+    UPDATE_CANCELLED: 'Обновление прервано. Проверьте доступную версию заново.',
+    UPDATE_INSTALL: 'Не удалось запустить установщик. Перед новой проверкой перезапустите Uniinstaller.',
     'operation in progress': 'Дождитесь окончания текущей операции.',
     SNAPSHOT_CHANGED: 'Снимок больше недоступен. Обновите список и выберите другой снимок.',
     SNAPSHOT_DAMAGED: 'Снимок повреждён или создан в другом формате. Выберите другой снимок.',

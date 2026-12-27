@@ -1364,9 +1364,16 @@
     return { ...result, liftable: result.plan.candidates.filter((r) => r.blocks.length && !r.blocks.some((b) =>
       ['otherVolume', 'nonCanonicalPath'].includes(b.code))).map((r) => r.id) };
   };
-  const updateCalls = [], updateReads = [], updateCancels = [], installs = [];
+  const updateCalls = [], updateReads = [], updateCancels = [], installs = [], updateRoutes = [], updatePaths = [];
+  const updateScenario = is('updatechecksb', 'updateoffersb', 'updateprogresssb', 'updatefailuresb');
+  let holdUpdateListener = false, failUpdateListener = false;
+  const windowCalls = [];
   const queueReads = [], queueStarts = [];
   const queueStops = [];
+  if (is('batchwaitsb')) {
+    handlers.update_check = () => demoUpdate('1.2.3');
+    handlers.update_install = (args) => updateCalls.push(args);
+  }
   if (is('batchwaitsb', 'batchwaitlight')) {
     handlers.batch_run = (args) => { queueStarts.push(args); return never(); };
     for (const cmd of ['batch_stop_after', 'batch_stop_wait', 'stop_waiting']) handlers[cmd] = (args) => queueStops.push({ cmd, args });
@@ -1391,14 +1398,16 @@
     return { current: '0.3.0', offered, notes: null, notesTruncated: false, restart: 'app', waitReason: null, ...fields };
   }
   let updatePage;
-  if (is('updatechecksb', 'updateoffersb')) {
+  if (updateScenario) {
+    for (const cmd of ['finder_forget', 'finder_dropped']) handlers[cmd] = () => { updatePaths.push(cmd); };
     const info = handlers.app_info;
     handlers.app_info = () => (updatePage = info());
     handlers.update_check = (args) => new Promise((resolve, reject) => updateReads.push({ args, resolve, reject }));
     handlers.update_cancel = ({ read }) => { updateCancels.push(read); };
     handlers.update_install = (args) => {
       updateCalls.push(args);
-      return new Promise((resolve, reject) => installs.push({ resolve, reject }));
+      const subscribed = updateRoutes.at(-1)?.active;
+      return new Promise((resolve, reject) => installs.push({ resolve, reject, subscribed }));
     };
   }
   const diagCalls = [], diagPending = [], diagSaves = [];
@@ -1587,8 +1596,24 @@
   }
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
-    window: { getCurrentWindow: () => ({ onResized: async () => {}, isMaximized: async () => false, minimize() {}, close() {}, toggleMaximize() {} }) },
-    event: { listen: async (name, cb) => { listeners[name] = cb; return () => {}; } },
+    window: { getCurrentWindow: () => ({
+      label: 'fixture-main', onResized: async () => {}, isMaximized: async () => false,
+      minimize() { windowCalls.push('win-min'); },
+      toggleMaximize() { windowCalls.push('win-max'); },
+      close() { windowCalls.push('win-close'); },
+    }) },
+    event: { listen: async (name, cb, options) => {
+      if (name !== 'update-progress') { listeners[name] = cb; return () => {}; }
+      if (failUpdateListener) { failUpdateListener = false; throw Error('private listener failure'); }
+      const route = { cb, target: options?.target, active: false, off: 0 };
+      updateRoutes.push(route);
+      if (holdUpdateListener) {
+        holdUpdateListener = false;
+        await new Promise(resolve => { route.release = resolve; });
+      }
+      route.active = true;
+      return () => { route.active = false; route.off++; };
+    } },
   };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const inMenu = (sel) => /data-act="(who-open|orph-open|force-open|trace-open|finder-pick|finder-list|snapshots-open|diagnostic-open)"/.test(sel);
@@ -1690,6 +1715,11 @@
         ok('the waiting controls fit the viewport', q('#main').scrollWidth <= q('#main').clientWidth + 1);
         ok('progress preserves the focused stop button and unrelated rows', document.activeElement === stop && farRow && farRow === q('#batchrows .child:last-child'));
         if (s === 'batchwaitlight') return;
+        const offer = q('[data-act="update-review"]');
+        offer.click();
+        ok('a waiting queue explains why updates are unavailable and keeps running', offer.disabled
+          && q('#banner').textContent.includes('пакетного') && !q('#update-confirm') && !updateCalls.length
+          && queueStarts.length === 1 && !queueStops.length && document.activeElement === stop && status().includes('процессов'));
         await act('batch-stop-after'); await wait(60);
         ok('stop after does not end the wait', queueStops.length === 1 && queueStops[0].cmd === 'batch_stop_after' && queueStops[0].args.read.seq === read.seq && !q('[data-act="stop-wait"]').disabled);
         await act('stop-wait'); await wait(60);
@@ -1731,7 +1761,7 @@
       const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
       return;
     }
-    if (s === 'updatechecksb' || s === 'updateoffersb') {
+    if (updateScenario) {
       const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
       const q = (selector) => document.querySelector(selector);
       const text = () => q('#banner').textContent;
@@ -1748,8 +1778,8 @@
       };
       const answer = async data => { updateReads.at(-1).resolve(data); await wait(50); };
       const cancelled = (i, request) => updateCancels[i]?.page === request.args.read.page && updateCancels[i]?.seq === request.args.read.seq;
-      const key = name => {
-        const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+      const key = (name, options) => {
+        const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...options });
         document.activeElement.dispatchEvent(event);
         return event.defaultPrevented;
       };
@@ -1761,7 +1791,169 @@
         if (updateCalls.length !== before + 1) throw Error('confirmation count');
       };
       try {
-        if (s === 'updatechecksb') {
+        const phase = () => q('.update-progress')?.dataset.phase;
+        const meter = () => q('#update-meter');
+        const bytes = () => q('#update-bytes').textContent.replace(/\s/g, '');
+        const identity = () => ({ page: updateCalls.at(-1).read.page, attempt: updateCalls.at(-1).read.seq });
+        const event = (seq, phase, data) => {
+          const route = updateRoutes.at(-1);
+          if (!route?.active || route.target?.kind !== 'WebviewWindow' || route.target.label !== 'fixture-main') throw Error('missing addressed listener');
+          route.cb({ payload: { ...identity(), seq, phase, received: null, total: null, errorCode: null, ...data } });
+        };
+        if (s === 'updateprogresssb') {
+          await answer(demoUpdate('1.2.3'));
+          await act('update-review');
+          const start = q('#update-confirm');
+          holdUpdateListener = true;
+          start.focus(); start.click(); start.click(); await wait(50);
+          const first = updateRoutes.at(-1), panel = q('.update-progress');
+          ok('one listener for the initiating WebviewWindow precedes any install', updateRoutes.length === 1
+            && first.target?.kind === 'WebviewWindow' && first.target.label === 'fixture-main' && !updateCalls.length);
+          ok('status remains accessible while all conflicting actions are inert', panel === document.activeElement
+            && !panel.closest('[inert]') && q('#main').inert && q('#banner').inert && phase() === 'checking'
+            && q('#update-phase').getAttribute('role') === 'status' && !q('#update-phase').contains(q('#update-bytes'))
+            && meter().getAttribute('aria-labelledby') === 'update-phase' && !meter().hasAttribute('value'));
+          first.release(); await wait(35);
+          ok('duplicate activation makes one request with a live subscription', updateCalls.length === 1
+            && installs[0].subscribed && JSON.stringify(updateCalls[0].read) === JSON.stringify(updateReads[0].args.read));
+          ok('F5 and Escape cannot replay the request or release the lock', key('F5') && key('Escape')
+            && updateCalls.length === 1 && q('#main').inert);
+          ok('the focused panel consumes activation and app shortcuts', key('Enter') && key(' ')
+            && key('r', { ctrlKey: true }) && key('ArrowLeft', { altKey: true }) && !windowCalls.length);
+          const controls = ['win-min', 'win-max', 'win-close'];
+          ok('the mode badge leaves all three title buttons in the window', controls.every(cmd => {
+            const rect = button(cmd).getBoundingClientRect();
+            return rect.width >= 36 && rect.left >= q('#modepill').getBoundingClientRect().right && rect.right <= innerWidth;
+          }));
+          for (const shiftKey of [false, true]) {
+            const order = [...controls];
+            if (shiftKey) order.reverse();
+            for (const cmd of order) {
+              ok('Tab reaches only ' + cmd + (shiftKey ? ' in reverse' : ''), key('Tab', { shiftKey })
+                && document.activeElement === button(cmd) && !key('Enter') && !key(' ')
+                && key('Enter', { repeat: true }) && key(' ', { altKey: true }) && key('Escape') && key('F5'));
+            }
+            ok('Tab wraps to the progress group ' + (shiftKey ? 'backward' : 'forward'), key('Tab', { shiftKey })
+              && document.activeElement === panel && !windowCalls.length);
+          }
+          for (const cmd of ['win-min', 'win-max', 'win-close', 'look', 'settings', 'more-menu']) button(cmd)?.click();
+          ok('only window buttons dispatch a click while updating', windowCalls.join() === 'win-min,win-max,win-close'
+            && q('#popover').hidden && !q('#toolsmenu') && !q('#update-confirm') && updateCalls.length === 1);
+          event(1, 'checking');
+          event(2, 'download', { received: 29000000, total: 100000000 });
+          ok('an exact 29% is visible with precise byte counts', phase() === 'download' && meter().value === 29
+            && bytes() === '29%·29000000из100000000Б');
+          const changes = [];
+          const watch = new MutationObserver(list => changes.push(...list));
+          watch.observe(panel, { childList: true, subtree: true });
+          event(3, 'failed', { page: 2, errorCode: 'UPDATE_DOWNLOAD' });
+          event(4, 'installing', { attempt: 9 });
+          event(2, 'verifying');
+          event(1, 'blocked', { errorCode: 'batch' });
+          ok('foreign page, attempt, duplicate and earlier events leave the meter alone', phase() === 'download' && meter().value === 29);
+          for (let seq = 3; seq <= 502; ++seq) event(seq, 'download', { received: 29000000 + seq, total: 100000000 });
+          event(503, 'download', { received: 58000000, total: 100000000 });
+          await wait(75); watch.disconnect();
+          ok('a burst updates the bytes once and never repeats the live announcement', changes.length === 1
+            && changes[0].target === q('#update-bytes') && meter().value === 58);
+          emit('helper-state', { state: 'off' });
+          emit('finder-open');
+          ok('another render keeps the same progress and discards an Explorer hand-off', panel === document.activeElement
+            && panel === q('.update-progress') && meter().value === 58 && updatePaths.join() === 'finder_forget');
+          event(504, 'download', { received: 100000000, total: 100000000 });
+          await wait(75);
+          ok('a full transfer still has no installation success or second action', meter().value === 100
+            && phase() === 'download' && !button('update-refresh') && !button('update-confirm'));
+          event(505, 'failed', { errorCode: 'UPDATE_DOWNLOAD' });
+          event(506, 'installing');
+          ok('a lost connection after the last block immediately shows a terminal failure', phase() === 'failed'
+            && q('#update-phase').textContent.includes('подключение') && meter().hidden);
+          installs[0].reject('private URL'); await wait(70);
+          ok('a conflicting reply cannot replace the failure, replay the check or leak details', text().includes('подключение')
+            && !text().includes('private') && updateReads.length === 1 && updateCalls.length === 1 && first.off === 1
+            && document.activeElement === button('update-refresh') && !q('#main').inert);
+          const again = button('update-refresh');
+          again.click(); button('update-refresh').click(); await wait(40);
+          ok('a slow retry keeps its focus, explains the wait and prevents a duplicate check', text().includes('Проверяем обновления')
+            && button('update-refresh').getAttribute('aria-disabled') === 'true' && document.activeElement === button('update-refresh'));
+          ok('retry only checks once and requires fresh confirmation', updateReads.length === 2
+            && updateReads[1].args.read.seq > updateCalls[0].read.seq && !button('update-confirm') && updateCalls.length === 1);
+          await answer(demoUpdate('1.2.4'));
+          ok('the new version gets focus before confirmation', document.activeElement === button('update-review') && updateCalls.length === 1);
+          await confirm();
+          first.cb({ payload: { ...identity(), seq: 90, phase: 'installing' } });
+          event(1, 'download', { received: 2048 });
+          ok('a stale callback cannot advance the new attempt and an absent length remains indeterminate',
+            phase() === 'download' && !meter().hasAttribute('value') && bytes() === 'Получено2048Б');
+          event(2, 'download', { received: 4096 });
+          event(3, 'verifying');
+          await wait(70);
+          ok('verification wins over a queued counter repaint', phase() === 'verifying' && q('#update-phase').textContent.includes('подпись')
+            && q('#update-bytes').hidden && !meter().hasAttribute('value'));
+          event(4, 'preparingInstall');
+          ok('the preparation phase precedes hand-off', phase() === 'preparingInstall');
+          event(5, 'installing');
+          ok('no action is offered after hand-off', phase() === 'installing' && !q('.update-progress button') && !button('update-refresh'));
+          event(6, 'failed', { errorCode: 'UPDATE_INSTALL' });
+          installs[1].reject('UPDATE_INSTALL'); await wait(60);
+          ok('an installer error has no retry and leaves focus on Later', text().includes('установщик') && !button('update-refresh')
+            && document.activeElement === button('update-later') && updateRoutes.every(route => route.off === 1));
+          await act('update-later'); await act('settings');
+          ok('no secondary retry in Settings or repeated Explorer target after hand-off', !button('check-update') && !!q('#updatesoff')
+            && updateReads.length === 2 && updateCalls.length === 2 && updatePaths.join() === 'finder_forget');
+        } else if (s === 'updatefailuresb') {
+          await answer(demoUpdate('1.2.3'));
+          failUpdateListener = true;
+          await act('update-review'); await act('update-confirm');
+          ok('a failed subscription revokes the offer without invoking installation', !updateCalls.length && cancelled(0, updateReads[0])
+            && !q('#main').inert && !text().includes('private') && !!button('update-refresh'));
+          for (const [phaseName, code, hint] of [['failed', 'UPDATE_VERIFY', 'Подпись'], ['blocked', 'helper', 'права'],
+            ['blocked', 'batch', 'пакетного'], ['failed', 'UPDATE_CHECK', 'подключение']]) {
+            await act('update-refresh'); await answer(demoUpdate('1.2.3')); await confirm();
+            const count = updateCalls.length, checks = updateReads.length;
+            event(1, 'download', { received: 1, total: 1 });
+            event(2, 'verifying');
+            if (phaseName === 'blocked') event(3, 'preparingInstall');
+            event(4, phaseName, { errorCode: code });
+            event(5, 'installing');
+            installs.at(-1).reject(code); await wait(65);
+            ok(code + ' explains the stop and keeps a fresh check separate from installation', text().includes(hint)
+              && !q('#main').inert && !button('update-confirm') && document.activeElement === button('update-refresh')
+              && updateCalls.length === count && updateReads.length === checks && updateRoutes.at(-1).off === 1);
+          }
+          await act('update-refresh'); await answer(demoUpdate('1.2.4')); await confirm();
+          const abandoned = updateRoutes.at(-1), prior = updateReads.at(-1);
+          window.dispatchEvent(new Event('pagehide'));
+          installs.at(-1).reject('UPDATE_CHANGED'); await wait(55);
+          abandoned.cb({ payload: { ...identity(), seq: 1, phase: 'installing' } });
+          ok('page disposal cancels the exact read once and rejects late callbacks and replies', cancelled(1, prior)
+            && abandoned.off === 1 && !q('.update-progress') && !button('update-review') && updateReads.at(-1) === prior);
+          await manual(); await answer(demoUpdate('1.2.5'));
+          const count = updateCalls.length;
+          holdUpdateListener = true;
+          await act('update-review'); await act('update-confirm');
+          const late = updateRoutes.at(-1);
+          window.dispatchEvent(new Event('pagehide'));
+          late.release(); await wait(55);
+          ok('page disposal before subscription resolves unregisters it without starting a command',
+            late.off === 1 && !late.active && !q('#main').inert && updateCalls.length === count && cancelled(2, updateReads.at(-1)));
+          await manual(); await answer(demoUpdate('1.2.6'));
+          holdUpdateListener = true;
+          await act('update-review'); await act('update-confirm');
+          emit('helper-state', { state: 'starting' });
+          updateRoutes.at(-1).release(); await wait(50);
+          ok('a helper appearing during subscription blocks even the IPC request', updateCalls.length === count
+            && updateRoutes.at(-1).off === 1 && cancelled(3, updateReads.at(-1)) && text().includes('права'));
+          emit('helper-state', { state: 'off' });
+          await act('update-refresh'); await answer(demoUpdate('1.2.7')); await confirm();
+          event(1, 'installing');
+          window.dispatchEvent(new Event('pagehide'));
+          installs.at(-1).reject('UPDATE_DOWNLOAD'); await wait(55);
+          await act('settings');
+          ok('leaving during hand-off cannot restore an active retry in the cached document', !button('check-update')
+            && !button('update-refresh') && !button('update-review') && !!q('#updatesoff')
+            && updateCalls.length === count + 1 && updateRoutes.at(-1).off === 1);
+        } else if (s === 'updatechecksb') {
           await manual();
           ok('a manual check can supersede the startup request', updateReads.length === 2);
           await answer(demoUpdate('1.2.3'));
@@ -1871,6 +2063,7 @@
           updateReads.at(-1).reject('private URL'); await wait(50);
           ok('an unsuccessful recheck cannot revive the superseded package', updateCalls.length === 2 && !button('update-review')
             && !button('update-confirm') && !q('#main').inert && text().includes('Не удалось') && !text().includes('private'));
+          ok('a failed replacement check reenables the next deliberate check', button('update-refresh').getAttribute('aria-disabled') === 'false');
           await act('update-refresh'); await answer(demoUpdate('1.2.6'));
           ok('retry clears the failed check without reusing consent', !text().includes('Не удалось') && updateCalls.length === 2);
           await confirm();

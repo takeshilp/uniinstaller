@@ -391,6 +391,27 @@ input[type=checkbox]:disabled { opacity: .4; }
 #banner .stripact:has([data-act=update-later]) { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; }
 #banner [data-act=update-refresh] { white-space: normal; max-width: 100%; }
 
+/* Keep live progress outside the inert banners and leave the native window controls reachable. */
+.overlay.update-screen { top: var(--titlebar-h); }
+#titlebar:has(.pal:disabled) .cbtn:focus-visible { outline-offset: -3px; }
+@media (max-width: 440px) {
+  #titlebar:has(.pal:disabled) { padding-left: 8px; }
+  #titlebar .pal:disabled, #titlebar .pal:disabled + .cdiv { display: none; }
+  #titlebar:has(.pal:disabled) .pill { white-space: normal; padding: 1px 4px; }
+  #titlebar:has(.pal:disabled) .chrome { min-width: 108px; }
+}
+.dialog.update-progress { display: grid; gap: 12px; max-width: 448px; width: calc(100% - 24px); overflow-wrap: anywhere; }
+#update-phase { font: 600 var(--fs-l)/1.25 var(--font-display); }
+#update-bytes { font-variant-numeric: tabular-nums; }
+#update-meter { appearance: none; width: 100%; height: 8px; border: 0; border-radius: var(--r-full); overflow: hidden; background: var(--stroke); color: var(--accent); }
+#update-meter::-webkit-progress-bar { background: transparent; }
+#update-meter::-webkit-progress-value { background: currentColor; }
+#update-meter:indeterminate { background-image: repeating-linear-gradient(120deg, currentColor 0 4px, transparent 4px 12px); }
+@media (prefers-reduced-motion: reduce) { .dialog.update-progress { animation: none; } }
+@media (forced-colors: active) {
+  #update-meter { forced-color-adjust: none; background-color: Canvas; border: 1px solid CanvasText; color: Highlight; }
+}
+
 /* details */
 .kv { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 4px 20px; align-items: center; }
 .kv dt { color: var(--muted); }
