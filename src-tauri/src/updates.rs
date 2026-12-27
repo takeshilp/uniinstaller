@@ -1,6 +1,9 @@
 //! The second feed read can withdraw the displayed offer, but cannot replace what the user approved.
-use crate::read_job::{Key, Reads};
+mod offer;
+
+use crate::read_job::{Flag, Key, Reads};
 use crate::{Res, lock, own_portable, update_guard, update_ready};
+use offer::Offer;
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -16,7 +19,7 @@ pub(crate) fn relaunch_env(mut env: tauri::Env) -> tauri::Env {
 
 #[derive(PartialEq)]
 struct Package {
-    version: String,
+    offer: Offer,
     url: String,
     signature: String,
 }
@@ -24,7 +27,7 @@ struct Package {
 impl From<&Update> for Package {
     fn from(u: &Update) -> Self {
         Self {
-            version: u.version.clone(),
+            offer: Offer::new(&u.current_version, &u.version, u.body.as_deref()),
             url: u.download_url.to_string(),
             signature: u.signature.clone(),
         }
@@ -38,8 +41,16 @@ pub struct Offers {
 }
 
 impl Offers {
+    fn show(&self, read: Key, flag: &Flag, package: Option<Package>) -> Res<Option<String>> {
+        let mut shown = lock(&self.shown);
+        flag.check()?;
+        *shown = package.map(|p| (read, p));
+        // Keep the version-only reply until the page can display the full offer.
+        Ok(shown.as_ref().map(|(_, p)| p.offer.offered.clone()))
+    }
+
     fn confirm(&self, read: Key, version: &str, fresh: &Package) -> Res<()> {
-        if version != fresh.version
+        if version != fresh.offer.offered
             || !lock(&self.shown)
                 .as_ref()
                 .is_some_and(|(key, shown)| *key == read && shown == fresh)
@@ -68,10 +79,7 @@ pub async fn update_check(
     update_guard(own_portable().is_some())?;
     let flag = reads.updates.begin(read)?;
     let result = check(&app).await?;
-    let mut shown = lock(&offers.shown);
-    flag.check()?;
-    *shown = result.as_ref().map(|u| (read, Package::from(u)));
-    Ok(result.map(|u| u.version))
+    offers.show(read, &flag, result.as_ref().map(Package::from))
 }
 
 // shortcut: the updater has no automatic rollback. Revisit after a tested recovery across journal versions.
@@ -115,7 +123,13 @@ mod tests {
         use std::os::windows::ffi::OsStringExt;
         let exe = OsString::from(r"C:\Program Files\Uniinstaller\uniinstaller.exe");
         let mut env = tauri::Env::default();
-        env.args_os = vec![exe.clone(), "--open-path".into(), "C:\\old.exe".into(), "/S".into(), OsString::from_wide(&[0xd800])];
+        env.args_os = vec![
+            exe.clone(),
+            "--open-path".into(),
+            "C:\\old.exe".into(),
+            "/S".into(),
+            OsString::from_wide(&[0xd800]),
+        ];
         let clean = relaunch_env(env);
         assert_eq!(clean.args_os, [exe]);
         assert!(uni_core::open::open_values(&clean.args_os).is_none());
@@ -126,23 +140,31 @@ mod tests {
         let offers = Offers::default();
         let reads = Reads::default();
         let page = reads.new_page();
-        let key =
-            |seq| serde_json::from_value(serde_json::json!({"page": page, "seq": seq})).unwrap();
-        let first = key(1);
+        let key = |page, seq| {
+            serde_json::from_value(serde_json::json!({"page": page, "seq": seq})).unwrap()
+        };
+        let first = key(page, 1);
         let flag = reads.updates.begin(first).unwrap();
         let package = || Package {
-            version: "2.0.0".into(),
+            offer: Offer::new("1.0.0", "2.0.0", None),
             url: "local-test".into(),
             signature: "test".into(),
         };
         assert!(offers.confirm(first, "2.0.0", &package()).is_err());
-        *lock(&offers.shown) = Some((first, package()));
+        assert_eq!(
+            offers.show(first, &flag, Some(package())),
+            Ok(Some("2.0.0".into()))
+        );
         assert!(offers.confirm(first, "2.0.0", &package()).is_ok());
-        assert!(offers.confirm(key(2), "2.0.0", &package()).is_err());
+        assert!(offers.confirm(key(page, 2), "2.0.0", &package()).is_err());
         assert!(offers.confirm(first, "1.0.0", &package()).is_err());
         for changed in [
             Package {
-                version: "3.0.0".into(),
+                offer: Offer::new("1.0.0", "3.0.0", None),
+                ..package()
+            },
+            Package {
+                offer: Offer::new("1.0.0", "2.0.0", Some("Changed notes")),
                 ..package()
             },
             Package {
@@ -155,15 +177,26 @@ mod tests {
             },
         ] {
             assert_eq!(
-                offers.confirm(first, &changed.version, &changed),
+                offers.confirm(first, &changed.offer.offered, &changed),
                 Err(CHANGED.into())
             );
         }
         let _held = offers.installing.try_lock().unwrap();
         assert!(offers.installing.try_lock().is_err());
-        let next = reads.updates.begin(key(2)).unwrap();
+        let next = reads.updates.begin(key(page, 2)).unwrap();
         assert!(flag.check().is_err());
-        reads.new_page();
+        assert!(reads.updates.follow(first).is_err());
+        let reloaded = key(reads.new_page(), 1);
         assert!(next.check().is_err());
+        assert!(offers.confirm(reloaded, "2.0.0", &package()).is_err());
+        let current = reads.updates.begin(reloaded).unwrap();
+        offers.show(reloaded, &current, Some(package())).unwrap();
+        assert!(offers.show(first, &flag, None).is_err());
+        assert!(offers.confirm(reloaded, "2.0.0", &package()).is_ok());
+        assert!(offers.confirm(first, "2.0.0", &package()).is_err());
+        let last = key(reads.new_page(), 1);
+        let active = reads.updates.begin(last).unwrap();
+        assert_eq!(offers.show(last, &active, None), Ok(None));
+        assert!(offers.confirm(reloaded, "2.0.0", &package()).is_err());
     }
 }
