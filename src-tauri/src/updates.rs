@@ -1,11 +1,14 @@
 //! The second feed read can withdraw the displayed offer, but cannot replace what the user approved.
 mod offer;
+mod progress;
 
 use crate::read_job::{Flag, Key, Reads};
 use crate::{Portable, Res, lock, update_guard, update_ready, update_wait_reason};
 use offer::Offer;
-use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State};
+use progress::{CANCELLED, Progress};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const CHANGED: &str = "UPDATE_CHANGED";
@@ -19,14 +22,16 @@ pub(crate) fn relaunch_env(mut env: tauri::Env) -> tauri::Env {
 
 #[derive(PartialEq)]
 struct Package {
+    owner: isize,
     offer: Offer,
     url: String,
     signature: String,
 }
 
-impl From<&Update> for Package {
-    fn from(u: &Update) -> Self {
+impl Package {
+    fn from_update(u: &Update, owner: isize) -> Self {
         Self {
+            owner,
             offer: Offer::new(&u.current_version, &u.version, u.body.as_deref()),
             url: u.download_url.to_string(),
             signature: u.signature.clone(),
@@ -54,10 +59,13 @@ impl Offers {
     }
 
     // Consume this read before a fallible check. A late click cannot discard a newer page's offer.
-    fn take(&self, read: Key, flag: &Flag, version: &str) -> Res<Package> {
+    fn take(&self, read: Key, flag: &Flag, version: &str, owner: isize) -> Res<Package> {
         let mut shown = lock(&self.shown);
         flag.check().map_err(|_| CHANGED)?;
-        if shown.as_ref().is_none_or(|(key, _)| *key != read) {
+        if shown
+            .as_ref()
+            .is_none_or(|(key, p)| *key != read || p.owner != owner)
+        {
             return Err(CHANGED.into());
         }
         let (_, package) = shown.take().ok_or(CHANGED)?;
@@ -80,6 +88,35 @@ impl Package {
     }
 }
 
+// Tauri compares windows by label only. A replacement under the same label cannot claim an old offer.
+fn owner(window: &WebviewWindow) -> Res<isize> {
+    window
+        .hwnd()
+        .map(|hwnd| hwnd.0 as isize)
+        .map_err(|_| CANCELLED.into())
+}
+
+fn current(window: &WebviewWindow, id: isize, flag: &Flag) -> bool {
+    window
+        .get_webview_window(window.label())
+        .is_some_and(|w| owner(&w) == Ok(id))
+        && flag.check().is_ok()
+}
+
+// Callback return values cannot cancel a stalled updater. Drop its pending future when consent expires.
+async fn while_current<T>(live: impl Fn() -> bool, work: impl Future<Output = T>) -> Res<T> {
+    let mut work = std::pin::pin!(work);
+    while live() {
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(250), &mut work).await {
+            if live() {
+                return Ok(result);
+            }
+            break;
+        }
+    }
+    Err(CANCELLED.into())
+}
+
 async fn check(app: &AppHandle) -> Res<Option<Update>> {
     app.updater()
         .map_err(|_| "UPDATE_CHECK")?
@@ -90,17 +127,19 @@ async fn check(app: &AppHandle) -> Res<Option<Update>> {
 
 #[tauri::command]
 pub async fn update_check(
-    app: AppHandle,
+    window: WebviewWindow,
     reads: State<'_, Reads>,
     offers: State<'_, Offers>,
     read: Key,
 ) -> Res<Option<Offer>> {
+    let app = window.app_handle();
     update_guard(app.state::<Portable>().active())?;
+    let id = owner(&window)?;
     let flag = reads.updates.begin(read)?;
-    let result = check(&app).await?;
+    let result = while_current(|| current(&window, id, &flag), check(app)).await??;
     let package = result.as_ref().map(|update| {
-        let mut package = Package::from(update);
-        package.offer.wait_reason = update_wait_reason(&app);
+        let mut package = Package::from_update(update, id);
+        package.offer.wait_reason = update_wait_reason(app);
         package
     });
     offers.show(read, &flag, package)
@@ -114,36 +153,91 @@ pub fn update_cancel(reads: State<'_, Reads>, offers: State<'_, Offers>, read: K
 // shortcut: the updater has no automatic rollback. Revisit after a tested recovery across journal versions.
 #[tauri::command]
 pub async fn update_install(
-    app: AppHandle,
+    window: WebviewWindow,
     reads: State<'_, Reads>,
     offers: State<'_, Offers>,
     read: Key,
     version: String,
 ) -> Res<()> {
+    let app = window.app_handle();
     update_guard(app.state::<Portable>().active())?;
     let _exclusive = offers.installing.try_lock().map_err(|_| "operation")?;
     let flag = reads.updates.follow(read).map_err(|_| CHANGED)?;
-    let shown = offers.take(read, &flag, &version)?;
-    update_ready(&app)?;
-    let Some(update) = check(&app).await? else {
-        return Err("UPDATE_WITHDRAWN".into());
-    };
-    shown.confirm(&Package::from(&update))?;
-    update_ready(&app)?;
-    flag.check().map_err(|_| CHANGED)?;
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|_| "UPDATE_DOWNLOAD")?;
+    let id = owner(&window)?;
+    let shown = offers.take(read, &flag, &version, id)?;
+    let live = || current(&window, id, &flag);
+    let mut progress = Progress::start(read, |event| {
+        live()
+            && window
+                .emit_to(
+                    EventTarget::webview_window(window.label()),
+                    "update-progress",
+                    event,
+                )
+                .is_ok()
+    })?;
+    progress.check(update_ready(app))?;
+    let result = while_current(live, check(app)).await?;
+    let update =
+        progress.check(result.and_then(|offer| offer.ok_or_else(|| "UPDATE_WITHDRAWN".into())))?;
+    progress.check(shown.confirm(&Package::from_update(&update, id)))?;
+    progress.check(update_ready(app))?;
+    let progress = Mutex::new(progress);
+    let bytes = while_current(
+        || live() && lock(&progress).connected(),
+        update.download(
+            |size, total| lock(&progress).chunk(size, total, Instant::now()),
+            || lock(&progress).eof(),
+        ),
+    )
+    .await?;
     // A long download can outlive the page or overlap a new helper, CLI, trace or queue.
-    update_ready(&app)?;
-    flag.check().map_err(|_| CHANGED)?;
-    update.install(bytes).map_err(|_| "UPDATE_INSTALL".into())
+    let progress = progress
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    progress.handoff(
+        bytes.ok(),
+        || update_ready(app),
+        live,
+        |bytes| update.install(bytes).map_err(|_| "UPDATE_INSTALL".into()),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn losing_the_window_or_key_drops_even_a_stalled_transfer() {
+        use std::{cell::Cell, future::pending};
+        tauri::async_runtime::block_on(async {
+            let open = Cell::new(true);
+            let mut installs = 0;
+            let stalled = async {
+                open.set(false);
+                pending::<()>().await;
+            };
+            let result = while_current(|| open.get(), stalled).await;
+            if result.is_ok() {
+                installs += 1;
+            }
+            assert_eq!(result, Err(CANCELLED.into()));
+
+            let reads = Reads::default();
+            let read = serde_json::from_value(serde_json::json!({"page":reads.new_page(),"seq":1}))
+                .unwrap();
+            let flag = reads.updates.begin(read).unwrap();
+            let result = while_current(|| flag.check().is_ok(), async {
+                reads.updates.cancel(read)
+            })
+            .await;
+            if result.is_ok() {
+                installs += 1;
+            }
+            assert_eq!(result, Err(CANCELLED.into()));
+            assert_eq!(installs, 0);
+        });
+    }
 
     #[test]
     fn update_relaunch_has_no_explorer_target_or_extra_switch() {
@@ -266,6 +360,7 @@ mod tests {
         let page = reads.new_page();
         let key = |seq| serde_json::from_value(serde_json::json!({"page":page,"seq":seq})).unwrap();
         let package = || Package {
+            owner: 1,
             offer: Offer::new("0.3.0", "0.4.0", None),
             url: "local-test".into(),
             signature: "test".into(),
@@ -273,7 +368,7 @@ mod tests {
         let mut attempts = 0;
         let mut request = |read| -> Res<()> {
             let flag = reads.updates.follow(read)?;
-            offers.take(read, &flag, "0.4.0")?;
+            offers.take(read, &flag, "0.4.0", 1)?;
             attempts += 1;
             Ok(())
         };
@@ -325,21 +420,23 @@ mod tests {
         let first = key(page, 1);
         let flag = reads.updates.begin(first).unwrap();
         let package = || Package {
+            owner: 1,
             offer: Offer::new("1.0.0", "2.0.0", None),
             url: "local-test".into(),
             signature: "test".into(),
         };
-        assert!(offers.take(first, &flag, "2.0.0").is_err());
+        assert!(offers.take(first, &flag, "2.0.0", 1).is_err());
         let shown = offers.show(first, &flag, Some(package())).unwrap().unwrap();
         assert!(shown == package().offer);
-        assert!(offers.take(key(page, 2), &flag, "2.0.0").is_err());
-        let approved = offers.take(first, &flag, "2.0.0").unwrap();
+        assert!(offers.take(key(page, 2), &flag, "2.0.0", 1).is_err());
+        assert!(offers.take(first, &flag, "2.0.0", 2).is_err());
+        let approved = offers.take(first, &flag, "2.0.0", 1).unwrap();
         assert!(approved.confirm(&package()).is_ok());
         // A failed second feed read, a withdrawal or a failed download cannot reuse consent.
-        assert!(offers.take(first, &flag, "2.0.0").is_err());
+        assert!(offers.take(first, &flag, "2.0.0", 1).is_err());
         offers.show(first, &flag, Some(package())).unwrap();
-        assert!(offers.take(first, &flag, "1.0.0").is_err());
-        assert!(offers.take(first, &flag, "2.0.0").is_err());
+        assert!(offers.take(first, &flag, "1.0.0", 1).is_err());
+        assert!(offers.take(first, &flag, "2.0.0", 1).is_err());
         for changed in [
             Package {
                 offer: Offer::new("1.0.0", "3.0.0", None),
@@ -367,12 +464,12 @@ mod tests {
         assert!(reads.updates.follow(first).is_err());
         let reloaded = key(reads.new_page(), 1);
         assert!(next.check().is_err());
-        assert!(offers.take(reloaded, &next, "2.0.0").is_err());
+        assert!(offers.take(reloaded, &next, "2.0.0", 1).is_err());
         let current = reads.updates.begin(reloaded).unwrap();
         offers.show(reloaded, &current, Some(package())).unwrap();
         assert!(offers.show(first, &flag, None).is_err());
-        assert!(offers.take(first, &flag, "2.0.0").is_err());
-        assert!(offers.take(reloaded, &current, "2.0.0").is_ok());
+        assert!(offers.take(first, &flag, "2.0.0", 1).is_err());
+        assert!(offers.take(reloaded, &current, "2.0.0", 1).is_ok());
         let next = key(reads.new_page(), 1);
         let active = reads.updates.begin(next).unwrap();
         offers.show(next, &active, Some(package())).unwrap();
@@ -380,7 +477,7 @@ mod tests {
         let active = reads.updates.begin(last).unwrap();
         assert!(offers.show(last, &active, None).unwrap().is_none());
         assert!(lock(&offers.shown).is_none());
-        assert!(offers.take(reloaded, &current, "2.0.0").is_err());
+        assert!(offers.take(reloaded, &current, "2.0.0", 1).is_err());
     }
 
     #[test]
@@ -407,6 +504,7 @@ mod tests {
             let mut offer = Offer::new("0.15.0", "0.15.1", Some("Notes"));
             offer.wait_reason = Some(code);
             let package = Package {
+                owner: 1,
                 offer,
                 url: "local-test".into(),
                 signature: "test".into(),
@@ -414,10 +512,10 @@ mod tests {
             let shown = offers.show(read, &flag, Some(package)).unwrap().unwrap();
             assert_eq!(shown.wait_reason, Some(code));
             assert_eq!(
-                offers.take(read, &flag, "0.15.1").err().as_deref(),
+                offers.take(read, &flag, "0.15.1", 1).err().as_deref(),
                 Some(code)
             );
-            assert!(offers.take(read, &flag, "0.15.1").is_err());
+            assert!(offers.take(read, &flag, "0.15.1", 1).is_err());
         }
     }
 }

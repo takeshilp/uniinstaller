@@ -16,6 +16,12 @@ pub struct Key {
     seq: u64,
 }
 
+impl Key {
+    pub(crate) fn parts(self) -> (u64, u64) {
+        (self.page, self.seq)
+    }
+}
+
 #[derive(Default)]
 struct Current {
     key: Key,
