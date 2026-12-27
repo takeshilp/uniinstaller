@@ -31,18 +31,18 @@ folder match can establish exclusive ownership.
 
 | Sample | Desktop and inventory observations | Interpretation |
 | --- | --- | --- |
-| 301 | A matching independent entry and a current base listing | Keep the ordinary entry. No extra action or proof of ownership. |
-| 302 | Second edition, different logical ID and independently registered directory in the same library | Retain both editions separately. |
-| 303 | Shared directory, a known add-on relation and no independent desktop entry | Keep the base, add-on and shared directory separate. No inferred uninstall. |
-| 304 | Desktop entry unchanged, network or inventory unavailable | Unknown inventory. The game may still be installed. |
-| 305 | Update began, then the current state became unreadable | Neither a completion nor an installation verdict. Retain the previous registration. |
-| 306 | Old desktop path and a later listing in a different library after movement | The old source is stale. No cleanup of either location. |
-| 307 | The visible account context changes. A listing vanishes while the desktop entry remains | Simulate the missing listing only. No account switch or profile read. |
-| 308 | The requester exits successfully but the listing persists | No confirmation, including after a timeout. |
-| 309 | An old independent entry is gone, no fresh listing and only an empty directory remains | No current identity or owner. Preserve the directory. |
-| 310 | Two locations disagree for one alias and the desktop entry matches just one | Conflict. A first match cannot break the tie. |
-| 311 | User cancelled and the registration is still visible | No cleanup or automatic retry. |
-| 312 | No desktop evidence and no usable listing | Unknown. A client folder is not a game. |
+| 501 | A matching independent entry and a current base listing | Keep the ordinary entry. No extra action or proof of ownership. |
+| 502 | Second edition, different logical ID and independently registered directory in the same library | Retain both editions separately. |
+| 503 | Shared directory, a known add-on relation and no independent desktop entry | Keep the base, add-on and shared directory separate. No inferred uninstall. |
+| 504 | Desktop entry unchanged, network or inventory unavailable | Unknown inventory. The game may still be installed. |
+| 505 | Update began, then the current state became unreadable | Neither a completion nor an installation verdict. Retain the previous registration. |
+| 506 | Old desktop path and a later listing in a different library after movement | The old source is stale. No cleanup of either location. |
+| 507 | The visible account context changes. A listing vanishes while the desktop entry remains | Simulate the missing listing only. No account switch or profile read. |
+| 508 | The requester exits successfully but the listing persists | No confirmation, including after a timeout. |
+| 509 | An old independent entry is gone, no fresh listing and only an empty directory remains | No current identity or owner. Preserve the directory. |
+| 510 | Two locations disagree for one alias and the desktop entry matches just one | Conflict. A first match cannot break the tie. |
+| 511 | User cancelled and the registration is still visible | No cleanup or automatic retry. |
+| 512 | No desktop evidence and no usable listing | Unknown. A client folder is not a game. |
 
 ## Reproducible timelines
 
@@ -53,7 +53,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
 ```json
 [
   {
-    "schema": 1, "case": "sample-301", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-501", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "standalone", "expected": "stillListed",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -61,7 +61,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-302", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-502", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-02", "mode": "running", "expected": "stillListed",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -69,7 +69,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-303", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-503", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-03", "mode": "running", "expected": "stillListed",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -77,7 +77,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-304", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-504", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "offline", "expected": "unknown",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -85,7 +85,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-305", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-505", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "running", "expected": "unknown",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -94,7 +94,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-306", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-506", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "running", "expected": "moved",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -104,7 +104,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-307", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-507", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "running", "expected": "unknown",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -112,7 +112,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-308", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-508", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "standalone", "expected": "unknown",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -123,7 +123,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-309", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-509", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "standalone", "expected": "unknown",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -132,7 +132,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-310", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-510", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "running", "expected": "unknown",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -140,7 +140,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-311", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-511", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "standalone", "expected": "cancelled",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "listed"},
@@ -150,7 +150,7 @@ that cannot be inferred from the timeline alone. The examples intentionally cont
     ]
   },
   {
-    "schema": 1, "case": "sample-312", "provider": "ea", "clientVersion": "example-1",
+    "schema": 1, "case": "sample-512", "provider": "ea", "clientVersion": "example-1",
     "origin": "synthetic", "game": "game-01", "mode": "cold", "expected": "unknown",
     "events": [
       {"ms": 0, "library": "lib-01", "state": "unreadable"}
