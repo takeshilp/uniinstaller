@@ -2,15 +2,19 @@
 use super::{Record, plausible_location};
 use crate::env::Env;
 use crate::model::{FileId, InstalledApp};
-use crate::{inventory, orphans::disk, paths, who};
+use crate::{inventory, paths, who};
 use serde::Serialize;
 use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_TRAVERSE,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_TRAVERSE, GetDriveTypeW,
+    GetVolumeInformationByHandleW,
 };
+use windows::core::PCWSTR;
 
 /// Independent fixture data, captured before the manifest is read. Never derive these fields from it.
 #[derive(Clone, Copy)]
@@ -99,7 +103,11 @@ fn local_device(device: Option<&str>) -> Result<(), Reason> {
         .ok_or(DirectoryUnavailable)?
         .to_ascii_lowercase()
         .strip_prefix(r"\device\harddiskvolume")
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        .is_some_and(|n| {
+            n.bytes().all(|c| c.is_ascii_digit())
+                && n.parse::<u32>().is_ok()
+                && (n.len() == 1 || !n.starts_with('0'))
+        })
     {
         Ok(())
     } else {
@@ -107,50 +115,112 @@ fn local_device(device: Option<&str>) -> Result<(), Reason> {
     }
 }
 
-/// Hold every component while checking descendants. Refuse aliases before looking below them.
-pub(super) fn pin_directory(path: &Path) -> Result<Vec<File>, Reason> {
+fn fixed_ntfs(handle: &File, guid: &Path) -> Result<bool, Reason> {
+    const DRIVE_FIXED: u32 = 3;
+    let mut name = [0u16; 32];
+    let root = crate::wide(guid);
+    // SAFETY: the live root handle supplied the NUL-terminated GUID. The output buffer owns all units.
+    unsafe {
+        GetVolumeInformationByHandleW(
+            HANDLE(handle.as_raw_handle()),
+            None,
+            None,
+            None,
+            None,
+            Some(&mut name),
+        )
+        .map_err(|_| DirectoryUnavailable)?;
+        let ntfs = name
+            .iter()
+            .copied()
+            .take_while(|c| *c != 0)
+            .eq("NTFS".encode_utf16());
+        Ok(ntfs && GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_FIXED)
+    }
+}
+
+fn open_directory(bound: &Path) -> std::io::Result<File> {
+    // Deny writes until the next component has been checked and pinned.
+    File::options()
+        .access_mode((FILE_READ_ATTRIBUTES | FILE_TRAVERSE).0)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(
+            (FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL)
+                .0,
+        )
+        .open(bound)
+}
+
+#[derive(Debug)]
+pub(super) struct Drive {
+    letter: char,
+    device: String,
+}
+
+impl Drive {
+    pub(super) fn check(&self, query: impl FnOnce(char) -> Option<String>) -> Result<(), Reason> {
+        if query(self.letter).ok_or(DirectoryUnavailable)? != self.device {
+            return Err(DirectoryChanged);
+        }
+        Ok(())
+    }
+}
+
+fn pin_with(
+    path: &Path,
+    mut query: impl FnMut(char) -> Option<String>,
+    mut open: impl FnMut(&Path) -> std::io::Result<File>,
+) -> Result<(Vec<File>, Drive), Reason> {
     if !plain(path) {
         return Err(UnsafeLocation);
     }
     let text = path.to_str().ok_or(UnsafeLocation)?;
-    local_device(who::dos_device(text.as_bytes()[0] as char).as_deref())?;
-    if !disk::fixed_drive(text) {
-        return Err(UnsafeLocation);
-    }
+    let letter = text.as_bytes()[0] as char;
+    let device = query(letter).ok_or(DirectoryUnavailable)?;
+    local_device(Some(&device))?;
+    // Never open through a drive letter. It can change between the query and the first open.
+    let mut bound = PathBuf::from(format!(r"\\?\GLOBALROOT{device}\"));
+    let drive = Drive { letter, device };
+    let mut volume = 0;
     let mut pins = Vec::new();
     for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        // Unlike a journal pin, also deny writes to prevent a parent acquiring a reparse point.
-        let handle = File::options()
-            .access_mode((FILE_READ_ATTRIBUTES | FILE_TRAVERSE).0)
-            .share_mode(FILE_SHARE_READ.0)
-            .custom_flags(
-                (FILE_FLAG_OPEN_REPARSE_POINT
-                    | FILE_FLAG_BACKUP_SEMANTICS
-                    | FILE_FLAG_OPEN_NO_RECALL)
-                    .0,
-            )
-            .open(part)
-            .map_err(|_| DirectoryUnavailable)?;
-        let attrs = paths::info(&handle)
-            .map_err(|_| DirectoryUnavailable)?
-            .dwFileAttributes;
-        if attrs & (0x10 | paths::REPARSE_ATTR | 0x1000 | 0x40000 | 0x400000) != 0x10 {
+        if let Some(component) = part.file_name() {
+            bound.push(component);
+        }
+        let handle = open(&bound).map_err(|_| DirectoryUnavailable)?;
+        let info = paths::info(&handle).map_err(|_| DirectoryUnavailable)?;
+        if info.dwFileAttributes & (0x10 | paths::REPARSE_ATTR | 0x1000 | 0x40000 | 0x400000)
+            != 0x10
+        {
             return Err(UnsafeLocation);
         }
         let actual = paths::final_path(&handle).map_err(|_| DirectoryUnavailable)?;
         if actual.to_str().is_none() || paths::norm(&actual) != paths::norm(part) {
             return Err(UnsafeLocation);
         }
-        if pins.is_empty() && !paths::local_ntfs(&handle).map_err(|_| DirectoryUnavailable)? {
-            return Err(UnsafeLocation);
+        let guid = paths::final_guid_path(&handle).map_err(|_| DirectoryUnavailable)?;
+        if pins.is_empty() {
+            if !fixed_ntfs(&handle, &guid)? {
+                return Err(UnsafeLocation);
+            }
+            bound = guid;
+            volume = info.dwVolumeSerialNumber;
+        } else if guid != bound || info.dwVolumeSerialNumber != volume {
+            return Err(DirectoryChanged);
         }
+        drive.check(&mut query)?;
         pins.push(handle);
     }
-    Ok(pins)
+    Ok((pins, drive))
+}
+
+/// Hold every verified component while checking descendants. See docs/epic-inventory.md.
+pub(super) fn pin_directory(path: &Path) -> Result<(Vec<File>, Drive), Reason> {
+    pin_with(path, who::dos_device, open_directory)
 }
 
 fn check_directory((path, expected): (&Path, FileId)) -> Result<Vec<File>, Reason> {
-    let pins = pin_directory(path)?;
+    let (pins, _) = pin_directory(path)?;
     let info = paths::info(pins.last().ok_or(UnsafeLocation)?).map_err(|_| DirectoryUnavailable)?;
     if paths::id_of(&info) != expected {
         return Err(DirectoryChanged);
@@ -288,17 +358,36 @@ fn assess(record: &Record, path: &str, desktop: &[Desktop<'_>], evidence: &Evide
 
 /// Compare one bounded request. Retain every manifest ordinal, including all sides of a conflict.
 pub fn compare(records: &[Record], evidence: Evidence<'_>) -> Vec<Row> {
+    let Ok(rows) = compare_checked(records, evidence, || Ok::<_, std::convert::Infallible>(()));
+    rows
+}
+
+pub(super) fn compare_checked<E>(
+    records: &[Record],
+    evidence: Evidence<'_>,
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<Row>, E> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    check()?;
     let apps = match &evidence {
         Evidence::Unavailable => &[][..],
         Evidence::Limited(apps) | Evidence::Sandbox { apps, .. } => *apps,
     };
-    let desktop: Vec<_> = apps
-        .iter()
-        .map(|app| (app, app.install_location.as_deref().map(paths::norm)))
-        .collect();
-    let locations: Vec<_> = records.iter().map(|r| paths::norm(&r.location)).collect();
+    let mut desktop = Vec::new();
+    for app in apps {
+        check()?;
+        desktop.push((app, app.install_location.as_deref().map(paths::norm)));
+    }
+    let mut locations = Vec::with_capacity(records.len());
+    for record in records {
+        check()?;
+        locations.push(paths::norm(&record.location));
+    }
     let mut rows = Vec::with_capacity(records.len());
     for (i, record) in records.iter().enumerate() {
+        check()?;
         let conflict = records.iter().enumerate().any(|(j, other)| {
             i != j
                 && (record.source == other.source
@@ -319,6 +408,7 @@ pub fn compare(records: &[Record], evidence: Evidence<'_>) -> Vec<Row> {
             reason,
         });
     }
+    check()?;
     rows.sort_unstable_by(|a, b| {
         (&a.source, &a.title, &a.version, a.incomplete, a.reason).cmp(&(
             &b.source,
@@ -328,7 +418,7 @@ pub fn compare(records: &[Record], evidence: Evidence<'_>) -> Vec<Row> {
             b.reason,
         ))
     });
-    rows
+    Ok(rows)
 }
 
 #[test]
@@ -339,8 +429,88 @@ fn missing_mapped_and_substituted_drives_fail_before_a_path_probe() {
         r"\Device\LanmanRedirector\Example",
         r"\??\D:\Example",
         r"\Device\HarddiskVolume12\Other",
+        r"\Device\HarddiskVolume12.",
+        r"\Device\HarddiskVolume01",
+        r"\Device\HarddiskVolume4294967296",
     ] {
         assert_eq!(local_device(Some(mapping)), Err(UnsafeLocation));
     }
     assert_eq!(local_device(Some(r"\Device\HarddiskVolume12")), Ok(()));
+}
+
+#[test]
+fn rejected_or_changed_drive_never_opens_through_a_letter() {
+    let path = Path::new(r"Q:\Synthetic\Library");
+    for candidate in [None, Some(r"\Device\Mup\Share"), Some(r"\??\C:\Other")] {
+        assert!(
+            pin_with(
+                path,
+                |_| candidate.map(str::to_owned),
+                |_| panic!("no directory open before local drive proof")
+            )
+            .is_err()
+        );
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let path = paths::canonical(fixture.path()).unwrap();
+    let letter = path.to_str().unwrap().as_bytes()[0] as char;
+    let device = who::dos_device(letter).unwrap();
+    let mut opens = 0;
+    let mut queries = 0;
+    let result = pin_with(
+        &path,
+        |_| {
+            queries += 1;
+            if queries <= 2 {
+                Some(device.clone())
+            } else {
+                Some(r"\Device\Mup\Share".to_owned())
+            }
+        },
+        |bound| {
+            opens += 1;
+            match opens {
+                1 => assert_eq!(bound, PathBuf::from(format!(r"\\?\GLOBALROOT{device}\"))),
+                2 => assert!(bound.to_str().unwrap().starts_with(r"\\?\Volume{")),
+                _ => panic!("a changed drive must stop the walk"),
+            }
+            open_directory(bound)
+        },
+    );
+    assert_eq!(result.unwrap_err(), DirectoryChanged);
+    assert_eq!((opens, queries), (2, 3));
+}
+
+#[test]
+fn comparison_skips_empty_input_and_interrupts_before_finishing() {
+    let app: InstalledApp = serde_json::from_value(serde_json::json!({
+        "id":"a", "keyName":"A", "displayName":"A", "sources":[],
+        "perUser":true, "windowsInstaller":false, "installLocation":r"Q:\Synthetic\Game1"
+    }))
+    .unwrap();
+    let apps = [app];
+    let none = Evidence::Limited(&apps);
+    let empty = compare_checked(&[], none, || -> Result<(), ()> {
+        panic!("no desktop work for an empty request")
+    });
+    assert_eq!(empty, Ok(Vec::new()));
+    let record = |source| Record {
+        source,
+        title: "Test".into(),
+        version: "1".into(),
+        incomplete: false,
+        identity: ("test".into(), "fixture".into(), source.to_string()),
+        location: PathBuf::from(format!(r"Q:\Synthetic\Game{source}")),
+    };
+    let records = [record(1), record(2)];
+    let expired = compare_checked(&records, Evidence::Limited(&apps), || Err("too late"));
+    assert_eq!(expired, Err("too late"));
+    let mut checks = 0;
+    let result = compare_checked(&records, Evidence::Unavailable, || {
+        checks += 1;
+        if checks == 5 { Err("expired") } else { Ok(()) }
+    });
+    assert_eq!(result, Err("expired"));
+    assert_eq!(checks, 5);
 }

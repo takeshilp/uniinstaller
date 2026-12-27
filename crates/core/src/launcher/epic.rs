@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use std::fmt;
 use std::path::PathBuf;
 
+pub mod inventory;
 pub mod links;
 
 const MAX_FILE: usize = 16 * 1024;
