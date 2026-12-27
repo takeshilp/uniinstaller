@@ -1,0 +1,89 @@
+{
+  "operation": {
+    "schema": 2,
+    "id": "op-150",
+    "createdMs": 150,
+    "app": {
+      "id": "HKCU64:Compat",
+      "keyName": "Compat",
+      "sources": [],
+      "displayName": "History fixture",
+      "windowsInstaller": false,
+      "perUser": true
+    },
+    "launch": { "raw": "", "exe": "", "args": "", "argv": [] },
+    "items": [
+      {
+        "candidateId": "path:old",
+        "target": { "type": "path", "path": "old", "kind": "file" },
+        "status": "removed",
+        "quarantine": "q/old",
+        "size": 4,
+        "atMs": 151
+      }
+    ],
+    "emptyDirsRemoved": [],
+    "status": "completed"
+  },
+  "d2": {
+    "candidateId": "path:permanent",
+    "target": { "type": "path", "path": "permanent", "kind": "file" },
+    "status": "removed",
+    "noCopy": { "id": { "volume": 17, "index": 41 } },
+    "atMs": 171
+  },
+  "secondary": {
+    "candidateId": "path:offline",
+    "target": { "type": "path", "path": "offline", "kind": "file" },
+    "status": "removed",
+    "size": 8,
+    "payloadId": { "volume": 19, "index": 42 },
+    "volumeBackup": {
+      "source": {
+        "volume": { "guid": "\\\\?\\Volume{00000000-0000-0000-0000-000000000019}\\", "serial": 19 },
+        "object": { "volume": 19, "index": 42 },
+        "parent": { "volume": 19, "index": 43 }
+      },
+      "store": { "volume": 1, "index": 1 },
+      "protected": false,
+      "vault": { "volume": 19, "index": 44 },
+      "slot": "11111111111111111111111111111111"
+    },
+    "atMs": 191
+  },
+  "batch": {
+    "id": "b-150",
+    "createdMs": 150,
+    "items": [
+      {
+        "appId": "HKCU64:Compat",
+        "name": "Uncertain",
+        "launch": { "raw": "", "exe": "", "args": "", "argv": [] },
+        "opId": "op-999"
+      },
+      {
+        "appId": "HKCU64:Other",
+        "name": "Not started",
+        "launch": { "raw": "", "exe": "", "args": "", "argv": [] }
+      }
+    ]
+  },
+  "receipt": {
+    "endedMs": 210, "elapsedMs": 3, "wait": "untracked",
+    "rebootRequired": false, "restartFinishes": 0, "restartStarted": false
+  },
+  "startup": {
+    "schema": 1,
+    "id": "sc-210",
+    "atMs": 210,
+    "entry": "fixture",
+    "kind": "run",
+    "scope": "user",
+    "name": "Sandbox Startup App",
+    "command": "fixture.exe",
+    "on": false,
+    "before": { "type": "approved", "bytes": null },
+    "after": { "type": "approved", "bytes": [3,0,0,0,0,0,0,0,0,0,0,0] },
+    "outcome": "done"
+  }
+}
