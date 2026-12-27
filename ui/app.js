@@ -6,6 +6,7 @@ import { createSnapshotTool } from './snapshots.js';
 import { createProgramViews, defaultFilters, installedDay, programPredicate, programSources } from './filters.js';
 import { createDiagnosticTool } from './diagnostics.js';
 import { createStartupHistory } from './startup-history.js';
+import { prepareUpdateOffer, reviewUpdateOffer, updateOfferHtml } from './update-offer.js';
 
 const T = window.__TAURI__;
 // An operation that deletes broken startup entries has a synthetic English app name in the core: the page shows its own name for it.
@@ -170,7 +171,7 @@ const state = {
   selected: new Set(), expanded: new Set(), review: null,
   busy: false, menu: false, techOpen: false, keysOpen: false, loading: null, working: null, runName: null, elapsed: 0, procs: [],
   outcome: null, modal: null, toast: null, popover: false, error: null,
-  update: null, updating: false,
+  update: null, updateReview: null, updateMessage: '', updateNotice: '', updating: false,
   trace: null,
   showHidden: false, hiddenOk: false, quietOn: false, quietRun: null, runQuiet: false,
   pkgSizes: {}, deadEntries: {}, sizing: false, deadRead: '', packagesError: null, pkg: null,
@@ -189,6 +190,7 @@ const state = {
 };
 
 function set(patch) {
+  if (state.modal === 'update-offer' && 'modal' in patch && patch.modal !== state.modal) state.updateReview = null;
   // A slow read must not start a restore after the user changed the selection, left the result or opened a different dialog.
   if (state.checking && ['op', 'view', 'rsel', 'modal', 'busy', 'helper', 'menu', 'popover'].some((k) => k in patch && patch[k] !== state[k])) state.checking = null;
   Object.assign(state, patch);
@@ -2837,6 +2839,10 @@ function renderPopover() {
   const p = $('#popover');
   const hadFocus = p.contains(document.activeElement);
   const kind = state.popover === 'look' ? 'look' : state.popover ? 'settings' : null;
+  if (popoverShown === 'settings' && kind !== 'settings') {
+    if (pendingUpdate?.source === 'settings') cancelUpdate(pendingUpdate.read);
+    state.updateMessage = '';
+  }
   const lookBtn = $('[data-act="look"]');
   if (lookBtn) lookBtn.setAttribute('aria-expanded', String(kind === 'look'));
   if (!kind) {
@@ -2866,13 +2872,17 @@ function renderPopover() {
     ${bkMarkup()}${menuMarkup()}${wingetMarkup()}${keys}
     ${i.portable ? `<p class="muted" id="updatesoff" style="margin-top:14px">${S.updatesOff}</p>`
       : `<div style="margin-top:14px"><button class="btn secondary" data-act="check-update" ${dis()}>${S.checkUpdates}</button></div>
-    <div class="muted" id="upmsg" style="margin-top:8px"></div>`}</div>`;
+    <div class="muted" id="upmsg" role="status" style="margin-top:8px"></div>`}</div>`;
   }
   const rewritten = setHtml(p, html);
   if (rewritten && kind === 'settings') state.bkDraft = null; // the markup is the stored state again
   if (!popoverShown) { popoverShown = kind; p.tabIndex = -1; (p.querySelector('input:checked:not(:disabled), button:not(:disabled), input:not(:disabled)') || p).focus(); } // a running step disables some controls: the first usable one takes the focus
   else if (rewritten && hadFocus && !refocus(fk)) { if (kind === 'settings') bkFocusFallback(); else (p.querySelector('input:checked') || p).focus(); }
-  if (kind === 'settings') fillBkSlots();
+  if (kind === 'settings') {
+    fillBkSlots();
+    const status = $('#upmsg');
+    if (status && status.textContent !== state.updateMessage) status.textContent = state.updateMessage;
+  }
 }
 
 // ---- installed together (3k, docs/installed-with.md): programs the same traced installer run created ----
@@ -2913,6 +2923,7 @@ const dialogHtml = ({ title, body, go, goAct, goLabel, goOff = false, goId = '',
   ${goAct ? `<button class="btn ${danger ? 'danger' : 'primary'}" ${goId ? `id="${goId}"` : ''} data-act="${goAct}" ${goOff ? 'disabled' : ''}>${goLabel}</button>` : ''}</div></div></div>`;
 
 function modalHtml() {
+  if (state.modal === 'update-offer') return updateOfferHtml(updateView(), { S, esc });
   if (state.modal === 'views') return programViews.modal();
   if (state.modal === 'snapshots-remove') return snapshotsTool.modal();
   if (state.modal === 'bk-confirm') {
@@ -3207,10 +3218,11 @@ function renderModal(fk) {
   if (opened) modalReturn = fk;
   // a tick inside a dialog rewrites it: the control that had the focus gets it back (a keyboard user ticks the next row without starting over)
   const inner = !opened && state.modal && m.contains(document.activeElement) ? focusKey(document.activeElement) : null;
-  const viewTop = !opened && state.modal === 'views' && $('.view-body')?.scrollTop;
+  const scroll = !opened && (state.modal === 'views' ? '.view-body' : state.modal === 'update-offer' ? '#update-notes' : null);
+  const top = scroll && $(scroll)?.scrollTop;
   const rewrote = setHtml(m, state.modal ? modalHtml() : '');
-  if (rewrote && viewTop) $('.view-body').scrollTop = viewTop;
-  if (rewrote && inner) refocus(inner);
+  if (rewrote && top) $(scroll).scrollTop = top;
+  if (rewrote && inner && !refocus(inner) && state.modal === 'update-offer') $('#mcancel').focus();
   for (const sel of ['#sidebar', '#titlebar', '#banner', '#main', '#bar', '#popover', '#toast']) {
     $(sel).inert = !!state.modal || (state.updating && sel !== '#titlebar');
   }
@@ -3259,9 +3271,14 @@ function renderBanner() {
   const list = [];
   if (state.error) list.push(`<div class="strip danger"><span>${S.error}: ${esc(state.error)}${moreBlock(rawOf(state.error))}</span><span class="stripact"><button class="btn secondary" data-act="dismiss-error">${S.close}</button></span></div>`);
   if (state.updating) list.push(bannerStrip(S.updating));
-  else if (state.update) {
-    const off = state.busy || state.op?.status === 'running' ? 'disabled' : '';
-    list.push(bannerStrip(S.updateAvailable(state.update, state.info.version), `<button class="btn secondary" data-act="update-install" ${off}>${S.updateNow}</button><button class="link" data-act="update-later">${S.later}</button>`));
+  else if (state.update || state.updateNotice) {
+    const { current, offered, waitReason } = state.update || {};
+    const version = current && offered ? S.updateAvailable(current, offered) : '';
+    const reason = state.update && (updateBlocker() || waitReason);
+    const text = [state.updateNotice, version, reason && S.updateOffer.wait[reason]].filter(Boolean).join(' ');
+    const review = state.update ? `<button class="btn secondary" data-act="update-review" aria-haspopup="dialog" ${dis()}>${S.updateReview}</button>` : '';
+    const refresh = !state.update || waitReason ? `<button class="link" data-act="update-refresh" ${dis()}>${S.checkUpdates}</button>` : '';
+    list.push(bannerStrip(text, `${review}${refresh}<button class="link" data-act="update-later">${S.later}</button>`));
   }
   if (state.continuations.length && !state.contHidden) {
     const c = state.continuations;
@@ -4682,9 +4699,20 @@ const actions = {
   'dismiss-error': () => set({ error: null }),
   'toast-close': () => set({ toast: null }),
   'retention-ok': () => set({ retention: null }),
-  'check-update': () => checkUpdate(true),
-  'update-later': () => { ++updateRequest; set({ update: null }); },
-  'update-install': () => installUpdate(),
+  'check-update': () => checkUpdate('settings'),
+  'update-refresh': () => checkUpdate('retry'),
+  'update-later': () => {
+    if (state.updating || state.modal) return;
+    cancelUpdate(state.update?.read || pendingUpdate?.read);
+    set({ update: null, updateNotice: '' });
+    focusHeading();
+  },
+  'update-review': (el) => {
+    if (!state.update || state.updating || state.modal || state.busy || el !== $('[data-act=update-review]')) return;
+    el.focus();
+    set({ modal: 'update-offer', updateReview: state.update, updateNotice: '', popover: false });
+  },
+  'update-confirm': (el) => installUpdate(el),
   'pick-start': () => set({ pick: new Set() }),
   'more-menu': () => { if (!canNav()) return; set({ menu: state.menu === 'tools' ? false : 'tools' }); (state.menu ? $('#toolsmenu .menuitem:not(:disabled)') : $('#moremenu'))?.focus(); },
   'res-menu': () => { set({ menu: state.menu === 'result' ? false : 'result' }); (state.menu ? $('#resmenu .menuitem') : $('[data-act="res-menu"]'))?.focus(); },
@@ -4739,32 +4767,82 @@ const actions = {
   },
 };
 
-let updateRequest = 0;
-async function checkUpdate(manual) {
-  if (state.updating || state.info.portable) return;
-  const request = ++updateRequest;
-  const msg = (t) => { const el = $('#upmsg'); if (el) el.textContent = t; };
-  if (state.update) set({ update: null });
-  if (manual) msg(S.updateChecking);
-  try {
-    const v = await invoke('update_check', { read: readKey(request) });
-    if (request !== updateRequest) return;
-    if (v) set({ update: v });
-    if (manual) msg(v ? '' : S.upToDate);
-  } catch { if (manual && request === updateRequest) msg(S.updateCheckFailed); }
+let updateRequest = 0, pendingUpdate = null;
+const currentUpdateRead = read => read.page === state.info.readPage && read.seq === updateRequest;
+
+function cancelUpdate(read) {
+  if (!read || !currentUpdateRead(read)) return;
+  ++updateRequest;
+  pendingUpdate = null;
+  invoke('update_cancel', { read }).catch(() => {});
 }
 
-async function installUpdate() {
-  const version = state.update;
-  if (!version || state.info.portable || state.updating || state.busy || state.modal || state.op?.status === 'running') return;
-  set({ updating: true, busy: true, menu: false, popover: false });
+function updateBlocker() {
+  if (state.info.portable) return 'portable';
+  if (helperOn() || state.helper.state === 'starting') return 'helper';
+  if (state.runPhase === 'point') return 'restorePoint';
+  if (state.batch?.phase === 'running') return 'batch';
+  if (state.view === 'trace' && !['pick', 'done'].includes(state.trace?.phase)) return 'trace';
+  if (state.busy || state.sbusy || state.bbusy || state.bkBusy || state.menuBusy || state.previewJob || state.op?.status === 'running') return 'operation';
+  return null;
+}
+
+function updateView() {
+  return reviewUpdateOffer(state.updateReview, state.update, readKey(updateRequest), updateBlocker());
+}
+
+async function checkUpdate(source) {
+  const manual = source === 'settings', retry = source === 'retry';
+  if (state.updating || state.modal || state.info.portable) return;
+  const read = readKey(++updateRequest);
+  pendingUpdate = { read, source };
+  if (manual) set({ update: null, updateNotice: '', updateMessage: S.updateChecking });
+  else if (retry && state.update) set({ update: null, updateNotice: S.updateChecking });
+  let data;
   try {
-    await invoke('update_install', { version, read: readKey(updateRequest) });
-    set({ updating: false, busy: false, update: null });
+    data = await invoke('update_check', { read });
+  } catch {
+    if (!currentUpdateRead(read)) return;
+    if (manual) set({ updateMessage: S.updateCheckFailed });
+    else if (retry) set({ updateNotice: S.updateCheckFailed });
+    return;
+  } finally {
+    // Successful manual checks close Settings below. Only an abandoned request needs cancellation.
+    if (pendingUpdate?.read === read) pendingUpdate = null;
+  }
+  if (!currentUpdateRead(read)) return;
+  const update = prepareUpdateOffer(data, read);
+  if (!update) {
+    if (manual) set({ updateMessage: S.upToDate });
+    else if (retry) set({ updateNotice: S.errors.UPDATE_WITHDRAWN });
+    return;
+  }
+  const focus = manual || document.activeElement?.dataset.act === 'update-refresh';
+  const updateNotice = state.updateNotice === S.errors.UPDATE_CHANGED ? state.updateNotice : '';
+  set({ update, updateNotice, ...(manual ? { updateMessage: '', popover: false } : {}) });
+  if (focus) $('[data-act=update-review]')?.focus();
+}
+
+async function installUpdate(el) {
+  if (state.modal !== 'update-offer' || state.updating || el !== $('#update-confirm') || el.disabled) return;
+  const view = updateView();
+  if (!view?.canInstall) return render();
+  const { offered: version, read } = view;
+  set({ modal: null, update: null, updating: true, busy: true, menu: false, popover: false });
+  try {
+    await invoke('update_install', { version, read });
+    if (currentUpdateRead(read)) set({ updating: false, busy: false });
   } catch (e) {
-    const retired = ['UPDATE_CHANGED', 'UPDATE_WITHDRAWN'].includes(String(e));
-    set({ updating: false, busy: false, update: retired ? null : version, error: errText(e) });
-    $(retired ? '[data-act=dismiss-error]' : '[data-act=update-install]')?.focus();
+    if (!currentUpdateRead(read)) return;
+    // Keep platform errors, URLs and installer details outside user-visible messages.
+    const code = e === 'operation in progress' ? 'operation' : typeof e === 'string' ? e : '';
+    const blocked = Object.hasOwn(S.updateOffer.wait, code);
+    const error = blocked ? S.updateOffer.wait[code] : code === 'UPDATE_CHECK' ? S.updateCheckFailed
+      : ['UPDATE_CHANGED', 'UPDATE_WITHDRAWN', 'UPDATE_DOWNLOAD', 'UPDATE_INSTALL'].includes(code) ? S.errors[code] : S.updateFailed;
+    set({ updating: false, busy: false, updateNotice: error });
+    $('[data-act=update-refresh]')?.focus();
+    // Refresh availability once. Installation always needs another review and an explicit click.
+    if (code === 'UPDATE_CHANGED' || blocked) checkUpdate('retry');
   }
 }
 
@@ -5087,7 +5165,7 @@ appWindow.onResized?.(async () => {
     if (takesPath()) finderMap('finder_dropped', '');
     else invoke('finder_forget').catch(() => {});
   }
-  if (!state.info.portable) checkUpdate(false); // a portable copy never updates itself
+  if (!state.info.portable && !updateRequest) checkUpdate('startup'); // a late startup cannot supersede a manual check
   invoke('reboot_continuations').then((c) => set({ continuations: c })).catch(() => {});
   refreshInterrupted();
   // the sweep of backups unchanged for 90 days: a background call, so the window never waits for it (docs/backups.md "Retention")

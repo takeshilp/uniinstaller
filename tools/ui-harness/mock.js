@@ -418,7 +418,7 @@
     history: () => window.__historyHook ? window.__historyHook(history) : (is('historyloading') ? never() : is('bkupsb') ? new Promise((r) => setTimeout(() => r(history), 400)) : history),
     reboot_continuations: () => (is('bannerreboot', 'bannerstack') ? [{ ...op, continueAfterReboot: 1 }] : []),
     batch_interrupted: () => (is('bannerbatch', 'bannerstack') ? [{ ...batchRecord, endedMs: null, items: [batchRecord.items[0], { appId: 'HKCU64:a', name: 'Audio Studio' }, { appId: 'HKCU64:c', name: 'Cloud Sync Client' }] }] : []),
-    update_check: () => { (window.__calls = window.__calls || []).push({ name: 'update_check' }); return is('bannerupdate', 'bannerstack') ? '0.4.0' : null; },
+    update_check: () => { (window.__calls = window.__calls || []).push({ name: 'update_check' }); return is('bannerupdate', 'bannerstack') ? demoUpdate('0.4.0') : null; },
     dead_entries: () => (isDead ? [['HKCU64:b', DEAD]] : []),
     leftovers_only: (a) => { window.__leftArgs = a; return { ...op, status: 'awaitingReview' }; },
     describe_app: (a) => (is('cardloading') ? never() : isDead ? { app: apps[1], launch: null, launchError: 'executable not found', uninstallerGone: DEAD, trace: null} : is('carderr') ? { app: { ...apps[1], uninstallString: null }, launch: null, launchError: 'no uninstall command', trace: null }
@@ -1364,7 +1364,7 @@
     return { ...result, liftable: result.plan.candidates.filter((r) => r.blocks.length && !r.blocks.some((b) =>
       ['otherVolume', 'nonCanonicalPath'].includes(b.code))).map((r) => r.id) };
   };
-  const updateCalls = [], updateReads = [], installs = [];
+  const updateCalls = [], updateReads = [], updateCancels = [], installs = [];
   const queueReads = [], queueStarts = [];
   const queueStops = [];
   if (is('batchwaitsb', 'batchwaitlight')) {
@@ -1387,8 +1387,15 @@
     };
     handlers.batch_run = (args) => { queueStarts.push(args); return batchRecord; };
   }
-  if (is('updatechecksb')) {
-    handlers.update_check = (args) => new Promise((resolve) => updateReads.push({ args, resolve }));
+  function demoUpdate(offered, fields = {}) {
+    return { current: '0.3.0', offered, notes: null, notesTruncated: false, restart: 'app', waitReason: null, ...fields };
+  }
+  let updatePage;
+  if (is('updatechecksb', 'updateoffersb')) {
+    const info = handlers.app_info;
+    handlers.app_info = () => (updatePage = info());
+    handlers.update_check = (args) => new Promise((resolve, reject) => updateReads.push({ args, resolve, reject }));
+    handlers.update_cancel = ({ read }) => { updateCancels.push(read); };
     handlers.update_install = (args) => {
       updateCalls.push(args);
       return new Promise((resolve, reject) => installs.push({ resolve, reject }));
@@ -1724,38 +1731,159 @@
       const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
       return;
     }
-    if (s === 'updatechecksb') {
+    if (s === 'updatechecksb' || s === 'updateoffersb') {
       const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
       const q = (selector) => document.querySelector(selector);
       const text = () => q('#banner').textContent;
-      const act = (cmd) => click('[data-act="' + cmd + '"]');
-      try {
-        await act('settings'); await act('check-update');
-        ok('a manual check can supersede the startup request', updateReads.length === 2);
-        updateReads[1].resolve('1.2.3'); await wait(60);
-        updateReads[0].resolve('1.2.2'); await wait(60);
-        ok('a stale response cannot replace the newest offer', text().includes('1.2.3') && !text().includes('1.2.2'));
-        await act('update-install');
-        ok('only the displayed version can be requested', updateCalls.length === 1 && updateCalls[0]?.version === '1.2.3'
-          && JSON.stringify(updateCalls[0].read) === JSON.stringify(updateReads[1].args.read));
-        ok('an active install prevents conflicting controls', q('#main').inert && q('#sidebar').inert);
-        ok('other banners and the appearance panel cannot change state mid-install', q('#banner').inert && q('[data-act=look]').disabled);
-        ok('a pending undo cannot change startup settings while updating', q('#toast').inert);
-        installs[0].reject('UPDATE_CHANGED'); await wait(80);
-        ok('a changed release needs a fresh check and a new click', !q('[data-act=update-install]') && !q('#main').inert && updateCalls.length === 1);
-        ok('the refusal restores banner and title bar actions', !q('#banner').inert && !q('[data-act=look]').disabled);
-        if (!q('[data-act=check-update]')) await act('settings');
+      const button = cmd => q('[data-act="' + cmd + '"]');
+      const act = async cmd => {
+        const el = button(cmd);
+        if (!el || el.disabled || el.closest('[hidden],[inert]')) throw Error('inactive ' + cmd);
+        el.focus(); el.click(); await wait(35);
+      };
+      const manual = async () => {
+        if (q('#popover').hidden) await act('settings');
         await act('check-update');
-        updateReads.at(-1).resolve('1.2.4'); await wait(80);
-        await act('update-install');
-        installs[1].reject('UPDATE_WITHDRAWN'); await wait(60);
-        ok('a withdrawn offer cannot leave a permanent download banner', !text().includes('Скачиваем') && !q('[data-act=update-install]') && !q('#main').inert);
-        if (!q('[data-act=check-update]')) await act('settings');
-        await act('check-update'); updateReads.at(-1).resolve('1.2.5'); await wait(60);
-        await act('update-install'); installs[2].reject('operation in progress'); await wait(60);
-        ok('a temporary refusal leaves the same version retryable', text().includes('1.2.5') && !q('[data-act=update-install]').disabled);
-        await act('update-install'); installs[3].resolve(null); await wait(60);
-        ok('returning from the installer always clears the busy screen', !q('#main').inert && !q('[data-act=update-install]'));
+        return updateReads.at(-1);
+      };
+      const answer = async data => { updateReads.at(-1).resolve(data); await wait(50); };
+      const cancelled = (i, request) => updateCancels[i]?.page === request.args.read.page && updateCancels[i]?.seq === request.args.read.seq;
+      const key = name => {
+        const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+        document.activeElement.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      const confirm = async () => {
+        const before = updateCalls.length;
+        await act('update-review');
+        if (updateCalls.length !== before || document.activeElement !== q('#mcancel')) throw Error('unsafe initial review');
+        await act('update-confirm');
+        if (updateCalls.length !== before + 1) throw Error('confirmation count');
+      };
+      try {
+        if (s === 'updatechecksb') {
+          await manual();
+          ok('a manual check can supersede the startup request', updateReads.length === 2);
+          await answer(demoUpdate('1.2.3'));
+          ok('automatic Settings close after success keeps the manual read', q('#popover').hidden && !updateCancels.length);
+          updateReads[0].resolve(demoUpdate('1.2.2')); await wait(60);
+          ok('a stale response cannot replace the newest offer', text().includes('1.2.3') && !text().includes('1.2.2'));
+          await confirm();
+          ok('only the displayed version and its read key can be requested', updateCalls.length === 1 && updateCalls[0]?.version === '1.2.3'
+            && Object.keys(updateCalls[0]).sort().join() === 'read,version'
+            && JSON.stringify(updateCalls[0].read) === JSON.stringify(updateReads[1].args.read));
+          ok('an active install prevents conflicting controls', q('#main').inert && q('#sidebar').inert);
+          ok('other banners and the appearance panel cannot change state mid-install', q('#banner').inert && q('[data-act=look]').disabled);
+          ok('a pending undo cannot change startup settings while updating', q('#toast').inert);
+          installs[0].reject('UPDATE_CHANGED'); await wait(80);
+          ok('a changed release needs a fresh check and a new click', !button('update-review') && !q('#main').inert && updateCalls.length === 1
+            && updateReads.length === 3 && updateReads[2].args.read.seq > updateCalls[0].read.seq);
+          ok('the refusal restores banner and title bar actions', !q('#banner').inert && !q('[data-act=look]').disabled);
+          await answer(demoUpdate('1.2.4'));
+          ok('the replacement is only an offer', text().includes('1.2.4') && !button('update-confirm') && updateCalls.length === 1);
+          await confirm();
+          installs[1].reject('UPDATE_WITHDRAWN'); await wait(60);
+          ok('a withdrawn offer cannot leave a permanent download banner', !text().includes('Скачиваем') && !button('update-review') && !q('#main').inert);
+          await manual(); await answer(demoUpdate('1.2.5'));
+          await confirm(); installs[2].reject('operation in progress'); await wait(60);
+          ok('temporary refusal retires the consumed read and makes no second attempt', !button('update-review') && updateCalls.length === 3
+            && updateReads.at(-1).args.read.seq > updateCalls[2].read.seq);
+          await answer(demoUpdate('1.2.5'));
+          ok('a temporary refusal leaves the same version retryable after recheck', text().includes('1.2.5') && !button('update-review').disabled);
+          await confirm(); installs[3].resolve(null); await wait(60);
+          ok('returning from the installer always clears the busy screen', !q('#main').inert && !button('update-review')
+            && updateCalls[3].read.seq > updateCalls[2].read.seq);
+        } else {
+          Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+          const notes = '<img src="data:,test" onerror="window.__ran=true"><button>Go</button>\u202eТест\u2066\n' + 'я'.repeat(2400);
+          await answer(demoUpdate('1.2.3', { notes }));
+          await act('update-review');
+          ok('a successful feed still works offline and opens on Later', document.activeElement === q('#mcancel') && !q('#update-confirm').disabled);
+          ok('notes are bounded text without controls, injected elements or handlers', q('#update-notes bdi').textContent.length === 2000
+            && q('#update-notes').textContent.includes('<img') && !q('#update-notes img, #update-notes button')
+            && !/[\u202e\u2066]/.test(q('#update-notes').textContent) && !window.__ran && q('#update-notes-title').textContent.includes('сокращён'));
+          ok('F5 cannot refresh or authorize the open review', key('F5') && updateReads.length === 1 && !updateCalls.length);
+          key('Escape'); await wait(50);
+          ok('Escape returns to the opener without installing', !q('#update-confirm') && document.activeElement === button('update-review') && !updateCalls.length);
+          await act('update-review'); await act('modal-cancel');
+          await act('update-review'); q('.overlay').click(); await wait(40);
+          ok('Later and backdrop clicks never install', !updateCalls.length && document.activeElement === button('update-review'));
+          ok('closing only the review preserves the banner and its read', !updateCancels.length && !!button('update-review'));
+          await act('update-review');
+          const old = q('#update-confirm');
+          q('#update-notes').scrollTop = 42;
+          old.focus(); emit('helper-state', { state: 'starting' }); await wait(40);
+          ok('a pending helper grant disables the focused action', q('#update-confirm').disabled && document.activeElement === q('#mcancel'));
+          emit('helper-state', { state: 'on', version: 'test' }); await wait(50);
+          old.click(); q('#update-confirm').click();
+          ok('a new helper disables confirmation, restores safe focus and preserves reading position',
+            q('#update-confirm').disabled && document.activeElement === q('#mcancel') && q('#update-notes').scrollTop === 42
+            && q('#update-reason').textContent.includes('права') && !updateCalls.length);
+          key('Escape'); emit('helper-state', { state: 'off' }); await wait(40);
+          const blocked = ['portable', 'helper', 'operation', 'trace', 'batch', 'restorePoint', 'otherInstance', 'unknown', 'future'];
+          for (const waitReason of blocked) {
+            await manual(); await answer(demoUpdate('1.2.3', { waitReason })); await act('update-review');
+            q('#update-confirm').click();
+            ok(waitReason + ' blocks installation with a localized reason', q('#update-confirm').disabled && !updateCalls.length
+              && /[А-Яа-я]/.test(q('#update-reason').textContent) && !text().includes('future'));
+            key('Escape');
+          }
+          const previous = updateReads.at(-1).args.read.seq;
+          await act('update-refresh'); await answer(demoUpdate('1.2.3'));
+          ok('a cleared restriction requires a new read and returns to a fresh review button', !updateCalls.length
+            && document.activeElement === button('update-review') && updateReads.at(-1).args.read.seq > previous && !button('update-confirm'));
+          await manual(); await answer({ current: '1.2.3' }); await act('update-review');
+          ok('missing fields cannot enable an unknown version', q('#update-confirm').disabled && !!q('#update-reason') && !updateCalls.length);
+          key('Escape');
+          await manual(); await answer(null);
+          ok('a clean empty result clears the offer', !button('update-review') && q('#upmsg').textContent.includes('последняя'));
+          const abandoned = await manual();
+          q('[data-act=tab][data-tab=history]').click(); await wait(80);
+          ok('abandoning a manual check cancels exactly its read', updateCancels.length === 1 && cancelled(0, abandoned));
+          await act('settings');
+          abandoned.resolve(demoUpdate('9.9.9')); await wait(80);
+          ok('closing settings and changing sections retires a delayed success', !button('update-review') && !q('#upmsg').textContent);
+          const late = await manual();
+          await manual(); await answer(demoUpdate('1.2.4'));
+          late.reject('private network details'); await wait(40);
+          ok('a late rejection leaves the current offer intact', text().includes('1.2.4') && !text().includes('private'));
+          const shown = updateReads.at(-1);
+          await act('update-later');
+          ok('dismissing the banner retires only its native offer', updateCancels.length === 2 && cancelled(1, shown)
+            && !button('update-review') && !updateCalls.length);
+          const pending = await manual();
+          updatePage.readPage++;
+          pending.resolve(demoUpdate('8.8.8')); await wait(60);
+          ok('a response for another page cannot create a banner or an install', !button('update-review') && !updateCalls.length);
+          const failed = await manual();
+          failed.reject({ message: 'private URL', toString: null }); await wait(60);
+          ok('a non-string Tauri check error is safe and retryable', /Не удалось/.test(q('#upmsg').textContent)
+            && !q('#upmsg').textContent.includes('private') && !button('update-review') && !updateCalls.length);
+          await manual(); await answer(demoUpdate('1.2.5'));
+          await confirm();
+          installs[0].reject('UPDATE_CHANGED'); await wait(50);
+          await answer(demoUpdate('1.2.5', { notes: 'New package' }));
+          ok('a changed package with the same version still needs a new review', updateCalls.length === 1
+            && !button('update-confirm') && updateReads.at(-1).args.read.seq > updateCalls[0].read.seq);
+          await act('update-review');
+          ok('replacement notes are shown before fresh approval', q('#update-notes').textContent.includes('New package') && updateCalls.length === 1);
+          await act('update-confirm'); installs[1].reject('UPDATE_CHANGED'); await wait(50);
+          updateReads.at(-1).reject('private URL'); await wait(50);
+          ok('an unsuccessful recheck cannot revive the superseded package', updateCalls.length === 2 && !button('update-review')
+            && !button('update-confirm') && !q('#main').inert && text().includes('Не удалось') && !text().includes('private'));
+          await act('update-refresh'); await answer(demoUpdate('1.2.6'));
+          ok('retry clears the failed check without reusing consent', !text().includes('Не удалось') && updateCalls.length === 2);
+          await confirm();
+          installs[2].reject({ message: 'private URL', toString: null }); await wait(70);
+          ok('an unexpected Tauri install error releases controls without replay or private details', updateCalls.length === 3 && !q('#main').inert
+            && !button('update-review') && !text().includes('private') && text().includes('Не удалось завершить'));
+          await act('update-refresh');
+          const retry = updateReads.at(-1);
+          await act('update-later');
+          retry.resolve(demoUpdate('1.2.7')); await wait(60);
+          ok('dismissal also retires a pending banner refresh', updateCancels.length === 3 && cancelled(2, retry)
+            && !button('update-review') && updateCalls.length === 3);
+        }
       } catch (e) { out.push('FAIL ' + e.stack); }
       const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
       return;

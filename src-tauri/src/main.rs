@@ -218,6 +218,15 @@ impl HelperSlot {
         lock(&self.client).is_some()
     }
 
+    fn blocks_update(&self) -> bool {
+        // A grant can be waiting for its pipe. A connected client can also precede the On event.
+        let active = matches!(
+            *lock(&self.state),
+            HelperState::Starting {} | HelperState::On { .. }
+        );
+        active || self.connected()
+    }
+
     fn set(&self, app: &AppHandle, state: HelperState) -> HelperState {
         *lock(&self.state) = state.clone();
         let _ = app.emit("helper-state", state.clone());
@@ -330,9 +339,23 @@ fn own_portable() -> Option<PathBuf> {
 struct TraceState {
     picked: Option<PathBuf>,
     session: Option<trace::Session>,
+    cancelled: bool,
 }
 
-struct TraceSlot(Mutex<TraceState>);
+#[derive(Clone, Default)]
+struct TraceSlot {
+    state: Arc<Mutex<TraceState>>,
+    working: Arc<AtomicBool>,
+}
+
+/// The worker owns this reservation even if the command awaiting its reply is dropped.
+struct TraceWork(TraceSlot);
+
+impl Drop for TraceWork {
+    fn drop(&mut self) {
+        self.0.working.store(false, Ordering::Release);
+    }
+}
 
 /// The program file or folder for a forced removal ("remove by path"); the UI never sends a path back. `picked` is what the user chose (a dialog, the
 /// finder, or the operation's install folder through `force_from_op`); `checked` is the path `force::check` last answered `Ok` for. A run acts only on a
@@ -459,7 +482,53 @@ impl IconSlot {
 
 impl TraceSlot {
     fn get(&self) -> MutexGuard<'_, TraceState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
+    }
+
+    fn reserve(&self) -> Res<TraceWork> {
+        let mut state = self.get();
+        if self.working.swap(true, Ordering::AcqRel) {
+            return Err("a trace is already in progress".into());
+        }
+        state.cancelled = false;
+        Ok(TraceWork(self.clone()))
+    }
+
+    fn blocks_update(&self) -> bool {
+        let state = self.get();
+        self.working.load(Ordering::Acquire) || state.session.is_some()
+    }
+
+    fn cancel(&self) {
+        *self.get() = TraceState {
+            cancelled: true,
+            ..Default::default()
+        };
+    }
+
+    fn publish(&self, session: trace::Session) -> Res<()> {
+        let mut state = self.get();
+        if state.cancelled {
+            return Err("cancelled".into());
+        }
+        state.session = Some(session);
+        Ok(())
+    }
+}
+
+impl TraceWork {
+    async fn run<T: Send + 'static>(
+        self,
+        f: impl FnOnce(&TraceSlot) -> Res<T> + Send + 'static,
+    ) -> Res<T> {
+        blocking(move || {
+            let work = self;
+            if work.0.get().cancelled {
+                return Err("cancelled".into());
+            }
+            f(&work.0)
+        })
+        .await
     }
 }
 
@@ -508,7 +577,15 @@ struct MenuInfo {
 const MENU_OTHER_USER: &str = "MENU_OTHER_USER";
 
 /// The `portable-data` folder of a portable copy (None for an installed one), decided once at start.
+#[derive(Clone)]
 struct Portable(Option<PathBuf>);
+
+impl Portable {
+    fn active(&self) -> bool {
+        // Removing the marker cannot change this window's startup mode. A newly placed marker also blocks writes.
+        self.0.is_some() || own_portable().is_some()
+    }
+}
 
 fn menu_exe() -> Res<PathBuf> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -517,8 +594,8 @@ fn menu_exe() -> Res<PathBuf> {
 
 /// Why this window may not change the menu: a portable copy installs nothing (docs/portable.md); a debug build outside a sandbox never writes the real HKCU; a window with administrator rights from another
 /// account would write that account's HKCU, which is not the menu the user sees (decision 4: only when the shell's own account is ours).
-fn menu_why(env: &Env) -> Option<&'static str> {
-    if own_portable().is_some() {
+fn menu_why(env: &Env, portable: &Portable) -> Option<&'static str> {
+    if portable.active() {
         return Some("portable");
     }
     if cfg!(debug_assertions) && !env.sandbox {
@@ -533,31 +610,44 @@ fn menu_why(env: &Env) -> Option<&'static str> {
     None
 }
 
-fn menu_info(env: &Env) -> Res<MenuInfo> {
-    let why = menu_why(env);
-    Ok(MenuInfo { state: open::menu_state(env, &menu_exe()?), can: why.is_none(), why })
+fn menu_info(env: &Env, portable: &Portable) -> Res<MenuInfo> {
+    let why = menu_why(env, portable);
+    Ok(MenuInfo {
+        state: open::menu_state(env, &menu_exe()?),
+        can: why.is_none(),
+        why,
+    })
+}
+
+fn menu_write_guard(env: &Env, portable: &Portable) -> Res<()> {
+    match menu_why(env, portable) {
+        Some("otherUser") => Err(MENU_OTHER_USER.into()),
+        Some("portable") => Err(open::MENU_PORTABLE.into()),
+        _ => Ok(()),
+    }
 }
 
 /// The switch as it is now (read only).
 #[tauri::command]
-async fn explorer_menu(env: State<'_, Env>) -> Res<MenuInfo> {
+async fn explorer_menu(env: State<'_, Env>, portable: State<'_, Portable>) -> Res<MenuInfo> {
     let env = env.inner().clone();
-    blocking(move || menu_info(&env)).await
+    let portable = portable.inner().clone();
+    blocking(move || menu_info(&env, &portable)).await
 }
 
 /// Turns the menu on or off and answers the state read back. The page redraws only from the answer.
 #[tauri::command]
-async fn explorer_menu_set(env: State<'_, Env>, on: bool) -> Res<MenuInfo> {
+async fn explorer_menu_set(
+    env: State<'_, Env>,
+    portable: State<'_, Portable>,
+    on: bool,
+) -> Res<MenuInfo> {
     let env = env.inner().clone();
+    let portable = portable.inner().clone();
     blocking(move || {
-        if menu_why(&env) == Some("otherUser") {
-            return Err(MENU_OTHER_USER.into());
-        }
-        if menu_why(&env) == Some("portable") {
-            return Err(open::MENU_PORTABLE.into());
-        }
+        menu_write_guard(&env, &portable)?;
         s(open::menu_set(&env, &menu_exe()?, on))?;
-        menu_info(&env)
+        menu_info(&env, &portable)
     })
     .await
 }
@@ -587,7 +677,11 @@ fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>,
         protected_dir,
         store_error: err.0.clone(),
         backdrop: backdrop.0.load(Ordering::Relaxed),
-        menu: menu_info(&env).unwrap_or(MenuInfo { state: open::MenuState::Other, can: false, why: None }),
+        menu: menu_info(&env, &portable).unwrap_or(MenuInfo {
+            state: open::MenuState::Other,
+            can: false,
+            why: None,
+        }),
         portable: portable.0.clone(),
         location: own_location(),
     }
@@ -1846,6 +1940,7 @@ async fn force_run(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag
 #[tauri::command]
 async fn trace_begin(env: State<'_, Env>, slot: State<'_, TraceSlot>) -> Res<TraceBegun> {
     let env = env.inner().clone();
+    let work = slot.reserve()?;
     let path = {
         let st = slot.get();
         if st.session.is_some() {
@@ -1853,24 +1948,33 @@ async fn trace_begin(env: State<'_, Env>, slot: State<'_, TraceSlot>) -> Res<Tra
         }
         st.picked.clone().ok_or("choose an installer first")?
     };
-    let session = blocking(move || {
+    work.run(move |slot| {
         let launch = s(trace::installer_launch(&env, &path))?;
-        s(trace::begin(&env, launch))
+        let session = s(trace::begin(&env, launch))?;
+        let begun = TraceBegun {
+            objects: session.before.objects,
+            ms: session.before.ms,
+        };
+        slot.publish(session)?;
+        Ok(begun)
     })
-    .await?;
-    let begun = TraceBegun { objects: session.before.objects, ms: session.before.ms };
-    slot.get().session = Some(session);
-    Ok(begun)
+    .await
 }
 
 /// Runs the installer and waits for its whole process tree; progress goes out as `native-progress` events.
 #[tauri::command]
-async fn trace_install(app: AppHandle, env: State<'_, Env>, stop: State<'_, StopFlag>, slot: State<'_, TraceSlot>) -> Res<NativeRun> {
+async fn trace_install(
+    app: AppHandle,
+    env: State<'_, Env>,
+    stop: State<'_, StopFlag>,
+    slot: State<'_, TraceSlot>,
+) -> Res<NativeRun> {
     let env = env.inner().clone();
+    let work = slot.reserve()?;
+    let mut session = slot.get().session.take().ok_or("no trace in progress")?;
     let flag = stop.0.clone();
     flag.store(false, Ordering::SeqCst);
-    let mut session = slot.get().session.take().ok_or("no trace in progress")?;
-    let (session, result) = tauri::async_runtime::spawn_blocking(move || {
+    work.run(move |slot| {
         let opts = RunOptions {
             stop: flag,
             on_poll: Some(Box::new(move |p| {
@@ -1878,32 +1982,34 @@ async fn trace_install(app: AppHandle, env: State<'_, Env>, stop: State<'_, Stop
             })),
             ..Default::default()
         };
-        let r = trace::install(&env, &mut session, &opts);
-        (session, r)
+        let result = trace::install(&env, &mut session, &opts);
+        let run = session.native.clone();
+        slot.publish(session)?;
+        s(result)?;
+        run.ok_or_else(|| "the installer did not run".to_string())
     })
     .await
-    .map_err(|e| e.to_string())?;
-    let run = session.native.clone();
-    slot.get().session = Some(session);
-    s(result)?;
-    run.ok_or_else(|| "the installer did not run".to_string())
 }
 
 /// Takes the "after" snapshot, saves the journal and returns what it holds. The session is consumed either way.
 #[tauri::command]
 async fn trace_finish(env: State<'_, Env>, slot: State<'_, TraceSlot>) -> Res<TraceSummary> {
     let env = env.inner().clone();
-    let session = slot.get().session.take().ok_or("no trace in progress")?;
-    if session.native.is_none() {
-        slot.get().session = Some(session);
-        return Err("the installer has not run yet".into());
-    }
-    blocking(move || Ok(trace::summary(&s(trace::finish(&env, session))?))).await
+    let work = slot.reserve()?;
+    let session = {
+        let mut state = slot.get();
+        if state.session.as_ref().is_some_and(|s| s.native.is_none()) {
+            return Err("the installer has not run yet".into());
+        }
+        state.session.take().ok_or("no trace in progress")?
+    };
+    work.run(move |_| Ok(trace::summary(&s(trace::finish(&env, session))?)))
+        .await
 }
 
 #[tauri::command]
 fn trace_cancel(slot: State<TraceSlot>) {
-    *slot.get() = TraceState::default();
+    slot.cancel();
 }
 
 // ---------- the startup manager (docs/startup.md) ----------
@@ -2097,21 +2203,36 @@ fn update_guard(portable: bool) -> Res<()> {
     if portable { Err(PORTABLE_NO_UPDATE.into()) } else { Ok(()) }
 }
 
-fn update_ready(app: &AppHandle) -> Res<()> {
-    update_guard(own_portable().is_some())?;
-    if app.state::<HelperSlot>().connected() {
-        return Err("close the administrator session first".into());
+// Use the same native gates for the explanation in an offer and every installation boundary.
+fn update_wait_reason(app: &AppHandle) -> Option<&'static str> {
+    if app.state::<Portable>().active() {
+        return Some(PORTABLE_NO_UPDATE);
+    }
+    if app.state::<HelperSlot>().blocks_update() {
+        return Some("helper");
+    }
+    if app.state::<PointSlot>().creating.load(Ordering::SeqCst) {
+        return Some("restorePoint");
     }
     // Between two programs of a batch `OP_LOCK` is free, so `is_busy()` alone would let an update kill the queue.
-    if ops::is_busy() || app.state::<TraceSlot>().get().session.is_some()
-        || app.state::<BatchSlot>().running.load(Ordering::SeqCst) || app.state::<PointSlot>().creating.load(Ordering::SeqCst) {
-        return Err("operation in progress".into());
+    if app.state::<BatchSlot>().running.load(Ordering::SeqCst) {
+        return Some("batch");
+    }
+    if app.state::<TraceSlot>().blocks_update() {
+        return Some("trace");
+    }
+    if ops::is_busy() {
+        return Some("operation");
     }
     // A second window, or a `uni.exe` of this install (it may be running a queue), would be killed or left on the old files by the installer.
     if uni_core::native::other_instance_running(&[]) {
-        return Err("close the other Uniinstaller windows and uni.exe first".into());
+        return Some("otherInstance");
     }
-    Ok(())
+    None
+}
+
+fn update_ready(app: &AppHandle) -> Res<()> {
+    update_wait_reason(app).map_or(Ok(()), |code| Err(code.into()))
 }
 
 /// Lab diagnostics only: with `UNIINSTALLER_LAB` set (the Windows Sandbox guest), a line goes to `%TEMP%\uniinstaller-lab.log` so the lab can see why the
@@ -2225,7 +2346,7 @@ fn main() {
         .manage(BatchSlot::default())
         .manage(updates::Offers::default())
         .manage(PointSlot::default())
-        .manage(TraceSlot(Mutex::new(TraceState::default())))
+        .manage(TraceSlot::default())
         .manage(ForceSlot(Mutex::new(ForceState::default())))
         .manage(finder::FinderSlot(Mutex::default()))
         .manage(pending)
@@ -2390,6 +2511,7 @@ fn main() {
             trace_finish,
             trace_cancel,
             updates::update_check,
+            updates::update_cancel,
             updates::update_install
         ])
         .run(context)
@@ -2646,20 +2768,41 @@ mod tests {
         assert_eq!(update_guard(false), Ok(()));
     }
 
-    /// With a marker beside the running exe the menu switch is disabled and the setter refuses; without, it is not (sandbox, so the debug rule does not answer first).
+    /// Only the test binary's private directory gets a synthetic marker. No Explorer write is needed.
     #[test]
     fn menu_why_names_a_portable_copy() {
         let (env, root) = store_env("menu_why");
-        // the test exe has no marker beside it
-        assert_ne!(menu_why(&env), Some("portable"));
-        let marker = std::env::current_exe().unwrap().parent().unwrap().join(portable::MARKER);
-        if paths::present(&marker) {
-            return; // never touch a marker somebody put there
-        }
-        std::fs::write(&marker, b"").unwrap();
-        let why = menu_why(&env);
-        let _ = std::fs::remove_file(&marker);
-        assert_eq!(why, Some("portable"));
+        let installed = Portable(None);
+        let started_portable = Portable(Some(root.join(portable::DATA_DIR)));
+        let marker = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(portable::MARKER);
+        assert!(paths::absent(&marker));
+        let check = |mode: &Portable| {
+            (
+                update_guard(mode.active()),
+                menu_why(&env, mode),
+                menu_write_guard(&env, mode),
+            )
+        };
+        let allowed = (Ok(()), None, Ok(()));
+        let denied = (
+            Err(PORTABLE_NO_UPDATE.to_string()),
+            Some("portable"),
+            Err(open::MENU_PORTABLE.to_string()),
+        );
+        assert_eq!(check(&installed), allowed);
+        assert_eq!(check(&started_portable), denied);
+        // A marker appearing after the first successful guard must stop the next phase.
+        std::fs::File::create_new(&marker).unwrap();
+        let during_install = check(&installed);
+        let both = check(&started_portable);
+        std::fs::remove_file(&marker).unwrap();
+        assert_eq!(during_install, denied);
+        assert_eq!(both, denied);
+        assert_eq!(check(&started_portable), denied);
         let _ = std::fs::remove_dir_all(root);
     }
 

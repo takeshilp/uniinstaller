@@ -2,10 +2,10 @@
 mod offer;
 
 use crate::read_job::{Flag, Key, Reads};
-use crate::{Res, lock, own_portable, update_guard, update_ready};
+use crate::{Portable, Res, lock, update_guard, update_ready, update_wait_reason};
 use offer::Offer;
 use std::sync::Mutex;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const CHANGED: &str = "UPDATE_CHANGED";
@@ -41,20 +41,39 @@ pub struct Offers {
 }
 
 impl Offers {
-    fn show(&self, read: Key, flag: &Flag, package: Option<Package>) -> Res<Option<String>> {
+    fn show(&self, read: Key, flag: &Flag, package: Option<Package>) -> Res<Option<Offer>> {
         let mut shown = lock(&self.shown);
         flag.check()?;
         *shown = package.map(|p| (read, p));
-        // Keep the version-only reply until the page can display the full offer.
-        Ok(shown.as_ref().map(|(_, p)| p.offer.offered.clone()))
+        Ok(shown.as_ref().map(|(_, p)| p.offer.clone()))
     }
 
-    fn confirm(&self, read: Key, version: &str, fresh: &Package) -> Res<()> {
-        if version != fresh.offer.offered
-            || !lock(&self.shown)
-                .as_ref()
-                .is_some_and(|(key, shown)| *key == read && shown == fresh)
-        {
+    fn cancel(&self, reads: &Reads, read: Key) {
+        reads.updates.cancel(read);
+        lock(&self.shown).take_if(|(key, _)| *key == read);
+    }
+
+    // Consume this read before a fallible check. A late click cannot discard a newer page's offer.
+    fn take(&self, read: Key, flag: &Flag, version: &str) -> Res<Package> {
+        let mut shown = lock(&self.shown);
+        flag.check().map_err(|_| CHANGED)?;
+        if shown.as_ref().is_none_or(|(key, _)| *key != read) {
+            return Err(CHANGED.into());
+        }
+        let (_, package) = shown.take().ok_or(CHANGED)?;
+        if package.offer.offered != version {
+            return Err(CHANGED.into());
+        }
+        if let Some(reason) = package.offer.wait_reason {
+            return Err(reason.into());
+        }
+        Ok(package)
+    }
+}
+
+impl Package {
+    fn confirm(&self, fresh: &Self) -> Res<()> {
+        if self != fresh {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -63,10 +82,10 @@ impl Offers {
 
 async fn check(app: &AppHandle) -> Res<Option<Update>> {
     app.updater()
-        .map_err(|e| e.to_string())?
+        .map_err(|_| "UPDATE_CHECK")?
         .check()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|_| "UPDATE_CHECK".into())
 }
 
 #[tauri::command]
@@ -75,11 +94,21 @@ pub async fn update_check(
     reads: State<'_, Reads>,
     offers: State<'_, Offers>,
     read: Key,
-) -> Res<Option<String>> {
-    update_guard(own_portable().is_some())?;
+) -> Res<Option<Offer>> {
+    update_guard(app.state::<Portable>().active())?;
     let flag = reads.updates.begin(read)?;
     let result = check(&app).await?;
-    offers.show(read, &flag, result.as_ref().map(Package::from))
+    let package = result.as_ref().map(|update| {
+        let mut package = Package::from(update);
+        package.offer.wait_reason = update_wait_reason(&app);
+        package
+    });
+    offers.show(read, &flag, package)
+}
+
+#[tauri::command]
+pub fn update_cancel(reads: State<'_, Reads>, offers: State<'_, Offers>, read: Key) {
+    offers.cancel(&reads, read);
 }
 
 // shortcut: the updater has no automatic rollback. Revisit after a tested recovery across journal versions.
@@ -91,26 +120,25 @@ pub async fn update_install(
     read: Key,
     version: String,
 ) -> Res<()> {
-    let _exclusive = offers
-        .installing
-        .try_lock()
-        .map_err(|_| "operation in progress")?;
-    update_ready(&app)?;
+    update_guard(app.state::<Portable>().active())?;
+    let _exclusive = offers.installing.try_lock().map_err(|_| "operation")?;
     let flag = reads.updates.follow(read).map_err(|_| CHANGED)?;
+    let shown = offers.take(read, &flag, &version)?;
+    update_ready(&app)?;
     let Some(update) = check(&app).await? else {
         return Err("UPDATE_WITHDRAWN".into());
     };
-    offers.confirm(read, &version, &Package::from(&update))?;
-    flag.check().map_err(|_| CHANGED)?;
+    shown.confirm(&Package::from(&update))?;
     update_ready(&app)?;
+    flag.check().map_err(|_| CHANGED)?;
     let bytes = update
         .download(|_, _| {}, || {})
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "UPDATE_DOWNLOAD")?;
     // A long download can outlive the page or overlap a new helper, CLI, trace or queue.
-    flag.check().map_err(|_| CHANGED)?;
     update_ready(&app)?;
-    update.install(bytes).map_err(|e| e.to_string())
+    flag.check().map_err(|_| CHANGED)?;
+    update.install(bytes).map_err(|_| "UPDATE_INSTALL".into())
 }
 
 #[cfg(test)]
@@ -135,6 +163,157 @@ mod tests {
         assert!(uni_core::open::open_values(&clean.args_os).is_none());
     }
 
+    fn trace_fixture() -> uni_core::trace::Session {
+        uni_core::trace::Session {
+            launch: Default::default(),
+            before: Default::default(),
+            started_ms: 0,
+            native: None,
+        }
+    }
+
+    #[test]
+    fn trace_workers_exclude_updates_and_other_phases_even_without_a_session() {
+        let slot = crate::TraceSlot::default();
+        let phase = |worker: &crate::TraceSlot| {
+            assert!(worker.get().session.is_none());
+            assert!(worker.blocks_update());
+            assert!(worker.reserve().is_err());
+        };
+        tauri::async_runtime::block_on(async {
+            let begin = slot.reserve().unwrap();
+            begin
+                .run(move |worker| {
+                    phase(worker);
+                    worker.publish(trace_fixture())
+                })
+                .await
+                .unwrap();
+            assert!(slot.blocks_update());
+            let install = slot.reserve().unwrap();
+            let mut session = slot.get().session.take().unwrap();
+            install
+                .run(move |worker| {
+                    phase(worker);
+                    session.native = Some(Default::default());
+                    worker.publish(session)
+                })
+                .await
+                .unwrap();
+            assert!(slot.blocks_update());
+            let finish = slot.reserve().unwrap();
+            assert!(slot.get().session.take().unwrap().native.is_some());
+            let result: Res<()> = finish
+                .run(move |worker| {
+                    phase(worker);
+                    Err("fixture journal error".into())
+                })
+                .await;
+            assert_eq!(result, Err("fixture journal error".into()));
+            assert!(!slot.blocks_update());
+
+            let queued = slot.reserve().unwrap();
+            slot.cancel();
+            assert!(slot.blocks_update());
+            let result: Res<()> = queued.run(|_| panic!("cancelled worker started")).await;
+            assert_eq!(result, Err("cancelled".into()));
+            assert!(!slot.blocks_update());
+        });
+    }
+
+    #[test]
+    fn cancelling_a_trace_and_dropping_the_awaiter_does_not_release_the_worker() {
+        use std::sync::mpsc::channel;
+        use std::task::{Context, Waker};
+        use std::time::{Duration, Instant};
+
+        let timeout = Duration::from_secs(10);
+        let slot = crate::TraceSlot::default();
+        let (entered, started) = channel();
+        let (release, wait) = channel();
+        let (completed, result) = channel();
+        let work = slot.reserve().unwrap();
+        let mut future = Box::pin(work.run(move |worker| {
+            entered.send(()).unwrap();
+            wait.recv_timeout(timeout).unwrap();
+            completed.send(worker.publish(trace_fixture())).unwrap();
+            Ok(())
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        started.recv_timeout(timeout).unwrap();
+        drop(future);
+        slot.cancel();
+        assert!(slot.blocks_update());
+        assert!(slot.reserve().is_err());
+        release.send(()).unwrap();
+        assert_eq!(
+            result.recv_timeout(timeout).unwrap(),
+            Err("cancelled".into())
+        );
+        let deadline = Instant::now() + timeout;
+        while slot.blocks_update() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!slot.blocks_update());
+        assert!(slot.get().session.is_none());
+    }
+
+    #[test]
+    fn cancelling_a_check_rejects_late_replies_and_install_ipc_only_for_that_read() {
+        let reads = Reads::default();
+        let offers = Offers::default();
+        let page = reads.new_page();
+        let key = |seq| serde_json::from_value(serde_json::json!({"page":page,"seq":seq})).unwrap();
+        let package = || Package {
+            offer: Offer::new("0.3.0", "0.4.0", None),
+            url: "local-test".into(),
+            signature: "test".into(),
+        };
+        let mut attempts = 0;
+        let mut request = |read| -> Res<()> {
+            let flag = reads.updates.follow(read)?;
+            offers.take(read, &flag, "0.4.0")?;
+            attempts += 1;
+            Ok(())
+        };
+        offers.cancel(&reads, key(1));
+        assert!(reads.updates.begin(key(1)).is_err());
+        assert!(request(key(1)).is_err());
+
+        let running = reads.updates.begin(key(2)).unwrap();
+        offers.cancel(&reads, key(2));
+        assert!(offers.show(key(2), &running, Some(package())).is_err());
+        assert!(request(key(2)).is_err());
+
+        let displayed = reads.updates.begin(key(3)).unwrap();
+        offers.show(key(3), &displayed, Some(package())).unwrap();
+        offers.cancel(&reads, key(3));
+        assert!(lock(&offers.shown).is_none());
+        assert!(request(key(3)).is_err());
+
+        let fresh = reads.updates.begin(key(4)).unwrap();
+        offers.show(key(4), &fresh, Some(package())).unwrap();
+        offers.cancel(&reads, key(3));
+        assert!(request(key(3)).is_err());
+        assert_eq!(request(key(4)), Ok(()));
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn helper_startup_already_blocks_an_update_before_the_client_connects() {
+        use crate::{HelperSlot, HelperState};
+        let helper = HelperSlot::new(HelperState::Starting {});
+        assert!(!helper.connected());
+        assert!(helper.blocks_update());
+        *lock(&helper.state) = HelperState::On {
+            version: "fixture".into(),
+        };
+        assert!(helper.blocks_update());
+        *lock(&helper.state) = HelperState::Off {};
+        assert!(!helper.blocks_update());
+    }
+
     #[test]
     fn only_the_shown_release_of_the_current_page_can_be_downloaded() {
         let offers = Offers::default();
@@ -150,14 +329,17 @@ mod tests {
             url: "local-test".into(),
             signature: "test".into(),
         };
-        assert!(offers.confirm(first, "2.0.0", &package()).is_err());
-        assert_eq!(
-            offers.show(first, &flag, Some(package())),
-            Ok(Some("2.0.0".into()))
-        );
-        assert!(offers.confirm(first, "2.0.0", &package()).is_ok());
-        assert!(offers.confirm(key(page, 2), "2.0.0", &package()).is_err());
-        assert!(offers.confirm(first, "1.0.0", &package()).is_err());
+        assert!(offers.take(first, &flag, "2.0.0").is_err());
+        let shown = offers.show(first, &flag, Some(package())).unwrap().unwrap();
+        assert!(shown == package().offer);
+        assert!(offers.take(key(page, 2), &flag, "2.0.0").is_err());
+        let approved = offers.take(first, &flag, "2.0.0").unwrap();
+        assert!(approved.confirm(&package()).is_ok());
+        // A failed second feed read, a withdrawal or a failed download cannot reuse consent.
+        assert!(offers.take(first, &flag, "2.0.0").is_err());
+        offers.show(first, &flag, Some(package())).unwrap();
+        assert!(offers.take(first, &flag, "1.0.0").is_err());
+        assert!(offers.take(first, &flag, "2.0.0").is_err());
         for changed in [
             Package {
                 offer: Offer::new("1.0.0", "3.0.0", None),
@@ -176,10 +358,7 @@ mod tests {
                 ..package()
             },
         ] {
-            assert_eq!(
-                offers.confirm(first, &changed.offer.offered, &changed),
-                Err(CHANGED.into())
-            );
+            assert_eq!(approved.confirm(&changed), Err(CHANGED.into()));
         }
         let _held = offers.installing.try_lock().unwrap();
         assert!(offers.installing.try_lock().is_err());
@@ -188,15 +367,57 @@ mod tests {
         assert!(reads.updates.follow(first).is_err());
         let reloaded = key(reads.new_page(), 1);
         assert!(next.check().is_err());
-        assert!(offers.confirm(reloaded, "2.0.0", &package()).is_err());
+        assert!(offers.take(reloaded, &next, "2.0.0").is_err());
         let current = reads.updates.begin(reloaded).unwrap();
         offers.show(reloaded, &current, Some(package())).unwrap();
         assert!(offers.show(first, &flag, None).is_err());
-        assert!(offers.confirm(reloaded, "2.0.0", &package()).is_ok());
-        assert!(offers.confirm(first, "2.0.0", &package()).is_err());
+        assert!(offers.take(first, &flag, "2.0.0").is_err());
+        assert!(offers.take(reloaded, &current, "2.0.0").is_ok());
+        let next = key(reads.new_page(), 1);
+        let active = reads.updates.begin(next).unwrap();
+        offers.show(next, &active, Some(package())).unwrap();
         let last = key(reads.new_page(), 1);
         let active = reads.updates.begin(last).unwrap();
-        assert_eq!(offers.show(last, &active, None), Ok(None));
-        assert!(offers.confirm(reloaded, "2.0.0", &package()).is_err());
+        assert!(offers.show(last, &active, None).unwrap().is_none());
+        assert!(lock(&offers.shown).is_none());
+        assert!(offers.take(reloaded, &current, "2.0.0").is_err());
+    }
+
+    #[test]
+    fn a_displayable_blocked_offer_cannot_be_claimed_even_after_the_blocker_clears() {
+        let offers = Offers::default();
+        let reads = Reads::default();
+        let page = reads.new_page();
+        for (i, code) in [
+            "portable",
+            "helper",
+            "operation",
+            "trace",
+            "batch",
+            "restorePoint",
+            "otherInstance",
+            "unknown",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let read =
+                serde_json::from_value(serde_json::json!({"page": page, "seq": i+1})).unwrap();
+            let flag = reads.updates.begin(read).unwrap();
+            let mut offer = Offer::new("0.15.0", "0.15.1", Some("Notes"));
+            offer.wait_reason = Some(code);
+            let package = Package {
+                offer,
+                url: "local-test".into(),
+                signature: "test".into(),
+            };
+            let shown = offers.show(read, &flag, Some(package)).unwrap().unwrap();
+            assert_eq!(shown.wait_reason, Some(code));
+            assert_eq!(
+                offers.take(read, &flag, "0.15.1").err().as_deref(),
+                Some(code)
+            );
+            assert!(offers.take(read, &flag, "0.15.1").is_err());
+        }
     }
 }
