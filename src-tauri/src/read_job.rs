@@ -127,6 +127,7 @@ pub struct Reads {
     pub preview: Lane,
     pub history: Lane,
     pub diagnostics: Lane,
+    pub epic: Lane,
     pub updates: Lane,
     pub batch: Lane,
     pub inventories: Arc<Semaphore>,
@@ -134,6 +135,7 @@ pub struct Reads {
     pub sizes: Arc<Semaphore>,
     pub previews: Arc<Semaphore>,
     pub histories: Arc<Semaphore>,
+    pub epic_reports: Arc<Semaphore>,
 }
 
 impl Default for Reads {
@@ -144,6 +146,7 @@ impl Default for Reads {
             preview: Lane::default(),
             history: Lane::default(),
             diagnostics: Lane::default(),
+            epic: Lane::default(),
             updates: Lane::default(),
             batch: Lane::default(),
             // Leave room for one new inventory when an earlier Windows read is slow.
@@ -152,6 +155,8 @@ impl Default for Reads {
             sizes: Arc::new(Semaphore::new(1)),
             previews: Arc::new(Semaphore::new(1)),
             histories: Arc::new(Semaphore::new(1)),
+            // A stalled manifest read must not occupy either slot used by the program list.
+            epic_reports: Arc::new(Semaphore::new(2)),
         }
     }
 }
@@ -159,7 +164,7 @@ impl Default for Reads {
 impl Reads {
     pub fn new_page(&self) -> u64 {
         let page = self.page.fetch_add(1, Ordering::Relaxed) + 1;
-        for lane in [&self.list, &self.preview, &self.history, &self.diagnostics, &self.updates, &self.batch] {
+        for lane in [&self.list, &self.preview, &self.history, &self.diagnostics, &self.epic, &self.updates, &self.batch] {
             lane.new_page(page);
         }
         page
@@ -189,6 +194,34 @@ mod tests {
         let active = reads.list.begin(next).unwrap();
         assert!(reads.list.begin(Key { seq: 100, ..k }).is_err());
         reads.list.cancel(k);
+        assert!(active.check().is_ok());
+    }
+
+    #[test]
+    fn epic_cancellation_and_page_changes_do_not_cross_lanes() {
+        let reads = Reads::default();
+        let key = Key { page: reads.new_page(), seq: 1 };
+        let list = reads.list.begin(key).unwrap();
+        let update = reads.updates.begin(key).unwrap();
+        let diagnostics = reads.diagnostics.begin(key).unwrap();
+        let batch = reads.batch.begin(key).unwrap();
+        let first = reads.epic.begin(key).unwrap();
+        let next = Key { seq: 2, ..key };
+        let second = reads.epic.begin(next).unwrap();
+        assert_eq!(first.check().unwrap_err(), CANCELLED);
+        reads.epic.cancel(key);
+        assert!(second.check().is_ok());
+        reads.epic.cancel(next);
+        assert_eq!(second.check().unwrap_err(), CANCELLED);
+        assert!(reads.epic.begin(next).is_err());
+        assert!([list, update, diagnostics, batch].iter().all(|f| f.check().is_ok()));
+        assert!(!Arc::ptr_eq(&reads.inventories, &reads.epic_reports));
+        let pending = reads.epic.begin(Key { seq: 3, ..key }).unwrap();
+        let current = Key { page: reads.new_page(), seq: 1 };
+        let active = reads.epic.begin(current).unwrap();
+        assert_eq!(pending.check().unwrap_err(), CANCELLED);
+        reads.epic.cancel(Key { seq: 99, ..key });
+        assert!(reads.epic.begin(Key { seq: 100, ..key }).is_err());
         assert!(active.check().is_ok());
     }
 

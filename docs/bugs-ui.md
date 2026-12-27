@@ -228,3 +228,9 @@ Symptom (shots of 30 screens at 900x620, the minimum, and 720x496, the minimum a
 - Cause. Live input values differed from the cached markup. A redraw replaced the scroll container. The size reply arrived while the list was inert. JavaScript normalizes out-of-range calendar days.
 - Fix. Invalidate the editor markup after typing, retain scroll position, recheck the selected row when the unknown-size view returns and validate calendar dates for the comparison, order and card.
 - Verified. `views20sb` checks reset, keyboard focus and both sort directions. `views20latesb` resolves the size while the dialog is open. `filters.test.mjs` checks malformed dates and leap days.
+
+## Late dialogs after navigation (2026-12-27)
+- Symptom. A delayed Delete could open over the [Epic report](epic-report.md) or replace an update prompt.
+- Cause. A retained program ID survived navigation.
+- Fix. Bind confirmations and result views to the active request and screen.
+- Verified. `epicguardsb` and `epictransitionssb` cover late replies, errors and ordinary confirmation.

@@ -59,7 +59,7 @@
   const pkgDescribe = (a) => ({ app: a, launch: is('pkgblocked') ? null : pkgLaunch(a), launchError: is('pkgblocked') ? 'PKG_FRAMEWORK' : is('pkgowned') ? 'PKG_OWNED:Contoso Suite' : null, trace: null, pkgNonRemovable: is('pkgnonrem', 'pkgnonremdlg') });
   // PKG-MOCK-END
   // PROV-MOCK-BEGIN: packages Windows installs for new users (docs/provisioned.md). The shots provcard, provonly... and the self-test provkeyssb; test data only.
-  const isProv = shotName.startsWith('prov');
+  const isProv = shotName.startsWith('prov') || is('epictransitionssb');
   const pvFull = (n) => n + '_1.4.0.0_neutral_~_8wekyb3d8bbwe';
   const pvDef = (name, display, pub, sig, extra, hidden) => {
     const x = pk(name, display, pub, sig, { provisioned: { fullName: pvFull(name), manifest: 'C:' + BSL + 'Program Files' + BSL + 'WindowsApps' + BSL + pvFull(name) + BSL + 'AppxMetadata' + BSL + 'AppxBundleManifest.xml', ...(extra || {}) } });
@@ -581,7 +581,7 @@
   // IW-HANDLERS-END
   // SHARED-HANDLERS-BEGIN: a friend's install log (3l, docs/shared-logs.md). sharedsb: the preview (import, replace, remove, errors); sharedreviewsb: the review of an operation
   // (the log is already stored: the card must never become a candidate); sharedexportsb: the export dialog. window.__shCalls logs every command.
-  if (shotName.startsWith('shared')) {
+  if (shotName.startsWith('shared') || is('epictransitionssb')) {
     window.__shCalls = [];
     const A = 'C:\\Users\\user\\AppData';
     const li = (id, traced, entries) => ({ id, traced, entries });
@@ -755,7 +755,7 @@
   }
   // RP-MOCK-END
   // FINDER-MOCK-BEGIN: find a program by its window (roadmap 3b). window.__fx lets the self-test hold and release the core's answers (test data only).
-  const isFinder = shotName.startsWith('finder');
+  const isFinder = shotName.startsWith('finder') || is('epictransitionssb');
   if (isFinder) {
     const log = (name, args) => (window.__calls = window.__calls || []).push({ name, args });
     const RLO = String.fromCharCode(0x202E);
@@ -1411,6 +1411,33 @@
     };
   }
   const diagCalls = [], diagPending = [], diagSaves = [];
+  const epicGuards = is('epicguardsb', 'epictransitionssb');
+  const epicScenario = shotName.startsWith('epicreport') || epicGuards;
+  const epicCalls = [], epicPending = [];
+  const epicExample = {
+    status: 'partial',
+    rows: [
+      { source: 1, title: 'Northbound', version: '1.8.2', incomplete: false, group: 'clientOnly', reason: 'noIndependentLibrary' },
+      { source: 2, title: 'Signal Ridge', version: 'v3.0', incomplete: false, group: 'incomplete', reason: 'registrationUnverified' },
+      { source: 3, title: 'Sunrise Circuit', version: null, incomplete: true, group: 'incomplete', reason: 'installPending' },
+      { source: 5, title: 'Winter Atlas', version: '++Build-831', incomplete: false, group: 'ambiguous', reason: 'conflictingRegistrations' },
+    ],
+    issues: [{ source: 4, reason: 'corrupt' }],
+  };
+  if (epicScenario) {
+    handlers.epic_report = () => is('epicreportsb')
+      ? new Promise((resolve, reject) => epicPending.push({ resolve, reject })) : epicExample;
+    handlers.epic_report_cancel = () => {};
+  }
+  if (epicGuards) {
+    handlers.update_check = () => demoUpdate('1.2.3');
+    const history = handlers.history;
+    const up = { id: 'up-test', name: 'Audio Studio', startedMs: 1795000000000, fromVersion: '1', toVersion: '2', status: 'done' };
+    handlers.history = () => [{ type: 'upgrade', up }, ...history()];
+    handlers.upgrade_record = () => up;
+    if (is('epicguardsb')) handlers.describe_app = ({ id }) =>
+      ({ app: apps.find(a => a.id === id), launch: { exe, args: '' }, launchError: null });
+  }
   function diagnosticText(version) {
     const gap = is('diagnostic20gap', 'diagnostic20sb');
     const source = (count, status = 'complete') => ({ status, count });
@@ -1626,6 +1653,13 @@
   const expandAll = async () => { for (const g of mentRows ? ['registry', 'traces'] : ['programFiles', 'shortcuts', 'registry', 'services', 'handlers', 'firewall', 'traces', 'data', 'revert', 'otherUsers', 'references']) await click('[data-act="expand"][data-group="' + g + '"]'); };
   const s = reviewShot ? 'reviewop' : shotName; // the mentions shots click through like reviewop (their own steps use shotName)
   const tick = async (...ids) => { for (const id of ids) await click('input[data-act="rtoggle"][data-id="' + id + '"]'); };
+  if (epicScenario) {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      epicCalls.push({ cmd, args });
+      return invoke(cmd, args);
+    };
+  }
   window.addEventListener('load', async () => {
     await wait(250);
     if (['batchresumesb', 'batchresumelight', 'batchresumeerrorsb'].includes(s)) {
@@ -2077,6 +2111,246 @@
           ok('dismissal also retires a pending banner refresh', updateCancels.length === 3 && cancelled(2, retry)
             && !button('update-review') && updateCalls.length === 3);
         }
+      } catch (e) { out.push('FAIL ' + e.stack); }
+      const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+      return;
+    }
+    if (epicScenario) {
+      const out = [], ok = (name, value) => out.push((value ? 'PASS ' : 'FAIL ') + name);
+      const q = sel => document.querySelector(sel), all = sel => [...document.querySelectorAll(sel)];
+      const read = () => epicCalls.filter(c => c.cmd === 'epic_report');
+      const cancelled = () => epicCalls.filter(c => c.cmd === 'epic_report_cancel').map(c => c.args.read.seq);
+      const status = () => q('#epic-report')?.dataset.status;
+      const key = async (name, extras = {}) => {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...extras }));
+        await wait(35);
+      };
+      const show = async () => { await click('#moremenu'); await click('#toolsmenu [data-act="epic-open"]'); };
+      if (epicGuards) {
+        const deferred = cmd => {
+          const original = handlers[cmd];
+          let answer;
+          handlers[cmd] = args => {
+            handlers[cmd] = original;
+            return new Promise((resolve, reject) => {
+              answer = failed => failed ? reject('PRIVATE_STALE_FAILURE') : resolve(original(args));
+            });
+          };
+          return async (failed = false) => {
+            if (!answer) throw Error('missing deferred ' + cmd);
+            answer(failed); await wait(25);
+          };
+        };
+        const press = async sel => {
+          const el = q(sel);
+          if (!el || el.disabled || el.closest('[hidden],[inert]')) throw Error('inactive ' + sel);
+          el.focus(); el.click(); await wait(20);
+        };
+        const act = name => press('[data-act="' + name + '"]');
+        const openEpic = async () => { await press('#moremenu'); await act('epic-open'); };
+        const close = async () => { if (q('.dialog')) await key('Escape'); };
+        const progress = async () => {
+          holdUpdateListener = true;
+          await press('#update-confirm');
+          if (!updateRoutes.at(-1)?.release) throw Error('missing deferred update subscription');
+        };
+        const stopProgress = async () => {
+          window.dispatchEvent(new Event('pagehide'));
+          updateRoutes.at(-1).release(); await wait(30);
+          if (q('#main').inert || q('.dialog') || q('.update-progress')) throw Error('hidden confirmation after cancellation');
+        };
+        const errors = [];
+        window.addEventListener('unhandledrejection', e => errors.push(e.reason));
+        window.addEventListener('error', e => errors.push(e.message));
+        try {
+          if (is('epicguardsb')) {
+            const row = id => '#list [data-act="open"][data-id="HKCU64:' + id + '"]';
+            const start = async id => {
+              if (!q('#list')) await key('Escape');
+              const finish = deferred('describe_app');
+              q(row(id)).focus(); await key('Delete');
+              return finish;
+            };
+            const dialogReads = () => epicCalls.filter(c => ['restore_point_status', 'installed_with'].includes(c.cmd)).length;
+            let finish = await start('b');
+            await openEpic(); await finish();
+            ok('late Delete cannot open a dialog or read uninstall details over Epic', status() === 'partial' && !q('.dialog') && !dialogReads());
+            await close(); await key('Escape');
+            finish = await start('a');
+            await openEpic(); await key('Escape'); await finish();
+            ok('returning to Programs does not revive Delete', q('#list') && !q('.dialog'));
+            await close();
+            finish = await start('b');
+            if (!q('#list')) await key('Escape');
+            await press(row('b')); await finish();
+            ok('a fresh card for the same ID cannot inherit Delete', q('[data-act="confirm"]') && !q('.dialog'));
+            await close();
+            finish = await start('a');
+            if (!q('#list')) await key('Escape');
+            await key('F5'); await finish();
+            ok('a list refresh invalidates Delete even for the same program', q('#list') && !q('.dialog'));
+            await close();
+            finish = await start('c');
+            if (!q('#list')) await key('Escape');
+            await type('#q', 'Cloud'); await type('#q', ''); await finish();
+            ok('a changed and restored search never revives Delete', q(row('c')) && !q('.dialog'));
+            await close();
+            finish = await start('b');
+            await act('update-review'); await finish();
+            ok('an update offer keeps its confirmation and Cancel focus', q('#update-confirm') && q('#mcancel') === document.activeElement);
+            await close();
+            finish = await start('a');
+            await act('update-review'); await close(); await finish();
+            ok('dismissing the offer does not revive Delete or start confirmation reads', !q('.dialog') && !dialogReads());
+            await close();
+            const before = dialogReads();
+            finish = await start('b'); await finish();
+            ok('current Delete still opens the chosen program with Cancel focused and both reads',
+              q('.dialog h2')?.textContent.includes('Blue Notes') && q('#mcancel') === document.activeElement && dialogReads() === before + 2);
+            await close();
+            finish = await start('a');
+            await act('update-review'); await progress();
+            const panel = q('.update-progress');
+            await finish();
+            ok('a stale card cannot unlock progress or start a confirmation', panel && panel === document.activeElement &&
+              panel === q('.update-progress') && q('#main').inert && dialogReads() === before + 2);
+            await stopProgress();
+            ok('cancelling before subscription leaves no hidden confirmation', !q('#main').inert && !q('.dialog') && !q('.update-progress'));
+          } else {
+            for (const [cmd, trigger] of [['provision_info', 'prov-ask'], ['provision_options', 'open-op'],
+              ['upgrade_record', 'open-upgrade'], ['shared_export_preview', 'shared-export-open']]) {
+              for (const target of ['epic', 'offer', 'progress']) for (const failed of [false, true]) {
+                if (!q('[data-act="update-review"]')) { await act('settings'); await act('check-update'); }
+                if (cmd === 'provision_info') {
+                  await press('[data-tab="programs"]');
+                  await press('[data-act="open"][data-id="' + pvApps.notes.id + '"]');
+                } else if (cmd === 'shared_export_preview') {
+                  for (const step of ['trace-open', 'trace-pick', 'trace-begin', 'trace-done']) await act(step);
+                } else await press('[data-tab="history"]');
+                const finish = deferred(cmd);
+                if (cmd === 'provision_options') await press('[data-act="open-op"][data-id="op-pv1"]');
+                else await act(trigger);
+                if (target === 'epic') await openEpic();
+                else await act('update-review');
+                if (target === 'progress') await progress();
+                const before = q('#main').innerHTML;
+                await finish(failed);
+                const active = target === 'epic' ? status() === 'partial' && !q('.dialog')
+                  : target === 'offer' ? q('#update-confirm') && q('#mcancel') === document.activeElement
+                  : q('#main').inert && q('.update-progress') === document.activeElement && q('#moremenu').hasAttribute('aria-disabled');
+                ok(cmd + (failed ? ' failure' : ' success') + ' cannot replace ' + target,
+                  active && !q('[data-act="dismiss-error"]') && q('#main').innerHTML === before);
+                if (target === 'progress') await stopProgress();
+                await close();
+                if (q('[data-act="dismiss-error"]')) await act('dismiss-error');
+              }
+            }
+            await press('[data-tab="history"]');
+            await press('[data-act="open-op"][data-id="op-pv1"]');
+            ok('a current provision record still opens from History', !!q('[data-act="prov-undo-ask"]'));
+            await press('[data-tab="programs"]');
+            await act('pick-start'); await press('input[data-act="pick"]:enabled');
+            const picked = q('input[data-act="pick"]:checked')?.dataset.id;
+            window.__fx.answer = { ...window.__fx.answer, app: { id: pvApps.notes.id, name: pvApps.notes.displayName } };
+            await act('finder-pick');
+            if (innerWidth < 800) {
+              await act('prov-ask');
+              ok('the focused finder card can still ask about provisioning while a queue is retained',
+                !q('#list') && q('[data-act="prov-go"]') && document.activeElement === q('#mcancel'));
+              await close(); await key('Escape');
+            } else ok('the queue panel offers no hidden card actions', q('.pickpanel') && !q('[data-act="prov-ask"]'));
+            ok('the finder visit preserves the existing queue', picked && q('input[data-act="pick"]:checked')?.dataset.id === picked);
+          }
+          ok('no unhandled errors, installation, export, package change or removal', !errors.length && !epicCalls.some(c =>
+            ['update_install', 'winget_upgrade', 'deprovision', 'reprovision', 'shared_export_save', 'uninstall', 'apply', 'batch_run'].includes(c.cmd)));
+        } catch (e) { out.push('FAIL ' + e.stack); }
+        const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
+        return;
+      }
+      if (!is('epicreportsb')) { await show(); return; }
+      const answer = async data => { epicPending.at(-1).resolve(data); await wait(60); };
+      const fits = () => {
+        const main = q('#main');
+        return main.scrollWidth <= main.clientWidth + 1 &&
+          all('#epic-report button, .epic-title, .epic-version, .epic-reason, .epic-issue').every(el => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.left >= main.getBoundingClientRect().left && r.right <= innerWidth + 1 &&
+              el.scrollWidth <= el.clientWidth + 1;
+          });
+      };
+      try {
+        ok('startup never asks for an Epic report', !read().length);
+        await click('[data-act="pick-start"]');
+        await click('input[data-act="pick"]:enabled');
+        const picked = q('input[data-act="pick"]:checked')?.dataset.id;
+        const queue = () => all('input[data-act="pick"]:checked').map(el => el.dataset.id).join();
+        await click('#moremenu');
+        const menu = q('#toolsmenu').getBoundingClientRect();
+        ok('opening the menu starts no read and every tool fits', !read().length && menu.top >= 0 && menu.bottom <= innerHeight + 1);
+        for (let i = 0; i < 7 && document.activeElement.dataset.act !== 'epic-open'; i++) await key('ArrowDown');
+        ok('the report is reachable with arrow keys', document.activeElement.dataset.act === 'epic-open');
+        document.activeElement.click(); await wait(80);
+        ok('the first manual request focuses the heading and allows navigation', status() === 'loading' && read().length === 1 &&
+          q('#epic-heading') === document.activeElement && !q('#bar:not([hidden])') && q('#moremenu').hasAttribute('aria-current'));
+        const stale = epicPending[0];
+        await key('F5'); await key('F5', { repeat: true });
+        ok('one refresh cancels only the older report and ignores autorepeat', read().length === 2 && cancelled().join() === '1');
+        await answer(epicExample);
+        stale.reject('C:\\Private\\CANARY'); await wait(60);
+        const text = () => q('#main').textContent;
+        ok('a partial report keeps the origin, version, incomplete state and conflict reason',
+          status() === 'partial' && all('.epic-row').length === 4 && text().includes('Запись Epic №1') &&
+          text().includes('1.8.2') && text().includes('Версия неизвестна') && text().includes('не завершена') &&
+          text().includes('Папка совпадает') && text().includes('противоречия') && text().includes('повреждена'));
+        ok('no detached reply, hidden field, command or application identifier', !text().includes('CANARY') &&
+          !q('#epic-report [data-id], #epic-report a, #epic-report input, #epic-report form') &&
+          all('#epic-report [data-act]').map(el => el.dataset.act).join() === 'home,epic-refresh');
+        ok('the complete report fits horizontally', fits());
+        q('#epic-refresh').focus(); await key('F5');
+        await answer({ status: 'complete', issues: [], rows: [{ ...epicExample.rows[0], title: 'Ж'.repeat(64), version: '1'.repeat(128) }] });
+        ok('long unbroken names wrap and F5 retains focus', fits() && status() === 'complete' &&
+          q('#epic-refresh') === document.activeElement && q('.epic-title').textContent.length === 64);
+        await key('Delete'); await key('F5');
+        await answer({ status: 'empty', rows: [], issues: [] });
+        const empty = text();
+        await key('F5'); await answer({ status: 'absent', rows: [], issues: [] });
+        ok('known empty and absent sources have distinct wording', empty.includes('нет записей') && text().includes('не найдена') && !q('.epic-row'));
+        await key('F5');
+        await answer({ status: 'error', rows: [], issues: [{ source: null, reason: 'unreadable' }] });
+        ok('an inaccessible source shows a retry and never an empty inventory', status() === 'error' && q('#epic-status[role=alert]') &&
+          q('.epic-issue').textContent.includes('недоступен') && q('#epic-refresh').textContent.includes('Повторить') && !text().includes('нет записей'));
+        await click('#epic-refresh');
+        await answer({ ...epicExample, rows: [{ ...epicExample.rows[0], title: '<img id=CANARY>' }] });
+        ok('an invalid reply is rejected without echoing markup', status() === 'error' && !text().includes('CANARY') && !q('#CANARY'));
+        await key('F5'); const late = epicPending.at(-1);
+        await key('Escape');
+        ok('Escape cancels the read and preserves queued choices', picked && queue() === picked && cancelled().at(-1) === 8);
+        await show();
+        late.resolve(epicExample); await wait(60);
+        ok('leaving and reopening cannot restore a previous report', status() === 'loading' && !q('.epic-row'));
+        await click('[data-tab="history"]');
+        epicPending.at(-1).resolve(epicExample); await wait(80);
+        ok('late replies cannot leave History', !!q('#hq') && !q('#epic-report') && cancelled().at(-1) === 9);
+        await show();
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new Event('pagehide'));
+        await answer(epicExample);
+        ok('pagehide retires one read and cannot publish afterward', cancelled().join() === '1,8,9,10' && !q('.epic-row'));
+        const requests = read(), onlyKey = c => Object.keys(c.args).join() === 'read' &&
+          Object.keys(c.args.read).sort().join() === 'page,seq' && c.args.read.page === 1;
+        ok('only page and generation cross IPC', requests.length === 10 && requests.every((c, i) => onlyKey(c) && c.args.read.seq === i + 1) &&
+          epicCalls.filter(c => c.cmd === 'epic_report_cancel').every(onlyKey));
+        const first = epicCalls.indexOf(requests[0]);
+        const startup = ['app_info', 'window_theme', 'helper_state', 'backup_settings', 'winget_auto', 'list_apps',
+          'finder_ready', 'app_icon', 'dead_entries', 'update_check', 'reboot_continuations', 'batch_interrupted', 'retention_run'];
+        const reads = ['epic_report', 'epic_report_cancel', 'app_icon', 'backup_settings', 'history'];
+        const blocked = epicCalls.filter((c, i) => !(i < first ? startup : reads).includes(c.cmd));
+        ok('only startup checks the interrupted queue', first > 0 && epicCalls.filter(c => c.cmd === 'batch_interrupted').length === 1);
+        ok('read log ' + requests.length + ' requested, ' + cancelled().length + ' cancelled, ' + blocked.length +
+          ' unexpected commands ' + blocked.map(c => c.cmd).join(), !blocked.length);
+        ok('viewport ' + innerWidth + 'x' + innerHeight + ' scale ' + devicePixelRatio + ' ' + document.documentElement.dataset.theme +
+          ' backdrop ' + document.documentElement.classList.contains('backdrop') + ' forced ' + matchMedia('(forced-colors: active)').matches +
+          ' reduced ' + matchMedia('(prefers-reduced-motion: reduce)').matches, true);
       } catch (e) { out.push('FAIL ' + e.stack); }
       const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); document.body.append(pre);
       return;

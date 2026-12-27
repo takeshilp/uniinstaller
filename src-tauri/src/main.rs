@@ -2,6 +2,7 @@
 //! Thin Tauri commands over `uni-core`. All logic lives in the core crate.
 mod batch_progress;
 mod diagnostics;
+mod epic_report;
 mod finder;
 mod mention_slot;
 mod picker;
@@ -2404,6 +2405,8 @@ fn main() {
             diagnostics::diagnostic_preview,
             diagnostics::diagnostic_save,
             diagnostics::diagnostic_cancel,
+            epic_report::epic_report,
+            epic_report::epic_report_cancel,
             app_icon,
             package_sizes,
             dead_entries,

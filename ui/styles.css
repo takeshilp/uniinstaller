@@ -108,6 +108,7 @@ button { font: inherit; color: inherit; cursor: default; border: 0; background: 
 .navdiv { height: 1px; background: var(--stroke); margin: 8px 4px; flex: none; }
 .navmenu { position: relative; }
 .navmenu .menu { position: fixed; right: auto; top: auto; min-width: 224px; }
+#toolsmenu { max-height: calc(100vh - 16px); overflow-y: auto; }
 @media (max-width: 1099px) {
   :root { --side-w: 64px; --panel-w: 360px; }
   #sidebar { padding: 0 8px 12px; }
@@ -734,6 +735,28 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
 .iwset .sdellist { max-height: 200px; }
 .iwoff { border: 0; margin: 0; padding: 0; min-width: 0; opacity: .5; }
 .subgroup { margin: 12px 0 6px; font-size: var(--fs-s); font-weight: 600; color: var(--muted); }
+
+/* The Epic report is a reading surface. Rows have no selection, hover target or action column. */
+#epic-report { max-width: 960px; overflow-wrap: anywhere; }
+#epic-report .head { align-items: flex-start; gap: 12px; margin-bottom: 20px; }
+#epic-report .head > div:first-child { flex-basis: 340px; min-width: 0; }
+#epic-status { margin: 0 0 12px; }
+#epic-status.epic-warning { border-left: 4px solid var(--warn); padding: 10px 12px; background: var(--warn-soft); }
+#epic-report[data-status=error] .epic-warning { border-color: var(--danger); background: var(--danger-soft); }
+.epic-issues { padding-left: 24px; margin: 0 0 20px; }
+.epic-issue + .epic-issue { margin-top: 6px; }
+.epic-list { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--stroke); }
+.epic-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; padding: 16px 0; border-bottom: 1px solid var(--stroke); }
+.epic-title { font-size: var(--fs-name); font-weight: 600; margin: 0; }
+.epic-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-size: var(--fs-meta); margin-top: 4px; }
+.epic-reason p { color: var(--muted); max-width: 65ch; margin: 4px 0 0; }
+.epic-pending { display: block; color: var(--warn); margin-top: 6px; }
+@media (max-width: 760px) {
+  .epic-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+@media (forced-colors: active) {
+  .epic-list, .epic-row, #epic-status.epic-warning { border-color: CanvasText; }
+}
 
 /* Private diagnostics. Always show the exact JSON alongside the summary or above it. */
 #main.diag-page { padding-bottom: 16px; }

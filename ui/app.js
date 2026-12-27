@@ -5,6 +5,7 @@ import { reviewChoices, reviewSelection, reviewSize, recoveryMethod } from './re
 import { createSnapshotTool } from './snapshots.js';
 import { createProgramViews, defaultFilters, installedDay, programPredicate, programSources } from './filters.js';
 import { createDiagnosticTool } from './diagnostics.js';
+import { createEpicReport } from './epic-report.js';
 import { createStartupHistory } from './startup-history.js';
 import { prepareUpdateOffer, reviewUpdateOffer, updateOfferHtml } from './update-offer.js';
 import { startUpdateProgress, advanceUpdate, refuseUpdate, progressMarkup } from './update-progress.js';
@@ -178,7 +179,7 @@ const state = {
   pkgSizes: {}, deadEntries: {}, sizing: false, deadRead: '', packagesError: null, pkg: null,
   pkgop: null, runPkg: null, keepData: true, keepAck: false, keepFailed: null, prov: null,
   mentions: null, mopen: new Set(['g:program']),
-  snapshots: null, diagnostics: null, force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
+  snapshots: null, diagnostics: null, epic: null, force: null, who: null, orph: null, finder: null, cardFinder: null, drop: false, iw: null,
   sh: null, shAsk: null, shx: null,
   helper: { state: 'off' },
   locks: null, closeList: null, closeInfo: null, continuations: [], contHidden: false,
@@ -190,10 +191,21 @@ const state = {
   viaMgr: false, runMgr: null, winget: null, wingetErr: null, wingetBusy: false, wingetAuto: false, upg: null,
 };
 
+// A reply can open a screen or a dialog only for the latest request in the same context.
+// Checking the final screen alone would revive an old request after leaving and returning.
+let transitionSeq = 0;
+function beginTransition() {
+  const seq = ++transitionSeq;
+  return () => seq === transitionSeq && !state.modal && !state.busy && !state.updating;
+}
+window.addEventListener('pagehide', () => ++transitionSeq);
+
 function set(patch) {
   if (state.modal === 'update-offer' && 'modal' in patch && patch.modal !== state.modal) state.updateReview = null;
   // A slow read must not start a restore after the user changed the selection, left the result or opened a different dialog.
   if (state.checking && ['op', 'view', 'rsel', 'modal', 'busy', 'helper', 'menu', 'popover'].some((k) => k in patch && patch[k] !== state[k])) state.checking = null;
+  if (['view', 'tab', 'modal', 'busy', 'updating', 'menu', 'popover', 'pick'].some(k => k in patch && patch[k] !== state[k])) ++transitionSeq;
+  if (state.epic && patch.view && patch.view !== 'epic') Object.assign(state, epicReport.discard());
   Object.assign(state, patch);
   render();
 }
@@ -2196,10 +2208,13 @@ async function sharedImport(replace) {
   } finally { shBusy = false; }
 }
 async function sharedExportOpen(traceId) {
+  const pending = beginTransition();
+  const current = () => pending() && state.view === 'trace' && state.trace?.phase === 'done' && state.trace.summary.id === traceId;
   try {
     const p = await invoke('shared_export_preview', { traceId });
+    if (!current()) return;
     set({ shx: { traceId, rows: p.rows, leftOut: p.leftOut, ticked: new Set(p.rows.filter((r) => !r.mark).map((r) => r.id)) }, modal: 'shared-export', error: null });
-  } catch (e) { set({ error: sharedErr(e) }); }
+  } catch (e) { if (current()) set({ error: sharedErr(e) }); }
 }
 async function sharedExportGo() {
   const x = state.shx;
@@ -3151,15 +3166,18 @@ function provDialog() {
     goAct: 'prov-go', goLabel: S.provRun, goId: 'mrun', goOff: provGoOff(), danger: true,
   });
 }
-let provAsking = false; // no redraw while the facts are read: the button keeps the focus the dialog returns to
+let provAsking = null; // no redraw while the facts are read: the button keeps the focus the dialog returns to
 async function provAsk(appId) {
-  if (state.busy || provAsking) return;
+  if (state.busy || state.updating || state.modal || provAsking?.()) return;
+  const current = programTransition(appId);
+  if (!current()) return;
   const app = (state.apps || []).find((x) => x.id === appId) || (state.details?.app.id === appId ? state.details.app : null);
-  provAsking = true;
+  provAsking = current;
   try {
     const facts = await invoke('provision_info', { appId });
+    if (!current()) return;
     set({ modal: 'provision', prov: { appId, facts, lossOk: false, hiddenOk: false, hidden: !!app?.hidden && !provOnly(app), back: state.view } });
-  } catch (e) { fail(e); } finally { provAsking = false; }
+  } catch (e) { if (current()) fail(e); } finally { if (provAsking === current) provAsking = null; }
 }
 async function provRun() {
   const pr = state.prov, f = pr.facts;
@@ -3173,9 +3191,10 @@ async function provRun() {
   }
 }
 // The outcome screen of a provision operation, from the operation and what Windows says now (read without rights; History opens it the same way).
-async function showProv(op) {
+async function showProv(op, current) {
   let opts = null;
   if (['completed', 'completedWithWarnings', 'restored', 'running'].includes(op.status)) { try { opts = await invoke('provision_options', { opId: op.id }); } catch { /* unknown: the undo is offered and checked when it runs */ } }
+  if (current && !current()) return;
   set({ view: 'outcome', op, plan: op.plan, outcome: provOutcome(op, opts), busy: false, working: null, closeInfo: null });
 }
 function provOutcome(op, opts) {
@@ -3663,7 +3682,7 @@ function leave() {
   Object.assign(state, leaveCurrent(), { popover: false, menu: false });
   return true;
 }
-const navCurrent = () => (['trace', 'force', 'orphans', 'finder'].includes(state.view) ? state.view : ['who', 'snapshots', 'diagnostics'].includes(state.view) ? 'more' : state.tab);
+const navCurrent = () => (['trace', 'force', 'orphans', 'finder'].includes(state.view) ? state.view : ['who', 'snapshots', 'diagnostics', 'epic'].includes(state.view) ? 'more' : state.tab);
 function renderSidebar() {
   const rail = railMq.matches, off = !canNav(), cur = navCurrent();
   const btn = (act, glyph, label, key, attrs = '') => {
@@ -3673,7 +3692,10 @@ function renderSidebar() {
   const open = state.menu === 'tools';
   const mi = (act, glyph, label, off2 = '') => `<button role="menuitem" class="menuitem" data-act="${act}" ${off2}>${ic(glyph)} ${label}</button>`;
   const noList = state.apps ? '' : 'disabled';
-  const menu = open ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]:not(:disabled)">${mi('who-open', '\uE721', S.whoStart)}${mi('finder-list', '\uE8A1', S.finderMenuList)}${mi('snapshots-open', '\uE722', S.snapshots.title)}${mi('diagnostic-open', '\uE9D9', S.diagnostics.title)}${mi('export-csv', '\uE74E', S.exportCsv, noList)}${mi('export-html', '\uE74E', S.exportHtml, noList)}</div>` : '';
+  const menu = open ? `<div class="menu" id="toolsmenu" role="menu" aria-label="${S.menuLabel}" data-rove="button[role=menuitem]:not(:disabled)">
+    ${mi('who-open', '\uE721', S.whoStart)}${mi('finder-list', '\uE8A1', S.finderMenuList)}${mi('snapshots-open', '\uE722', S.snapshots.title)}
+    ${mi('epic-open', '\uE7FC', S.epic.title)}${mi('diagnostic-open', '\uE9D9', S.diagnostics.title)}
+    ${mi('export-csv', '\uE74E', S.exportCsv, noList)}${mi('export-html', '\uE74E', S.exportHtml, noList)}</div>` : '';
   const more = `<div class="navmenu"><button class="navbtn ${open ? 'menu-open' : ''}" id="moremenu" data-act="more-menu" aria-haspopup="menu" aria-expanded="${open}" ${cur === 'more' ? 'aria-current="page"' : ''} ${off ? 'aria-disabled="true"' : ''} ${rail ? `aria-label="${S.toolMore}"` : ''} ${off ? `title="${S.navWait}"` : rail ? `title="${S.toolMore}"` : ''}>${ic('\uE712')}<span class="navlbl">${S.toolMore}</span></button>${menu}</div>`;
   const html = `<nav class="snav" aria-label="${S.navSections}">${NAV_SECTIONS.map(([id, k, g]) => btn('tab', g, S[k], id, `data-tab="${id}"`)).join('')}</nav>
     <div class="navlabel" id="navtools">${S.navTools}</div>
@@ -3682,7 +3704,11 @@ function renderSidebar() {
     <button class="navbtn" data-act="settings" aria-haspopup="dialog" aria-expanded="${state.popover === 'settings'}" ${rail ? `aria-label="${S.settings}" title="${S.settings}"` : ''}>${ic('\uE713')}<span class="navlbl">${S.settings}</span></button>`;
   setHtml($('#sidenav'), html);
   const m = $('#toolsmenu'), b = $('#moremenu');
-  if (m && b) { const r = b.getBoundingClientRect(); m.style.left = `${r.right + 4}px`; m.style.bottom = `${innerHeight - r.bottom}px`; }
+  if (m && b) {
+    const r = b.getBoundingClientRect();
+    m.style.left = `${r.right + 4}px`;
+    m.style.bottom = `${Math.max(8, Math.min(innerHeight - r.bottom, innerHeight - m.offsetHeight - 8))}px`;
+  }
 }
 railMq.addEventListener('change', () => renderSidebar());
 wideMq.addEventListener('change', () => render());
@@ -3914,10 +3940,20 @@ async function refreshListFromKeyboard() {
   else if (saved.row) document.activeElement.scrollIntoView({ block: 'nearest' });
 }
 
+let cardRequest = 0;
+// Provisioning can also be requested from the result of a package operation.
+function programTransition(id) {
+  const pending = beginTransition(), card = cardRequest, list = listRequest;
+  const op = state.view === 'result' ? state.op : null;
+  return () => pending() && (op
+    ? state.view === 'result' && state.op === op && op.app.id === id
+    : state.tab === 'programs' && (state.view === 'card' || (state.view === 'list' && wide() && !state.pick)) &&
+      card === cardRequest && list === listRequest && state.appId === id);
+}
+
 // Select a program into the panel. `reveal` is for a program found elsewhere (a window answer, a trace, a forced removal): the filters that would
 // hide it are cleared, and a hidden entry turns the hidden toggle on after its details arrive. A slow answer for a program that is no longer the
 // selected one is dropped (side by side with the list the selection changes fast).
-let cardRequest = 0;
 async function openCard(id, via = null, reveal = false) {
   const name = (state.apps || []).find((x) => x.id === id)?.displayName;
   if (!via && !reveal && state.appId === id && state.details?.app.id === id && !state.detailsError) { set({ view: 'card' }); return; }
@@ -4379,20 +4415,27 @@ function reviewFilter(query, filter, focus = false) {
 }
 
 let openSeq = 0; // only the latest open of an operation is shown
+function historyTransition() {
+  const pending = beginTransition(), seq = ++openSeq;
+  return () => pending() && seq === openSeq && inHistory();
+}
 const snapshotsTool = createSnapshotTool({ state, set, leave, $, invoke, esc, ic, errText, strip, dialogHtml, S });
 const programViews = createProgramViews({ state, set, $, esc, ic, S, sizeBytes, apply: applyFilters });
 let reportSequence = 0;
 const reportTools = { state, set, leave, invoke, readKey: () => readKey(++reportSequence), $, esc, ic, strip, loadingBlock, S };
 const diagnosticsTool = createDiagnosticTool(reportTools);
+const epicReport = createEpicReport({ state, set, leave, invoke, readKey, $, esc, ic, loadingBlock, S });
 const startupHistory = createStartupHistory({ ...reportTools, loadStartup, fmtDate, dialogHtml, helperOn, grantBtn, visRaw, savePreview: diagnosticsTool.savePreview });
 views.startupHistory = startupHistory.view;
 views.diagnostics = diagnosticsTool.view;
+views.epic = epicReport.view;
 views.snapshots = snapshotsTool.view;
 
 const actions = {
   ...snapshotsTool.actions,
   ...programViews.actions,
   ...diagnosticsTool.actions,
+  ...epicReport.actions,
   ...startupHistory.actions,
   'win-min': () => appWindow.minimize(),
   'win-max': () => appWindow.toggleMaximize(),
@@ -4475,7 +4518,11 @@ const actions = {
   'upgrade-go': () => upgradeRun(),
   'via-set': (el) => { set({ viaMgr: el.dataset.via === 'mgr', quietOn: false, quietRun: null }); if (el.dataset.via === 'mgr') quietCheck(); },
   'open-upgrade': async (el) => {
-    try { upgradeOutcome(await invoke('upgrade_record', { id: el.dataset.id })); } catch (e) { fail(e); }
+    const current = historyTransition();
+    try {
+      const up = await invoke('upgrade_record', { id: el.dataset.id });
+      if (current()) upgradeOutcome(up);
+    } catch (e) { if (current()) fail(e); }
   },
   'history-date': () => {
     const { id, protected: protectedStore } = state.op;
@@ -4494,13 +4541,12 @@ const actions = {
   'history-reset': () => { ++openSeq; set({ hquery: '', hfilter: 'all', hstore: 'all' }); $('#hq')?.focus(); },
   'history-back': () => { set({ view: 'list', tab: 'history', rsel: null, rlinks: null, menu: false }); loadHistory(); },
   'open-op': async (el) => {
-    const seq = ++openSeq, id = el.dataset.id, expected = el.dataset.protected === 'true';
-    const current = () => seq === openSeq && inHistory() && !state.modal && !state.busy;
+    const current = historyTransition(), id = el.dataset.id, expected = el.dataset.protected === 'true';
     try {
       const op = await invoke('load_op', { opId: id });
       if (!current()) return;
       if (op.id !== id || !!op.protected !== expected) return set({ error: S.checkChanged });
-      if (isProvOp(op)) await showProv(op);
+      if (isProvOp(op)) await showProv(op, current);
       else {
         const fromHistory = { id, protected: expected, top: $('#main').scrollTop, snapshot: op };
         set({ op, plan: op.plan, view: 'result', fromHistory, closeInfo: null, rsel: null, rlinks: null, locks: null });
@@ -4965,7 +5011,7 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'rq' && !e.isComposing) reviewFilter(e.target.value, state.review.filter);
   if (e.target.id === 'glassr') { setGlassPct(e.target.value, false); const t = S.glassPct(e.target.value); $('#glassv').textContent = t; e.target.setAttribute('aria-valuetext', t); }
   if (state.modal === 'views') return programViews.input(e.target);
-  if (e.target.id === 'q') { state.filters.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
+  if (e.target.id === 'q') { ++transitionSeq; state.filters.query = e.target.value; topList(); if (dropStale()) render(); else renderList(); }
   if (e.target.id === 'hq') { ++openSeq; state.hquery = e.target.value; renderHistoryList(); }
   if (e.target.id === 'sq') { state.squery = e.target.value; renderStartupList(); }
   if (e.target.id === 'bq') { state.bquery = e.target.value; renderBrowserList(); }
@@ -5068,7 +5114,9 @@ function escapeKey(e) {
 // The uninstall dialog starts with its choices at the safe defaults: the data of a package is kept, nothing is confirmed yet.
 const openUninstall = () => { set({ modal: 'uninstall', iw: null, hiddenOk: false, keepData: true, keepAck: false, rpWant: rpStored(), quietOn: false, quietRun: null, viaMgr: false }); loadRpStatus(); if (mgrRoute()) quietCheck(); if (!state.details?.app.package) iwLoad(iwKeyApp(), 'installed_with', { id: state.appId }); };
 async function uninstallFromList(id) {
-  await openCard(id);
+  const card = openCard(id), current = programTransition(id);
+  await card;
+  if (!current()) return;
   const d = state.details;
   if (state.appId === id && d?.app.id === id && !state.detailsError && (!d.launchError || d.uninstallerGone)) openUninstall();
 }
@@ -5098,6 +5146,7 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'list') refreshListFromKeyboard();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'snapshots') snapshotsTool.refresh();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'diagnostics') diagnosticsTool.refresh();
+    else if (e.key === 'F5' && !e.repeat && !state.menu && state.view === 'epic') epicReport.refresh();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'startupHistory') startupHistory.refresh();
     else if (e.key === 'F5' && !e.repeat && !state.modal && !state.busy && !state.popover && state.view === 'review' && !state.preview) actions['scan-op']();
     else if (e.key === 'F5' && !state.modal && !state.busy && state.view === 'finder' && state.finder?.phase === 'list') finderList(state.finder.note);
