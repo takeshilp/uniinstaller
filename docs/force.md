@@ -90,7 +90,7 @@ nothing else explains it.
 - **Status**: for such a run a missing exit code and an `Orphaned` entry are expected; the warning comes from a key that stayed (`app_still_listed`) or from a present
   folder (`CompletedWithWarnings`, detail `LEFTOVERS_FOLDER_PRESENT`).
 - **GUI**: a muted-warn "нет деинсталлятора" in the publisher line of the list row (a pill beside the name was clipped out of sight in a narrow row; `dead_entries`
-  is asked lazily after the list), the card strip and button, the dialog (the full path, one honest sentence: Uniinstaller cannot check that the program is removed;
+  is asked lazily after the list), the card strip and button, the dialog (the full path, one honest sentence: Uninstaller cannot check that the program is removed;
   no command line, quiet or restore-point box), the pill "БЕЗ ДЕИНСТАЛЛЯТОРА" on the result and in History (`OpSummary.uninstaller_missing`). Harness shots `listdead`,
   `carddead`, `confirmdead`, `reviewdead` and the self-test `deadsb` (8 checks).
 - **Rejected**: B, a dedicated "adopt the dead entry" flow with its own plan type (a second state machine for what the ordinary scan already does); C, running the

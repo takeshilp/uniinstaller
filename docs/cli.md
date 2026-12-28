@@ -97,7 +97,7 @@ uninstall. A preview or seed always gets 0. Check the separate completion flags 
 - Adds the rows N,M to the choice (a Chocolatey record is expanded to its members) and asks the core to lift their blocks: `ops::apply_lifting` in this process, `Apply.unblock` through
   the helper. It is never part of the default choice. Only rows that are blocked in the plan go into the lift list; a row that is not blocked is just added.
 - A blocked row chosen without the flag: exit 2, "row N is blocked (<codes>): add --unblock N to remove it anyway".
-- A row `safety::can_lift` refuses (a `NonCanonicalPath` or `OtherVolume` block): exit 2, "row N cannot be removed: <reason>"; the core refuses them again at apply, and also Uniinstaller's own files and,
+- A row `safety::can_lift` refuses (a `NonCanonicalPath` or `OtherVolume` block): exit 2, "row N cannot be removed: <reason>"; the core refuses them again at apply, and also Uninstaller's own files and,
   in a sandbox, anything outside its root (the item ends `Blocked`).
 - The other guards stay for a lifted row: rights, `--confirm-system`, `--confirm-reverts`, `--confirm-no-copy`.
 - **The token binds the lift.** The rows of `--unblock` are numbers in the plan that the token's `planMs` names, exactly like `--select`; the stored plan must still be that plan

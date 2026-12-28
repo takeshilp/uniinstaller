@@ -3,7 +3,7 @@
 ## Open the report
 
 Choose the Epic Games report from the sidebar's additional tools menu. Opening this item starts a read.
-Opening the menu, starting Uniinstaller, working with Programs and checking updates do not request the report.
+Opening the menu, starting Uninstaller, working with Programs and checking updates do not request the report.
 The refresh button and F5 request a fresh report. Escape or Back returns to Programs.
 Rows have no action, link, checkbox or application identifier. A queue selection made in Programs survives a visit.
 

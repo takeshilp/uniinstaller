@@ -92,7 +92,7 @@ The Tauri window, WebView2 and the page. Entry template: symptom, cause, fix, ho
 - The 2026-12-11 Windows Sandbox result had a different cause. See [the guest runtime mismatch](bugs-lab-scenarios.md#webview2-in-windows-sandbox).
 
 ## Two dialogs when the WebView2 Runtime is unavailable (2026-12-20)
-- Symptom. Starting 0.15.0 in the guest showed the English “Could not find the WebView2 Runtime” dialog immediately and a second Uniinstaller timeout after 30 seconds.
+- Symptom. Starting 0.15.0 in the guest showed the English “Could not find the WebView2 Runtime” dialog immediately and a second Uninstaller timeout after 30 seconds.
 - Cause. Tauri's release build opens a blocking dialog when the loader cannot resolve a runtime. Our timer was still waiting for `setup`, which could never run while the dialog was open.
 - Fix. The GUI probes the same loader before building the window. One thread handles both known startup errors and timeouts. Its localized message comes from `nativeStartup`.
 - Verification. `cargo test -p uniinstaller watchdog` covers unavailable, slow and successful starts, including a result arriving while the timeout box is open. `own-menu` step 5a checks the native box and exit code inside Windows Sandbox.

@@ -435,7 +435,7 @@
       return op;
     },
     apply: (a) => { window.__applyArgs = a; return is('applying') ? never() : window.__applyOp ? { ...op, ...window.__applyOp } : op; },
-    restore: (a) => { window.__restoreArgs = a; if (window.__restoreHook) return window.__restoreHook(a); return is('restoring') ? never() : is('rbusy') ? Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes') : op; },
+    restore: (a) => { window.__restoreArgs = a; if (window.__restoreHook) return window.__restoreHook(a); return is('restoring') ? never() : is('rbusy') ? Promise.reject('another Uninstaller window is working on this operation; try again when it finishes') : op; },
     restore_check: (a) => {
       const ids = a.items.map((i) => i.id), linked = is('rlinks') || window.__links;
       const needs = linked && ids.includes('1') && !ids.includes('8') ? [{ from: '1', to: '8' }] : [];
@@ -3625,7 +3625,7 @@
         await act('restore');
         ok('a stale response cannot substitute the newer stamp', args('restore').length === 1 && !one('.dialog'));
         window.__checkHook = null;
-        window.__restoreHook = () => Promise.reject('another Uniinstaller window is working on this operation; try again when it finishes');
+        window.__restoreHook = () => Promise.reject('another Uninstaller window is working on this operation; try again when it finishes');
         window.__loadHook = (_, op) => ({ ...op, items: op.items.map((i) => i.candidateId === '9' ? { ...i, atMs: i.atMs + 1 } : i) });
         await tick('9', '5'); await act('restore-sel'); await wait(120);
         ok('a failed write keeps only choices with unchanged stamps', many('#reslist [data-act="rtoggle"]:checked').map((i) => i.dataset.id).join() === '5');
@@ -4426,7 +4426,7 @@
           ok('one secondary and one primary quarantine, no permanent choice', text('[data-method=quarantine] b') === '2'
             && text('[data-method=permanent] b') === '0' && /исходном диске · 1/.test(text('.review-flags')));
           clickBtn('summary-info');
-          ok('summary explains reconnect and preservation on uninstall', /прежней буквой/.test(text('#review-info')) && /При удалении Uniinstaller/.test(text('#review-info')) && fits());
+          ok('summary explains reconnect and preservation on uninstall', /прежней буквой/.test(text('#review-info')) && /При удалении Uninstaller/.test(text('#review-info')) && fits());
           if (is('volume19info')) return;
           clickBtn('summary-info');
           if (!box('disk')) expand('programFiles');
@@ -5647,7 +5647,7 @@
       await click('[data-act="open"][data-id="' + apps[0].id + '"]'); await wait(250);
       ok('winget card: the offered version and the button', /4\.3\.0/.test(txt('#main')) && !!document.querySelector('[data-act="upgrade-open"]'));
       await click('[data-act="upgrade-open"]'); await wait(200);
-      ok('upgrade dialog: versions, command and the note', /4\.2\.1 → 4\.3\.0/.test(txt('.dialog')) && /winget upgrade --id Northwind\.AudioStudio -e -s winget --version 4\.3\.0/.test(txt('.dialog')) && /Отменить обновление Uniinstaller не сможет/.test(txt('.dialog')));
+      ok('upgrade dialog: versions, command and the note', /4\.2\.1 → 4\.3\.0/.test(txt('.dialog')) && /winget upgrade --id Northwind\.AudioStudio -e -s winget --version 4\.3\.0/.test(txt('.dialog')) && /Отменить обновление Uninstaller не сможет/.test(txt('.dialog')));
       await click('[data-act="upgrade-go"]'); await wait(400);
       const g = calls('winget_upgrade')[0];
       ok('upgrade: exactly the shown values are sent', !!g && g.args.wingetId === 'Northwind.AudioStudio' && g.args.from === '4.2.1' && g.args.to === '4.3.0');

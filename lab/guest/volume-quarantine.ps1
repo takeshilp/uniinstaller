@@ -142,7 +142,7 @@ public static class VolumeTestDialog {
             if (owner == (uint)pid) {
                 var s = new StringBuilder(160);
                 GetWindowText(h, s, s.Capacity);
-                if (s.ToString().Contains("Uniinstaller")) found = h;
+                if (s.ToString().Contains("Uninstaller")) found = h;
             }
             return found == IntPtr.Zero;
         }, IntPtr.Zero);
@@ -166,7 +166,7 @@ public static class VolumeTestDialog {
             if ($handle -eq [IntPtr]::Zero) { continue }
             $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
             if ($window.Current.ProcessId -ne $p.Id -or $window.Current.ClassName -ne '#32770' -or
-                $window.Current.Name -notlike '*Uniinstaller*') { throw 'unexpected NSIS window' }
+                $window.Current.Name -notlike '*Uninstaller*') { throw 'unexpected NSIS window' }
             $controls = @($window.FindAll($scope, $all) | Where-Object {
                 $_.Current.ProcessId -eq $p.Id -and $_.Current.ClassName -eq 'Button' -and $_.Current.IsEnabled
             })

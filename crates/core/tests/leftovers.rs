@@ -261,5 +261,5 @@ fn the_helper_request() {
     let id2 = put(&f, "ClientHome", "Client Home", &quoted(&exe2), Some(&home));
     let mut inside = Session::new(home.join("uniinstaller.exe"));
     let r = dispatch(&prot, &mut inside, Request::BeginLeftovers { app_id: id2, hidden_ok: false, shown: exe2 });
-    assert_eq!(msg(r), "refusing to uninstall Uniinstaller itself");
+    assert_eq!(msg(r), "refusing to uninstall Uninstaller itself");
 }

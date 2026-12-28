@@ -11,7 +11,7 @@ The focused path builds only the release lab driver, a keyless NSIS setup and th
 It keeps the application build under `target\lab\volume-app`. The host checks pinned SHA-256 values
 of four [DiscUtils 0.16.13](https://www.nuget.org/packages/DiscUtils.Ntfs/0.16.13) packages from NuGet
 (Core, Ntfs, Streams, Vhd), then extracts only the four net45 assemblies. These are guest test inputs.
-The host never loads them. No assembly or new runtime dependency ships in Uniinstaller.
+The host never loads them. No assembly or new runtime dependency ships in Uninstaller.
 
 ## Isolation and checks
 

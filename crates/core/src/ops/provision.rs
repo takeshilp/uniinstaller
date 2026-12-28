@@ -13,7 +13,7 @@ pub const PROV_NOT_PROVISIONED: &str = "PROV_NOT_PROVISIONED";
 pub const PROV_UNSURE: &str = "PROV_UNSURE";
 pub const PROV_NEEDED: &str = "PROV_NEEDED";
 pub const PROV_LOSS_UNCONFIRMED: &str = "PROV_LOSS_UNCONFIRMED";
-pub const PROV_BUSY: &str = "another Uniinstaller process is changing the list of packages for new users; try again when it finishes";
+pub const PROV_BUSY: &str = "another Uninstaller process is changing the list of packages for new users; try again when it finishes";
 pub const PROV_NOT_RUN: &str = "PROV_NOT_RUN";
 pub const PROV_LATE: &str = "PROV_LATE";
 pub const PROV_ALREADY: &str = "PROV_ALREADY";
@@ -27,8 +27,8 @@ pub const PROV_AMBIGUOUS: &str = msix::provisioned::PROV_AMBIGUOUS;
 pub const PROV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const PROV_FLOOR_MS: u64 = 15 * 60 * 1000;
 
-/// `provision.lock` of this store: one deprovision, re-provision or package removal at a time across Uniinstaller's own processes (`hold_lock_file`).
-// shortcut: the lock serialises Uniinstaller's processes on one store only; a removal or a deployment started by another tool is caught only by the `Status` re-read under the lock; upgrade: none known.
+/// `provision.lock` of this store: one deprovision, re-provision or package removal at a time across Uninstaller's own processes (`hold_lock_file`).
+// shortcut: the lock serialises Uninstaller's processes on one store only; a removal or a deployment started by another tool is caught only by the `Status` re-read under the lock; upgrade: none known.
 pub(crate) fn prov_lock(env: &Env) -> Result<fs::File> {
     fs::create_dir_all(&env.data_dir)?;
     hold_lock_file(&env.data_dir.join("provision.lock"), PROV_BUSY)

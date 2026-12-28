@@ -1,4 +1,4 @@
-# Uniinstaller after 0.15.0
+# Uninstaller after 0.15.0
 
 Proposed sequence, 2026-12-20. The published baseline is [0.15.0](https://github.com/takeshilp/uniinstaller/releases/tag/v0.15.0)
 (`7eef4c9`). The development baseline is `a5026e8`. The [owner's roadmap](roadmap.md) records decisions.
@@ -10,7 +10,7 @@ These development milestones leave the published baseline unchanged.
 
 The first user question to answer is **what can I get back if I accept this selection?** The second is
 **what do I do if the operation stops halfway?** Make those answers visible before adding more places to search.
-A native uninstaller's own changes have different recovery guarantees from the leftovers Uniinstaller handles.
+A native uninstaller's own changes have different recovery guarantees from the leftovers Uninstaller handles.
 
 ## Reading the plan
 
@@ -75,7 +75,7 @@ Preserve the audit itself. Record elapsed time per job and each fallback reason.
 
 **A-3. Correct release expectations.** Align the [public overview](../README.md) with D1 selection and exceptions,
 manual lifting limits, D2, provisioned packages, portable data placement and other users' read-only status.
-Explain what the vendor removes and what Uniinstaller backs up. The roadmap now distinguishes the restore-point lab
+Explain what the vendor removes and what Uninstaller backs up. The roadmap now distinguishes the restore-point lab
 from the owner check and records pending-rename detection for quiet runs.
 
 **Ready when** a missing runtime exits as documented, Explorer hand-offs work, both real package windows render with distinct profiles,

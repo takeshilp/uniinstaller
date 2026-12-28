@@ -33,10 +33,10 @@ right after its `begin` (`Operation.restorePoint`, display only: nothing acts on
 - **Bounded wait.** The point is made on its own thread (`com` MTA); the caller waits `recv_timeout(POINT_WAIT)`, 10 minutes. On a timeout: `timedOut`, the thread
   finishes BEGIN and its own END in the background, its late result is dropped. The waiter holds `ops::lock()` (so `is_busy()` covers the local route), never the
   thread. An in-flight flag makes a `create` during that time return `timedOut` at once, with no second snapshot.
-- **Checks before the snapshot, and a rate limit.** Every id must pass `ops::describe`, none may be Uniinstaller itself, at least one must be a program that is not a
+- **Checks before the snapshot, and a rate limit.** Every id must pass `ops::describe`, none may be Uninstaller itself, at least one must be a program that is not a
   Store package. Otherwise an error (shown by the failure dialog) and no snapshot. A process-wide `LAST`: when the last created point of this process is younger than
   10 minutes it is returned again as `skipped` with `reused: true`; no new snapshot. This matters where Windows does not limit (frequency 0, as on the owner's machine).
-- **Description** `Uniinstaller: <name>` (`+<n-1>` for a batch), control characters removed, encoded to UTF-16 and cut to at most 255 units, never inside a surrogate pair.
+- **Description** `Uninstaller: <name>` (`+<n-1>` for a batch), control characters removed, encoded to UTF-16 and cut to at most 255 units, never inside a surrogate pair.
 - **One point per batch**, made before the queue and attached to every operation the queue begins. A queue of packages only gets no box; a mixed queue gets one
   with a muted line that the point does not bring Store apps back.
 - **Pending record** (`restore_point::Pending`): bound to the program ids, `take` returns the point for a listed id once. It is dropped after 30 minutes since the last

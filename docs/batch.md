@@ -57,7 +57,7 @@ for the confirmation, process checks, JSON report, crash boundaries and measurem
 | "stop after this program" or "do not wait" was pressed before this item | untouched | stop, `User` |
 | live `describe` fails (entry gone or unreadable) | `skipped = GONE` | continue |
 | live identity or launch differs from the confirmation | `skipped = CHANGED` | continue |
-| `begin` refuses an item (hidden without confirmation, Uniinstaller itself) | `skipped = <error text>` | continue |
+| `begin` refuses an item (hidden without confirmation, Uninstaller itself) | `skipped = <error text>` | continue |
 | helper unavailable at `begin` | `skipped` with the helper reason | stop, `Failed` |
 | identity or command differs after `begin` | `opId` set, `skipped = CHANGED`, nothing run | continue |
 | stop while preparing or waiting for the tool before dispatch | `opId` and `run.wait = notLaunched` | stop, `User` |
@@ -72,7 +72,7 @@ for the confirmation, process checks, JSON report, crash boundaries and measurem
 | wait timed out or "do not wait" | `status` (Running or AwaitingReview) | stop, `StillRunning` |
 | success | `status` AwaitingReview | continue |
 
-Excluded before the queue (confirmation screen, never in the record): no uninstall command, an unparsable command, Uniinstaller itself
+Excluded before the queue (confirmation screen, never in the record): no uninstall command, an unparsable command, Uninstaller itself
 (`ops::is_self`, shared with `begin`), an id that is no longer listed. Store and MSIX packages are queue items like any program
 (docs/store-apps.md): a blocked one (framework, part of Windows, owned by a program, being serviced) is excluded with its `PKG_*` code, the others carry
 the package's full name in the `Launch` the confirmation binds, so a version change between confirmation and start skips the item (`CHANGED`).
@@ -102,11 +102,11 @@ A missing native result is uncertain. A subsequent launch requires a fresh [evid
 - `batch_prepare` remembers one preview. `batch_run` consumes it. `batch_stop_after` and `batch_stop_wait` address that run only.
   `batch-progress` carries the new index and previous result. `batch-wait` reports observed waits for the current program.
   `batch_interrupted` lists the client's pending records and `batch_close` dismisses one. `batch_summary` and `batch_operation` are reads.
-- **Restore point** (docs/restore-point.md): the confirmation screen has the same box as the single card (a queue of packages only gets none; a mixed queue gets a muted line that the point does not bring Store apps back). One point is made for the whole queue before `batch_run` (description `Uniinstaller: <first name> +<n-1>`) and attached to every operation the queue begins (`PointSlot` locally, the helper `Session` on the helper route; a sliding 30-minute window, dropped when an unlisted id is begun). The batch record and the confirmation binding are unchanged.
+- **Restore point** (docs/restore-point.md): the confirmation screen has the same box as the single card (a queue of packages only gets none; a mixed queue gets a muted line that the point does not bring Store apps back). One point is made for the whole queue before `batch_run` (description `Uninstaller: <first name> +<n-1>`) and attached to every operation the queue begins (`PointSlot` locally, the helper `Session` on the helper route; a sliding 30-minute window, dropped when an unlisted id is begun). The batch record and the confirmation binding are unchanged.
   `update_install` is refused while `BatchSlot.running` (between two programs `OP_LOCK` is free, so `is_busy()` alone is not enough).
 - Selection mode: "Выбрать несколько" turns rows into `<label>` + checkbox (no `data-act` on the label, or one click fires twice); a program without
   an uninstall command is disabled. The order is the tick order (a JS `Set`), shown by a number on each ticked row; the confirmation can reorder it. Bar: count, "Отмена", "Удалить выбранные: n".
-- Confirmation screen (`views.batch`, phase `confirm`): every program numbered, with its exact command; excluded ones (no command, Uniinstaller
+- Confirmation screen (`views.batch`, phase `confirm`): every program numbered, with its exact command; excluded ones (no command, Uninstaller
   itself, an unparsable command, gone) unnumbered with the reason; strips (how it runs, shared files, per-machine programs without rights); a
   confirmation checkbox when a hidden component is in the list, and "Запустить деинсталляторы" stays disabled until it is ticked.
 - During the run the window shows the current wait, tracked process names when known, elapsed time for the program and queue,
@@ -121,7 +121,7 @@ record and the queue rules did not change. The block never appears on a batch co
 
 ## Tests and what each proves (`crates/core/tests/batch.rs`, plus unit tests in `batch.rs`)
 - `prepare_lists_commands_and_exclusions`: order kept, duplicate dropped, commands equal `describe`, the four exclusion reasons, `begin` on
-  Uniinstaller's own folder still refuses (pins the `is_self` extraction), only excluded entries give `NOTHING` and write no record.
+  Uninstaller's own folder still refuses (pins the `is_self` extraction), only excluded entries give `NOTHING` and write no record.
 - `queue_runs_in_order_past_failures`: a launch error, 1602, 3010, an orphan and a normal program: statuses, no overlap (each run starts after the
   previous one ended), the record on disk equals the returned one, every operation is in History.
 - `still_running_stops_the_queue`: a timed-out run stops the queue; the next program is untouched.

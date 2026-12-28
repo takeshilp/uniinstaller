@@ -22,7 +22,7 @@ use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELL
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
-pub const DEBUG_NO_ELEVATION: &str = "debug build: Uniinstaller never asks for administrator rights";
+pub const DEBUG_NO_ELEVATION: &str = "debug build: Uninstaller never asks for administrator rights";
 pub const UAC_CANCELLED: &str = "cancelled at UAC prompt";
 
 /// Runs `f` with the current process token (opened for query and closed afterwards).

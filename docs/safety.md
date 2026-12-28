@@ -171,7 +171,7 @@ command and the helper's `Apply.unblock` carry the list; `ops::apply` and `apply
   `Unverifiable` rows are liftable) the identity is read at apply and used for the item and its backup; if it still cannot be read the item is `Failed` with
   `CANNOT_READ_NOW` and nothing is deleted.
 - **Never lifted** (`Blocked`, no `unblocked_ms`; the window and the CLI refuse them up front through `safety::can_lift`): a plan or live `BrowserPolicy` or `NonCanonicalPath` (the path does not name
-  the object it seems to); any `OtherVolume` block (including a reserved quarantine name or an unverified drive or store); Uniinstaller's own files
+  the object it seems to); any `OtherVolume` block (including a reserved quarantine name or an unverified drive or store); Uninstaller's own files
   (`ops::own_tree`: the data folder, the protected store and its folder, the folder of the running program; a path inside one of them or above one of them, `OWN_FILES`); a
   changed object; a link or junction in the path (the handle checks); `DATA_VOLUME_UNKNOWN`; a split Chocolatey record (below); and in a sandbox anything outside its own root and
   registry base (`Env.sandbox_scope`, `OUTSIDE_SANDBOX`; the key is compared by hive and path prefix at a backslash, so `<tag>x` is outside `<tag>`).

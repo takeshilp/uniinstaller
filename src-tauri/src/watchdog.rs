@@ -26,7 +26,7 @@ pub fn portable_window_failed(error: &str) -> String {
 pub fn message_box(text: &str) {
     let text = HSTRING::from(text);
     // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
-    unsafe { MessageBoxW(None, &text, w!("Uniinstaller"), MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND) };
+    unsafe { MessageBoxW(None, &text, w!("Uninstaller"), MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND) };
 }
 
 enum Startup {

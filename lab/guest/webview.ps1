@@ -69,7 +69,7 @@ function Get-LabLog([int]$ProcId) {
     @(Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -like "pid $($ProcId):*" })
 }
 
-# A visible native error box also has the title Uniinstaller. Require a call from the page in this process.
+# A visible native error box also has the title Uninstaller. Require a call from the page in this process.
 function Wait-GuestWindow([int]$ProcId) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 45) {
@@ -77,7 +77,7 @@ function Wait-GuestWindow([int]$ProcId) {
         if (-not $app) { break }
         $lines = @(Get-LabLog $ProcId)
         if ($lines -like '*runtime unavailable*' -or $lines -like '*portable refused*') { break }
-        if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'Uniinstaller' -and $lines -like '*frontend requested app_info') { return $true }
+        if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'Uninstaller' -and $lines -like '*frontend requested app_info') { return $true }
         Start-Sleep -Milliseconds 250
     }
     Step "No working window for pid $ProcId. App log: $($lines -join ' | ')"

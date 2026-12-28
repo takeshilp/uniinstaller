@@ -1169,7 +1169,7 @@ async fn provision_options(env: State<'_, Env>, other: State<'_, Other>, op_id: 
     .await
 }
 
-/// The folder a removed package's mutable location left behind (report only: Uniinstaller never touches it), or None.
+/// The folder a removed package's mutable location left behind (report only: Uninstaller never touches it), or None.
 #[tauri::command]
 async fn package_left(env: State<'_, Env>, other: State<'_, Other>, op_id: String) -> Res<Option<PathBuf>> {
     let (env, other) = (env.inner().clone(), other.inner().clone());
@@ -2817,7 +2817,7 @@ mod tests {
     }
 
     /// The NSIS hooks write the Explorer menu keys the core reads (docs/explorer-menu.md): the same text, key names, values, command and marker, and the
-    /// product key they read the marker from is the one the core writes it to (Tauri derives `MANUPRODUCTKEY` from the identifier and the product name).
+    /// product key they read the marker from is the one the core writes it to (the template keeps the installed identity independent of the display name).
     #[test]
     fn nsis_hooks_match_the_core() {
         let bytes = include_bytes!("../nsis/hooks.nsh");
@@ -2852,10 +2852,29 @@ mod tests {
         assert!(nsis.get("publisher").is_none() && conf["bundle"].get("publisher").is_none(), "a publisher would change MANUFACTURER and the marker's key");
         let id = conf["identifier"].as_str().unwrap();
         assert_eq!(id.split('.').nth(1), Some("github"), "MANUFACTURER is the second segment of the identifier");
-        assert_eq!(conf["productName"], "Uniinstaller");
+        assert_eq!(id, "io.github.takeshilp.uniinstaller");
+        assert_eq!(conf["productName"], "Uninstaller");
+        assert_eq!(conf["app"]["windows"][0]["title"], conf["productName"]);
+        assert_eq!(nsis["template"], "nsis/installer.nsi");
+        let template = include_str!("../nsis/installer.nsi");
+        for need in [
+            r#"!define INSTALLIDENTITY "Uniinstaller""#,
+            r#"!define MANUKEY "Software\${MANUFACTURER}""#,
+            r#"!define MANUPRODUCTKEY "${MANUKEY}\${INSTALLIDENTITY}""#,
+            r#"!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALLIDENTITY}""#,
+            r#"StrCpy $INSTDIR "$LOCALAPPDATA\${INSTALLIDENTITY}""#,
+            r#"WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}""#,
+            r#"WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe""#,
+        ] {
+            assert!(template.contains(need), "installer.nsi lacks {need}");
+        }
+        assert!(
+            !template.contains("$OldMainBinaryName"),
+            "never delete a filename read from the registry"
+        );
         // the real places of the core (building an Env only reads folders; nothing is written)
         let real = Env::system().unwrap();
-        assert_eq!(real.menu.marker.path, format!(r"Software\{}\{}", id.split('.').nth(1).unwrap(), conf["productName"].as_str().unwrap()));
+        assert_eq!(real.menu.marker.path, r"Software\github\Uniinstaller");
         assert_eq!(real.menu.classes.path, r"Software\Classes");
     }
 }

@@ -18,9 +18,9 @@ import check_release_set as check
 VERSION = "1.2.3"
 PLATFORM = "windows-x86_64"
 COMMIT = "a" * 40
-SETUP = "Uniinstaller_1.2.3_x64-setup.exe"
+SETUP = "Uninstaller_1.2.3_x64-setup.exe"
 SIG = SETUP + ".sig"
-ZIP = "Uniinstaller_1.2.3_x64_portable.zip"
+ZIP = "Uninstaller_1.2.3_x64_portable.zip"
 LATEST = "latest.json"
 URL = "https://api.github.com/repos/takeshilp/uniinstaller/releases/assets/42"
 SIGNATURE = "fixture-only-NOT-a-signature"
@@ -53,7 +53,8 @@ class ReleaseSet(unittest.TestCase):
         self.sources = {
             "package.json": '{"version":"1.2.3"}',
             "package-lock.json": '{"version":"1.2.3","packages":{"":{"version":"1.2.3"}}}',
-            "src-tauri/tauri.conf.json": '{"version":"1.2.3"}',
+            "src-tauri/tauri.conf.json": json.dumps(dict(version=VERSION, productName="Uninstaller",
+                                                         identifier="io.github.takeshilp.uniinstaller")),
             "src-tauri/Cargo.toml": '[package]\nname="uniinstaller"\nversion="1.2.3"',
             "crates/cli/Cargo.toml": '[package]\nname="uni-cli"\nversion="1.2.3"',
             "Cargo.lock": '\n'.join(f'[[package]]\nname="{name}"\nversion="{version}"'
@@ -112,6 +113,23 @@ class ReleaseSet(unittest.TestCase):
         (self.directory / name).write_bytes(data)
         self.record()
         self.verify(error)
+
+    def test_product_name_boundary_and_installed_identity(self):
+        for version, product in [("0.15.0", "Uniinstaller"), ("0.23.9", "Uniinstaller"),
+                                 ("0.24.0", "Uninstaller"), ("1.0.0", "Uninstaller")]:
+            with self.subTest(version=version):
+                stem = f"{product}_{version}_x64"
+                setup = stem + "-setup.exe"
+                self.assertEqual(check.asset_names(version),
+                                 (setup, setup + ".sig", "latest.json", stem + "_portable.zip"))
+        path = "src-tauri/tauri.conf.json"
+        for key, wrong in (("productName", "Uniinstaller"), ("identifier", "io.github.takeshilp.uninstaller")):
+            config = json.loads(self.sources[path])
+            config[key] = wrong
+            (self.root / path).write_text(json.dumps(config), encoding="utf-8")
+            self.verify("tauri.conf.json")
+        (self.root / path).write_bytes(self.sources[path].encode())
+        self.verify()
 
     def test_complete_set_and_each_missing_file(self):
         self.verify()

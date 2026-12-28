@@ -47,6 +47,12 @@ def json_object(raw, name):
     return value
 
 
+def product_name(version):
+    part = r"(?:0|[1-9][0-9]{0,8})"
+    require(re.fullmatch(rf"{part}\.{part}\.{part}", version), "expected version X.Y.Z")
+    return "Uniinstaller" if tuple(map(int, version.split("."))) < (0, 24, 0) else "Uninstaller"
+
+
 def check_versions(root, version):
     def read(name):
         return json_object((root / name).read_bytes(), name)
@@ -58,6 +64,8 @@ def check_versions(root, version):
     require(lock["version"] == version, "package-lock.json: version mismatch")
     require(lock["packages"][""]["version"] == version, "package-lock.json: root package version mismatch")
     require(config["version"] == version, "tauri.conf.json: version mismatch")
+    require(config.get("productName") == product_name(version), "tauri.conf.json: product name mismatch")
+    require(config.get("identifier") == "io.github.takeshilp.uniinstaller", "tauri.conf.json: installed identity mismatch")
 
     packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
     for path, name in (("src-tauri/Cargo.toml", "uniinstaller"), ("crates/cli/Cargo.toml", "uni-cli")):
@@ -74,9 +82,7 @@ def workflow_sha256(root):
 
 
 def asset_names(version):
-    part = r"(?:0|[1-9][0-9]{0,8})"
-    require(re.fullmatch(rf"{part}\.{part}\.{part}", version), "expected version X.Y.Z")
-    stem = f"Uniinstaller_{version}_x64"
+    stem = f"{product_name(version)}_{version}_x64"
     setup = stem + "-setup.exe"
     return setup, setup + ".sig", "latest.json", stem + "_portable.zip"
 

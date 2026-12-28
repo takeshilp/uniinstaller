@@ -1,6 +1,6 @@
 # Explorer context menu (roadmap 3g, stage 1)
 
-"Удалить через Uniinstaller" in the classic Explorer menu (Windows 11: under "Показать дополнительные параметры") on `.exe`, `.lnk` and folders. A click starts
+"Удалить через Uninstaller" in the classic Explorer menu (Windows 11: under "Показать дополнительные параметры") on `.exe`, `.lnk` and folders. A click starts
 `uniinstaller.exe --open-path "<path>"`. The path goes to a window of ours that is already open, or to a new one, and is mapped like a dropped file (docs/window-pick.md):
 a card, an answer screen, or the forced-removal confirmation bound by `finder_force(seq)`. The path is untrusted input: it only opens a view, it never acts.
 Stage 2 (`IExplorerCommand` in a signed sparse package, the top-level Windows 11 menu) is out: it waits for the owner's signing decision (docs/next-plan.md, owner decisions).
@@ -36,7 +36,7 @@ Probe quirk: `DoIt()` runs the command with the caller's token; every line of `p
 
 ## The keys
 Per class `<class>\shell\Uniinstaller` under `HKCU\Software\Classes` (the 64-bit view; HKCU `Software\Classes` is one key for both views):
-`(default)` = `Удалить через Uniinstaller` (`VERB_TEXT`), `Icon` = `"<exe>",0`, `MultiSelectModel` = `Single`, and `command\(default)` = `"<exe>" --open-path "%1"`.
+`(default)` = `Удалить через Uninstaller` (`VERB_TEXT`), `Icon` = `"<exe>",0`, `MultiSelectModel` = `Single`, and `command\(default)` = `"<exe>" --open-path "%1"`.
 The verb text is a Rust constant and an NSIS literal; a test (`nsis_hooks_match_the_core`) keeps them equal (it is a registry value, not page text, so it is not in `ui/strings.js`).
 
 States (`open::menu_state`, read only): `On` = all three keys exist, every command has exactly the shape `"<x>" --open-path "%1"` and `<x>` is this program file;
@@ -47,8 +47,8 @@ valid Unicode and have no `"`. On writes all keys (idempotent, it repairs `Other
 Parent keys (`exefile`, `shell`) are never deleted. The sandbox places are `MenuClasses` and `MenuMarker` under the test key (`Env.menu`).
 
 ## The off marker and the update paths
-`ExplorerMenu` = DWORD 0 in `HKCU\Software\github\Uniinstaller` is Tauri's own product key (`MANUPRODUCTKEY`: `MANUFACTURER` is the second segment of the identifier, `github`, and
-the product name; a test keeps the Rust path equal to what the config gives). On = the verb keys exist (no marker). Off = keys deleted and marker 0. Our NSIS script never touches the marker;
+`ExplorerMenu` = DWORD 0 lives in `HKCU\Software\github\Uniinstaller`. The [NSIS template](windows-identity.md) builds
+`MANUPRODUCTKEY` from the second identifier segment (`github`) and the original `INSTALLIDENTITY`. A Rust test binds this path to the core. On = the verb keys exist (no marker). Off = keys deleted and marker 0. Our NSIS script never touches the marker;
 Tauri removes the key only with the "delete app data" box (`$DeleteAppDataCheckboxState = 1`, never set by a silent uninstall). So:
 - auto update (`/UPDATE`): `POSTUNINSTALL` keeps the keys (`$UpdateMode = 1`), `POSTINSTALL` rewrites them unless the marker is 0 (the path may have changed);
 - manual upgrade with "uninstall first" (old `uninstall.exe` without `/UPDATE`): the keys are deleted, the new install rewrites them unless the marker is 0;
@@ -119,7 +119,7 @@ A second Explorer click before the window is ready can still start a separate pr
 See [the remaining limit](shortcuts-gui.md).
 
 ## The switch (settings popover)
-Group "Меню Проводника": checkbox "Пункт «Удалить через Uniinstaller» в меню файлов и папок", the Windows 11 note, a warning strip with "Исправить" when the state is `Other`, a danger strip with the
+Group "Меню Проводника": checkbox "Пункт «Удалить через Uninstaller» в меню файлов и папок", the Windows 11 note, a warning strip with "Исправить" when the state is `Other`, a danger strip with the
 error, the reason when it cannot be changed. The markup is built only from `state.info.menu` (what the core answered last) and the box is set from it again after every answer, so a refused change never
 leaves it ticked; focus stays on the box. `explorer_menu_set(on)` answers the state read back. It is refused with `MENU_OTHER_USER` when the window has administrator rights from another
 account (its HKCU is not the menu the user sees): `menu_why` compares the user SID of this process with that of the process that owns `GetShellWindow()` (no shell window counts as another user).
@@ -157,7 +157,7 @@ tests outside the sandbox roots.
   `/S /UPDATE`: still off; (3) `uninstall.exe /S _?=<dir>` keeps the marker and a reinstall stays off; (3b) a second `/S` over the install (the manual upgrade path) stays off; (4) no marker and a command pointing at
   `C:\nowhere.exe`, `/S /UPDATE` rewrites every key; (5) the first window serves the `high` pipe, `uniinstaller.exe --open-path "C:\probe\x.exe"` exits 0 within 5 s and no new process remains, the same with a Cyrillic name;
   (6) `uninstall.exe /S /UPDATE` keeps the keys, `/S` installs again, `uninstall.exe /S` removes the key set and nothing else of ours under `shell`. Only the windows the step started are stopped, by pid.
-  Step 5a first uses a missing browser directory for a single child. It checks one visible `Uniinstaller` error dialog
+  Step 5a first uses a missing browser directory for a single child. It checks one visible `Uninstaller` error dialog
   with the Russian WebView2 message, dismisses that child's box and requires exit 3.
   Step 5 starts the real window with `Win32_Process.Create` (up to 90 seconds). If no pipe appears it records the windows,
   WebView2 processes, registration, profile, crash reports, events and app log, then retries once with `Start-Process` (45 seconds).

@@ -59,7 +59,7 @@ the index and the other areas are in `docs/shortcuts.md`. Moved here unchanged f
   15. Downgrade: 0.1.x lists schema-2 manifests that use the new variants as Broken.
 - Installed together (`installed_with.rs`, `app.js`, one comment per item in the code, docs/installed-with.md):
   1. `journal_mates` parses every journal on each call (as `find_for`); add an index if users keep hundreds.
-  2. Scope: only installs traced through Uniinstaller give mates, and only journals the process may read (`store_guard`); untraced bundles are not found
+  2. Scope: only installs traced through Uninstaller give mates, and only journals the process may read (`store_guard`); untraced bundles are not found
      (the time rule was measured and rejected); a background install monitor (3q) would give the same evidence.
   3. Exclusions by name words: a driver or runtime named without them ("Realtek USB Audio") is suggested (never pre-ticked); upgrade: driver-store links or
      MSI UpgradeCode families.

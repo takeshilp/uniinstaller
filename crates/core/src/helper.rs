@@ -95,7 +95,7 @@ pub enum Request {
     /// store, so there is no path or store choice; the period is checked in `set` (7 to 3650 days), and a less safe value needs `confirmed`.
     SetBackupSettings { seen_ms: u64, auto_delete: bool, days: u32, confirmed: bool },
     /// Makes a Windows restore point before the uninstall of these programs (`restore_point::create`, docs/restore-point.md): ids only, 1 to
-    /// `MAX_POINT_IDS` of them, each 1 to 512 characters. The helper checks each id (it must describe, none may be Uniinstaller itself, one must not be
+    /// `MAX_POINT_IDS` of them, each 1 to 512 characters. The helper checks each id (it must describe, none may be Uninstaller itself, one must not be
     /// a package), names the point from the first program and makes at most one point in 10 minutes. The next `Begin` of a listed id notes the point on its
     /// operation. Additive, so `PROTO` stays 1.
     RestorePoint { app_ids: Vec<String> },
@@ -522,7 +522,7 @@ fn refuse_own_client(env: &Env, s: &Session, app_id: &str) -> Result<()> {
         && let Some(dir) = d.app.install_location.as_deref()
         && paths::same_or_inside(&s.client_exe, dir)
     {
-        return Err(Error("refusing to uninstall Uniinstaller itself".into()));
+        return Err(Error("refusing to uninstall Uninstaller itself".into()));
     }
     Ok(())
 }

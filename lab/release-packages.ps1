@@ -8,7 +8,9 @@ function Copy-ReleasePackages([string]$Tag, $Release, [string]$Source, [string]$
         throw "Expected a published stable release for $Tag"
     }
     $version = $Tag.Substring(1)
-    $packages = [ordered]@{ 'setup.exe' = "Uniinstaller_$($version)_x64-setup.exe"; 'portable.zip' = "Uniinstaller_$($version)_x64_portable.zip" }
+    $product = if ([version]$version -lt [version]'0.24.0') { 'Uniinstaller' } else { 'Uninstaller' }
+    $stem = "$($product)_$($version)_x64"
+    $packages = [ordered]@{ 'setup.exe' = "$stem-setup.exe"; 'portable.zip' = "$($stem)_portable.zip" }
     $hashes = @{}
     foreach ($dest in $packages.Keys) {
         $name = $packages[$dest]

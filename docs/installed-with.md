@@ -6,7 +6,7 @@ suggestions are never pre-ticked, and choosing them hands off to the existing ba
 
 ## Scope (what it is, and what it is not)
 - Evidence is the trace journal only (docs/tracing.md): the Uninstall keys one installer run created. It is exact: no threshold, nothing to tune.
-- A journal exists only for an install the user ran through Uniinstaller's "trace install" flow. Installs made any other way give no suggestions: that
+- A journal exists only for an install the user ran through Uninstaller's "trace install" flow. Installs made any other way give no suggestions: that
   is the honest scope. No block is shown when there is nothing to suggest.
 - Nothing is stored: no `Operation` field, no new file, no schema change. The result is computed live from the journals and never saved.
 - The time-based rule ("installed within N minutes") was measured and rejected; see the last section.
@@ -25,7 +25,7 @@ For a target program (its `sources`, its publisher):
 6. A program two journals name is listed once, with the newest journal. The target itself (same id or an intersecting source) is never its own mate, so a
    reinstalled target is not offered.
 
-Never suggested, only counted (shown behind "Подробнее"; a hidden or runtime-named Microsoft entry counts as `microsoft`): `other` (Uniinstaller itself, a program without a usable uninstall command,
+Never suggested, only counted (shown behind "Подробнее"; a hidden or runtime-named Microsoft entry counts as `microsoft`): `other` (Uninstaller itself, a program without a usable uninstall command,
 a Steam game, a program a package manager owns: `InstalledApp.manager`), `components` (a hidden entry, or a driver or runtime by name), `microsoft`
 (`pub_key == "microsoft"`), `same_publisher`. The installer did create them, but others may depend on components, and the same publisher is usually one
 product. The user can still pick any of them in the program list as usual.

@@ -31,6 +31,11 @@ remain unchanged.
 
 ## Release evidence
 
+For 0.24.0 and later the setup, detached signature and ZIP start with `Uninstaller_`.
+The checker selects one prefix by version, checks the matching Tauri `productName` and keeps
+`io.github.takeshilp.uniinstaller` and both executable names fixed. The original filenames
+below still apply to the historical set. See [Windows identity](windows-identity.md).
+
 The 0.15.0 release uses the following names and a GitHub **API asset ID** in the updater feed.
 The [package lab](../lab/release-packages.ps1) checks the published installer and ZIP separately.
 

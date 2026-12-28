@@ -58,9 +58,9 @@ pub const DEBUG_NO_POINT: &str = "debug build: restore points are never made";
 
 // ---------- the description ----------
 
-/// `Uniinstaller: <name>` (`+<n-1>` for a queue): control characters removed, at most 255 UTF-16 units, never cut inside a surrogate pair.
+/// `Uninstaller: <name>` (`+<n-1>` for a queue): control characters removed, at most 255 UTF-16 units, never cut inside a surrogate pair.
 pub fn description(name: &str, count: usize) -> String {
-    let prefix = "Uniinstaller: ";
+    let prefix = "Uninstaller: ";
     let suffix = if count > 1 { format!(" +{}", count - 1) } else { String::new() };
     let budget = MAX_UNITS.saturating_sub(prefix.len() + suffix.len());
     let mut name: String = name.chars().filter(|c| !c.is_control()).collect();
@@ -211,7 +211,7 @@ fn slots() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Slot>> {
 }
 
 /// Makes the restore point for the programs about to be uninstalled. Refuses (an `Err`, nothing made) an empty list, an id that does not
-/// describe, Uniinstaller itself and a list of Store packages only. The wait is bounded by `wait`: a point that is not ready then is `TimedOut`, its
+/// describe, Uninstaller itself and a list of Store packages only. The wait is bounded by `wait`: a point that is not ready then is `TimedOut`, its
 /// thread finishes on its own, and a second request meanwhile is `TimedOut` too instead of a second snapshot. A point younger than `RATE_WINDOW_MS`
 /// is given again (`reused`). Holds the operations lock while it waits, so `ops::is_busy` covers it.
 pub fn create(env: &Env, app_ids: &[String], wait: Duration) -> Result<RestorePoint> {
@@ -583,11 +583,11 @@ mod tests {
     #[test]
     fn classify_by_sequence_before() {
         // the primary rule: a larger number than any before is new; the description and the clock never matter
-        let (other, ours) = (listed("Other", Some(1)), listed("Uniinstaller: X", Some(10_000_000)));
+        let (other, ours) = (listed("Other", Some(1)), listed("Uninstaller: X", Some(10_000_000)));
         for l in [None, Some(&other), Some(&ours)] {
-            assert_eq!(classify(10, Some(9), l, "Uniinstaller: X", 10_000_000).0, PointOutcome::Created);
-            assert_eq!(classify(9, Some(9), l, "Uniinstaller: X", 10_000_000).0, PointOutcome::Skipped, "the same number as before");
-            assert_eq!(classify(3, Some(9), l, "Uniinstaller: X", 10_000_000).0, PointOutcome::Skipped, "an older number");
+            assert_eq!(classify(10, Some(9), l, "Uninstaller: X", 10_000_000).0, PointOutcome::Created);
+            assert_eq!(classify(9, Some(9), l, "Uninstaller: X", 10_000_000).0, PointOutcome::Skipped, "the same number as before");
+            assert_eq!(classify(3, Some(9), l, "Uninstaller: X", 10_000_000).0, PointOutcome::Skipped, "an older number");
         }
         assert_eq!(classify(1, Some(0), None, "d", 0).0, PointOutcome::Created, "an empty list before");
         assert_eq!(classify(9, Some(9), Some(&other), "d", 0).1, Some(1), "the time of the point Windows lists");
@@ -596,13 +596,13 @@ mod tests {
     #[test]
     fn classify_fallback() {
         let t0 = 1_000_000;
-        let ours = |at| listed("Uniinstaller: X", at);
-        assert_eq!(classify(9, None, Some(&ours(Some(t0 + 5))), "Uniinstaller: X", t0).0, PointOutcome::Created, "our description and a new time");
-        assert_eq!(classify(9, None, Some(&ours(Some(t0 - SLACK_MS))), "Uniinstaller: X", t0).0, PointOutcome::Created, "the slack is inclusive");
-        assert_eq!(classify(9, None, Some(&ours(Some(t0 - SLACK_MS - 1))), "Uniinstaller: X", t0).0, PointOutcome::Skipped, "ours but older than t0 minus the slack");
-        assert_eq!(classify(9, None, Some(&listed("Other", Some(t0 + 5))), "Uniinstaller: X", t0).0, PointOutcome::Skipped, "another description");
-        assert_eq!(classify(9, None, None, "Uniinstaller: X", t0), (PointOutcome::Created, None), "not listed: new, with no time");
-        assert_eq!(classify(9, None, Some(&ours(None)), "Uniinstaller: X", t0), (PointOutcome::Created, None), "our description, no readable time");
+        let ours = |at| listed("Uninstaller: X", at);
+        assert_eq!(classify(9, None, Some(&ours(Some(t0 + 5))), "Uninstaller: X", t0).0, PointOutcome::Created, "our description and a new time");
+        assert_eq!(classify(9, None, Some(&ours(Some(t0 - SLACK_MS))), "Uninstaller: X", t0).0, PointOutcome::Created, "the slack is inclusive");
+        assert_eq!(classify(9, None, Some(&ours(Some(t0 - SLACK_MS - 1))), "Uninstaller: X", t0).0, PointOutcome::Skipped, "ours but older than t0 minus the slack");
+        assert_eq!(classify(9, None, Some(&listed("Other", Some(t0 + 5))), "Uninstaller: X", t0).0, PointOutcome::Skipped, "another description");
+        assert_eq!(classify(9, None, None, "Uninstaller: X", t0), (PointOutcome::Created, None), "not listed: new, with no time");
+        assert_eq!(classify(9, None, Some(&ours(None)), "Uninstaller: X", t0), (PointOutcome::Created, None), "our description, no readable time");
     }
 
     #[test]
@@ -618,9 +618,9 @@ mod tests {
 
     #[test]
     fn descriptions() {
-        assert_eq!(description("7-Zip", 1), "Uniinstaller: 7-Zip");
-        assert_eq!(description("7-Zip", 4), "Uniinstaller: 7-Zip +3");
-        assert_eq!(description("A\u{0}B\nC\u{7f}", 1), "Uniinstaller: ABC", "control characters are removed");
+        assert_eq!(description("7-Zip", 1), "Uninstaller: 7-Zip");
+        assert_eq!(description("7-Zip", 4), "Uninstaller: 7-Zip +3");
+        assert_eq!(description("A\u{0}B\nC\u{7f}", 1), "Uninstaller: ABC", "control characters are removed");
         // 300 astral characters: at most 255 UTF-16 units, no lone high surrogate, the batch suffix kept
         for count in [1, 12] {
             let d = description(&"\u{1F600}".repeat(300), count);

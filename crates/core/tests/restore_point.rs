@@ -78,7 +78,7 @@ fn sequence_increments_and_a_skip_returns_the_previous_point() {
     mode(&e, "skipped");
     assert_eq!(make(&e, &[NOTES]).unwrap().seq, None);
     // everything stays under the sandbox root
-    assert!(made(&f)[0]["description"].as_str().unwrap().starts_with("Uniinstaller: Sandbox Notes"));
+    assert!(made(&f)[0]["description"].as_str().unwrap().starts_with("Uninstaller: Sandbox Notes"));
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn refusals_make_nothing() {
     assert!(make(&f, &["HKCU64:NoSuchProgram"]).is_err());
     assert!(make(&f, &[NOTES, "HKCU64:NoSuchProgram"]).is_err(), "one unknown id refuses the whole list");
     assert_eq!(make(&f, &[]).unwrap_err().0, rp::NO_TARGET);
-    // Uniinstaller itself
+    // Uninstaller itself
     let k = registry::create(&f.env.uninstall_roots[0].child("SandboxSelf"), KEY_ALL_ACCESS).unwrap();
     registry::set_string(&k, "DisplayName", "Sandbox Self", false).unwrap();
     registry::set_string(&k, "UninstallString", "cmd /c exit 0", false).unwrap();

@@ -94,7 +94,7 @@ verified or extracted in the GUI process: no `LoadLibrary`, no `SHGetFileInfo`, 
   and may make the antivirus scan and quarantine the file. Windows' own code may go further inside calls we make: the Restart Manager names each
   holder by reading its exe's version resource (so a running malicious exe's resource is parsed in our process; not verified), keeps session keys
   under `HKCU\Software\Microsoft\RestartManager` and may log Application events 10000/10001 (not verified). The docs and the UI therefore say
-  "Uniinstaller changes nothing", not "nothing changes". The locked-files flow already uses the Restart Manager the same way.
+  "Uninstaller changes nothing", not "nothing changes". The locked-files flow already uses the Restart Manager the same way.
 - **Links and the network.** UNC, device and NT paths are refused; a network drive is recognised from the device name without I/O; the walk
   stops at every junction, mount point and symbolic link and at recall placeholders; stage 5 places never touch the disk (`find_no_disk`);
   Startup folders are read only when local and link-free; WMI, the Task Scheduler and the Restart Manager are local services. Residual: a folder
@@ -116,7 +116,7 @@ verified or extracted in the GUI process: no `LoadLibrary`, no `SHGetFileInfo`, 
 
 ## GUI
 The program list has a toolbar button "Кто ссылается на файл" (before "Удалить по пути"). The view (`views.who` in `ui/app.js`) shows: the back link, the
-title with the badge "ТОЛЬКО ОТЧЁТ", a warning strip that is always there ("not a virus check, no references does not mean clean, Uniinstaller changes
+title with the badge "ТОЛЬКО ОТЧЁТ", a warning strip that is always there ("not a virus check, no references does not mean clean, Uninstaller changes
 nothing, the hash and the report are sent nowhere"), a card with one text field (a **pasted** path, up to 4,096 characters) and "Найти ссылки", and
 below it either the spinner, a danger strip with the Russian text of a refused input (`S.errors`, keyed by the core's exact text), or the result:
 1. "О файле" / "О папке": the path, the other spellings searched, size, created and modified, hidden/system, the SHA-256 in a read-only field with

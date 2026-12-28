@@ -2542,7 +2542,7 @@ views.review = () => {
 
 // A removed package is back: Windows registers its family again for this user (live read, so an app installed by hand counts too).
 const pkgBack = (op) => isPkgOp(op) && op.entryAfter === 'gone' && !!pkgLive(op)?.options?.registered;
-// The strips of a package operation: what is not recoverable by Uniinstaller and the ways back (D10), the unsettled outcome, the folder Windows left.
+// The strips of a package operation: what is not recoverable by Uninstaller and the ways back (D10), the unsettled outcome, the folder Windows left.
 function pkgStrips2(op) {
   if (!isPkgOp(op)) return '';
   const l = pkgLive(op), o = l?.options, out = [];

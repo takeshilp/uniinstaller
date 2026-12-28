@@ -45,7 +45,7 @@ function Test-PackageStaging([string]$Root) {
     . "$PSScriptRoot\release-packages.ps1"
     $source = Join-Path $Root 'fixture'
     New-Item $source -ItemType Directory | Out-Null
-    $assets = foreach ($name in 'Uniinstaller_1.2.3_x64-setup.exe', 'Uniinstaller_1.2.3_x64_portable.zip') {
+    $assets = foreach ($name in 'Uninstaller_1.2.3_x64-setup.exe', 'Uninstaller_1.2.3_x64_portable.zip') {
         $path = Join-Path $source $name
         Set-Content -LiteralPath $path -Value "fixture for $name" -Encoding ascii
         @{ name = $name; digest = 'sha256:' + (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant(); size = (Get-Item $path).Length }
@@ -72,7 +72,27 @@ function Test-PackageStaging([string]$Root) {
             if ($scenario.setupHash -ne $assets[0].digest.Substring(7) -or $scenario.zipHash -ne $assets[1].digest.Substring(7)) { throw 'unbound SHA-256' }
         } elseif (-not $errorText) { throw "accepted $case release metadata" }
     }
-    Write-Output '10 release input fixtures passed'
+    # Match the exact name on either side of the spelling change. Even an otherwise valid pair with the wrong name fails.
+    foreach ($version in '0.15.0','0.24.0') {
+        foreach ($product in 'Uniinstaller','Uninstaller') {
+            $case = "$product-$version"
+            $stage = Join-Path $Root $case
+            New-Item $stage -ItemType Directory | Out-Null
+            $pair = foreach ($asset in $assets) {
+                $item = $asset.Clone()
+                $item.name = $item.name.Replace('Uninstaller_1.2.3', "$($product)_$version")
+                [IO.File]::Copy((Join-Path $source $asset.name), (Join-Path $source $item.name), $false)
+                $item
+            }
+            $meta = @{ tag_name = "v$version"; draft = $false; prerelease = $false; assets = $pair }
+            $errorText = $null
+            try { $scenario = Copy-ReleasePackages "v$version" $meta $source $stage } catch { $errorText = $_.Exception.Message }
+            if (($version -eq '0.15.0') -eq ($product -ceq 'Uniinstaller')) {
+                if ($errorText -or $scenario.version -cne $version) { throw "valid $case failed: $errorText" }
+            } elseif ($errorText -notlike 'Expected one asset named *') { throw "wrong brand not rejected for $case" }
+        }
+    }
+    Write-Output '14 release input fixtures passed'
 }
 
 try {

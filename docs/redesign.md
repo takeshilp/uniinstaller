@@ -3,7 +3,7 @@
      C:\Users\theme\Documents\Codex\2026-12-12\d-5claude-uniinstaller\outputs. The project rules win where they differ: all UI strings in ui/strings.js,
      no change to uninstall, backup, access and recovery behaviour, the UI harness checks every screen. -->
 
-# Uniinstaller — Windows interface design
+# Uninstaller — Windows interface design
 
 **Purpose.** Help people identify an installed program, understand what removal would affect and review the remaining items before changing anything.
 
@@ -15,7 +15,7 @@ At **1180 × 800 px**, keep navigation, the program list and the selected progra
 
 | Region | Placement and content |
 | --- | --- |
-| Navigation | Full-height 240 px sidebar. Place the peach **U** mark and **Uniinstaller** at the top. Anchor **Настройки** below a divider at the bottom. |
+| Navigation | Full-height 240 px sidebar. Place the peach **U** mark and **Uninstaller** at the top. Anchor **Настройки** below a divider at the bottom. |
 | Page heading | Start 28 px inside the workspace. Place **Программы** beside a count of the filtered results. Below it, show “Выберите программу, чтобы проверить остатки или начать удаление.” |
 | Heading actions | Align **Выбрать несколько** and the icon-only **Обновить список** button to the right, in that order. The refresh tooltip includes F5. |
 | Toolbar | One 40 px row beneath the heading. Arrange **Найти программу**, **Все источники**, **Показать скрытые** and **Сортировка** from left to right. Search takes the available width. |

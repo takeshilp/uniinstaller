@@ -1,7 +1,7 @@
 # Firewall rules as leftovers (roadmap row 8)
 
 A program's installer adds firewall rules that allow its exe; its uninstaller often leaves them. After the program is gone the rules stay in the
-Windows Firewall list. This file describes how Uniinstaller finds them, removes exactly one rule at a time and puts it back.
+Windows Firewall list. This file describes how Uninstaller finds them, removes exactly one rule at a time and puts it back.
 
 ## The unit: one rule, by its id
 Rules live as one registry value each in `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules`

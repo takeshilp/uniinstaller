@@ -35,7 +35,7 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       # uni.exe ships next to the app (src-tauri/tauri.release.json); built before the bundler looks for it.
       - run: cargo build --release -p uni-cli --locked
-      # The release page text comes from the repo (Russian, updated before each tag); the updater shows only the version.
+      # The release page and update offer use the Russian notes reviewed for this version.
       - id: notes
         shell: bash
         run: |
@@ -47,7 +47,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: Uniinstaller ${{ github.ref_name }}
+          releaseName: Uninstaller ${{ github.ref_name }}
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
@@ -63,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = '${{ github.ref_name }}'
-          $zip = "Uniinstaller_$($tag.TrimStart('v'))_x64_portable.zip"
+          $zip = "Uninstaller_$($tag.TrimStart('v'))_x64_portable.zip"
           New-Item -ItemType Directory -Force portable-zip | Out-Null
           Copy-Item target/release/uniinstaller.exe, target/release/uni.exe portable-zip/
           New-Item -ItemType File portable-zip/portable | Out-Null

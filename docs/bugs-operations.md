@@ -131,7 +131,7 @@ Uninstall runs, applying removals, locked files, restore and the store. Entry te
 ## The lab reported Windows' own per-package folder as a leftover
 - Symptom: lab run 20261205-115046 FAILED rule 11 on `<ProgramData>\Packages\<family>` after the package was removed (run 115210 passed after the fix).
 - Cause: Windows keeps that folder for every registered package and deletes it with the registration; the analyzer compared the before and after snapshots and treated its appearance and later disappearance as ours.
-- Fix: `lab/analyze.ps1` ignores `<ProgramData>\Packages\<family>` next to the data folder of the family; Uniinstaller itself never offers or touches it.
+- Fix: `lab/analyze.ps1` ignores `<ProgramData>\Packages\<family>` next to the data folder of the family; Uninstaller itself never offers or touches it.
 - Verified: run 20261205-115210 PASS; any other new path still fails rule 11 (the filter names the one folder).
 
 ## Restore all sent a data item that must wait

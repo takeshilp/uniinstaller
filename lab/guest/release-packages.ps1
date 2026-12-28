@@ -2,6 +2,7 @@
 # Both windows run as Medium. Verify the page by UI Automation so releases predating the app_info log line also work.
 $script:ScenarioName = 'release-packages'
 $script:Pids = @()
+$script:ReleaseProduct = if ([version]$sc.version -lt [version]'0.24.0') { 'Uniinstaller' } else { 'Uninstaller' }
 
 function Expand-PortablePackage([string]$Archive, [string]$Destination) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -21,6 +22,7 @@ function Expand-PortablePackage([string]$Archive, [string]$Destination) {
 function Test-PackageVersions([string]$Kind, [string]$Dir) {
     $gui = Get-Item -LiteralPath "$Dir\uniinstaller.exe"
     $cli = Get-Item -LiteralPath "$Dir\uni.exe"
+    if ($gui.VersionInfo.ProductName -cne $script:ReleaseProduct) { throw "unexpected $Kind product name" }
     if ($gui.VersionInfo.ProductVersion -cne $sc.version) { throw "unexpected $Kind GUI version $($gui.VersionInfo.ProductVersion)" }
     $p = Start-Process $cli.FullName -ArgumentList '--version' -WindowStyle Hidden -PassThru -RedirectStandardOutput "$out\$Kind-cli.txt" -RedirectStandardError "$out\$Kind-cli.err"
     $code = Wait-Exit $p 1 "$Kind CLI version"
@@ -47,7 +49,7 @@ function Test-PackageWindow([string]$Dir, [bool]$Portable) {
             Start-Sleep -Milliseconds 400
             $app.Refresh()
             if ($app.HasExited) { throw "the GUI exited early ($($app.ExitCode))" }
-            if ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne 'Uniinstaller') { continue }
+            if ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -cne $script:ReleaseProduct) { continue }
             try {
                 $window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
                 $buttons = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)
@@ -81,7 +83,9 @@ function Invoke-ReleasePackages {
         Test-PackageWindow $private $true
     }
     Test-Row 'setup installer, GUI and CLI versions' {
-        $version = (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion
+        $info = (Get-Item -LiteralPath $setup).VersionInfo
+        if ($info.ProductName -cne $script:ReleaseProduct) { throw 'unexpected installer product name' }
+        $version = $info.ProductVersion
         if ($version -cne $sc.version) { throw "unexpected installer version $version" }
         $p = Start-Process $setup -ArgumentList '/S' -PassThru
         $code = Wait-Exit $p 5 'published installer'

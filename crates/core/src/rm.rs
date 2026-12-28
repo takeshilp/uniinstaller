@@ -266,7 +266,7 @@ pub(crate) fn close(hs: &[Holder]) -> io::Result<(Closing, Option<String>)> {
     }
     for h in hs {
         if h.pid == std::process::id() {
-            return Err(refuse("refusing to close Uniinstaller itself"));
+            return Err(refuse("refusing to close Uninstaller itself"));
         }
         if let Some(b) = h.block {
             return Err(refuse(format!("{} (PID {}) cannot be closed from here: {b:?}", h.name, h.pid)));

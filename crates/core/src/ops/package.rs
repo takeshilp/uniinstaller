@@ -57,7 +57,7 @@ pub(super) fn package_status(op: &Operation) -> Option<(OpStatus, Option<String>
         return None;
     }
     let Some(n) = &op.native else {
-        return op.removal_started.map(|_| (OpStatus::Running, Some("the removal was interrupted; Uniinstaller checks it at the next start".to_string())));
+        return op.removal_started.map(|_| (OpStatus::Running, Some("the removal was interrupted; Uninstaller checks it at the next start".to_string())));
     };
     n.package.as_ref()?;
     if op.entry_after == Some(EntryState::Present) {

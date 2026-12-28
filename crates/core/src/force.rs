@@ -308,7 +308,7 @@ pub fn check(env: &Env, picked: &Path) -> Result<ForceCheck> {
         return refuse(BadPath, "not a local absolute path");
     }
     if crate::volume::reserved(&picked) {
-        return refuse(BadPath, "a Uniinstaller quarantine");
+        return refuse(BadPath, "a Uninstaller quarantine");
     }
     if !in_sandbox(env, &picked) {
         return refuse(OutsideSandbox, picked.display().to_string());

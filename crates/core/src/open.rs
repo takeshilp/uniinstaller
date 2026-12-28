@@ -1,4 +1,4 @@
-//! The Explorer menu "Удалить через Uniinstaller" (roadmap 3g, docs/explorer-menu.md): the verb keys, the off marker and the hand-off of a path to a
+//! The Explorer menu "Удалить через Uninstaller" (roadmap 3g, docs/explorer-menu.md): the verb keys, the off marker and the hand-off of a path to a
 //! window that is already open. The path is untrusted input from another process: it only opens a view (the 3b mapping), it never acts.
 use crate::env::Env;
 use crate::model::RegPath;
@@ -27,7 +27,7 @@ pub const OPEN_FLAG: &str = "--open-path";
 pub const VERB_KEY: &str = "Uniinstaller";
 /// The text Explorer shows (a registry value, not page text: it is also an NSIS literal and a test keeps the two equal).
 // shortcut: the verb text is a Rust constant and an NSIS literal (a registry value, not page text, so not in ui/strings.js); a test keeps them equal, upgrade: none.
-pub const VERB_TEXT: &str = "Удалить через Uniinstaller";
+pub const VERB_TEXT: &str = "Удалить через Uninstaller";
 /// The classes that carry the verb (lab probe S0, run 20261211-211626: exefile and lnkfile and Directory give one item on `.exe`, `.lnk` and folders,
 /// and a `.lnk` gets its own path; `exefile` alone shows the item on a `.lnk` too, with the target's path; `AppliesTo` hides it on the `.exe` itself).
 pub const PROGIDS: [&str; 3] = ["exefile", "lnkfile", "Directory"];

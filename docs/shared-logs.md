@@ -3,7 +3,7 @@
 A user who traced an install (docs/tracing.md) can export what that install created in their own profile as a small file. A friend who has the
 same program imports the file, and the preview and the review of that program show a card "Из журнала друга": which of the logged folders, files
 and HKCU keys exist on this machine. It is a **report**. Nothing in it is a candidate, has a checkbox, a score or evidence, or can be removed by
-Uniinstaller. The owner chose this on 2026-12-12 (question Q10, "Только отчёт") after the removal design failed its measurement (below).
+Uninstaller. The owner chose this on 2026-12-12 (question Q10, "Только отчёт") after the removal design failed its measurement (below).
 
 ## What it is and is not
 

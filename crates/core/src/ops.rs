@@ -51,7 +51,7 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
     OP_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub const OP_BUSY: &str = "another Uniinstaller window is working on this operation; try again when it finishes";
+pub const OP_BUSY: &str = "another Uninstaller window is working on this operation; try again when it finishes";
 /// How long `lock_op` waits for another process that holds the operation before it answers `OP_BUSY`.
 const OP_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -106,7 +106,7 @@ pub fn is_busy() -> bool {
     matches!(OP_LOCK.try_lock(), Err(TryLockError::WouldBlock))
 }
 
-pub const ELEVATED_USER_STORE: &str = "with administrator rights, Uniinstaller changes the system only through its protected store";
+pub const ELEVATED_USER_STORE: &str = "with administrator rights, Uninstaller changes the system only through its protected store";
 /// May a process with this environment and token change the system? An elevated process works only on the protected store.
 pub(crate) fn elevated_store_ok(sandbox: bool, protected: bool, elevated: bool) -> bool {
     sandbox || protected || !elevated
@@ -224,7 +224,7 @@ fn parse_manifest(op_id: &str, text: &str) -> Result<Operation> {
         return Err(Error("manifest id does not match its folder".into()));
     }
     if op.schema > VOLUME_SCHEMA {
-        return Err(Error("written by a newer version of Uniinstaller".into()));
+        return Err(Error("written by a newer version of Uninstaller".into()));
     }
     crate::volume::validate(&op)?;
     Ok(op)
@@ -654,8 +654,8 @@ pub fn is_manager_op(op: &Operation) -> bool {
     crate::manager::is_manager_id(&op.app.id)
 }
 
-pub const SELF: &str = "refusing to uninstall Uniinstaller itself";
-/// The program's folder holds the running exe (Uniinstaller itself): never uninstalled, not even in a batch.
+pub const SELF: &str = "refusing to uninstall Uninstaller itself";
+/// The program's folder holds the running exe (Uninstaller itself): never uninstalled, not even in a batch.
 pub(crate) fn is_self(app: &InstalledApp) -> bool {
     app.install_location.as_deref().is_some_and(|dir| std::env::current_exe().is_ok_and(|exe| paths::same_or_inside(&exe, dir)))
 }
@@ -1264,7 +1264,7 @@ pub const OUTSIDE_SANDBOX: &str = "OUTSIDE_SANDBOX";
 /// The object cannot be read now, so there is nothing to compare and nothing to back up: nothing was removed.
 pub const CANNOT_READ_NOW: &str = "CANNOT_READ_NOW";
 
-/// Uniinstaller's own files: the data folder, the protected store (and its folder), the folder of the running program. Removing any of them destroys
+/// Uninstaller's own files: the data folder, the protected store (and its folder), the folder of the running program. Removing any of them destroys
 /// every backup, so a lift never reaches them, a path inside one of them or a path above one of them.
 pub fn own_tree(env: &Env) -> Vec<PathBuf> {
     let mut v = vec![env.data_dir.clone()];
@@ -1298,7 +1298,7 @@ fn never_lifted(blocks: &[Block]) -> Option<&Block> {
     blocks.iter().find(|b| crate::safety::never_lifted_code(b.code))
 }
 
-/// Why a lifted row is refused before anything is read live: a plan block that is never lifted, Uniinstaller's own files, a target outside a sandbox.
+/// Why a lifted row is refused before anything is read live: a plan block that is never lifted, Uninstaller's own files, a target outside a sandbox.
 fn lift_refusal(env: &Env, c: &Candidate) -> Option<String> {
     if let Some(b) = never_lifted(&c.blocks) {
         return Some(first_block(std::slice::from_ref(b)));
@@ -1866,7 +1866,7 @@ pub fn close_and_retry(env: &Env, op_id: &str, confirmed: &[Holder]) -> Result<C
 
 /// "Retry after a restart": sets or clears the marker that the banner on the next start offers to continue from. Manifest only.
 // shortcut: no boot-time moves (`MoveFileEx` DELAY_UNTIL_REBOOT, which needs admin and skips every check) and no RunOnce key (an autostart
-// entry): the user starts Uniinstaller after the restart and the banner offers to continue.
+// entry): the user starts Uninstaller after the restart and the banner offers to continue.
 pub fn remind_after_reboot(env: &Env, op_id: &str, on: bool) -> Result<Operation> {
     store_guard(env)?;
     valid_op_id(op_id)?;

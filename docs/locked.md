@@ -5,7 +5,7 @@ Code: `crates/core/src/rm.rs`, `ops.rs` (`lock_holders`, `close_and_retry`, `rem
 
 ## What it does
 1. Every `Locked` or `AccessDenied` path item gets a probe that finds the exact files and folders whose open handles block the move. The Restart Manager (RM) is asked only about those files. The result
-   screen shows each holder (name, PID, kind) and, if Uniinstaller will not close it, why.
+   screen shows each holder (name, PID, kind) and, if Uninstaller will not close it, why.
 2. "Закрыть эти программы и повторить": a modal lists exactly the programs that will be closed. The core re-reads the holders (they must be a subset of the confirmed ones), RM closes exactly those processes
    gracefully, the locked items are retried through the journalled `apply`, then RM restarts what it can (not from the helper, see below).
 3. "Повторить после перезагрузки" writes `Operation.continue_after_reboot`; a banner on the next start after a restart offers to continue. No boot-time moves, no RunOnce key.
@@ -42,7 +42,7 @@ trimmed and falls back to the image. `rm::block`, in order:
 | `NeedsForce` | any other type | close it yourself |
 | none | type 1 or 2 (window programs) | closable |
 Our own process: RM reports it as type 1000 with reason `DetectedSelf` (0x10), measured in `own_process_is_never_closed`. Reasons `PermissionDenied` (1), `SessionMismatch` (2), critical process (4) and
-critical service (8) mean only a restart frees the item (`to_close` refuses; the text for 1 says to grant Uniinstaller administrator rights: the helper can name elevated holders, it does not close them). An elevated window program is refused by `rm::block` itself, with the `NeedsForce` row (the caller passes `elevated` from the holder's token; an unreadable token counts as elevated), because reason 1 never fires in the elevated helper. A holder of another session is refused in every process through reason 2. `rm::also_ours` marks the helper's client (the GUI) as `Ours`, like the helper itself.
+critical service (8) mean only a restart frees the item (`to_close` refuses; the text for 1 says to grant Uninstaller administrator rights: the helper can name elevated holders, it does not close them). An elevated window program is refused by `rm::block` itself, with the `NeedsForce` row (the caller passes `elevated` from the holder's token; an unreadable token counts as elevated), because reason 1 never fires in the elevated helper. A holder of another session is refused in every process through reason 2. `rm::also_ours` marks the helper's client (the GUI) as `Ours`, like the helper itself.
 Why console programs are refused: to close one, RM attaches to its console from inside the calling process and sends a control signal that every program in that console receives. The measured PowerShell holder
 is type 5, so it is refused.
 

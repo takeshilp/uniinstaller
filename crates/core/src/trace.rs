@@ -563,7 +563,7 @@ pub fn load(env: &Env, id: &str) -> Result<TraceJournal> {
     let ver: u32 = ver.parse().map_err(|_| bad())?;
     let hash = hash.strip_prefix("sha256:").ok_or_else(bad)?;
     if ver > TRACE_SCHEMA {
-        return Err(Error("written by a newer version of Uniinstaller".into()));
+        return Err(Error("written by a newer version of Uninstaller".into()));
     }
     let body = &bytes[nl + 1..];
     if sha256_hex(body)? != hash {
@@ -571,7 +571,7 @@ pub fn load(env: &Env, id: &str) -> Result<TraceJournal> {
     }
     let j: TraceJournal = serde_json::from_slice(body)?;
     if j.schema > TRACE_SCHEMA {
-        return Err(Error("written by a newer version of Uniinstaller".into()));
+        return Err(Error("written by a newer version of Uninstaller".into()));
     }
     if j.id != id {
         return Err(Error("journal id does not match its file name".into()));

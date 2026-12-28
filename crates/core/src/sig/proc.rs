@@ -154,7 +154,7 @@ fn ensure_container(name_override: Option<&str>) -> Result<Container, String> {
     let _lock = ProfileLock::take();
     // SAFETY: the strings are NUL-terminated and outlive the calls; the returned SID is owned by the `Container` at once.
     let sid = unsafe {
-        match CreateAppContainerProfile(PCWSTR(w.as_ptr()), PCWSTR(w.as_ptr()), w!("Uniinstaller signature check worker"), None) {
+        match CreateAppContainerProfile(PCWSTR(w.as_ptr()), PCWSTR(w.as_ptr()), w!("Uninstaller signature check worker"), None) {
             Ok(sid) => sid,
             Err(e) if e.code() == ALREADY_EXISTS => DeriveAppContainerSidFromAppContainerName(PCWSTR(w.as_ptr())).map_err(|e| format!("DeriveAppContainerSidFromAppContainerName: {e}"))?,
             Err(e) => return Err(format!("CreateAppContainerProfile: {e}")),

@@ -107,7 +107,7 @@ fn state_text(s: &HelperState) -> String {
         HelperState::Refused {} => "the request for administrator rights was declined".into(),
         HelperState::OtherAccount {} => "the helper started as another account".into(),
         HelperState::StoreBad { path } => format!("the protected folder is not ours or its permissions were changed: {path}"),
-        HelperState::Failed { error } if error == "helper of another version" => "helper of another version: reinstall or update Uniinstaller".into(),
+        HelperState::Failed { error } if error == "helper of another version" => "helper of another version: reinstall or update Uninstaller".into(),
         HelperState::Failed { error } => format!("the helper failed: {error}"),
         other => format!("the helper is not available ({other:?})"),
     }
@@ -692,7 +692,7 @@ pub fn apply(ctx: &mut Ctx, o: &Opts) -> R<i32> {
 /// or the user agreed to each.
 fn confirm_risky(ctx: &mut Ctx, plan: &Plan, ids: &[String], unblock: &[String]) -> bool {
     let (n, bytes) = select::count_size(plan, ids, |c| unblock.contains(&c.id));
-    if n > 0 && !ctx.yes(&format!("{n} blocked item(s) ({}) will be removed anyway, although Uniinstaller judged them not safe to remove. Remove them? [y/N] ", size(bytes))) {
+    if n > 0 && !ctx.yes(&format!("{n} blocked item(s) ({}) will be removed anyway, although Uninstaller judged them not safe to remove. Remove them? [y/N] ", size(bytes))) {
         return false;
     }
     let (n, bytes) = select::count_size(plan, ids, |c| c.no_copy);

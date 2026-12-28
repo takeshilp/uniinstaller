@@ -22,7 +22,7 @@ const MAX_MS: u64 = 1 << 53;
 pub const SETTINGS_DAYS: &str = "the period must be between 7 and 3650 days";
 pub const SETTINGS_CONFIRM: &str = "a shorter period or turning automatic deletion on needs a confirmation";
 pub const SETTINGS_CHANGED: &str = "the settings changed since they were shown; look at them again";
-pub const SETTINGS_BUSY: &str = "another Uniinstaller window is saving the settings; try again";
+pub const SETTINGS_BUSY: &str = "another Uninstaller window is saving the settings; try again";
 
 /// The `backups` section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

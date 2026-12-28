@@ -322,7 +322,7 @@ pub(crate) fn dir_problem(env: &Env, d: &Path, anchors: &Anchors) -> Option<Stri
         return Some("another program has the same install folder".into());
     }
     if std::env::current_exe().ok().is_some_and(|e| same_or_inside(&e, d)) {
-        return Some("contains Uniinstaller itself".into());
+        return Some("contains Uninstaller itself".into());
     }
     None
 }

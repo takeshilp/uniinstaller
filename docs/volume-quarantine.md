@@ -8,7 +8,7 @@ The public 0.15.0 packages still use [D2](no-copy.md).
 - New cleanup operations may move a leftover on another drive into quarantine **on that same drive**
   only for a local fixed NTFS volume. If the required volume or its safe storage is unavailable, stop.
   A failed check or move never authorizes permanent deletion.
-- Uninstalling Uniinstaller leaves the quarantine and machine-local operation journals in place.
+- Uninstalling Uninstaller leaves the quarantine and machine-local operation journals in place.
   [Guest tests](lab-volumes.md) cover silent uninstall and the optional app data removal checkbox.
   Keep both for recovery. This does not disable [retention](backups.md) or an explicit purge.
 - An existing operation keeps the policy it started with, including on rescan. Older D2 decisions still

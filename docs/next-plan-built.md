@@ -143,7 +143,7 @@ The items of releases 0.5, 0.6 and 0.7 as they were planned, all built (split fr
 
 ### 3g Explorer context menu (M)
 - **Done 2026-12-11, stage 1** (branch `claude/explorer-menu`, docs/explorer-menu.md): key set `exefile`, `lnkfile`, `Directory` (measured by the lab `menu-probe`), off marker `ExplorerMenu` in Tauri's product key, hand-off over a named pipe with peer checks, NSIS hooks, the switch in the settings popover. [`own-menu`](lab-scenarios-managers.md) passed in 20261211-221344 with the two WebView2 hand-off checks still open. Stage 2 below waits for signing.
-- "Удалить через Uniinstaller" on `.lnk`, `.exe` and folders.
+- "Удалить через Uninstaller" on `.lnk`, `.exe` and folders.
 - **Stage 1.** `HKCU\Software\Classes\{lnkfile,exefile,Directory}\shell\Uniinstaller` with `command` → `uniinstaller.exe --open-path "%1"`.
   It shows under "Показать дополнительные параметры" on Windows 11.
 - **Stage 2.** The top-level Windows 11 menu needs an `IExplorerCommand` COM server in a sparse package with identity (signed).
@@ -204,7 +204,7 @@ Done 2026-12-11 (docs/quiet.md has what was built, the measurements and the shor
   them goes through the existing batch confirmation.
 - The time rule of the first plan (install dates within N minutes) was measured on three machines and rejected: wrong groups were as common as right ones
   (docs/installed-with.md, "Measured and rejected").
-- Scope limit: only installs traced through Uniinstaller give suggestions; the install monitor (3q) would extend it.
+- Scope limit: only installs traced through Uninstaller give suggestions; the install monitor (3q) would extend it.
 
 ### 3j Leftovers with no program (L, report only first) - built 2026-12-12, docs/orphans.md
 - Built as: tools menu "Остатки без программы" and `uni orphans [--json|--csv] [--days N]`; one reverse index over every text that names a root, ordered

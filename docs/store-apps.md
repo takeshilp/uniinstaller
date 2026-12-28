@@ -204,7 +204,7 @@ Listed in docs/shortcuts-scan.md under "Store and MSIX apps".
 
 ## GUI removal and reinstall (S7)
 - The card button "Удалить приложение" is enabled (not while the card says the app runs). The dialog names the full package name, says that Windows
-  removes it and that Uniinstaller then looks for leftovers outside the package, and offers "keep the data in the backup (size)", checked by default.
+  removes it and that Uninstaller then looks for leftovers outside the package, and offers "keep the data in the backup (size)", checked by default.
   Clearing it shows a warning (the data goes with the package). After a refused keep (`PKG_KEEP_FAILED`, nothing moved) the next dialog on that card
   says the data cannot be kept and needs "Понимаю: данные будут удалены без копии" before the button works. A hidden component keeps its confirmation.
   Packages that depend on this one (`dependsOn` of the listed packages) are named. `keepData` goes to `uninstall` for packages only.

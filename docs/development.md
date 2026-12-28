@@ -139,20 +139,24 @@ result with an independent inventory (recall, false deletions, restore, resume a
   Review and not selected, no revert for the unrelated `LastCheck` value. A RISK or FAIL is a product finding, never fixed by editing the manifest.
 
 ## Release
+
+Check the [Windows identity](windows-identity.md) before updating the Tauri CLI or changing the package name.
+The original installed paths, updater repository, executable and identifier must survive the rename.
+
 1. Bump `version` in `src-tauri/Cargo.toml`, `crates/cli/Cargo.toml` (a literal: `uni.exe` is shipped with the app and the test `version_is_the_windows` fails when they differ), `tauri.conf.json`, `package.json` and `package-lock.json`; write the Russian release text into
-   `.github/release-notes.md` (it becomes the release page; the updater shows only the version); commit. After the release build, check that neither shipped exe names `vcruntime140.dll` (the CLI gets it through `crates/cli/build.rs`).
+   `.github/release-notes.md` for the release page and update offer, then commit. After the release build, check that neither shipped exe names `vcruntime140.dll` (the CLI gets it through `crates/cli/build.rs`).
 2. Push `main` first and wait for the `ci` workflow (`gh run watch`): it runs the tests on a GitHub runner, whose environment differs from this
    machine (an 8.3 `TEMP`, docs/bugs-operations.md). Only when it passes: `git tag vX.Y.Z && git push origin vX.Y.Z`. A tag pushed with a
    failing commit cannot be moved (published history); the fix ships as the next patch version, as 0.4.0 did as 0.4.1.
 3. The tag starts `.github/workflows/release.yml`. It runs `cargo audit`, verifies Windows CI or repeats the full Rust suite, builds `uni.exe` (`cargo build --release -p uni-cli`), builds a signed NSIS installer that carries it
    (`src-tauri/tauri.release.json` adds the resource; `uni.exe` lands next to `uniinstaller.exe`) and publishes the release plus `latest.json`. The app checks `releases/latest/download/latest.json`. A known vulnerability in `Cargo.lock`
-   fails the release. After the installer the same workflow builds `Uniinstaller_<v>_x64_portable.zip` (`uniinstaller.exe`, `uni.exe` and an empty `portable`), fails unless the archive holds exactly those three entries and `portable` is empty, attaches it with `gh release upload` and appends its SHA-256 to the release text (docs/portable.md; the page has no zip for a moment because the release is public first; this step cannot be run locally). Run `cargo audit` locally before tagging (`cargo install cargo-audit --locked` once) and fix it with a precise
+   fails the release. After the installer the same workflow builds `Uninstaller_<v>_x64_portable.zip` (`uniinstaller.exe`, `uni.exe` and an empty `portable`), fails unless the archive holds exactly those three entries and `portable` is empty, attaches it with `gh release upload` and appends its SHA-256 to the release text (docs/portable.md; the page has no zip for a moment because the release is public first; this step cannot be run locally). Run `cargo audit` locally before tagging (`cargo install cargo-audit --locked` once) and fix it with a precise
    `cargo update -p <crate>`. Warnings (unmaintained, unsound, yanked) do not fail it.
 4. Local signed build check (never run the release exe against the real system for testing):
 ```bash
 TAURI_SIGNING_PRIVATE_KEY="$(cat "$HOME/.tauri/uniinstaller.key")" \
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$HOME/.tauri/uniinstaller.key.password")" \
-npm run tauri build -- --config src-tauri/tauri.release.json     # after cargo build --release -p uni-cli; target/release/bundle/nsis/Uniinstaller_<v>_x64-setup.exe and .sig
+npm run tauri build -- --config src-tauri/tauri.release.json     # after cargo build --release -p uni-cli; target/release/bundle/nsis/Uninstaller_<v>_x64-setup.exe and .sig
 ```
 
 ### Checking downloaded release packages

@@ -125,7 +125,7 @@ Scenario `browser-ext` (rule 30): see `docs/lab-scenarios-managers.md`.
 - Opening: `browser::page_launch(env, browser, profile, id)` requires one eligible occurrence of this ID in the exact live profile and an existing browser program.
   Chromium `--profile-directory=<dir> -- <scheme>extensions/?id=<id>`, Firefox `about:addons`. `browser::launch` refuses in an elevated process
   (`BROWSER_ELEVATED`), writes `launched.txt` in a sandbox and refuses in a debug build outside a sandbox: no test ever starts a browser. Removing a user's
-  own extension is the browser's own button; Uniinstaller never edits a profile file.
+  own extension is the browser's own button; Uninstaller never edits a profile file.
 - GUI: fourth tab "Extensions" (Programs, Startup, Extensions, History): a group per browser with its profiles' extensions and "Open in browser", then
   "Registry entries and policies" and "Links to programs"; a delete dialog with nothing ticked; the review shows a usage line (`browser_usage`: where the
   extension ids of the offered Browser candidates are installed). Tests: `tests/browser.rs` (manager part), `tests/helper.rs`

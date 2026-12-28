@@ -5,7 +5,7 @@ its undo (provision again), the helper requests, the GUI, the lab scenario and t
 
 ## What it is
 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore` (readable without rights) lists the packages Windows installs at a new user's first sign-in:
-`Applications\<full name>` (values `Path`, `Regions`; subkeys are dependency full names), `InboxApplications`, `Deprovisioned\<family>`, plus keys Uniinstaller does not read
+`Applications\<full name>` (values `Path`, `Regions`; subkeys are dependency full names), `InboxApplications`, `Deprovisioned\<family>`, plus keys Uninstaller does not read
 (`Staged`, `DeferredRemoval`, `Config`). A bundle has a `_neutral_~_` full name and `AppxMetadata\AppxBundleManifest.xml`; its main package is a sibling folder of
 another version. Measured on the owner's machine (2026-12-12, unelevated, read only): 45 entries (37 bundles, 42 Microsoft Corporation, 2 Microsoft Windows
 `cw5n1h2txyewy`, 1 third party), 44 installed for the user with the exact provisioned full name, 1 provisioned only (`Microsoft.MicrosoftOfficeHub`), 9 in
@@ -61,7 +61,7 @@ stops that and keeps the app and the data of every existing user. The files Wind
   flight, not servicing and past the floor `Failed` with `PROV_NOT_RUN`, which is not final: a later reconcile that finds the family gone turns it into `Completed`, `late`, `PROV_LATE`
   ("Windows did it later; the record cannot prove that we did"). The start-up sweep (`packages_reconcile`) includes the protected store's provision operations.
 - **Lock.** `provision.lock` in each store's data folder is held by deprovision, undo and `package::remove_locked` (`PROV_BUSY` after 2 s), so a current-user removal and a
-  deprovision never overlap inside Uniinstaller's processes of one store.
+  deprovision never overlap inside Uninstaller's processes of one store.
 
 ## Helper and GUI route
 - Additive requests (`PROTO` stays 1, `deny_unknown_fields`): `ProvisionInfo { appId }` -> `Reply::Provision { facts }`, `Deprovision { appId, fullName, hiddenOk, lossOk }`,

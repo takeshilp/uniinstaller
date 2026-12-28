@@ -51,7 +51,7 @@ pub const STARTUP_REFUSED: &str = "STARTUP_REFUSED";
 pub const STARTUP_DENIED: &str = "STARTUP_DENIED";
 pub const MAX_ID: usize = 1024;
 pub const CHANGE_SCHEMA: u32 = 1;
-const JOURNAL_BUSY: &str = "another Uniinstaller window is changing startup entries; try again when it finishes";
+const JOURNAL_BUSY: &str = "another Uninstaller window is changing startup entries; try again when it finishes";
 const MAX_RECORD: u64 = 64 * 1024;
 const MAX_NAME: usize = 260;
 const FILETIME_EPOCH_MS: u64 = 11_644_473_600_000;
@@ -481,7 +481,7 @@ impl<'a> Reader<'a> {
         let mut out = Vec::new();
         let mut add = |code, d: &str| out.push(Block { code, detail: d.to_string(), path: None });
         if it.e.file.as_deref().is_some_and(is_self) && it.e.kind != StartupKind::Folder {
-            add(BlockCode::ProtectedPath, "Uniinstaller itself");
+            add(BlockCode::ProtectedPath, "Uninstaller itself");
         }
         match (&it.ctl, it.e.kind) {
             (Ctl::Task { .. }, _) => {
@@ -1209,7 +1209,7 @@ fn plan(env: &Env, it: &Item, on: bool, now: u64) -> Result<(Setting, Setting)> 
             if on {
                 match enable_service(env, it) {
                     Some(after) if *start == 3 => Ok((it.setting.clone(), after)),
-                    _ => Err(refused("Unsupported: this service was not switched off by Uniinstaller, or it changed since")),
+                    _ => Err(refused("Unsupported: this service was not switched off by Uninstaller, or it changed since")),
                 }
             } else if *start != 2 {
                 Err(Error(format!("{STARTUP_CHANGED}: the service is not automatic")))
@@ -1356,7 +1356,7 @@ pub(crate) fn delete_blocks(env: &Env, it: &Item) -> Vec<Block> {
         add(BlockCode::ProtectedPath, "a Windows entry");
     }
     if it.e.file.as_deref().is_some_and(is_self) {
-        add(BlockCode::ProtectedPath, "Uniinstaller itself");
+        add(BlockCode::ProtectedPath, "Uninstaller itself");
     }
     let _ = env;
     out

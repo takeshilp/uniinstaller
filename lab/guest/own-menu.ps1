@@ -7,7 +7,7 @@ $script:Setup = "$bin\own-setup.exe"
 $script:Dir = "$env:LOCALAPPDATA\Uniinstaller"
 $script:Exe = "$script:Dir\uniinstaller.exe"
 $script:Classes = 'exefile', 'lnkfile', 'Directory'
-$script:VerbText = [regex]::Unescape('\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 Uniinstaller')
+$script:VerbText = [regex]::Unescape('\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 Uninstaller')
 $script:ScenarioName = 'own-menu'
 $script:Started = @()
 
@@ -144,7 +144,7 @@ function Test-MissingRuntime {
             Start-Sleep -Milliseconds 200
         } while ($timer.Elapsed.TotalSeconds -lt 10)
         $windows = Get-PidWindows $p.Id
-        if ($windows -notmatch 'Uniinstaller\|#32770\|visible=True' -or ([regex]::Matches($windows, '#32770')).Count -ne 1) { throw "expected a single error box, got $windows" }
+        if ($windows -notmatch 'Uninstaller\|#32770\|visible=True' -or ([regex]::Matches($windows, '#32770')).Count -ne 1) { throw "expected a single error box, got $windows" }
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $box = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
         $labels = $box.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
@@ -190,6 +190,26 @@ function Invoke-HandOff([string]$QuotedPath) {
     [ordered]@{ code = $p.ExitCode; secs = $secs }
 }
 
+# Same installed paths and ARP key, different public name. Never infer ownership from a filename.
+function Assert-OwnProduct {
+    $arp = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    $entry = Open-Hkcu "$arp\Uniinstaller"
+    $other = Open-Hkcu "$arp\Uninstaller"
+    $product = Open-Hkcu 'Software\github\Uniinstaller'
+    try {
+        if (-not $entry -or $other -or -not $product -or $product.GetValue('') -ne $script:Dir -or
+            $entry.GetValue('DisplayName') -cne 'Uninstaller' -or $entry.GetValue('MainBinaryName') -cne 'uniinstaller.exe' -or
+            $entry.GetValue('UninstallString') -ne ('"' + $script:Dir + '\uninstall.exe"')) { throw 'installation identity changed' }
+        if ((Get-Item -LiteralPath $script:Exe).VersionInfo.ProductName -cne 'Uninstaller') { throw 'wrong installed product name' }
+    } finally { foreach ($key in $entry,$other,$product) { if ($key) { $key.Close() } } }
+}
+
+function Assert-OwnLink([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "missing shortcut $Path" }
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+    if ($link.TargetPath -ne $script:Exe -or $link.Arguments) { throw "wrong shortcut $Path" }
+}
+
 function Invoke-OwnMenu {
     if (-not (Test-Path $script:Setup)) { throw 'own-setup.exe is not in the build (run build.ps1 -OwnSetup)' }
     New-Item 'C:\probe' -ItemType Directory -Force | Out-Null
@@ -199,14 +219,37 @@ function Invoke-OwnMenu {
     New-Item 'C:\probe\fold' -ItemType Directory -Force | Out-Null
 
     # 1. a fresh silent install writes the key set, and the shell shows one item on .exe, .lnk and folders
-    Test-Row '1 install writes the keys' { $null = Invoke-Own $script:Setup @('/S'); Test-KeysOn }
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+    $programs = [Environment]::GetFolderPath('Programs')
+    if (-not $desktop -or -not $programs) { throw 'no guest shortcut folders' }
+    Test-Row '1 install writes the keys' {
+        $null = Invoke-Own $script:Setup @('/S')
+        Assert-OwnProduct
+        foreach ($folder in $desktop,$programs) {
+            Assert-OwnLink "$folder\Uninstaller.lnk"
+            if (Test-Path -LiteralPath "$folder\Uniinstaller.lnk") { throw 'legacy link on a fresh install' }
+        }
+        Test-KeysOn
+    }
     Test-Row '1a one item each' { $m = Get-MenuCounts; [ordered]@{ ok = ($m['exe'] -eq 1 -and $m['lnk'] -eq 1 -and $m['dir'] -eq 1); detail = ($m | ConvertTo-Json -Compress) } }
     Test-Row '1b no marker after a plain install' { $v = Get-Marker; [ordered]@{ ok = ($null -eq $v); detail = "marker=$v" } }
 
     # 2. the user turned it off in the app (keys deleted, marker 0): an update install keeps it off
     Test-Row '2 off survives /UPDATE' {
         Remove-VerbKeys; Set-MarkerOff
+        # Simulate both original links. Occupy just the desktop destination with an unrelated link.
+        foreach ($folder in $desktop,$programs) {
+            Assert-OwnLink "$folder\Uninstaller.lnk"
+            [IO.File]::Move("$folder\Uninstaller.lnk", "$folder\Uniinstaller.lnk")
+        }
+        [IO.File]::Copy('C:\probe\x.lnk', "$desktop\Uninstaller.lnk", $false)
+        $script:ControlLinkDigest = (Get-FileHash -LiteralPath "$desktop\Uninstaller.lnk").Hash
         $null = Invoke-Own $script:Setup @('/S', '/UPDATE')
+        Assert-OwnProduct
+        Assert-OwnLink "$programs\Uninstaller.lnk"
+        Assert-OwnLink "$desktop\Uniinstaller.lnk"
+        if (Test-Path -LiteralPath "$programs\Uniinstaller.lnk") { throw 'duplicate Start menu link' }
+        if ((Get-FileHash -LiteralPath "$desktop\Uninstaller.lnk").Hash -ne $script:ControlLinkDigest) { throw 'update replaced an unrelated link' }
         $off = Test-KeysOff; $m = Get-Marker
         [ordered]@{ ok = ($off.ok -and $m -eq 0); detail = "left=$($off.detail) marker=$m" }
     }
@@ -215,7 +258,12 @@ function Invoke-OwnMenu {
     Test-Row '3 uninstall keeps the marker, reinstall stays off' {
         $null = Invoke-Own "$script:Dir\uninstall.exe" @('/S', "_?=$script:Dir")
         $off1 = Test-KeysOff; $m1 = Get-Marker
+        if ((Test-Path -LiteralPath "$programs\Uninstaller.lnk") -or (Test-Path -LiteralPath "$desktop\Uniinstaller.lnk")) { throw 'own links left after uninstall' }
+        if ((Get-FileHash -LiteralPath "$desktop\Uninstaller.lnk").Hash -ne $script:ControlLinkDigest) { throw 'uninstall touched an unrelated link' }
         $null = Invoke-Own $script:Setup @('/S')
+        Assert-OwnProduct
+        Assert-OwnLink "$programs\Uninstaller.lnk"
+        if ((Get-FileHash -LiteralPath "$desktop\Uninstaller.lnk").Hash -ne $script:ControlLinkDigest) { throw 'reinstall touched an unrelated link' }
         $off2 = Test-KeysOff; $m2 = Get-Marker
         [ordered]@{ ok = ($off1.ok -and $m1 -eq 0 -and $off2.ok -and $m2 -eq 0); detail = "afterUninstall left=$($off1.detail) marker=$m1; afterInstall left=$($off2.detail) marker=$m2" }
     }
@@ -232,7 +280,13 @@ function Invoke-OwnMenu {
         Remove-Marker
         $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64').CreateSubKey('Software\Classes\exefile\shell\Uniinstaller\command')
         $k.SetValue('', '"C:\nowhere.exe" --open-path "%1"'); $k.Close()
+        # A missing shortcut and a foreign shortcut under the old name must both stay that way.
+        Assert-OwnLink "$programs\Uninstaller.lnk"
+        [IO.File]::Move("$programs\Uninstaller.lnk", 'C:\probe\removed.lnk')
+        [IO.File]::Copy('C:\probe\x.lnk', "$programs\Uniinstaller.lnk", $false)
         $null = Invoke-Own $script:Setup @('/S', '/UPDATE')
+        if (Test-Path -LiteralPath "$programs\Uninstaller.lnk") { throw 'update recreated a removed link' }
+        if ((Get-FileHash -LiteralPath "$programs\Uniinstaller.lnk").Hash -ne $script:ControlLinkDigest) { throw 'foreign legacy link changed' }
         Test-KeysOn
     }
 
@@ -288,6 +342,9 @@ function Invoke-OwnMenu {
         $on = Test-KeysOn
         $null = Invoke-Own "$script:Dir\uninstall.exe" @('/S', "_?=$script:Dir")
         $off = Test-KeysOff
+        foreach ($control in "$programs\Uniinstaller.lnk","$desktop\Uninstaller.lnk") {
+            if ((Get-FileHash -LiteralPath $control).Hash -ne $script:ControlLinkDigest) { throw "unrelated link changed: $control" }
+        }
         $rest = @($script:Classes | Where-Object { $k = Open-Hkcu "Software\Classes\$_\shell"; $has = $k -and (@($k.GetSubKeyNames() | Where-Object { $_ -eq 'Uniinstaller' }).Count -gt 0); if ($k) { $k.Close() }; $has })
         [ordered]@{ ok = ($on.ok -and $off.ok -and $rest.Count -eq 0); detail = "on=$($on.ok) $($on.detail); left=$($off.detail); shellLeft=$($rest -join ',')" }
     }

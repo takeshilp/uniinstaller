@@ -64,8 +64,10 @@ The lab runs real installers and the real `uni_core::ops` flow inside Windows Sa
 
 ## Published packages
 
-After a release, place the downloaded `Uniinstaller_X.Y.Z_x64-setup.exe` and `Uniinstaller_X.Y.Z_x64_portable.zip`
-in `target\releases\vX.Y.Z`. For 0.15.0 use
+After a release, place the downloaded `Uninstaller_X.Y.Z_x64-setup.exe` and `Uninstaller_X.Y.Z_x64_portable.zip`
+in `target\releases\vX.Y.Z`. Versions before 0.24.0 use the original `Uniinstaller_` prefix for both files.
+The host checks the names for the requested version, and the guest checks product metadata and window title.
+For 0.15.0 use
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File lab/lab.ps1 -ReleaseTag v0.15.0

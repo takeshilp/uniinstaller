@@ -1,7 +1,7 @@
 # RedirectionGuard (roadmap 9, research 2b)
 
 The elevated helper turns on the Windows process mitigation RedirectionGuard before it reads or moves anything. A junction (mount point) made by a process without administrator rights is then "untrusted":
-any path that crosses it fails with error 448 (`ERROR_UNTRUSTED_MOUNT_POINT`). A same-user program can no longer plant a junction that an elevated Uniinstaller follows.
+any path that crosses it fails with error 448 (`ERROR_UNTRUSTED_MOUNT_POINT`). A same-user program can no longer plant a junction that an elevated Uninstaller follows.
 The cost is that "cannot look" becomes a third answer next to "there" and "not there", and every site that used to fold it into "not there" had to be found and decided (the site table below).
 
 ## Facts (Windows 11 build 26300, measured)
@@ -128,7 +128,7 @@ Other scenarios with the guard on (helper and `uni-lab` commands guarded; `helpe
 Lab run 142015: the helper started from `%LOCALAPPDATA%\LabGuardExe\uni-lab.exe` (a junction made by the standard user to an administrator's copy) turned the guard on, then died with exit 1 and no message: the loader's probe of the exe's folder for `profapi.dll` (a lazy load) failed with 448 (event 32, path `...\LabGuardExe\profapi.dll`) instead of "not found". Fix: `elevation::system32_dlls_only()` (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`) before `redirection_guard()` in the `--helper` branch and in `uni-lab`'s `helper_serve`: DLLs loaded by name come from System32 only. After it the same session serves (run 142506). Side effect: DLL planting next to the exe no longer works for anything the helper loads by name. On the owner's machine the install folder `%LOCALAPPDATA%\Uniinstaller` is a real folder; the manual check below asks whether it is behind a user-made junction (then the helper must still start).
 
 ## Owner's manual check (not done by an agent)
-On a real machine with UAC: after "Выдать права администратора", create a junction as a standard user into a folder holding a fake program, run a forced removal that names a path behind it, and read `Microsoft-Windows-Security-Mitigations/KernelMode` for events 32 of `Uniinstaller.exe`. The lab guest has UAC off and a single elevated administrator, so a real split token and a real installed helper (the exe in `%LOCALAPPDATA%\Uniinstaller`) are not exercised.
+On a real machine with UAC: after "Выдать права администратора", create a junction as a standard user into a folder holding a fake program, run a forced removal that names a path behind it, and read `Microsoft-Windows-Security-Mitigations/KernelMode` for events 32 of `uniinstaller.exe`. The lab guest has UAC off and a single elevated administrator, so a real split token and a real installed helper (the exe in `%LOCALAPPDATA%\Uniinstaller`) are not exercised.
 
 ## Shortcuts
 Listed in `docs/shortcuts.md` ("RedirectionGuard": the line and the section at the end), and as `// shortcut:` comments: an unavailable policy runs the helper unguarded; an elevated GUI is unguarded; no `RmRestart` in a guarded or elevated process; the resolver reads then canonicalises (a swap in between is not seen) and knows mount points only; the "less" lists stay empty on error.
