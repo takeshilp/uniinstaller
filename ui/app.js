@@ -5307,10 +5307,19 @@ T.event.listen('batch-wait', (ev) => {
   refreshBatchActivity(b, b.current, oldWait);
 });
 
-appWindow.onResized?.(async () => {
-  const g = $('#maxglyph');
-  if (g) g.textContent = (await appWindow.isMaximized()) ? '' : '';
-});
+// Windows can maximize before the page loads or outside the title bar (e.g. Win+Up).
+let zoomRead = 0, lastMaximized;
+async function syncMaximizeButton() {
+  const read = ++zoomRead;
+  const maximized = await appWindow.isMaximized().catch(() => null);
+  if (read !== zoomRead || maximized === null || maximized === lastMaximized) return;
+  lastMaximized = maximized;
+  const button = $('#titlebar [data-act="win-max"]');
+  button.title = maximized ? S.winRestore : S.winMaximize;
+  button.setAttribute('aria-label', button.title);
+  $('#maxglyph').textContent = maximized ? '\uE923' : '\uE922';
+}
+appWindow.onResized?.(syncMaximizeButton).then(syncMaximizeButton, syncMaximizeButton);
 
 (async function init() {
   state.info = await invoke('app_info');

@@ -1369,6 +1369,7 @@
   const updateScenario = is('updatechecksb', 'updateoffersb', 'updateprogresssb', 'updatefailuresb');
   let holdUpdateListener = false, failUpdateListener = false;
   const windowCalls = [];
+  let maximized = is('navsb'), onWindowResize, pendingMaximized;
   const queueReads = [], queueStarts = [];
   const queueStops = [];
   if (is('batchwaitsb')) {
@@ -1625,9 +1626,10 @@
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
     window: { getCurrentWindow: () => ({
-      label: 'fixture-main', onResized: async () => {}, isMaximized: async () => false,
+      label: 'fixture-main', onResized: async (cb) => { onWindowResize = cb; },
+      isMaximized: async () => pendingMaximized ?? maximized,
       minimize() { windowCalls.push('win-min'); },
-      toggleMaximize() { windowCalls.push('win-max'); },
+      toggleMaximize() { windowCalls.push('win-max'); maximized = !maximized; return onWindowResize?.(); },
       close() { windowCalls.push('win-close'); },
     }) },
     event: { listen: async (name, cb, options) => {
@@ -3128,6 +3130,19 @@
         ok('rail: the sidebar is 64 px wide', Math.abs(q('#sidebar').getBoundingClientRect().width - 64) < 2);
       }
       if (s === 'navsb') {
+        const zoom = q('#titlebar [data-act="win-max"]');
+        const shows = (label, glyph) => zoom.title === label && zoom.getAttribute('aria-label') === label && q('#maxglyph').textContent === glyph;
+        ok('a window that starts maximized offers restore', shows('Восстановить', '\uE923'));
+        zoom.focus(); zoom.click(); await wait(40);
+        ok('restore keeps focus and offers maximize again', windowCalls.join() === 'win-max' && ae() === zoom && shows('Развернуть', '\uE922'));
+        let finish;
+        pendingMaximized = new Promise((resolve) => { finish = resolve; });
+        const stale = onWindowResize();
+        pendingMaximized = null; maximized = true;
+        await onWindowResize();
+        ok('maximizing from Windows updates the accessible name, tooltip and icon', shows('Восстановить', '\uE923'));
+        finish(false); await stale;
+        ok('an earlier resize answer cannot reset the restore action', shows('Восстановить', '\uE923'));
         ok('aria-current follows the section: Программы first', sec('programs').getAttribute('aria-current') === 'page');
         for (const t of ['startup', 'browser', 'history', 'programs']) { sec(t).click(); await wait(250); ok('aria-current follows the section: ' + t, sec(t).getAttribute('aria-current') === 'page' && qa('nav [aria-current=page]').length === 1); }
         await click('[data-act="trace-open"]'); await wait(150);

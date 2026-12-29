@@ -23,6 +23,8 @@ const N = (n) => Number(n).toLocaleString('ru-RU');
 
 export const S = {
   appName: 'Uninstaller',
+  winMaximize: 'Развернуть',
+  winRestore: 'Восстановить',
   sandboxPill: 'ПЕСОЧНИЦА',
   adminPill: 'АДМИНИСТРАТОР',
   badgeSafe: 'НАДЁЖНО',

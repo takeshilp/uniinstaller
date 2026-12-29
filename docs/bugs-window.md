@@ -14,3 +14,9 @@
 - The previous calculation allowed the client to occupy the entire work area. The native resize frame added 16 pixels horizontally and 9 vertically. Restored positions could also leave a partially off-screen window.
 - Compute the available client area from the measured inner and outer sizes. Clamp the scaled minimum, size and position against the active monitor's work area before maximizing.
 - `fit_includes_the_undecorated_window_frame` checks all four measured work areas. `fit_moves_only_as_far_as_needed_on_the_restored_monitor` covers an unchanged normal window, a negative monitor origin, a taskbar offset and a high-DPI minimum.
+
+## The maximize button still announced Maximize after maximizing
+
+- The button called the native toggle and changed its icon on resize, but its accessible name and tooltip stayed fixed. A restored maximized window could miss the first resize entirely.
+- Subscribe before reading the native state. Update the existing button's name, tooltip and icon together. Ignore stale asynchronous answers and keep the native toggle for both directions.
+- The headless `navsb` fixture starts maximized, restores from the button, then simulates a native maximize with two resize replies out of order. Three checks failed before the fix. All 19 passed afterward, including focus retention. `updateprogresssb` also checks the window controls during a pending update.
