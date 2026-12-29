@@ -1,4 +1,4 @@
-/* Tokens (docs/ui.md "UI style", spec docs/redesign.md). :root holds Светлая, html[data-theme=dark] Тёмная, html[data-theme=glass] Прозрачная; app.js sets
+/* Tokens (docs/ui.md "UI style", spec docs/redesign.md). :root holds Светлая, html[data-theme=dark] Тёмная, html[data-theme=glass] Прозрачная; theme.js sets
    data-theme from the stored choice. Roles: --bg-base workspace, --side sidebar, --panel detail panel, --input fields, --surface cards of a screen, --surface2 raised
    layers (dialogs, popovers, menus, toast: opaque in every theme), --sel selected row, --link links and active labels, --primary / --on-primary the peach button.
    Separation is a 1px stroke, not a shadow; one soft shadow only on raised layers. Contrast pairs are measured by tools/ui-harness/contrast.py. */

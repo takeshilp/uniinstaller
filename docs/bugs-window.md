@@ -27,3 +27,10 @@
 - Both WebView2 instances used the same user data directory. Changing only the second profile in a disposable guest preserved all 19 buttons in both windows.
 - Keep the installed and portable ordinary profile paths. Put a window that already has administrator rights in the `elevated` subdirectory of its own profile root. This leaves helper grants, store selection and window placement unchanged.
 - The profile test pins both roots. In Windows Sandbox check both launch orders, interact with Settings in each window and recheck the first window after the second exits.
+
+## A saved dark theme briefly painted light
+
+- One Windows Sandbox cold start sampled 255, 253 and 31 at the window center. In a separate headless fixture with the entry module withheld, the first computed background was light (`#FFFDFB`) even with dark stored.
+- CSS used the default light palette until the entry module and all of its imports loaded. Load the small local `theme.js` script before the stylesheet and use its selection in the application. This keeps first-run Windows detection and introduces no timer, host call or additional storage key.
+- The same fixture now reports `#211E1D` for dark, `#FFFDFB` for light and `#FFF3EA` for glass before the module runs. `theme.test.mjs` checks saved, missing, invalid and unavailable preferences. The headless theme, backdrop and forced-colors checks pass.
+- Repeat cold launches in Windows Sandbox to check the native surface before the page paints. The headless fixture only verifies the page.

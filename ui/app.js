@@ -23,37 +23,23 @@ const $ = (s) => document.querySelector(s);
 // normal stored choice and the app no longer follows Windows. data-theme on <html> holds the theme (the tokens are in styles.css).
 // Прозрачная is transparent only where Windows draws a backdrop (`appInfo.backdrop`, class `backdrop`), never under a contrast theme or with reduced
 // transparency; everywhere else its base is an opaque cream, so the window is never see-through.
-const THEME_KEY = 'uni-theme', GLASS_KEY = 'uni-glass';
-const THEMES = ['light', 'dark', 'glass'];
-const darkMq = matchMedia('(prefers-color-scheme: dark)');
+const GLASS_KEY = 'uni-glass';
 const forcedMq = matchMedia('(forced-colors: active)');
 const transMq = matchMedia('(prefers-reduced-transparency: reduce)');
-function themePref() {
-  try {
-    const v = localStorage.getItem(THEME_KEY);
-    if (THEMES.includes(v)) return v;
-    const w = darkMq.matches ? 'dark' : 'light';
-    localStorage.setItem(THEME_KEY, w);
-    return w;
-  } catch { return darkMq.matches ? 'dark' : 'light'; }
-}
 function glassPct() {
   try { const n = Number(localStorage.getItem(GLASS_KEY)); if (Number.isInteger(n) && n >= 10 && n <= 65 && n % 5 === 0) return n; } catch { /* the default */ }
   return 45;
 }
 let backdropOn = false;
 function applyTheme(notify = true) {
-  const t = themePref(), root = document.documentElement;
-  root.dataset.theme = t;
+  const t = themePreference.get(), root = document.documentElement;
   root.style.setProperty('--glass-a', String(Math.round((100 - glassPct())) / 100));
   root.classList.toggle('backdrop', t === 'glass' && backdropOn && !transMq.matches && !forcedMq.matches);
   // the native frame and the Mica material follow the theme, and a resize gap shows the theme's own colour (docs/ui.md)
   if (notify) invoke('window_theme', { theme: t }).catch(() => {});
 }
 function setThemePref(v) {
-  if (!THEMES.includes(v)) return;
-  try { localStorage.setItem(THEME_KEY, v); } catch { /* storage unavailable: the choice lasts until the window closes */ }
-  applyTheme();
+  if (themePreference.set(v)) applyTheme();
 }
 function setGlassPct(v, store) {
   const n = Math.min(65, Math.max(10, Math.round(Number(v) / 5) * 5));
@@ -2843,7 +2829,7 @@ let popoverShown = false;
 const popoverOpener = (kind) => $(kind === 'look' ? '[data-act="look"]' : '[data-act="settings"]');
 // The appearance panel (title bar, spec "Appearance"): three labelled window thumbnails, and the transparency slider only in Прозрачная.
 function lookHtml() {
-  const t = themePref(), pct = glassPct();
+  const t = themePreference.get(), pct = glassPct();
   const thumb = (v, label) => `<label class="thumb t-${v}"><input type="radio" id="th-${v}" name="theme" value="${v}" ${t === v ? 'checked' : ''}>
     <span class="pic"><span class="ts"></span><span class="tw"><i class="sel"></i><i></i><i></i><i class="pn"></i></span><span class="tk ic" aria-hidden="true">\uE73E</span></span><span class="lbl">${label}</span></label>`;
   return `<div class="card" role="dialog" aria-labelledby="lt"><div class="lookhead"><h3 id="lt">${S.look}</h3><button class="iconbtn" data-act="look-close" aria-label="${S.lookClose}" title="${S.lookClose}">${ic('\uE711')}</button></div>
@@ -2876,7 +2862,7 @@ function renderPopover() {
   if (kind === 'look') html = lookHtml();
   else {
     const i = state.info;
-    const themeName = { light: S.themeLight, dark: S.themeDark, glass: S.themeGlass }[themePref()];
+    const themeName = { light: S.themeLight, dark: S.themeDark, glass: S.themeGlass }[themePreference.get()];
     const keys = `<details class="more" id="keysd" ${state.keysOpen ? 'open' : ''}><summary>${S.keysTitle}</summary><div class="keylist">${S.keys.map(([k, t]) => `<div class="keyrow"><span class="keys">${esc(k)}</span><span class="muted">${esc(t)}</span></div>`).join('')}</div></details>`;
     html = `<div class="card" role="dialog" aria-labelledby="pt"><h3 id="pt" style="margin-bottom:12px">${S.settings}</h3><dl class="kv">
     <dt>${S.version}</dt><dd><span>${esc(i.version)}</span></dd>

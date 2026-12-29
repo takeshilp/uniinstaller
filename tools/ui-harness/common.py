@@ -23,10 +23,15 @@ def bundle(run, stub, *, ui=UI, experiment=None):
     if experiment:
         app, sep, _ = app.partition('(async function init() {')
         assert sep, 'update the harness for the new startup function'
-    code = '\n'.join([stub, ';(() => {', *sources, app, experiment or '', '})();', ''])
+    code = '\n'.join([';(() => {', *sources, app, experiment or '', '})();', ''])
     tag = '<script type="module" src="app.js"></script>'
     html = read(ui / 'index.html')
-    assert tag in html, 'update the harness for the new entry point'
+    assert tag in html and '<head>' in html, 'update the harness for the new entry point'
+    # Seed localStorage before the real pre-paint theme script reads it.
+    (run / 'stub.js').write_text(stub, encoding='utf-8')
+    html = html.replace('<head>', '<head><script src="stub.js"></script>')
+    if '<script src="theme.js">' in html:
+        shutil.copyfile(ui / 'theme.js', run / 'theme.js')
     shutil.copyfile(ui / 'styles.css', run / 'styles.css')
     (run / 'bundle.js').write_text(code, encoding='utf-8')
     (run / 'index.html').write_text(html.replace(tag, '<script src="bundle.js"></script>'), encoding='utf-8')
