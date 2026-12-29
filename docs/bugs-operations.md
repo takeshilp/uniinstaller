@@ -208,3 +208,9 @@ Symptom: the GitHub release text of 0.9.0, 0.9.1 and 0.10.0 was one line (the ow
 - Cause. With a 200 ms caller timeout, the fake worker ended after 700 ms. The caller also ran `ops::begin` in between. The second request could arrive after the worker had already left its slot. A controlled delay reproduced this at 845 ms, while a request at 242 ms was blocked.
 - Fix. The test holds an exclusive file lock in its own fixture. After the usual delay the sandbox worker waits for that lock before leaving. The test releases the lock after checking the second request. The real backend and both response-time assertions are unchanged.
 - Verified. With temporary timing instrumentation the second requests at 243 ms, 844 ms and 1,734 ms all returned `TimedOut` within the 150 ms bound. After release the next request created exactly one fake point. With instrumentation removed, all seven tests in `--test restore_point` passed in five consecutive debug runs and a release build. The test uses no real restore point.
+
+## The manual UAC sequence stopped at history (2026-12-29)
+
+- The example passed `--elevate` to `history <op> --out h.json`, which accepts only `--out`. It also tried to use an operation after declining the prompt.
+- Separate denial from a successful disposable test. Read the protected history without elevation, check the issued token and request rights again for restore.
+- The Sandbox recovery fixture recorded exit 64 and no change for the invalid flag, exit 0 for the normal history read and a successful token-bound restore. Real prompt checks remain with the owner.
