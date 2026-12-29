@@ -328,9 +328,14 @@ fn verb_path(env: &Env, class: &str) -> RegPath {
     env.menu.classes.child(class).child("shell").child(VERB_KEY)
 }
 
-/// The program file a verb runs, when its command has exactly the shape `"<x>" --open-path "%1"`.
+/// Read only single-selection verbs with a command of exactly the form `"<x>" --open-path "%1"`.
 fn command_exe(env: &Env, class: &str) -> Option<String> {
-    let k = registry::open(&verb_path(env, class).child("command"), KEY_READ).ok()?;
+    let path = verb_path(env, class);
+    let verb = registry::open(&path, KEY_READ).ok()?;
+    if registry::read_string(&verb, "MultiSelectModel", false)? != "Single" {
+        return None;
+    }
+    let k = registry::open(&path.child("command"), KEY_READ).ok()?;
     let text = registry::read_string(&k, "", false)?;
     let rest = text.strip_prefix('"')?;
     let (exe, tail) = rest.split_once('"')?;

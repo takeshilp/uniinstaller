@@ -105,3 +105,12 @@ of the routing step. The receiving writer still repeats validation under lock.
 - Wry routes a top-level webview's drag events through the window. The page received the enter notification, but the Rust handler listened for child webview events.
 - Handle completed drops on the main window, keeping the complete path vector in Rust and preserving the busy and wrong-tab refusals.
 - The window event test covers enter, leave, another window and a multi-file drop. The existing slot and UI tests cover busy, cancellation and tab routing.
+
+## Explorer menu repair missed a damaged selection rule (2026-12-29)
+
+- With a missing or altered `MultiSelectModel`, Settings still reported a working menu and hid the repair action.
+- The reader verified only the command and its target. It now also requires `Single` on each verb key. The existing
+  repair action rewrites the three keys when the user requests it.
+- `a_missing_or_changed_single_selection_rule_needs_repair` returned `On` for a missing rule before the fix.
+  The fixture now checks for `Other` and restores `Single` after omission, `Document` and `Player` on every class.
+  This tests configuration drift. Explorer can also merge shortcut target commands when the keys are correct.

@@ -39,7 +39,8 @@ Per class `<class>\shell\Uniinstaller` under `HKCU\Software\Classes` (the 64-bit
 `(default)` = `Удалить через Uninstaller` (`VERB_TEXT`), `Icon` = `"<exe>",0`, `MultiSelectModel` = `Single`, and `command\(default)` = `"<exe>" --open-path "%1"`.
 The verb text is a Rust constant and an NSIS literal; a test (`nsis_hooks_match_the_core`) keeps them equal (it is a registry value, not page text, so it is not in `ui/strings.js`).
 
-States (`open::menu_state`, read only): `On` = all three keys exist, every command has exactly the shape `"<x>" --open-path "%1"` and `<x>` is this program file;
+States (`open::menu_state`, read only): `On` = all three keys exist, each has `MultiSelectModel=Single`,
+every command has exactly the shape `"<x>" --open-path "%1"` and `<x>` is this program file;
 `Off` = none exists; `Other` = anything else (a key missing, another shape, another file: a portable copy, an older install folder). Files are compared canonically
 (`paths::canonical`, lower case): NSIS writes `$INSTDIR` as it got it, and a junction, an 8.3 name or `subst` must not read as `Other`.
 `open::menu_set(env, exe, on)`: `ops::guard(env)` first (a debug build outside a sandbox refuses, and so does an elevated process without the protected store); `exe` must be absolute,

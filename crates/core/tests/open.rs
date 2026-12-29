@@ -113,6 +113,26 @@ fn another_program_file_or_shape_or_a_missing_key_is_other_and_on_repairs_it() {
 }
 
 #[test]
+fn a_missing_or_changed_single_selection_rule_needs_repair() {
+    let f = Fixture::new();
+    let e = exe(&f);
+    menu_set(&f.env, &e, true).unwrap();
+    for class in PROGIDS {
+        let p = verb(&f.env, class);
+        let key = registry::open(&p, KEY_ALL_ACCESS).unwrap();
+        for rule in [None, Some("Document"), Some("Player")] {
+            match rule {
+                None => key.delete_value("MultiSelectModel").unwrap(),
+                Some(value) => registry::set_string(&key, "MultiSelectModel", value, false).unwrap(),
+            }
+            assert_eq!(menu_state(&f.env, &e), MenuState::Other, "{class} {rule:?}");
+            assert_eq!(menu_set(&f.env, &e, true).unwrap(), MenuState::On);
+            assert_eq!(text(&p, "MultiSelectModel").as_deref(), Some("Single"));
+        }
+    }
+}
+
+#[test]
 fn the_same_file_through_a_junction_is_still_on() {
     let f = Fixture::new();
     let e = exe(&f);
