@@ -8,6 +8,8 @@ the tests. Code: `crates/core/src/portable.rs` (marker, start plan, location rul
 A plain file named exactly `portable` (any content, no extension) in the same folder as `uniinstaller.exe` means:
 1. The GUI keeps its own UI state beside the exe in `portable-data\`: the WebView2 profile (`portable-data\webview`, which holds the theme, glass, sort and the restore-point
    choice) and the window place (`portable-data\window.json`).
+   A window that already has administrator rights uses `portable-data\webview\elevated`. Its web preferences are separate.
+   Granting the helper rights keeps the normal profile. The helper has no WebView.
 2. It writes nothing to install the program: no Explorer menu keys (the switch is disabled, and the core refuses both ways), no open-pipe server and no hand-off, no updates
    (`update_check` and `update_install` return `Err("portable")`, no automatic check at start; the updater plugin stays registered).
 3. Removals, backups, history and journals stay **on this computer and account**: the user store `%LOCALAPPDATA%\uniinstaller-data`, and the protected store

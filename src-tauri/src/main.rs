@@ -2256,6 +2256,12 @@ fn lab_log(line: &str) {
     }
 }
 
+// WebView2 processes sharing a data folder can disconnect one another across token levels.
+// Keep the original root for normal launches and stay inside the same app-owned tree for both.
+fn webview_profile(base: PathBuf, elevated: bool) -> PathBuf {
+    if elevated { base.join("elevated") } else { base }
+}
+
 fn main() {
     // The elevated helper is this same exe: it must not build a window, so it is dispatched before Tauri.
     // `args_os`, not `args`: a path from the Explorer menu may not be valid Unicode and `args` would panic on it.
@@ -2317,13 +2323,13 @@ fn main() {
     }
     let (env, other, store_error) = stores(base);
     let helper_slot = HelperSlot::new(initial_helper_state(&env));
-    lab_log(&format!("stores done elevated={} store_error={store_error:?}", elevation::is_elevated()));
+    let elevated = elevation::is_elevated();
+    lab_log(&format!("stores done elevated={elevated} store_error={store_error:?}"));
     // Only the GUI needs WebView2. The helper and the hand-off client have already returned.
     let startup = watchdog::start(plan.build_in_setup, lab_log);
     let mut context = tauri::generate_context!();
-    if plan.build_in_setup {
-        // The portable copy builds its window itself, in `setup`, with its own data directory (the config's `dataDirectory` takes relative paths only);
-        // `windows[0]` is the `main` window (a test pins it).
+    if plan.build_in_setup || elevated {
+        // Absolute profile paths require a builder in setup. The first configured window is main.
         context.config_mut().app.windows[0].create = false;
     }
     let mut builder = tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(tauri_plugin_dialog::init());
@@ -2380,16 +2386,20 @@ fn main() {
         .setup(move |app| {
             // Pin the actual Tauri state used by the updater, including dev starts with Explorer arguments.
             debug_assert_eq!(app.env().args_os.len(), 1);
-            // The installed window is built before setup. A portable window still needs the watchdog during the build below.
+            // Keep the watchdog armed through any explicit window build.
             lab_log("setup entered");
             let place = data_dir.as_deref().and_then(portable::read_place);
             if let Some(dir) = &data_dir {
                 // A saved place is applied while the window is hidden, so it never shows at the default place first.
-                let built = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0]).map(|b| b.data_directory(dir.join("webview")).visible(place.is_none()).build());
+                let profile = webview_profile(dir.join("webview"), elevated);
+                let built = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0]).map(|b| b.data_directory(profile).visible(place.is_none()).build());
                 if let Err(e) = built.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
                     lab_log(&format!("portable refused: window {e}"));
                     startup.portable_failed(&e);
                 }
+            } else if elevated {
+                let profile = webview_profile(app.path().app_local_data_dir()?, elevated);
+                tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.data_directory(profile).build()?;
             }
             startup.ready();
             // The Mica backdrop of Прозрачная; the page makes its window colour transparent only when this reports success (`appInfo.backdrop`).
@@ -2599,6 +2609,14 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    #[test]
+    fn inherited_admin_windows_do_not_share_the_normal_webview_profile() {
+        for base in [PathBuf::from("LocalAppData").join(uni_core::env::APP_IDENTIFIER), PathBuf::from("portable-data").join("webview")] {
+            assert_eq!(webview_profile(base.clone(), false), base);
+            assert_eq!(webview_profile(base.clone(), true), base.join("elevated"));
+        }
+    }
 
     #[test]
     fn fit_includes_the_undecorated_window_frame() {

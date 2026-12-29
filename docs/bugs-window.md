@@ -20,3 +20,10 @@
 - The button called the native toggle and changed its icon on resize, but its accessible name and tooltip stayed fixed. A restored maximized window could miss the first resize entirely.
 - Subscribe before reading the native state. Update the existing button's name, tooltip and icon together. Ignore stale asynchronous answers and keep the native toggle for both directions.
 - The headless `navsb` fixture starts maximized, restores from the button, then simulates a native maximize with two resize replies out of order. Three checks failed before the fix. All 19 passed afterward, including focus retention. `updateprogresssb` also checks the window controls during a pending update.
+
+## Starting a second window with different rights blanked one window
+
+- In Windows Sandbox a normal window could lose its controls when a window with inherited administrator rights started. The opposite order also failed.
+- Both WebView2 instances used the same user data directory. Changing only the second profile in a disposable guest preserved all 19 buttons in both windows.
+- Keep the installed and portable ordinary profile paths. Put a window that already has administrator rights in the `elevated` subdirectory of its own profile root. This leaves helper grants, store selection and window placement unchanged.
+- The profile test pins both roots. In Windows Sandbox check both launch orders, interact with Settings in each window and recheck the first window after the second exits.
