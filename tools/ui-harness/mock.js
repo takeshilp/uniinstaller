@@ -19,6 +19,7 @@
   const P = 'C:\\Users\\user\\AppData';
   const app = (i, name, pub, ver, kb, perUser, hidden) => ({ id: 'HKCU64:' + i, displayName: name, publisher: pub, displayVersion: ver, installDate: '20261012', estimatedSizeKb: kb, perUser, hidden: hidden || null, sources: [{ hive: 'hkcu', view: 64, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\' + i }], installLocation: 'C:\\Program Files\\' + name, displayIcon: null, uninstallString: '"C:\\Program Files\\' + name + '\\unins000.exe"', quietUninstallString: null, productCode: null });
   const apps = [app('a', 'Audio Studio', 'Northwind Audio', '4.2.1', 812000, false), app('b', 'Blue Notes', 'Contoso', '1.8', 96500, true), app('c', 'Cloud Sync Client', 'Fabrikam Inc.', '23.4.0.12', 340200, false), app('d', 'Diagram Maker Professional Edition', 'Adventure Works', '2025.1', 1523000, false), app('e', 'Fast Zip', 'Tailspin', '7.0', 5400, true), app('f', 'Game Launcher', 'Litware', '3.11.2', null, true), app('g', 'Media Converter', 'Proseware', '5.5', 224800, false), app('h', 'Photo Viewer', 'Contoso', '10.2', 61000, true), app('i', 'Runtime Component', 'Fabrikam Inc.', '14.40', 25000, false, 'systemComponent'), app('j', 'Video Editor', 'Northwind Audio', '18.0.3', 2890000, false)];
+  if (is('keyssb')) apps.push({ ...app('no command', 'Offline Tool', 'Litware', '1.0', 2048, true), uninstallString: null });
   if (is('exportsb')) apps.push(app('x', '=HYPERLINK("http://e")', '@evil', '<b>1"2</b>', 2048, true));
   if (is('many', 'keyssb', 'smallkeyssb', 'looksb', 'progsb', 'panelnarrowsb')) for (let k = 0; k < 60; k++) apps.push(app('m' + k, 'Utility ' + (k + 1), 'Vendor ' + (k % 7), '1.' + k, 1000 * k, k % 2 === 0));
   if (is('programs18sb', 'programs18')) {
@@ -3795,6 +3796,20 @@
       await click('[data-act="pick-start"]');
       const cancelPick = document.querySelector('[data-act="pick-cancel"]'); cancelPick.focus(); cancelPick.click();
       ok('the selection cancel button returns to the selection opener', is_('[data-act="pick-start"]'));
+      await click('[data-act="pick-start"]');
+      document.querySelector('#q').focus(); await type('#q', 'Offline Tool'); key(ae(), 'ArrowDown');
+      const unavailable = document.querySelector('#list [data-act="pick"][data-id="HKCU64:no command"]');
+      const reason = document.getElementById(unavailable.getAttribute('aria-describedby'));
+      const label = document.getElementById(unavailable.getAttribute('aria-labelledby'));
+      ok('a disabled checkbox names the program and describes the visible reason', unavailable.disabled &&
+        label?.textContent === 'Offline Tool' && reason?.textContent === 'У программы нет команды удаления' && reason.offsetHeight > 0);
+      ok('arrows can read a disabled item without adding another Tab stop', is_('#list [role="note"]') &&
+        ae().getAttribute('aria-labelledby') === label?.id + ' ' + reason?.id &&
+        document.querySelectorAll('#list [tabindex="0"]').length === 1);
+      unavailable.click(); unavailable.closest('.prow').click();
+      ok('a blocked row still cannot be picked', !unavailable.checked && document.querySelector('[data-act="batch-prepare"]').disabled);
+      key(ae(), 'Escape'); key(ae(), 'Escape');
+      ok('Escape on an explanation returns to that program', is_('#list [data-act="open"][data-id="HKCU64:no command"]'));
       await click('[data-act="more-menu"]'); await wait(80);
       ok('menu: opens with focus on its first item', is_('#toolsmenu .menuitem') && document.querySelector('#moremenu').getAttribute('aria-expanded') === 'true');
       key(ae(), 'ArrowDown'); ok('menu: ArrowDown moves to the next item', ae() === document.querySelectorAll('#toolsmenu .menuitem')[1]);

@@ -658,7 +658,7 @@ function viewPrograms() {
   } else if (!state.apps) {
     body = loadingBlock(S.loadingRegistry);
   } else {
-    body = `<div id="list" data-rove="button[data-act=open], input[data-act=pick]" data-before="#q" aria-label="${S.homeTitle}"></div>`;
+    body = `<div id="list" data-rove="button[data-act=open], input[data-act=pick], [role=note][data-id]" data-before="#q" aria-label="${S.homeTitle}"></div>`;
   }
   return { html: `<div class="pws"><div class="stripbox">${storeStrip()}${helperStrip()}</div>${head}<div class="toolbar">${searchHtml}${sourceMenu()}${hiddenToggle}${sortMenu()}</div>
     <div class="stripbox">${ready ? programViews.summary() : ''}${packagesErrorLine()}${pickHint()}</div><div class="pbody ${side ? '' : 'solo'}"><div id="listcol">${body}</div>${side ? panelHtml() : ''}</div></div>`, bar: side ? '' : pickBar(), cls: 'fixed' };
@@ -3343,13 +3343,20 @@ const pickBar = () => {
 // A selection row is a label around its checkbox (no data-act on the label itself, or one click would fire twice).
 // Why a row cannot be ticked, or '': a program needs an uninstall command; a package is blocked when it is a framework or a part of Windows.
 const pickOff = (a) => (provOnly(a) ? S.pkgReasons.PROV_ONLY : a.package ? (a.hidden === 'framework' ? S.pkgReasons.PKG_FRAMEWORK : a.hidden === 'systemPackage' ? S.pkgReasons.PKG_SYSTEM : '') : a.uninstallString ? '' : S.pickNoCommand);
-const pickRow = (a, order) => `
-  <label class="prow" ${pickOff(a) ? `title="${esc(pickOff(a))}"` : ''}>
-    <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${order ? 'checked' : ''} ${pickOff(a) ? 'disabled' : ''}>
+const pickRow = (a, order) => {
+  const reason = pickOff(a), id = reason && encodeURIComponent(a.id);
+  // A disabled input stays out of the tab order. Its visible explanation takes the row's place for arrow navigation.
+  const blocked = reason ? `disabled aria-labelledby="pick-name-${id}" aria-describedby="pick-why-${id}"` : '';
+  const note = reason ? `role="note" data-id="${esc(a.id)}" aria-labelledby="pick-name-${id} pick-why-${id}"` : '';
+  return `
+  <label class="prow" ${reason ? `title="${esc(reason)}"` : ''}>
+    <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${order ? 'checked' : ''} ${blocked}>
     <span class="ordbadge ${order ? '' : 'off'}">${order ? `${order}<span class="sr"> ${S.orderOf}</span>` : ''}</span>
     ${appTile(a, 'sm')}
-    <span class="grow"><span class="nameline"><span class="name">${esc(a.displayName)}</span>${hiddenPill(a)}</span><span class="pub">${esc(listPublisher(a))}</span></span>
+    <span class="grow"><span class="nameline"><span class="name" ${reason ? `id="pick-name-${id}"` : ''}>${esc(a.displayName)}</span>${hiddenPill(a)}</span>
+      <span class="pub" ${note}>${reason ? `<span id="pick-why-${id}">${esc(reason)}</span> · ` : ''}${esc(listPublisher(a))}</span></span>
     <span class="colsize">${sizeBytes(a) != null ? fmtSize(sizeBytes(a)) : ''}</span></label>`;
+};
 
 // A package's launch error is a code (see pkgText); other errors are core texts.
 const reasonText = (r) => pkgText(r) || S.errors[r] || detailText(r);
@@ -4769,14 +4776,14 @@ const actions = {
   'update-confirm': (el) => installUpdate(el),
   'pick-start': () => {
     set({ pick: new Set() });
-    ($('#list [data-act="pick"][tabindex="0"]') || $('#q'))?.focus();
+    ($('#list [tabindex="0"]') || $('#q'))?.focus();
   },
   'more-menu': () => { if (!canNav()) return; set({ menu: state.menu === 'tools' ? false : 'tools' }); (state.menu ? $('#toolsmenu .menuitem:not(:disabled)') : $('#moremenu'))?.focus(); },
   'res-menu': () => { set({ menu: state.menu === 'result' ? false : 'result' }); (state.menu ? $('#resmenu .menuitem') : $('[data-act="res-menu"]'))?.focus(); },
   'source-menu': () => { set({ menu: state.menu === 'source' ? false : 'source' }); (state.menu ? $('#srcmenulist [aria-checked=true]') || $('#srcmenulist .menuitem') : $('#srcmenu'))?.focus(); },
   'sort-menu': () => { set({ menu: state.menu === 'sort' ? false : 'sort' }); (state.menu ? $('#sortmenulist [aria-checked=true]') || $('#sortmenulist .menuitem') : $('#sortmenu'))?.focus(); },
   'pick-cancel': () => {
-    const id = document.activeElement?.closest('#list [data-act="pick"]')?.dataset.id;
+    const id = document.activeElement?.closest('#list [data-id]')?.dataset.id;
     set({ pick: null });
     if (document.activeElement === document.body) {
       const row = id && $(`#list [data-act="open"][data-id="${CSS.escape(id)}"]`);

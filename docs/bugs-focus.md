@@ -33,3 +33,9 @@
 - Grant temporarily removed the focused button. Grant completion and revocation also replaced it with a different action. The settings fallback then focused the backup policy.
 - Keep the focused rights row available during startup and transfer focus to its enabled action as the state changes. Respect focus moved elsewhere before an answer.
 - The mock helper reproduced all three jumps in `focussb`. Grant, revoke and a delayed answer now leave focus on the intended control. No system rights are requested by this check.
+
+## 2026-12-29 — A blocked selection row only explained itself on hover
+
+- Windows exposed the reason on a parent group. Keyboard users skipped the disabled checkbox and could miss the explanation entirely.
+- Keep the native checkbox disabled. Link its name and reason to the visible text. The explanation is a note that participates in the same roving list, so arrows reach it without another Tab stop.
+- `keyssb` checks the linked name, visible reason, arrow navigation, refusal to toggle and return to the same program. Actual Narrator speech still needs a listening check.
