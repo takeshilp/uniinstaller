@@ -703,7 +703,8 @@ Section Install
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; Copy main executable
+  ; Stage the classic handler and the main executable.
+  !insertmacro UNIINSTALLER_MENU_INSTALL
   File "${MAINBINARYSRCPATH}"
 
   ; Copy resources
@@ -833,6 +834,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro UNIINSTALLER_MENU_UNLINK
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

@@ -7,19 +7,21 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 use windows::Win32::System::IO::CancelSynchronousIo;
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, WaitNamedPipeW,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetShellWindow, GetWindowThreadProcessId};
-use winreg::enums::{KEY_ALL_ACCESS, KEY_READ};
+use winreg::enums::{KEY_ALL_ACCESS, KEY_READ, KEY_SET_VALUE, RegType};
 
 /// The argument that carries a path from the menu.
 pub const OPEN_FLAG: &str = "--open-path";
@@ -28,9 +30,14 @@ pub const VERB_KEY: &str = "Uniinstaller";
 /// The text Explorer shows (a registry value, not page text: it is also an NSIS literal and a test keeps the two equal).
 // shortcut: the verb text is a Rust constant and an NSIS literal (a registry value, not page text, so not in ui/strings.js); a test keeps them equal, upgrade: none.
 pub const VERB_TEXT: &str = "Удалить через Uninstaller";
-/// The classes that carry the verb (lab probe S0, run 20261211-211626: exefile and lnkfile and Directory give one item on `.exe`, `.lnk` and folders,
-/// and a `.lnk` gets its own path; `exefile` alone shows the item on a `.lnk` too, with the target's path; `AppliesTo` hides it on the `.exe` itself).
-pub const PROGIDS: [&str; 3] = ["exefile", "lnkfile", "Directory"];
+/// Only shortcuts keep the single-selection command. Explorer can merge a shortcut's target verbs into its own menu.
+pub const STATIC_PROGID: &str = "lnkfile";
+/// Only these classes use the native menu handler. The installer removes the old static verbs here too.
+pub const HANDLER_PROGIDS: [&str; 2] = ["exefile", "Directory"];
+pub const PROGIDS: [&str; 3] = [HANDLER_PROGIDS[0], STATIC_PROGID, HANDLER_PROGIDS[1]];
+pub const MENU_CLSID: &str = "{b45f0d37-76ef-40ca-8cc8-d800e79d48e4}";
+pub const MENU_DLL: &str = "UninstallerMenu.dll";
+pub const MENU_DLL_UNTRUSTED: &str = "MENU_DLL_UNTRUSTED";
 /// The value in Tauri's product key that says the user turned the menu off.
 pub const MARKER: &str = "ExplorerMenu";
 /// `menu_set` refuses both ways from a portable copy (docs/portable.md): a verb pointing at a stick would dangle, and "off" would delete the keys of the installed copy.
@@ -311,9 +318,9 @@ pub fn shell_user_sid() -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MenuState {
-    /// Every verb key is there, in the shape we write, and runs this program file.
+    /// The shortcut command and both verified native handlers target this installation.
     On,
-    /// No verb key is there.
+    /// Neither current nor legacy entries remain.
     Off,
     /// Some keys are missing, or one has another shape or runs another file (a portable copy, an older install folder).
     Other,
@@ -328,30 +335,124 @@ fn verb_path(env: &Env, class: &str) -> RegPath {
     env.menu.classes.child(class).child("shell").child(VERB_KEY)
 }
 
-/// Read only single-selection verbs with a command of exactly the form `"<x>" --open-path "%1"`.
-fn command_exe(env: &Env, class: &str) -> Option<String> {
-    let path = verb_path(env, class);
-    let verb = registry::open(&path, KEY_READ).ok()?;
-    if registry::read_string(&verb, "MultiSelectModel", false)? != "Single" {
-        return None;
-    }
-    let k = registry::open(&path.child("command"), KEY_READ).ok()?;
-    let text = registry::read_string(&k, "", false)?;
-    let rest = text.strip_prefix('"')?;
-    let (exe, tail) = rest.split_once('"')?;
-    (!exe.is_empty() && tail == format!(" {OPEN_FLAG} \"%1\"")).then(|| exe.to_string())
+fn handler_path(env: &Env, class: &str) -> RegPath {
+    env.menu.classes.child(class).child("shellex").child("ContextMenuHandlers").child(VERB_KEY)
 }
 
-/// Reads the keys (read only). The program files are compared canonically: the installer writes `$INSTDIR` as it got it, and a junction, an 8.3 name or
-/// `subst` must not read as another program.
-pub fn menu_state(env: &Env, exe: &Path) -> MenuState {
-    let present: Vec<bool> = PROGIDS.iter().map(|c| registry::exists(&verb_path(env, c))).collect();
-    if present.iter().all(|p| !p) {
+fn clsid_path(env: &Env) -> RegPath {
+    env.menu.classes.child("CLSID").child(MENU_CLSID)
+}
+
+fn missing_key(p: &RegPath) -> bool {
+    matches!(registry::open(p, KEY_READ), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn unregistered(env: &Env) -> bool {
+    PROGIDS.iter().all(|c| missing_key(&verb_path(env, c)))
+        && HANDLER_PROGIDS.iter().all(|c| missing_key(&handler_path(env, c)))
+        && missing_key(&clsid_path(env).child("InprocServer32"))
+}
+
+// Explorer honors an explicit opt-out. A damaged or unreadable marker cannot prove the handler will run.
+fn marker_allows(env: &Env) -> bool {
+    match registry::read_value(&env.menu.marker, MARKER) {
+        Ok(v) => v.kind == RegType::REG_DWORD as u32 && v.data.len() == 4 && v.data != [0; 4],
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+// Never expand paths supplied by the registry. A malformed or inaccessible value cannot describe a working menu.
+fn menu_string(k: &winreg::RegKey, name: &str) -> Option<String> {
+    let v = k.get_raw_value(name).ok()?;
+    if !matches!(v.vtype, RegType::REG_SZ) || !v.bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    registry::raw_text(&v)
+}
+
+fn local_program(p: &Path) -> bool {
+    p.is_absolute() && paths::is_local_abs(p) && p.to_str().is_some_and(|s| !s.contains(['"', '\0']))
+        && !crate::who::device_like(p)
+        && !p.components().any(|c| matches!(c, std::path::Component::ParentDir)
+            || matches!(c, std::path::Component::Normal(s) if s.to_string_lossy().contains(':')))
+}
+
+// Only open the installed peer of this executable. Never load a DLL or inspect a module chosen by a registry value.
+// Hold the same read handle without write/delete sharing through registration and compare only the embedded image length.
+fn verified_install(exe: &Path, expected: &[u8]) -> Option<(PathBuf, File)> {
+    if expected.is_empty() || !local_program(exe) {
+        return None;
+    }
+    let exe = paths::canonical(exe).ok()?;
+    if !local_program(&exe) || paths::look_link(&exe) != paths::Look::File
+        || !exe.file_name()?.eq_ignore_ascii_case("uniinstaller.exe")
+        || crate::portable::location(&exe) != crate::portable::Location::Private {
+        return None;
+    }
+    let dll = exe.with_file_name(MENU_DLL);
+    let mut pin = File::options().read(true).share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_OPEN_NO_RECALL.0).open(&dll).ok()?;
+    let info = paths::info(&pin).ok()?;
+    let unsafe_attrs = paths::REPARSE_ATTR | 0x10 | 0x1000 | 0x40000 | 0x400000; // folder, offline, recall on open/data
+    if info.dwFileAttributes & unsafe_attrs != 0 || info.nNumberOfLinks != 1
+        || pin.metadata().ok()?.len() != expected.len() as u64
+        || paths::norm(&paths::final_path(&pin).ok()?) != paths::norm(&dll) {
+        return None;
+    }
+    // location checked the executable and its ancestors. Check the DLL's own ACL on the pinned handle.
+    let acl = crate::store::sd_report_handle(&pin).ok()?;
+    crate::portable::judge(&[(crate::portable::Role::File, acl)], &elevation::user_sid().ok()?).ok()?;
+    let mut buf = [0; 16384];
+    for chunk in expected.chunks(buf.len()) {
+        pin.read_exact(&mut buf[..chunk.len()]).ok()?;
+        if &buf[..chunk.len()] != chunk {
+            return None;
+        }
+    }
+    Some((exe, pin))
+}
+
+/// Read-only installer preflight. Use the same image and permission checks as Settings.
+pub fn menu_install_ready(exe: &Path, expected: &[u8]) -> bool {
+    // NSIS writes the supplied path verbatim. It must not publish a redirectable alias of a private path.
+    local_program(exe) && crate::portable::detect(exe).is_none()
+        && verified_install(exe, expected).is_some_and(|(resolved, _)| paths::norm(exe) == paths::norm(&resolved))
+}
+
+// NSIS may have used a junction, short name or SUBST path. The static verb and COM server must agree on one installation.
+fn registered(env: &Env, exe: &Path) -> Option<()> {
+    for class in HANDLER_PROGIDS {
+        let key = registry::open(&handler_path(env, class), KEY_READ).ok()?;
+        if !missing_key(&verb_path(env, class)) || menu_string(&key, "")? != MENU_CLSID {
+            return None;
+        }
+    }
+    let path = verb_path(env, STATIC_PROGID);
+    let verb = registry::open(&path, KEY_READ).ok()?;
+    let cmd = registry::open(&path.child("command"), KEY_READ).ok()?;
+    let text = menu_string(&cmd, "")?;
+    let (program, tail) = text.strip_prefix('"')?.split_once('"')?;
+    let candidate = Path::new(program);
+    let server = registry::open(&clsid_path(env).child("InprocServer32"), KEY_READ).ok()?;
+    (tail == format!(" {OPEN_FLAG} \"%1\"") && local_program(candidate)
+        && menu_string(&verb, "")? == VERB_TEXT
+        && menu_string(&verb, "Icon")? == format!("\"{program}\",0")
+        && menu_string(&verb, "MultiSelectModel")? == "Single"
+        && menu_string(&server, "ThreadingModel")? == "Apartment"
+        && menu_string(&server, "")? == candidate.with_file_name(MENU_DLL).to_str()?
+        && paths::norm(&paths::canonical(candidate.parent()?).ok()?) == paths::norm(exe.parent()?)
+        && paths::norm(&paths::canonical(candidate).ok()?) == paths::norm(exe)).then_some(())
+}
+
+/// Missing, stale, unreadable and unsafe partial installations need repair. Off means all owned entries are absent.
+pub fn menu_state(env: &Env, exe: &Path, expected: &[u8]) -> MenuState {
+    if unregistered(env) {
         return MenuState::Off;
     }
-    let mine = paths::canonical(exe).unwrap_or_else(|_| exe.to_path_buf());
-    let same = |c: &str| command_exe(env, c).is_some_and(|x| paths::norm(&paths::canonical(Path::new(&x)).unwrap_or_else(|_| PathBuf::from(&x))) == paths::norm(&mine));
-    if present.iter().all(|p| *p) && PROGIDS.iter().all(|c| same(c)) { MenuState::On } else { MenuState::Other }
+    match verified_install(exe, expected) {
+        Some((exe, _pin)) if marker_allows(env) && registered(env, &exe).is_some() => MenuState::On,
+        _ => MenuState::Other,
+    }
 }
 
 fn ignore_missing(r: std::io::Result<()>) -> Result<()> {
@@ -361,35 +462,64 @@ fn ignore_missing(r: std::io::Result<()>) -> Result<()> {
     }
 }
 
-/// Turns the menu on (writes every verb key and clears the marker; repairs `Other`) or off (deletes the verb keys, marker = 0). `exe` is this program
-/// file: absolute, valid Unicode, no quote. The write is guarded like every destructive flow (a debug build outside a sandbox refuses). Returns the
-/// state read back.
-// shortcut: the empty parent keys a first write created (HKCU\Software\Classes\exefile, ...\shell) stay after off and after uninstall, upgrade: delete them only with a record that we created them.
-pub fn menu_set(env: &Env, exe: &Path, on: bool) -> Result<MenuState> {
+/// Repair/install one static command and two native handlers or remove only our registrations. Off also works after DLL loss.
+pub fn menu_set(env: &Env, exe: &Path, on: bool, expected: &[u8]) -> Result<MenuState> {
     ops::guard(env)?;
+    if !local_program(exe) {
+        return Err(Error("the program file path cannot go into a menu command".into()));
+    }
     if crate::portable::detect(exe).is_some() {
         return Err(Error(MENU_PORTABLE.into()));
     }
+    let clsid = clsid_path(env);
+    let server = clsid.child("InprocServer32");
     if on {
-        let text = exe.to_str().filter(|t| !t.contains('"') && paths::is_local_abs(exe)).ok_or_else(|| Error("the program file path cannot go into a menu command".into()))?;
-        for class in PROGIDS {
-            let p = verb_path(env, class);
-            let k = registry::create(&p, KEY_ALL_ACCESS)?;
-            registry::set_string(&k, "", VERB_TEXT, false)?;
-            registry::set_string(&k, "Icon", &format!("\"{text}\",0"), false)?;
-            registry::set_string(&k, "MultiSelectModel", "Single", false)?;
-            registry::set_string(&registry::create(&p.child("command"), KEY_ALL_ACCESS)?, "", &command(exe), false)?;
+        let (exe, _pin) = verified_install(exe, expected).ok_or_else(|| Error(MENU_DLL_UNTRUSTED.into()))?;
+        let marker = match registry::open(&env.menu.marker, KEY_READ | KEY_SET_VALUE) {
+            Ok(k) => Some(k),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let dll = exe.with_file_name(MENU_DLL);
+        let com = registry::create(&server, KEY_ALL_ACCESS)?;
+        registry::set_string(&com, "ThreadingModel", "Apartment", false)?;
+        registry::set_string(&com, "", dll.to_str().ok_or(MENU_DLL_UNTRUSTED)?, false)?;
+        let p = verb_path(env, STATIC_PROGID);
+        let k = registry::create(&p, KEY_ALL_ACCESS)?;
+        registry::set_string(&k, "", VERB_TEXT, false)?;
+        registry::set_string(&k, "Icon", &format!("\"{}\",0", exe.display()), false)?;
+        registry::set_string(&k, "MultiSelectModel", "Single", false)?;
+        registry::set_string(&registry::create(&p.child("command"), KEY_ALL_ACCESS)?, "", &command(&exe), false)?;
+        for class in HANDLER_PROGIDS {
+            ignore_missing(registry::delete_key(&verb_path(env, class)))?;
+            registry::set_string(&registry::create(&handler_path(env, class), KEY_ALL_ACCESS)?, "", MENU_CLSID, false)?;
         }
-        if let Ok(k) = registry::open(&env.menu.marker, KEY_ALL_ACCESS) {
+        registered(env, &exe).ok_or_else(|| Error("cannot verify the Explorer menu".into()))?;
+        if let Some(k) = marker {
             ignore_missing(k.delete_value(MARKER))?;
         }
+        if !marker_allows(env) {
+            return Err(Error("cannot verify the Explorer menu preference".into()));
+        }
+        Ok(MenuState::On)
     } else {
+        let marker = registry::create(&env.menu.marker, KEY_SET_VALUE)?;
         for class in PROGIDS {
             ignore_missing(registry::delete_key(&verb_path(env, class)))?;
         }
-        registry::set_dword(&registry::create(&env.menu.marker, KEY_ALL_ACCESS)?, MARKER, 0)?;
+        for class in HANDLER_PROGIDS {
+            ignore_missing(registry::delete_key(&handler_path(env, class)))?;
+        }
+        ignore_missing(registry::delete_key(&server))?;
+        if !missing_key(&clsid) && registry::is_empty(&clsid)? {
+            ignore_missing(registry::delete_key(&clsid))?;
+        }
+        if !unregistered(env) {
+            return Err(Error("cannot verify removal of the Explorer menu".into()));
+        }
+        registry::set_dword(&marker, MARKER, 0)?;
+        Ok(MenuState::Off)
     }
-    Ok(menu_state(env, exe))
 }
 
 #[cfg(test)]

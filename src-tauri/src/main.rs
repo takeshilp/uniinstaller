@@ -619,10 +619,13 @@ fn menu_why(env: &Env, portable: &Portable) -> Option<&'static str> {
     None
 }
 
+// Compare without loading the on-disk module. Portable copies cannot register it.
+static MENU_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/UninstallerMenu.dll"));
+
 fn menu_info(env: &Env, portable: &Portable) -> Res<MenuInfo> {
     let why = menu_why(env, portable);
     Ok(MenuInfo {
-        state: open::menu_state(env, &menu_exe()?),
+        state: open::menu_state(env, &menu_exe()?, MENU_IMAGE),
         can: why.is_none(),
         why,
     })
@@ -655,7 +658,12 @@ async fn explorer_menu_set(
     let portable = portable.inner().clone();
     blocking(move || {
         menu_write_guard(&env, &portable)?;
-        s(open::menu_set(&env, &menu_exe()?, on))?;
+        s(open::menu_set(&env, &menu_exe()?, on, MENU_IMAGE))?;
+        if !env.sandbox {
+            use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+            // No item pointers are required for an association change. Never signal Explorer in fixture mode.
+            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        }
         menu_info(&env, &portable)
     })
     .await
@@ -2271,6 +2279,13 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "--sig-worker") {
         std::process::exit(args.get(2).and_then(|a| a.to_str()).map_or(4, uni_core::sig::worker_main));
     }
+    // The installer runs a private copy. Check the installed files and ACLs before exposing a DLL to the shell.
+    // No registry writes, no window, no loading the installed image and no search in the target directory.
+    if args.get(1).is_some_and(|a| a == "--check-menu-install") {
+        elevation::system32_dlls_only();
+        let ok = args.len() == 3 && open::menu_install_ready(std::path::Path::new(&args[2]), MENU_IMAGE);
+        std::process::exit(if ok { 0 } else { 4 });
+    }
     // The uninstaller's cleanup (src-tauri/nsis/hooks.nsh, docs/signatures.md): removes the per-user AppContainer profile of the signature worker by its fixed name,
     // and nothing else. No window, no state.
     if args.get(1).is_some_and(|a| a == "--remove-sig-container") {
@@ -2870,6 +2885,13 @@ mod tests {
         assert_eq!(conf["identifier"], uni_core::env::APP_IDENTIFIER);
     }
 
+    // Only synthetic DROPFILES, command lines and state. No COM registration or process launch from the handler.
+    #[test]
+    fn native_menu_selection_and_invocation() {
+        let test = concat!(env!("OUT_DIR"), "/menu_test.exe");
+        assert!(std::process::Command::new(test).status().expect("native menu test executable").success());
+    }
+
     /// The NSIS hooks write the Explorer menu keys the core reads (docs/explorer-menu.md): the same text, key names, values, command and marker, and the
     /// product key they read the marker from is the one the core writes it to (the template keeps the installed identity independent of the display name).
     #[test]
@@ -2891,11 +2913,30 @@ mod tests {
         }
         assert_eq!(open::VERB_KEY, "Uniinstaller");
         assert!(hooks.contains(&format!("shell\\{}", open::VERB_KEY)));
+        let handler = include_str!("../shell/menu.cpp");
+        for name in [open::VERB_TEXT, open::VERB_KEY, open::MENU_DLL, open::MENU_CLSID] {
+            assert!(handler.contains(name) && hooks.contains(name), "the menu contract differs for {name}");
+        }
+        assert_eq!(open::STATIC_PROGID, "lnkfile");
+        assert!(hooks.contains(&format!("UNIINSTALLER_MENU_WRITE \"{}\"", open::STATIC_PROGID)));
+        assert_eq!(hooks.matches("UNIINSTALLER_MENU_WRITE \"").count(), 1);
         for class in open::PROGIDS {
-            assert!(hooks.contains(&format!("UNIINSTALLER_MENU_WRITE \"{class}\"")), "{class} is written");
             assert!(hooks.contains(&format!("UNIINSTALLER_MENU_DELETE \"{class}\"")), "{class} is deleted");
         }
-        assert_eq!(hooks.matches("UNIINSTALLER_MENU_WRITE \"").count(), open::PROGIDS.len(), "no class beyond the core's set");
+        for class in open::HANDLER_PROGIDS {
+            assert!(hooks.contains(&format!("UNIINSTALLER_HANDLER_WRITE \"{class}\"")));
+            assert!(hooks.contains(&format!("UNIINSTALLER_HANDLER_DELETE \"{class}\"")));
+            assert!(handler.contains(&format!(r"Software\Classes\{class}\shellex\ContextMenuHandlers\{}", open::VERB_KEY)));
+        }
+        assert_eq!(hooks.matches("UNIINSTALLER_HANDLER_WRITE \"").count(), open::HANDLER_PROGIDS.len());
+        assert!(hooks.contains(r"Software\Classes\${CLASS}\shellex\ContextMenuHandlers\Uniinstaller"));
+        assert!(hooks.contains(r#""ThreadingModel" "Apartment""#));
+        assert!(hooks.contains(r#"DeleteRegKey /ifempty HKCU "${MENU_COM}""#));
+        assert!(hooks.contains(r#"File "/oname=$PLUGINSDIR\${MENU_MODULE}" "${MENU_SOURCE}""#));
+        assert!(MENU_IMAGE.starts_with(b"MZ"));
+        let check = hooks.find("--check-menu-install").unwrap();
+        assert!(check < hooks.find("UNIINSTALLER_HANDLER_WRITE \"").unwrap());
+        assert!(hooks.contains(r#"File "/oname=$PLUGINSDIR\verify-menu.exe" "${MAINBINARYSRCPATH}""#));
         assert!(!hooks.contains("HKLM") && !hooks.contains("SHCTX"), "per user only");
         assert!(!hooks.contains("DeleteRegValue") && !hooks.contains("WriteRegDWORD"), "the marker is never touched by the installer");
 

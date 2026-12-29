@@ -12,6 +12,29 @@ $script:Shared = 'C:\PortShared\Uni'
 $script:Private = 'C:\Users\WDAGUtilityAccount\PortPrivate\Uni'
 $script:RO = 'C:\Program Files\PortRO\Uni'
 
+# A portable launch must not install a shell action or change the user's opt-out.
+function Assert-NoPortableMenu {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
+    try {
+        $paths = @('Software\Classes\CLSID\{b45f0d37-76ef-40ca-8cc8-d800e79d48e4}')
+        foreach ($c in 'exefile', 'lnkfile', 'Directory') {
+            $paths += "Software\Classes\$c\shell\Uniinstaller", "Software\Classes\$c\shellex\ContextMenuHandlers\Uniinstaller"
+        }
+        foreach ($path in $paths) {
+            $key = $base.OpenSubKey($path)
+            if ($key) { $key.Close(); throw "portable registered $path" }
+        }
+        $product = $base.OpenSubKey('Software\github\Uniinstaller')
+        if ($product) {
+            try { if ($null -ne $product.GetValue('ExplorerMenu', $null)) { throw 'portable wrote the menu marker' } }
+            finally { $product.Close() }
+        }
+    } finally { $base.Close() }
+    foreach ($path in $script:Private, $script:Shared, $script:RO) {
+        if (Test-Path -LiteralPath "$path\UninstallerMenu.dll") { throw "portable installed a menu DLL under $path" }
+    }
+}
+
 function New-Copy([string]$Dir) {
     New-Item $Dir -ItemType Directory -Force | Out-Null
     Copy-Item "$bin\uniinstaller-release.exe" "$Dir\uniinstaller.exe" -Force
@@ -33,33 +56,8 @@ function Invoke-MediumCmd([string]$Name, [string]$Line, [int]$Seconds = 90) {
     [ordered]@{ finished = $finished; code = $code; text = [string]$text }
 }
 
-# The Windows Sandbox image gives Authenticated Users 0x1301bf (DELETE included) on the folder C:\ itself; a real Windows gives them only FILE_ADD_SUBDIRECTORY (0x4)
-# there (measured on the owner's machine, docs/portable.md). The location rule is not loosened for the guest: this step puts the guest's C:\ DACL to the Windows
-# default instead. SetFileSecurityW changes only that folder's DACL and never propagates to the tree (Set-Acl, icacls and SetNamedSecurityInfo do), and every other
-# ACE (the AppContainer ACE, Administrators, SYSTEM, Users, all inherit-only ones) is kept as it is. The SDDL before and after goes to files.
-function Set-RootDefaultDacl {
-    if (-not ('LabSec.Native' -as [type])) {
-        Add-Type -Namespace LabSec -Name Native -MemberDefinition '[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool SetFileSecurityW(string file, uint info, byte[] sd);'
-    }
-    $before = (Get-Acl -LiteralPath 'C:\').GetSecurityDescriptorSddlForm('Access')
-    Set-Content "$out\port-root-before.txt" $before -Encoding ascii
-    $sd = New-Object Security.AccessControl.RawSecurityDescriptor ($before)
-    $changed = 0
-    foreach ($ace in $sd.DiscretionaryAcl) {
-        if ($ace.SecurityIdentifier.Value -eq 'S-1-5-11' -and [int]$ace.AceFlags -eq 0 -and $ace.AccessMask -eq 0x1301bf) { $ace.AccessMask = 0x4; $changed++ }
-    }
-    if ($changed) {
-        $bytes = New-Object byte[] $sd.BinaryLength
-        $sd.GetBinaryForm($bytes, 0)
-        if (-not [LabSec.Native]::SetFileSecurityW('C:\', 4, $bytes)) { throw "SetFileSecurityW failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
-    }
-    $after = (Get-Acl -LiteralPath 'C:\').GetSecurityDescriptorSddlForm('Access')
-    Set-Content "$out\port-root-after.txt" $after -Encoding ascii
-    Step "portable C:\ DACL: $changed Authenticated Users ACE(s) changed; before $before; after $after"
-    return [ordered]@{ changed = $changed; before = $before; after = $after }
-}
-
 function Invoke-Portable {
+    . "$lab\guest\private-location.ps1"
     $root = Set-RootDefaultDacl
     Test-Row '0a the guest C:\ DACL is the Windows default (Authenticated Users 0x4 on the folder itself)' {
         $left = @((New-Object Security.AccessControl.RawSecurityDescriptor ($root.after)).DiscretionaryAcl | Where-Object { $_.SecurityIdentifier.Value -eq 'S-1-5-11' -and [int]$_.AceFlags -eq 0 -and $_.AccessMask -eq 0x1301bf }).Count
@@ -123,6 +121,7 @@ function Invoke-Portable {
         } finally { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }
     }
     Test-Row '2b private folder: the page loaded and only the portable profile exists' {
+        Assert-NoPortableMenu
         $profile = Test-Path "$script:Private\portable-data\webview\EBWebView" -PathType Container
         $local = Test-Path "$env:LOCALAPPDATA\io.github.takeshilp.uniinstaller"
         $roaming = Test-Path "$env:APPDATA\io.github.takeshilp.uniinstaller"
@@ -136,6 +135,7 @@ function Invoke-Portable {
         for ($i = 0; $i -lt 30 -and -not $seen; $i++) { Start-Sleep 1; $seen = @(Get-LabLog $procId | Where-Object { $_ -like '*portable refused: readonly*' }).Count -gt 0 }
         $stuck = Test-Alive $procId   # the box waits for a click
         Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+        Assert-NoPortableMenu
         $made = Test-Path "$script:RO\portable-data"
         [ordered]@{ ok = ($seen -and -not $made); detail = "lab log line=$seen box still open=$stuck portable-data=$made" }
     }

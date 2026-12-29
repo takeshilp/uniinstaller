@@ -4330,6 +4330,7 @@ name = "uniinstaller"
 version = "0.24.0"
 dependencies = [
  "base64 0.23.1",
+ "cc",
  "serde",
  "serde_json",
  "tauri",

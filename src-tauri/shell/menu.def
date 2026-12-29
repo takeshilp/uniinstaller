@@ -1,0 +1,4 @@
+LIBRARY UninstallerMenu
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

@@ -38,7 +38,7 @@ The baseline is the [Tauri Windows installer template](https://v2.tauri.app/dist
 in `tauri-bundler` 2.10.5, used by `@tauri-apps/cli` 2.12.5. The upstream file
 `src/bundle/windows/nsis/installer.nsi` has SHA-256 `d00089d3b1a2c4a30d7b6e098079100cb8f25e980f84d4515aca4597b95e967d`.
 Keep the [MIT notice](../src-tauri/nsis/LICENSE-MIT). When the CLI changes, compare its bundled template and
-`utils.nsh` with the baseline, port the small identity and shortcut changes, check the generated script
+`utils.nsh` with the baseline, port the identity, shortcut and [classic handler](explorer-menu.md#current-registration) changes, check the generated script
 and rebuild both packages. Retain the UTF-8 BOM in `hooks.nsh` for Cyrillic strings.
 
 ## Verification

@@ -6,11 +6,11 @@ a card, an answer screen, or the forced-removal confirmation bound by `finder_fo
 Stage 2 (`IExplorerCommand` in a signed sparse package, the top-level Windows 11 menu) is out: it waits for the owner's signing decision (docs/next-plan.md, owner decisions).
 
 Code: `crates/core/src/open.rs` (command line, frame, peer check, server, client, verb keys), `src-tauri/src/finder.rs` (`store`, `accept`, `on_open`, `OpenPending`),
-`src-tauri/src/main.rs` (`main` order, `explorer_menu`, `explorer_menu_set`), `src-tauri/nsis/hooks.nsh` (installer), `ui/app.js` (settings group, `finder-open`).
+`src-tauri/src/main.rs` (`main` order, `explorer_menu`, `explorer_menu_set`), `src-tauri/nsis/hooks.nsh` (installer), `src-tauri/shell/menu.cpp` (classic handler), `ui/app.js` (settings group, `finder-open`).
 Tests: `crates/core/tests/open.rs`, the unit tests of `open.rs`, `crates/core/tests/finder.rs`, `src-tauri` (`nsis_hooks_match_the_core`, the finder store test), harness self-tests
 `menusb` and `findersb`. Lab: scenarios `menu-probe` (S0) and `own-menu`.
 
-## S0 result: the key set (lab run 20261211-211626, PASS)
+## Historical S0 result for static verbs (lab run 20261211-211626, PASS)
 `menu-probe` writes probe verbs under the guest's own `HKCU\Software\Classes` and reads the menu the way Explorer builds it (`Shell.Application` `Verbs()`), then runs
 each verb with `DoIt()` and records the `%1` it got. Four key sets, items `.exe`, `.lnk` (to that exe), a folder and odd names:
 
@@ -34,30 +34,61 @@ no `lnkfile\shell`, `Directory\shell` = `cmd, find, Powershell, UpdateEncryption
 - `Icon` quoting is not observable through `Verbs()`: `"<exe>",0` is written as every installer writes it; the owner's check looks at the icon.
 Probe quirk: `DoIt()` runs the command with the caller's token; every line of `probe-hits.txt` was written by a `cmd` child.
 
-## The keys
-Per class `<class>\shell\Uniinstaller` under `HKCU\Software\Classes` (the 64-bit view; HKCU `Software\Classes` is one key for both views):
-`(default)` = `Удалить через Uninstaller` (`VERB_TEXT`), `Icon` = `"<exe>",0`, `MultiSelectModel` = `Single`, and `command\(default)` = `"<exe>" --open-path "%1"`.
-The verb text is a Rust constant and an NSIS literal; a test (`nsis_hooks_match_the_core`) keeps them equal (it is a registry value, not page text, so it is not in `ui/strings.js`).
+## Current registration
 
-States (`open::menu_state`, read only): `On` = all three keys exist, each has `MultiSelectModel=Single`,
-every command has exactly the shape `"<x>" --open-path "%1"` and `<x>` is this program file;
-`Off` = none exists; `Other` = anything else (a key missing, another shape, another file: a portable copy, an older install folder). Files are compared canonically
-(`paths::canonical`, lower case): NSIS writes `$INSTDIR` as it got it, and a junction, an 8.3 name or `subst` must not read as `Other`.
-`open::menu_set(env, exe, on)`: `ops::guard(env)` first (a debug build outside a sandbox refuses, and so does an elevated process without the protected store); `exe` must be absolute,
-valid Unicode and have no `"`. On writes all keys (idempotent, it repairs `Other`) and deletes the marker value; Off deletes the three verb keys (missing is fine) and writes the marker.
-Parent keys (`exefile`, `shell`) are never deleted. The sandbox places are `MenuClasses` and `MenuMarker` under the test key (`Env.menu`).
+The S0 table is the historical static baseline. Z2-04 found that a selection beginning with a shortcut can
+also receive the target's single-item verbs. The current build keeps the shortcut's own verb and uses one
+classic x64 handler for executables and directories. No top-level Windows 11 command is installed.
+
+All registrations are per user in the 64-bit view of `HKCU\Software\Classes`. The CLSID is
+`{b45f0d37-76ef-40ca-8cc8-d800e79d48e4}`.
+
+- `lnkfile\shell\Uniinstaller` has caption `Удалить через Uninstaller`, `Icon` set to `"<exe>",0`,
+  `MultiSelectModel` set to `Single` and `command` set to `"<exe>" --open-path "%1"`.
+- `exefile` and `Directory` use `shellex\ContextMenuHandlers\Uniinstaller` with the CLSID as their default
+  string. Both legacy `shell\Uniinstaller` keys are removed on migration.
+- `CLSID\<id>\InprocServer32` contains the absolute, unquoted path to `UninstallerMenu.dll` beside
+  `uniinstaller.exe` and `ThreadingModel` set to `Apartment`. No machine registration or self-registration.
+- `src-tauri/shell/menu.cpp` implements `IShellExtInit` and `IContextMenu`. It accepts one bounded UTF-16
+  path from `CF_HDROP` and ignores requests for shortcut target verbs (`CMF_VERBSONLY`), default-only
+  lookups and no-verb requests. The shell thread never resolves the selected item or runs a removal.
+- A click consumes one offer, rechecks both class keys, server path, apartment, marker and registration
+  timestamp, and requires a non-impersonating medium-integrity user. Only a sibling ordinary executable can
+  be passed to `CreateProcessW`, with an explicit application name, fixed working directory and one quoted path.
+  An already open menu cannot reuse its offer after the registration changes. No command interpreter is involved.
+
+`open::menu_state` reports `On` for the complete matching registration, `Off` when all owned entries are
+absent and `Other` for a partial, unreadable, stale or mismatched registration. `open::menu_set` first calls
+`ops::guard` and rejects portable mode. Enabling checks the executable, parent chain and module ACLs, pins a
+regular single-link module without write/delete sharing and compares the entire file against the embedded image.
+It repairs the keys and clears the marker only after verification. Disabling works even if the image is missing.
+It deletes the owned keys and leaves the parent CLSID if it contains other data. The real GUI notifies the
+shell of successful changes. Test keys live under `Env.menu`, with no notification to the host shell.
 
 ## The off marker and the update paths
-`ExplorerMenu` = DWORD 0 lives in `HKCU\Software\github\Uniinstaller`. The [NSIS template](windows-identity.md) builds
-`MANUPRODUCTKEY` from the second identifier segment (`github`) and the original `INSTALLIDENTITY`. A Rust test binds this path to the core. On = the verb keys exist (no marker). Off = keys deleted and marker 0. Our NSIS script never touches the marker;
-Tauri removes the key only with the "delete app data" box (`$DeleteAppDataCheckboxState = 1`, never set by a silent uninstall). So:
-- auto update (`/UPDATE`): `POSTUNINSTALL` keeps the keys (`$UpdateMode = 1`), `POSTINSTALL` rewrites them unless the marker is 0 (the path may have changed);
-- manual upgrade with "uninstall first" (old `uninstall.exe` without `/UPDATE`): the keys are deleted, the new install rewrites them unless the marker is 0;
-- a silent full uninstall plus reinstall keeps "off"; only a full uninstall with "delete app data" forgets it;
-- users updating from 0.5 get the menu (no marker: written at install);
-- `hooks.nsh` is UTF-8 with a BOM (NSIS reads the Cyrillic text so), starts with an `!error` unless `INSTALLMODE` is `currentUser` (it writes HKCU only), and has no `Var`, no `PREINSTALL`.
-`tauri.conf.json`: `bundle.windows.nsis.installerHooks = "nsis/hooks.nsh"`. The generated `installer.nsi` includes it; the test also checks the config has `installMode: currentUser`, no `publisher`
-(a publisher would change `MANUFACTURER` and so the marker's key) and the `github` identifier segment.
+
+`ExplorerMenu` is a DWORD under `HKCU\Software\github\Uniinstaller`. Zero persists across manual and automatic
+updates, silent uninstall and reinstall. The [installer identity](windows-identity.md) stays the same. The
+installer never writes the marker. Only the explicit app-data cleanup removes the product key. A missing
+marker or nonzero DWORD permits setup. A malformed or inaccessible value prevents registration.
+
+1. `src-tauri/build.rs` uses MSVC and the Windows SDK for the DLL and the synthetic native test. The app
+   embeds the image as a verification reference. NSIS also packages a standalone copy. The portable ZIP
+   contains only the GUI, CLI and empty `portable` marker.
+2. NSIS copies the DLL without replacing a foreign file. It records the exact path and volume/file ID in
+   the original uninstall key. A private, temporary copy of the bundled GUI runs `--check-menu-install`.
+   It verifies the installed location and image without loading the module, creating a profile or opening a
+   window. An unsafe or redirected location and a mismatched image leave the application without a menu.
+3. Setup checks the path, attributes and recorded identity before requesting removal by handle. When
+   Windows refuses to delete a mapped image, setup renames that same object to a unique temporary name
+   without replacing anything. It prefers the private installer temp directory and can use the install
+   directory on the original volume. The new image can take the original name while old menus are stale.
+   After notifying the shell, setup retries deletion on the retained handle for up to five seconds.
+   A longer hold can leave an unregistered `UninstallerMenu-<GUID>.tmp`. Setup never stops Explorer,
+   scans temporary directories or schedules cleanup at logon or reboot.
+4. An explicit `uninstall.exe /UPDATE` keeps the keys for the next install. Full removal unregisters the
+   handler, retires the owned image and leaves unrelated replacements, neighboring keys and user choices
+   alone. The tests bind the registration contract to `hooks.nsh` and the 64-bit per-user template.
 
 ## The command line and the hand-off
 `main` handles non-window modes first, checks the environment and parses `open_values(args_os)`. `open::route` claims
@@ -148,13 +179,16 @@ tests outside the sandbox roots.
   tab, page reload and a clean start. A real signed update and the Windows Sandbox installer flow remain release checks.
 - Harness: `menusb` (10 checks: the group, off and on, a refusal, `Other` and the fix button, no rights) and `findersb` (+3: open on the list maps, open on a card toasts and forgets, open while the picker
   runs shows the busy toast); shots `popmenu`, `popmenuother`, `popmenuacct`, `popmenudebug`, `finderopensb`.
-- Not run by an agent: the lab scenario `own-menu` and the owner's checks below.
+- `native_menu_selection_and_invocation` runs the MSVC synthetic tests for drop bounds, menu flags, token policy, argument handling and stale offers.
+- Physical clicks, appearance and consent prompts remain [owner checks](manual-checks.md).
 
 ## Lab
 - `menu-probe` (S0, above): `lab/guest/menu-probe.ps1`, analyzer rule 31.
 - `own-menu`: `lab/build.ps1 -OwnSetup` (lab.ps1 passes it when the scenario is run) builds the product's own installer with `npm.cmd run tauri build -- --bundles nsis --config target\lab\tauri-lab.json`
   (`createUpdaterArtifacts: false`, so no signing key; any `TAURI_SIGNING_PRIVATE_KEY*` is removed from the process environment; the script never reads `~/.tauri`) into `target\lab\build\own-setup.exe`.
-  `lab/guest/own-menu.ps1` (analyzer rule 32) runs it in the guest: (1) `/S` writes the key set (values, command) and the shell shows one item on `.exe`, `.lnk` and a folder; (2) off as the GUI does it, then
+  `lab/guest/own-menu.ps1` (analyzer rule 32) runs it in the guest. The guarded `private-location.ps1` fixture
+  records the original and resulting system drive ACL in that VM. (1) `/S` writes the keys. A fresh medium-integrity
+  x64 STA under the same user checks the module, four single selections and nine groups. (2) Off as in the GUI, then
   `/S /UPDATE`: still off; (3) `uninstall.exe /S _?=<dir>` keeps the marker and a reinstall stays off; (3b) a second `/S` over the install (the manual upgrade path) stays off; (4) no marker and a command pointing at
   `C:\nowhere.exe`, `/S /UPDATE` rewrites every key; (5) the first window serves the `high` pipe, `uniinstaller.exe --open-path "C:\probe\x.exe"` exits 0 within 5 s and no new process remains, the same with a Cyrillic name;
   (6) `uninstall.exe /S /UPDATE` keeps the keys, `/S` installs again, `uninstall.exe /S` removes the key set and nothing else of ours under `shell`. Only the windows the step started are stopped, by pid.

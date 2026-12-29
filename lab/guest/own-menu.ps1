@@ -3,54 +3,90 @@
 # registry and of the shell menu, that the verb keys are written, kept, removed and never resurrected against the user's "off" across the update paths,
 # then that a second process hands its path to the first window. Output: own-menu.json (one row per step: name, ok, detail). Nothing here touches the host.
 
+param([string]$SelectionSid)
+
 $script:Setup = "$bin\own-setup.exe"
 $script:Dir = "$env:LOCALAPPDATA\Uniinstaller"
 $script:Exe = "$script:Dir\uniinstaller.exe"
 $script:Classes = 'exefile', 'lnkfile', 'Directory'
+$script:MenuDll = "$script:Dir\UninstallerMenu.dll"
+$script:MenuClass = '{b45f0d37-76ef-40ca-8cc8-d800e79d48e4}'
+$script:ComKey = "Software\Classes\CLSID\$script:MenuClass"
+$script:MenuDigest = $null
+$script:StaticKeys = @($script:Classes | ForEach-Object { "Software\Classes\$_\shell\Uniinstaller" })
+$script:HandlerKeys = @('exefile', 'Directory' | ForEach-Object { "Software\Classes\$_\shellex\ContextMenuHandlers\Uniinstaller" })
+$script:LinkHandler = 'Software\Classes\lnkfile\shellex\ContextMenuHandlers\Uniinstaller'
+$script:MenuKeys = $script:StaticKeys + $script:HandlerKeys + $script:LinkHandler + $script:ComKey
+$script:Singles = [ordered]@{ exe = 'x.exe'; lnk = 'x.lnk'; dir = 'fold'; dirLink = 'fold.lnk' }
+$script:Groups = [ordered]@{
+    exeLinks = 'lnk', 'lnk'; folderLinks = 'dirLink', 'dirLink'; mixedLinks = 'lnk', 'dirLink'
+    executables = 'exe', 'exe'; folders = 'dir', 'dir'; mixedTargets = 'exe', 'dir'
+    exeAndLink = 'exe', 'lnk'; folderAndLink = 'dir', 'dirLink'; mixedAll = 'exe', 'dir', 'lnk', 'dirLink'
+}
+$script:Pids = @()
 $script:VerbText = [regex]::Unescape('\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 Uninstaller')
 $script:ScenarioName = 'own-menu'
 $script:Started = @()
 
-function Open-Hkcu([string]$Sub) { [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64').OpenSubKey($Sub) }
-
-# What the guest finds in one class: the values of the verb key and of its command, or $null when the key is not there.
-function Get-VerbKey([string]$Class) {
-    $k = Open-Hkcu "Software\Classes\$Class\shell\Uniinstaller"
-    if (-not $k) { return $null }
-    $c = $k.OpenSubKey('command')
-    $r = [ordered]@{ text = $k.GetValue(''); icon = $k.GetValue('Icon'); multi = $k.GetValue('MultiSelectModel'); command = $(if ($c) { $c.GetValue('') } else { $null }) }
-    if ($c) { $c.Close() }
+function Open-Hkcu([string]$Sub) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
+    try { $base.OpenSubKey($Sub) } finally { $base.Close() }
+}
+function Test-HkcuKey([string]$Sub) {
+    $k = Open-Hkcu $Sub
+    if (-not $k) { return $false }
     $k.Close()
-    $r
+    $true
+}
+function Test-StringValue($Key, [string]$Name, [string]$Expected) {
+    if (-not $Key) { return $false }
+    $raw = $Key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+    $null -ne $raw -and $Key.GetValueKind($Name) -eq 'String' -and $raw -ceq $Expected
 }
 function Get-Marker {
     $k = Open-Hkcu 'Software\github\Uniinstaller'
     if (-not $k) { return $null }
-    $v = $k.GetValue('ExplorerMenu', $null)
-    $k.Close()
-    $v
+    try {
+        $v = $k.GetValue('ExplorerMenu', $null)
+        if ($null -ne $v -and $k.GetValueKind('ExplorerMenu') -ne 'DWord') { throw 'wrong marker type' }
+        $v
+    } finally { $k.Close() }
 }
 function Test-KeysOn {
-    $want = "`"$script:Exe`" --open-path `"%1`""
     $bad = @()
-    foreach ($c in $script:Classes) {
-        $v = Get-VerbKey $c
-        if (-not $v) { $bad += "$c missing"; continue }
-        if ($v.text -ne $script:VerbText) { $bad += "$c text" }
-        if ($v.multi -ne 'Single') { $bad += "$c multi=$($v.multi)" }
-        if ($v.icon -ne "`"$script:Exe`",0") { $bad += "$c icon=$($v.icon)" }
-        if ($v.command -ne $want) { $bad += "$c command=$($v.command)" }
+    $k = Open-Hkcu 'Software\Classes\lnkfile\shell\Uniinstaller'
+    $cmd = if ($k) { $k.OpenSubKey('command') }
+    try {
+        if (-not (Test-StringValue $k '' $script:VerbText)) { $bad += 'lnkfile text' }
+        if (-not (Test-StringValue $k 'MultiSelectModel' 'Single')) { $bad += 'lnkfile multi' }
+        if (-not (Test-StringValue $k 'Icon' ('"' + $script:Exe + '",0'))) { $bad += 'lnkfile icon' }
+        if (-not (Test-StringValue $cmd '' ('"' + $script:Exe + '" --open-path "%1"'))) { $bad += 'lnkfile command' }
+    } finally { if ($cmd) { $cmd.Close() }; if ($k) { $k.Close() } }
+    foreach ($c in 'exefile', 'Directory') {
+        if (Test-HkcuKey "Software\Classes\$c\shell\Uniinstaller") { $bad += "$c stale static verb" }
     }
+    if (Test-HkcuKey $script:LinkHandler) { $bad += 'unexpected lnkfile handler' }
+    foreach ($path in $script:HandlerKeys) {
+        $k = Open-Hkcu $path
+        try { if (-not (Test-StringValue $k '' $script:MenuClass)) { $bad += "$path CLSID" } }
+        finally { if ($k) { $k.Close() } }
+    }
+    $server = Open-Hkcu "$script:ComKey\InprocServer32"
+    try {
+        if (-not (Test-StringValue $server '' $script:MenuDll)) { $bad += 'InprocServer32 path' }
+        if (-not (Test-StringValue $server 'ThreadingModel' 'Apartment')) { $bad += 'ThreadingModel' }
+    } finally { if ($server) { $server.Close() } }
     [ordered]@{ ok = ($bad.Count -eq 0); detail = ($bad -join '; ') }
 }
-function Test-KeysOff {
-    $left = @($script:Classes | Where-Object { Get-VerbKey $_ })
+function Test-KeysOff([switch]$Uninstalled) {
+    $left = @($script:MenuKeys | Where-Object { Test-HkcuKey $_ })
+    if ($Uninstalled -and (Test-Path -LiteralPath $script:MenuDll)) { $left += 'UninstallerMenu.dll' }
     [ordered]@{ ok = ($left.Count -eq 0); detail = ($left -join ',') }
 }
 function Remove-VerbKeys {
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
-    foreach ($c in $script:Classes) { $base.DeleteSubKeyTree("Software\Classes\$c\shell\Uniinstaller", $false) }
-    $base.Close()
+    try { foreach ($path in $script:MenuKeys) { $base.DeleteSubKeyTree($path, $false) } }
+    finally { $base.Close() }
 }
 function Set-MarkerOff {
     $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64').CreateSubKey('Software\github\Uniinstaller')
@@ -64,17 +100,81 @@ function Invoke-Own([string]$File, [string[]]$Params) {
     $p = Start-Process $File -ArgumentList $Params -PassThru
     $code = Wait-Exit $p 5 "$File $($Params -join ' ')"
     Step "own-menu run $File $($Params -join ' ') -> $code"
+    if ($code -ne 0) { throw "installer exit $code" }
     $code
 }
-# How many items of ours the shell shows for each kind (the same read as the S0 probe).
+# Run in a fresh medium x64 STA under the same account. Hold the menu while checking
+# the loaded image, then let the process exit before testing the installer again.
 function Get-MenuCounts {
     $shell = New-Object -ComObject Shell.Application
-    $count = { param($item) @($item.Verbs() | Where-Object { $_.Name -eq $script:VerbText }).Count }
     $r = [ordered]@{}
-    $r['exe'] = & $count $shell.Namespace('C:\probe').ParseName('x.exe')
-    $r['lnk'] = & $count $shell.Namespace('C:\probe').ParseName('x.lnk')
-    $r['dir'] = & $count $shell.Namespace('C:\probe').ParseName('fold')
+    $count = {
+        param($item, [switch]$VerifyImage)
+        if (-not $item) { throw 'missing Shell item' }
+        $verbs = @($item.Verbs() | Where-Object { $_.Name })
+        if (-not $verbs.Count) { throw 'Shell returned an empty menu' }
+        if ($VerifyImage) {
+            $modules = @([Diagnostics.Process]::GetCurrentProcess().Modules | Where-Object { $_.ModuleName -eq 'UninstallerMenu.dll' })
+            if ($modules.Count -ne 1 -or $modules[0].FileName -ne $script:MenuDll) { throw "unexpected handler image: $($modules.FileName -join ',')" }
+            $r['loaded'] = (Get-FileHash -LiteralPath $modules[0].FileName).Hash
+        }
+        @($verbs | Where-Object { $_.Name -eq $script:VerbText }).Count
+    }
+    $folder = $shell.Namespace('C:\probe')
+    foreach ($entry in $script:Singles.GetEnumerator()) {
+        $r[$entry.Key] = & $count $folder.ParseName($entry.Value) -VerifyImage:($entry.Key -eq 'exe')
+    }
+    foreach ($entry in $script:Groups.GetEnumerator()) {
+        $group = $entry.Key
+        $items = $shell.Namespace("C:\probe\$group").Items()
+        if ($items.Count -ne $entry.Value.Count) { throw "missing group control $group" }
+        foreach ($item in $items) {
+            if ((& $count $item) -ne 1) { throw "expected one item on the single control for $group" }
+        }
+        $r[$group] = & $count $items
+    }
     $r
+}
+
+function Test-MenuSelection {
+    if (-not $script:MenuDigest) { throw 'missing verified installation' }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $result = "$env:TEMP\own-menu-selection.json"
+    if (Test-Path -LiteralPath $result) { throw 'stale selection report' }
+    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    # Redirect the launcher directly. A PowerShell pipeline can wait for its
+    # console descendant before returning the PID, losing the process handle.
+    $argv = @('spawn-medium', '--window', $ps, '-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden',
+        '-ExecutionPolicy', 'Bypass', '-File', "$lab\guest\own-menu.ps1", '-SelectionSid', $identity.User.Value)
+    if ((Lab 'menu-reader.json' $argv) -ne 0) { throw 'selection launcher failed' }
+    $child = Read-Json 'menu-reader.json'
+    if (-not $child.pid -or $child.elevated -ne $false -or $child.integrity -ne 8192) { throw 'wrong selection token' }
+    $proc = Get-Process -Id $child.pid -ErrorAction Stop
+    $code = Wait-Exit $proc 2 'medium Shell selection reader'
+    $m = Get-Content -LiteralPath $result -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($code -ne 0 -or $m.error) { throw "selection reader exit=$code $($m.error)" }
+    $ok = $m.loaded -ceq $script:MenuDigest
+    foreach ($name in $script:Singles.Keys) { if ($m.$name -ne 1) { $ok = $false } }
+    foreach ($name in $script:Groups.Keys) { if ($m.$name -ne 0) { $ok = $false } }
+    [ordered]@{ ok = $ok; detail = ($m | ConvertTo-Json -Compress) }
+}
+
+if ($SelectionSid) {
+    $ErrorActionPreference = 'Stop'
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($identity.Name -notmatch '\\WDAGUtilityAccount$' -or $identity.User.Value -cne $SelectionSid -or
+        -not [Environment]::Is64BitProcess -or [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -or
+        [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'refused: expected the same guest account at medium integrity in x64 STA'
+    }
+    try {
+        $keys = Test-KeysOn
+        if (-not $keys.ok) { throw "unexpected medium HKCU: $($keys.detail)" }
+        $report = Get-MenuCounts
+    } catch { $report = @{ error = $_.Exception.Message } }
+    $report | ConvertTo-Json -Compress | Set-Content -LiteralPath "$env:TEMP\own-menu-selection.json" -Encoding UTF8
+    if ($report.error) { exit 1 }
+    exit 0
 }
 
 # The pipes of ours that exist now.
@@ -201,6 +301,13 @@ function Assert-OwnProduct {
             $entry.GetValue('DisplayName') -cne 'Uninstaller' -or $entry.GetValue('MainBinaryName') -cne 'uniinstaller.exe' -or
             $entry.GetValue('UninstallString') -ne ('"' + $script:Dir + '\uninstall.exe"')) { throw 'installation identity changed' }
         if ((Get-Item -LiteralPath $script:Exe).VersionInfo.ProductName -cne 'Uninstaller') { throw 'wrong installed product name' }
+        if ($entry.GetValue('MenuLibrary') -ne $script:MenuDll -or
+            $entry.GetValue('MenuLibraryId') -cnotmatch '^-?[0-9]+:-?[0-9]+:-?[0-9]+$') { throw 'missing menu image identity' }
+        $image = Get-Item -LiteralPath $script:MenuDll -ErrorAction Stop
+        if ($image.PSIsContainer -or $image.Length -eq 0) { throw 'empty or missing menu DLL' }
+        $digest = (Get-FileHash -LiteralPath $image.FullName).Hash
+        if ($script:MenuDigest -and $digest -cne $script:MenuDigest) { throw 'menu DLL changed across reinstalls of the same installer' }
+        $script:MenuDigest = $digest
     } finally { foreach ($key in $entry,$other,$product) { if ($key) { $key.Close() } } }
 }
 
@@ -212,13 +319,26 @@ function Assert-OwnLink([string]$Path) {
 
 function Invoke-OwnMenu {
     if (-not (Test-Path $script:Setup)) { throw 'own-setup.exe is not in the build (run build.ps1 -OwnSetup)' }
+    . "$lab\guest\private-location.ps1"
+    $null = Set-RootDefaultDacl
     New-Item 'C:\probe' -ItemType Directory -Force | Out-Null
     Copy-Item "$env:SystemRoot\System32\whoami.exe" 'C:\probe\x.exe' -Force
     $ws = New-Object -ComObject WScript.Shell
     $lnk = $ws.CreateShortcut('C:\probe\x.lnk'); $lnk.TargetPath = 'C:\probe\x.exe'; $lnk.Save()
     New-Item 'C:\probe\fold' -ItemType Directory -Force | Out-Null
 
-    # 1. a fresh silent install writes the key set, and the shell shows one item on .exe, .lnk and folders
+    $folderLink = $ws.CreateShortcut('C:\probe\fold.lnk'); $folderLink.TargetPath = 'C:\probe\fold'; $folderLink.Save()
+    foreach ($entry in $script:Groups.GetEnumerator()) {
+        $path = "C:\probe\$($entry.Key)"
+        New-Item -Path $path -ItemType Directory | Out-Null
+        for ($i = 0; $i -lt $entry.Value.Count; $i++) {
+            $name = $script:Singles[$entry.Value[$i]]
+            if ($name -eq 'fold') { New-Item "$path\$i" -ItemType Directory | Out-Null }
+            else { [IO.File]::Copy("C:\probe\$name", "$path\$i$([IO.Path]::GetExtension($name))", $false) }
+        }
+    }
+
+    # 1. a fresh silent install registers one action per target and none on a group
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $programs = [Environment]::GetFolderPath('Programs')
     if (-not $desktop -or -not $programs) { throw 'no guest shortcut folders' }
@@ -231,7 +351,7 @@ function Invoke-OwnMenu {
         }
         Test-KeysOn
     }
-    Test-Row '1a one item each' { $m = Get-MenuCounts; [ordered]@{ ok = ($m['exe'] -eq 1 -and $m['lnk'] -eq 1 -and $m['dir'] -eq 1); detail = ($m | ConvertTo-Json -Compress) } }
+    Test-Row '1a one item each' { Test-MenuSelection }
     Test-Row '1b no marker after a plain install' { $v = Get-Marker; [ordered]@{ ok = ($null -eq $v); detail = "marker=$v" } }
 
     # 2. the user turned it off in the app (keys deleted, marker 0): an update install keeps it off
@@ -257,7 +377,7 @@ function Invoke-OwnMenu {
     # 3. a full silent uninstall keeps the marker, so the next install is still off
     Test-Row '3 uninstall keeps the marker, reinstall stays off' {
         $null = Invoke-Own "$script:Dir\uninstall.exe" @('/S', "_?=$script:Dir")
-        $off1 = Test-KeysOff; $m1 = Get-Marker
+        $off1 = Test-KeysOff -Uninstalled; $m1 = Get-Marker
         if ((Test-Path -LiteralPath "$programs\Uninstaller.lnk") -or (Test-Path -LiteralPath "$desktop\Uniinstaller.lnk")) { throw 'own links left after uninstall' }
         if ((Get-FileHash -LiteralPath "$desktop\Uninstaller.lnk").Hash -ne $script:ControlLinkDigest) { throw 'uninstall touched an unrelated link' }
         $null = Invoke-Own $script:Setup @('/S')
@@ -271,6 +391,7 @@ function Invoke-OwnMenu {
     # 3b. a second plain install over the existing one is the manual upgrade ("uninstall before installing" runs the old uninstaller without /UPDATE): still off
     Test-Row '3b manual upgrade over an install keeps off' {
         $null = Invoke-Own $script:Setup @('/S')
+        Assert-OwnProduct
         $off = Test-KeysOff; $m = Get-Marker
         [ordered]@{ ok = ($off.ok -and $m -eq 0); detail = "left=$($off.detail) marker=$m" }
     }
@@ -278,13 +399,19 @@ function Invoke-OwnMenu {
     # 4. no marker and a command that points elsewhere: an update install rewrites every key
     Test-Row '4 /UPDATE rewrites a stale key' {
         Remove-Marker
-        $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64').CreateSubKey('Software\Classes\exefile\shell\Uniinstaller\command')
-        $k.SetValue('', '"C:\nowhere.exe" --open-path "%1"'); $k.Close()
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
+        try {
+            foreach ($path in $script:StaticKeys) {
+                $k = $base.CreateSubKey("$path\command")
+                try { $k.SetValue('', '"C:\nowhere.exe" --open-path "%1"') } finally { $k.Close() }
+            }
+        } finally { $base.Close() }
         # A missing shortcut and a foreign shortcut under the old name must both stay that way.
         Assert-OwnLink "$programs\Uninstaller.lnk"
         [IO.File]::Move("$programs\Uninstaller.lnk", 'C:\probe\removed.lnk')
         [IO.File]::Copy('C:\probe\x.lnk', "$programs\Uniinstaller.lnk", $false)
         $null = Invoke-Own $script:Setup @('/S', '/UPDATE')
+        Assert-OwnProduct
         if (Test-Path -LiteralPath "$programs\Uninstaller.lnk") { throw 'update recreated a removed link' }
         if ((Get-FileHash -LiteralPath "$programs\Uniinstaller.lnk").Hash -ne $script:ControlLinkDigest) { throw 'foreign legacy link changed' }
         Test-KeysOn
@@ -339,9 +466,10 @@ function Invoke-OwnMenu {
     }
     Test-Row '6b install again, then a full uninstall removes the keys' {
         $null = Invoke-Own $script:Setup @('/S')
+        Assert-OwnProduct
         $on = Test-KeysOn
         $null = Invoke-Own "$script:Dir\uninstall.exe" @('/S', "_?=$script:Dir")
-        $off = Test-KeysOff
+        $off = Test-KeysOff -Uninstalled
         foreach ($control in "$programs\Uniinstaller.lnk","$desktop\Uninstaller.lnk") {
             if ((Get-FileHash -LiteralPath $control).Hash -ne $script:ControlLinkDigest) { throw "unrelated link changed: $control" }
         }

@@ -1,7 +1,12 @@
 # Development
 
 ## Prerequisites
-Windows 11, Rust (stable, 1.90+; edition 2024), Node 24 with npm, Visual Studio 2022 Build Tools, Git, `gh` for releases.
+Windows 11 x64, Rust (stable, 1.90+ with the x64 MSVC target, edition 2024), Node 24 with npm,
+Visual Studio 2022 Build Tools with x64 C++ and Windows SDK (`cl.exe` and `rc.exe`), Git and `gh` for releases.
+The [classic Explorer menu](explorer-menu.md#current-registration) builds with the desktop crate.
+`cargo test -p uniinstaller native_menu_selection_and_invocation` runs synthetic C++ checks only.
+Keep `UninstallerMenu.dll` beside the build output until NSIS has packaged it. A portable ZIP still has three entries.
+Never register a development DLL in a real profile.
 Cargo lives in `%USERPROFILE%\.cargo\bin` and is not on PATH by default:
 - Git Bash: `export PATH="$HOME/.cargo/bin:$PATH"`
 - PowerShell: `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`

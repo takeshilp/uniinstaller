@@ -109,8 +109,25 @@ of the routing step. The receiving writer still repeats validation under lock.
 ## Explorer menu repair missed a damaged selection rule (2026-12-29)
 
 - With a missing or altered `MultiSelectModel`, Settings still reported a working menu and hid the repair action.
-- The reader verified only the command and its target. It now also requires `Single` on each verb key. The existing
-  repair action rewrites the three keys when the user requests it.
+- The reader verified only the command and its target. The fix required `Single` on each static verb. The current
+  implementation retains that rule on the shortcut and checks the native bindings for the other two classes.
 - `a_missing_or_changed_single_selection_rule_needs_repair` returned `On` for a missing rule before the fix.
-  The fixture now checks for `Other` and restores `Single` after omission, `Document` and `Player` on every class.
+  The fixture checks for `Other` and restores `Single` after omission, `Document` and `Player` on a static verb.
   This tests configuration drift. Explorer can also merge shortcut target commands when the keys are correct.
+
+## A group beginning with a shortcut offered a single-item command (2026-12-29)
+
+- The classic menu offered the command in 12 of 34 ordered group queries in Windows Sandbox. The automation
+  collection also exposed the command for 7 of the 17 original orders. The static keys had the correct `Single` rule.
+- The shell queried just the shortcut's target with `CMF_VERBSONLY` before querying the actual selection.
+  A static verb on the target could not distinguish that call from an ordinary single target.
+- Keep the static shortcut verb. The [native menu](explorer-menu.md#current-registration) bounds the drop
+  data and suppresses target lookups and multiple selections. Registration is limited to the verified
+  per-user installation. Off and uninstall clean up the old and new keys.
+- The same guest probes now report zero commands for all 34 orderings and all 17 collection queries.
+  Each supported single item still has one command. Synthetic tests cover malformed data, argument quoting,
+  one-use dispatch, marker type, ACLs, damaged binaries and registration repair.
+- A medium-integrity COM host kept the real image mapped through replacement and uninstall. Windows
+  refused to unlink it. Renaming through the verified handle freed the original path, both stale invocations
+  returned access denied and the final retry removed the old file after the host released it. A host that
+  outlives setup can leave a [temporary file](shortcuts-gui.md).
