@@ -154,9 +154,9 @@ A second Explorer click before the window is ready can still start a separate pr
 See [the remaining limit](shortcuts-gui.md).
 
 ## The switch (settings popover)
-Group "Меню Проводника": checkbox "Пункт «Удалить через Uninstaller» в меню файлов и папок", the Windows 11 note, a warning strip with "Исправить" when the state is `Other`, a danger strip with the
-error, the reason when it cannot be changed. The markup is built only from `state.info.menu` (what the core answered last) and the box is set from it again after every answer, so a refused change never
-leaves it ticked; focus stays on the box. `explorer_menu_set(on)` answers the state read back. It is refused with `MENU_OTHER_USER` when the window has administrator rights from another
+Group "Меню Проводника": checkbox "Пункт «Удалить через Uninstaller» в меню файлов и папок", the Windows 11 note, a warning strip for `Other` with "Исправить" and "Отключить пункт меню" when changes are allowed, a danger strip for an error and an explanation when the switch is locked.
+The separate disable action sends `on=false` even with a missing DLL. The repair action requires a verified module. The markup is built only from `state.info.menu` (what the core answered last) and the box is set from it again after every answer, so a refused change never
+leaves it ticked. A failed action retains focus. If a successful action removes its focused button, focus returns to the checkbox. `explorer_menu_set(on)` answers the state read back. It is refused with `MENU_OTHER_USER` when the window has administrator rights from another
 account (its HKCU is not the menu the user sees): `menu_why` compares the user SID of this process with that of the process that owns `GetShellWindow()` (no shell window counts as another user).
 A debug build outside a sandbox shows "Недоступно в отладочной сборке" (`can = false`, the guard refuses too). Decision 4 of the plan.
 The forced-removal confirmation shows the picked path and folder with `vis()` (bidi characters marked): a path from another process can carry them.
@@ -180,7 +180,7 @@ tests outside the sandbox roots.
 - `src-tauri` checks the finder store, one-time startup selection, stale generations, relaunch arguments and
   `nsis_hooks_match_the_core`. A seeded debug run also checked cold and warm opens, takeover, refusal on a different
   tab, page reload and a clean start. A real signed update and the Windows Sandbox installer flow remain release checks.
-- Harness: `menusb` (10 checks: the group, off and on, a refusal, `Other` and the fix button, no rights) and `findersb` (+3: open on the list maps, open on a card toasts and forgets, open while the picker
+- Harness: `menusb` (group, off and on, a refusal, `Other`, repair, disabling with a missing module, focus and permissions) and `findersb` (+3: open on the list maps, open on a card toasts and forgets, open while the picker
   runs shows the busy toast); shots `popmenu`, `popmenuother`, `popmenuacct`, `popmenudebug`, `finderopensb`.
 - `native_menu_selection_and_invocation` runs the MSVC synthetic tests for drop bounds, menu flags, token policy, argument handling and stale offers.
 - Physical clicks, appearance and consent prompts remain [owner checks](manual-checks.md).

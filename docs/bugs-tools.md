@@ -143,3 +143,12 @@ of the routing step. The receiving writer still repeats validation under lock.
 - Two Windows Sandbox guests denied DELETE for their own test entries. Both operations returned 2,
   kept the installed files and file identity, and succeeded after the original permissions were restored.
   The NSIS contract test checks both entry points, the postcondition and removal order.
+
+## Settings could not disable a damaged Explorer menu (2026-12-29)
+
+- With a missing DLL and leftover registration keys, the core reported `Other`. The unchecked switch
+  and the repair button both requested enablement, which requires an intact module.
+- Offer a separate disable action for a writable partial registration. Keep repair available. When either
+  action succeeds and disappears, return focus to the switch unless focus has already moved elsewhere.
+- An isolated Node check reproduced the missing action and verified the explicit `false` request after a
+  refused repair. The `menusb` regression checks the request count, status announcement and focus for both actions.

@@ -2791,7 +2791,9 @@ function menuMarkup() {
   const m = state.info.menu;
   if (!m) return '';
   const why = m.why === 'otherUser' ? S.menuOtherUser : m.why === 'debug' ? S.menuDebug : m.why === 'portable' ? S.menuPortable : '';
-  const warn = m.state === 'other' ? strip('warn', S.menuOther, m.can ? `<button class="btn secondary" id="menufix" data-act="menu-fix">${S.menuFix}</button>` : '') : '';
+  const controls = m.can ? `<button class="btn secondary" id="menufix" data-act="menu-fix">${S.menuFix}</button>
+    <button class="btn secondary" id="menuoff" data-act="menu-off">${S.menuOff}</button>` : '';
+  const warn = m.state === 'other' ? strip('warn', S.menuOther, controls) : '';
   return `<fieldset class="themeset bkset"><legend>${S.menuTitle}</legend>
     <label class="check"><input type="checkbox" id="menuon" ${m.state === 'on' ? 'checked' : ''} ${m.can ? '' : 'disabled'}> ${S.menuOn}</label>
     <p class="muted">${S.menuNote}</p>${why ? `<p class="muted">${why}</p>` : ''}${warn}${state.menuError ? strip('danger', state.menuError) : ''}</fieldset>`;
@@ -2858,6 +2860,7 @@ function renderPopover() {
   p.className = `at-${kind}`;
   const fk = hadFocus ? focusKey(document.activeElement) : null;
   const onHelper = hadFocus && kind === 'settings' && document.activeElement.closest('#helper-control');
+  const onMenuAction = hadFocus && kind === 'settings' && document.activeElement.matches('#menufix, #menuoff');
   let html;
   if (kind === 'look') html = lookHtml();
   else {
@@ -2884,7 +2887,12 @@ function renderPopover() {
     // The rights button disappears while starting and changes its action when the helper answers.
     (p.querySelector('#helper-control button:not(:disabled)') || p.querySelector('#helper-control'))?.focus({ preventScroll: true });
   }
-  else if (rewritten && hadFocus && !refocus(fk)) { if (kind === 'settings') bkFocusFallback(); else (p.querySelector('input:checked') || p).focus(); }
+  else if (rewritten && hadFocus && !refocus(fk)) {
+    const menuBox = onMenuAction && p.querySelector('#menuon:enabled');
+    if (menuBox) menuBox.focus();
+    else if (kind === 'settings') bkFocusFallback();
+    else (p.querySelector('input:checked') || p).focus();
+  }
   if (kind === 'settings') {
     fillBkSlots();
     const status = $('#upmsg');
@@ -4455,6 +4463,7 @@ const actions = {
   'bk-sync': () => { const v = bkValue(state.bk.own); bkAskOrRun({ autoDelete: v.autoDelete, days: v.days }, ['other']); },
   'bk-history': () => { if (!leave()) return; set({ tab: 'history', view: 'list' }); loadHistory(); },
   'menu-fix': () => menuSet(true),
+  'menu-off': () => menuSet(false),
   'bk-confirm-go': () => { const a = state.bkAsk; set({ modal: null, bkAsk: null }); if (a) bkRun(a.want, a.targets, true); },
   reload: loadApps,
   source: (el) => { state.filters.source = el.dataset.source; topList(); dropStale(); set({ menu: false }); $('#srcmenu')?.focus(); },

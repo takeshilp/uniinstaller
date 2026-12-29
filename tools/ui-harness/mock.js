@@ -401,7 +401,13 @@
     finder_ready: () => is('finderopensb'),
     // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
     explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
-    explorer_menu_set: (a) => { mn.calls.push({ name: 'explorer_menu_set', on: a.on }); if (mn.fail) return Promise.reject(mn.fail); mn.menu.state = a.on ? 'on' : 'off'; return JSON.parse(JSON.stringify(mn.menu)); },
+    explorer_menu_set: (a) => {
+      mn.calls.push({ name: 'explorer_menu_set', on: a.on });
+      if (mn.fail) return Promise.reject(mn.fail);
+      if (a.on && mn.missingDll) return Promise.reject('MENU_DLL_UNTRUSTED');
+      mn.menu.state = a.on ? 'on' : 'off';
+      return JSON.parse(JSON.stringify(mn.menu));
+    },
     helper_state: () => (isPortable && !is('popportableok') ? { state: 'unavailable', why: 'location' } : is('bkupsb', 'popbackupdiff', 'popbackupbad') || (shotName.startsWith('startup') && !is('startuprightssb', 'startupkeyssb')) ? { state: 'on', version: '0.3.0' } : { state: 'off' }),
     backup_settings: () => bkview(),
     backup_settings_set: (a) => {
@@ -5429,7 +5435,23 @@
       mn.fail = null; mn.menu.state = 'other';
       mn.fail = 'x'; box().click(); await wait(300); mn.fail = null;
       ok('other: the strip says another copy, the box is unticked, the button is there', /открывает другую копию/.test(txt('#popover .strip.warn')) && !box().checked && !!document.querySelector('#menufix'));
+      // A damaged module refuses repair, but removing the stale registration must still work.
+      mn.missingDll = true;
+      const fix = document.querySelector('#menufix'); fix.focus(); fix.click(); await wait(300);
+      const off = document.querySelector('#menuoff');
+      ok('other: failed repair leaves an accessible disable action and focus on repair', sets().at(-1).on === true &&
+        document.activeElement === document.querySelector('#menufix') && !!txt('#popover .strip.danger') &&
+        off?.tabIndex === 0 && !off.disabled && /Отключить/.test(off.textContent));
+      const beforeOff = sets().length;
+      off?.focus(); off?.click(); await wait(300);
+      ok('other: disable sends false exactly once even with the missing DLL', sets().length === beforeOff + 1 &&
+        sets().at(-1).on === false && mn.menu.state === 'off');
+      ok('other: disabling clears both actions and error, announces off and focuses the switch', !box().checked &&
+        document.activeElement === box() && !document.querySelector('#menuoff, #menufix, #popover .strip.danger') && /выключен/.test(txt('#live')));
+      mn.missingDll = false; mn.menu.state = 'other'; mn.fail = 'x'; box().click(); await wait(300); mn.fail = null;
+      document.querySelector('#menufix').focus();
       document.querySelector('#menufix').click(); await wait(300);
+      ok('fix returns focus to the switch and removes the disable action', document.activeElement === box() && !document.querySelector('#menuoff'));
       ok('fix: asked with on=true, the strip is gone, the box is ticked', sets().at(-1).on === true && box().checked && !document.querySelector('#menufix') && !document.querySelector('#popover .strip.warn'));
       // no right to change it
       mn.menu = { state: 'off', can: false, why: 'otherUser' }; mn.fail = 'x'; box().click(); await wait(300); mn.fail = null;
