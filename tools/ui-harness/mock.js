@@ -4897,6 +4897,19 @@
       ok('review: the folder strip names the folder and does not offer its files', /Папка программы на месте: C:\\Sandbox\\Blue Notes\./.test(txt('#main')));
       document.body.insertAdjacentHTML('beforeend', '<pre id="selftest" style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#000;font:14px/1.5 Consolas;z-index:999">' + out.join('<br>') + '</pre>');
     } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre style="position:fixed;inset:0;margin:0;padding:24px;background:#fff;color:#c00;font:14px/1.5 Consolas;z-index:999;white-space:pre-wrap">' + e.stack + '</pre>'); }
+    const checkToolRefresh = async (q, kd, ok, search, rows) => {
+      q(search).focus(); await type(search, 'notes');
+      q(search).setSelectionRange(1, 4);
+      kd(q(search), 'F5'); kd(document, 'F5'); await wait(300);
+      ok(search + ': two refreshes preserve focus, text and range', document.activeElement === q(search) &&
+        q(search).value === 'notes' && q(search).selectionStart === 1 && q(search).selectionEnd === 4);
+      kd(document, 'Escape'); await wait(50);
+      const first = rows + ' .group-toggle';
+      q(first).focus(); kd(q(first), 'F5'); await wait(300);
+      ok(rows + ': one refresh restores the group', document.activeElement === q(first));
+      kd(document, 'F5'); q('nav [aria-current="page"]').focus(); await wait(300);
+      ok(rows + ': a pending refresh leaves changed focus alone', document.activeElement === q('nav [aria-current="page"]'));
+    };
     if (s === 'startupkeyssb') try {
       const out = window.__out = []; const txt = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ');
       let lastSel = '#main'; const ok = (name, cond) => out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' :: ' + txt('.modal-card, .dialog, #main').slice(0, 600)));
@@ -4911,6 +4924,7 @@
       await wait(300);
       ok('sections: ... and it did', /Расширения браузеров/.test(txt('#main h1')));
       await click('[data-act="tab"][data-tab="startup"]'); await wait(300);
+      await checkToolRefresh(q, kd, ok, '#sq', '#slist');
       ok('the heading and the count', /Автозагрузка/.test(txt('#main h1')) && /Записей: \d+, скрыто системных: 2/.test(txt('#scount')));
       ok('groups: five headings with aria-expanded', qa('.group-toggle').length === 5 && qa('.group-toggle').every((g) => g.getAttribute('aria-expanded') === 'true'));
       ok('one Tab stop in the list', qa('#slist [tabindex="0"]').length === 1);
@@ -5070,6 +5084,7 @@
       const kd = (el, k, extra) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
       const q = (sel) => document.querySelector(sel), qa = (sel) => [...document.querySelectorAll(sel)];
       const tick = (id) => q('.dialog input[data-id="' + id + '"]');
+      await checkToolRefresh(q, kd, ok, '#bq', '#blist');
       ok('tab: Расширения is selected and the page is named', q('[data-act="tab"][data-tab="browser"]').getAttribute('aria-current') === 'page' && /Расширения браузеров/.test(txt('#main h1')));
       ok('groups: three browsers and the registry groups', qa('.group-toggle').map((g) => g.textContent).join('|').includes('Google Chrome') && /Microsoft Edge/.test(txt('#blist')) && /Mozilla Firefox/.test(txt('#blist')) && /Записи реестра и политики/.test(txt('#blist')) && /Связь с программами/.test(txt('#blist')));
       ok('an unreadable profile says why and never says "no extensions"', /Файл профиля повреждён/.test(txt('#blist')) && qa('.sgroup').some((g) => /Work/.test(g.textContent) && !/нет расширений/.test(g.querySelector('h4 + .card')?.textContent || '')));

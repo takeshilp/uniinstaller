@@ -3913,30 +3913,31 @@ async function loadHistory() {
 // F5 removes the list and search during the read. Carry the original key across repeated F5s, never across a change of focus or screen.
 let refreshFocus = null;
 async function refreshListFromKeyboard() {
-  const tab = state.tab;
-  if (tab === 'startup') return loadStartup();
-  if (tab === 'browser') return loadBrowser();
-  const history = tab === 'history', el = document.activeElement;
-  const row = !!el.closest(history ? '#hlist' : '#list');
-  const box = history ? '#main' : '#list';
-  const saved = row || el.matches(history ? '#hq, #hfilter, #hstore' : '#q, #viewfilters')
+  const tab = state.tab, el = document.activeElement;
+  const { list, controls, load, sequence } = {
+    programs: { list: '#list', controls: '#q, #viewfilters', load: loadApps, sequence: () => listRequest },
+    history: { list: '#hlist', controls: '#hq, #hfilter, #hstore', load: loadHistory, sequence: () => historySeq },
+    startup: { list: '#slist', controls: '#sq, [data-act=show-system]', load: loadStartup, sequence: () => startupSeq },
+    browser: { list: '#blist', controls: '#bq', load: loadBrowser, sequence: () => browserSeq },
+  }[tab];
+  const row = !!el.closest(list), box = tab === 'programs' ? '#list' : '#main';
+  const saved = row || el.matches(controls)
     ? { key: focusKey(el), top: $(box)?.scrollTop, row }
     : el === document.body && refreshFocus?.tab === tab ? refreshFocus.saved : null;
   const job = refreshFocus = { tab, saved };
-  const read = history ? loadHistory() : loadApps();
-  const request = history ? historySeq : listRequest;
+  const read = load(), request = sequence();
   await read;
   if (job !== refreshFocus) return;
   refreshFocus = null;
-  if (!saved || request !== (history ? historySeq : listRequest) || state.view !== 'list' || state.tab !== tab
+  if (!saved || request !== sequence() || state.view !== 'list' || state.tab !== tab
     || state.modal || state.popover || document.activeElement !== document.body) return;
-  if (history && historyBatch) {
+  if (tab === 'history' && historyBatch) {
     const missing = saved.row && saved.key && !$(`#hlist ${saved.key.sel}`);
     if (saved.top || missing) appendHistory(historyBatch, true);
   }
   const viewport = $(box);
   if (viewport) viewport.scrollTop = saved.top;
-  if (!refocus(saved.key)) $(history ? '#hq' : '#q')?.focus({ preventScroll: true });
+  if (!refocus(saved.key)) searchBox()?.focus({ preventScroll: true });
   else if (saved.row) document.activeElement.scrollIntoView({ block: 'nearest' });
 }
 
