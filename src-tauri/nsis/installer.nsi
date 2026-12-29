@@ -835,6 +835,9 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro UNIINSTALLER_MENU_UNLINK
+  ${If} $UpdateMode <> 1
+    !insertmacro UNIINSTALLER_MENU_CLEAR
+  ${EndIf}
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

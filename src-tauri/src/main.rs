@@ -2932,6 +2932,12 @@ mod tests {
         assert!(hooks.contains(r"Software\Classes\${CLASS}\shellex\ContextMenuHandlers\Uniinstaller"));
         assert!(hooks.contains(r#""ThreadingModel" "Apartment""#));
         assert!(hooks.contains(r#"DeleteRegKey /ifempty HKCU "${MENU_COM}""#));
+        assert_eq!(hooks.matches(r#"!insertmacro UNIINSTALLER_MENU_KEYS "check""#).count(), 2);
+        assert!(hooks.contains(r#"!insertmacro UNIINSTALLER_MENU_KEYS "remove""#));
+        assert!(hooks.contains(r#"RegOpenKeyExW(p 0x80000001, w "${KEY}", i 0, i 0x10109"#));
+        let leaf = hooks.split_once("!macro UNIINSTALLER_MENU_KEY MODE KEY").unwrap().1.split_once("!macroend").unwrap().0;
+        assert!(leaf.find("DeleteRegKey HKCU").unwrap() < leaf.find("RegOpenKeyExW").unwrap());
+        assert!(leaf.contains("${ElseIf} $0 <> 2") && leaf.contains("${AndIf} $0 <> 3") && leaf.contains("SetErrorLevel 2"));
         assert!(hooks.contains(r#"File "/oname=$PLUGINSDIR\${MENU_MODULE}" "${MENU_SOURCE}""#));
         assert!(MENU_IMAGE.starts_with(b"MZ"));
         let check = hooks.find("--check-menu-install").unwrap();
@@ -2952,6 +2958,8 @@ mod tests {
         assert_eq!(conf["app"]["windows"][0]["title"], conf["productName"]);
         assert_eq!(nsis["template"], "nsis/installer.nsi");
         let template = include_str!("../nsis/installer.nsi");
+        let removal = template.split_once("Section Uninstall").unwrap().1;
+        assert!(removal.find("!insertmacro UNIINSTALLER_MENU_CLEAR").unwrap() < removal.find(r#"Delete "$INSTDIR\${MAINBINARYNAME}.exe""#).unwrap());
         for need in [
             r#"!define INSTALLIDENTITY "Uniinstaller""#,
             r#"!define MANUKEY "Software\${MANUFACTURER}""#,

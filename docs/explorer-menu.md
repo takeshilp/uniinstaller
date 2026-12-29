@@ -79,14 +79,17 @@ marker or nonzero DWORD permits setup. A malformed or inaccessible value prevent
    the original uninstall key. A private, temporary copy of the bundled GUI runs `--check-menu-install`.
    It verifies the installed location and image without loading the module, creating a profile or opening a
    window. An unsafe or redirected location and a mismatched image leave the application without a menu.
-3. Setup checks the path, attributes and recorded identity before requesting removal by handle. When
+3. Setup checks deletion rights on the owned keys before replacing the module or fully uninstalling.
+   It verifies each subtree has disappeared after deletion. An access error stops the operation with
+   exit code 2. A missing key is allowed.
+4. Setup checks the path, attributes and recorded identity before requesting removal by handle. When
    Windows refuses to delete a mapped image, setup renames that same object to a unique temporary name
    without replacing anything. It prefers the private installer temp directory and can use the install
    directory on the original volume. The new image can take the original name while old menus are stale.
    After notifying the shell, setup retries deletion on the retained handle for up to five seconds.
    A longer hold can leave an unregistered `UninstallerMenu-<GUID>.tmp`. Setup never stops Explorer,
    scans temporary directories or schedules cleanup at logon or reboot.
-4. An explicit `uninstall.exe /UPDATE` keeps the keys for the next install. Full removal unregisters the
+5. An explicit `uninstall.exe /UPDATE` keeps the keys for the next install. Full removal unregisters the
    handler, retires the owned image and leaves unrelated replacements, neighboring keys and user choices
    alone. The tests bind the registration contract to `hooks.nsh` and the 64-bit per-user template.
 

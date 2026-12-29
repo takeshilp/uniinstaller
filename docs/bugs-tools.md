@@ -131,3 +131,15 @@ of the routing step. The receiving writer still repeats validation under lock.
   refused to unlink it. Renaming through the verified handle freed the original path, both stale invocations
   returned access denied and the final retry removed the old file after the host released it. A host that
   outlives setup can leave a [temporary file](shortcuts-gui.md).
+
+## Setup ignored a registry deletion refusal (2026-12-29)
+
+- With DELETE denied on a legacy executable verb, a silent upgrade reported success. Denying DELETE on
+  a current handler key also left a registration behind after an apparently successful full uninstall.
+- NSIS treated any unsuccessful key deletion like an absent key and cleared the error flag.
+- Setup now checks access to its per-user keys and command subkeys before retiring an image. It verifies
+  the removal of each leaf before writing the new keys or deleting the main executable. Only a missing
+  key or path counts as absent. The parent CLSID is still removed only when empty.
+- Two Windows Sandbox guests denied DELETE for their own test entries. Both operations returned 2,
+  kept the installed files and file identity, and succeeded after the original permissions were restored.
+  The NSIS contract test checks both entry points, the postcondition and removal order.

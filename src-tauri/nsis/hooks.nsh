@@ -9,8 +9,32 @@
   WriteRegStr HKCU "Software\Classes\${CLASS}\shell\Uniinstaller\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --open-path $\"%1$\""
 !macroend
 
-!macro UNIINSTALLER_MENU_DELETE CLASS
-  DeleteRegKey HKCU "Software\Classes\${CLASS}\shell\Uniinstaller"
+; Check the exact per-user keys before retiring any image. A missing key is
+; normal. On removal, also verify that Windows actually removed the subtree.
+; DELETE | KEY_WOW64_64KEY | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE.
+!macro UNIINSTALLER_MENU_KEY MODE KEY
+  !if "${MODE}" == "remove"
+    DeleteRegKey HKCU "${KEY}"
+  !endif
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${KEY}", i 0, i 0x10109, *p .r3) i.r0'
+  ${If} $0 = 0
+    System::Call 'advapi32::RegCloseKey(p r3)'
+    !if "${MODE}" == "remove"
+      SetErrorLevel 2
+      Abort "HKCU\${KEY}"
+    !endif
+  ${ElseIf} $0 <> 2
+  ${AndIf} $0 <> 3
+    SetErrorLevel 2
+    Abort "HKCU\${KEY} ($0)"
+  ${EndIf}
+!macroend
+
+!macro UNIINSTALLER_MENU_DELETE CLASS MODE
+  !if "${MODE}" == "check"
+    !insertmacro UNIINSTALLER_MENU_KEY "check" "Software\Classes\${CLASS}\shell\Uniinstaller\command"
+  !endif
+  !insertmacro UNIINSTALLER_MENU_KEY "${MODE}" "Software\Classes\${CLASS}\shell\Uniinstaller"
 !macroend
 
 ; The shortcut retains its own command. Explorer passes CMF_VERBSONLY to
@@ -23,17 +47,21 @@
   WriteRegStr HKCU "Software\Classes\${CLASS}\shellex\ContextMenuHandlers\Uniinstaller" "" "${MENU_ID}"
 !macroend
 
-!macro UNIINSTALLER_HANDLER_DELETE CLASS
-  DeleteRegKey HKCU "Software\Classes\${CLASS}\shellex\ContextMenuHandlers\Uniinstaller"
+!macro UNIINSTALLER_HANDLER_DELETE CLASS MODE
+  !insertmacro UNIINSTALLER_MENU_KEY "${MODE}" "Software\Classes\${CLASS}\shellex\ContextMenuHandlers\Uniinstaller"
+!macroend
+
+!macro UNIINSTALLER_MENU_KEYS MODE
+  !insertmacro UNIINSTALLER_MENU_DELETE "exefile" "${MODE}"
+  !insertmacro UNIINSTALLER_MENU_DELETE "Directory" "${MODE}"
+  !insertmacro UNIINSTALLER_MENU_DELETE "lnkfile" "${MODE}"
+  !insertmacro UNIINSTALLER_HANDLER_DELETE "exefile" "${MODE}"
+  !insertmacro UNIINSTALLER_HANDLER_DELETE "Directory" "${MODE}"
+  !insertmacro UNIINSTALLER_MENU_KEY "${MODE}" "${MENU_COM}\InprocServer32"
 !macroend
 
 !macro UNIINSTALLER_MENU_CLEAR
-  !insertmacro UNIINSTALLER_MENU_DELETE "exefile"
-  !insertmacro UNIINSTALLER_MENU_DELETE "Directory"
-  !insertmacro UNIINSTALLER_MENU_DELETE "lnkfile"
-  !insertmacro UNIINSTALLER_HANDLER_DELETE "exefile"
-  !insertmacro UNIINSTALLER_HANDLER_DELETE "Directory"
-  DeleteRegKey HKCU "${MENU_COM}\InprocServer32"
+  !insertmacro UNIINSTALLER_MENU_KEYS "remove"
   DeleteRegKey /ifempty HKCU "${MENU_COM}"
 !macroend
 
@@ -180,6 +208,7 @@ Var MenuRetiredHandle
   !searchreplace MENU_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "${MENU_MODULE}"
   InitPluginsDir
   File "/oname=$PLUGINSDIR\${MENU_MODULE}" "${MENU_SOURCE}"
+  !insertmacro UNIINSTALLER_MENU_KEYS "check"
   !insertmacro UNIINSTALLER_MENU_UNLINK
   ; An old offer must be unusable before a new image can occupy the path.
   !insertmacro UNIINSTALLER_MENU_CLEAR
@@ -258,6 +287,7 @@ Var MenuRetiredHandle
 ; at once). The exe is still on disk here; a failure is ignored (the profile is a few registry keys and an empty folder; a portable copy leaves it as well).
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
+    !insertmacro UNIINSTALLER_MENU_KEYS "check"
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --remove-sig-container'
   ${EndIf}
 !macroend
@@ -265,7 +295,6 @@ Var MenuRetiredHandle
 ; An update keeps the keys (the new install rewrites them); any other uninstall removes them. The marker is left alone.
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
-    !insertmacro UNIINSTALLER_MENU_CLEAR
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     ClearErrors
   ${EndIf}
