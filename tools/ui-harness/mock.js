@@ -5440,7 +5440,8 @@
       const fix = document.querySelector('#menufix'); fix.focus(); fix.click(); await wait(300);
       const off = document.querySelector('#menuoff');
       ok('other: failed repair leaves an accessible disable action and focus on repair', sets().at(-1).on === true &&
-        document.activeElement === document.querySelector('#menufix') && !!txt('#popover .strip.danger') &&
+        document.activeElement === document.querySelector('#menufix') && /Не удалось проверить модуль меню Проводника/.test(txt('#popover .strip.danger')) &&
+        /права на папку/.test(txt('#alert')) && /повреждён или отсутствует/.test(txt('#popover .strip.danger')) &&
         off?.tabIndex === 0 && !off.disabled && /Отключить/.test(off.textContent));
       const beforeOff = sets().length;
       off?.focus(); off?.click(); await wait(300);

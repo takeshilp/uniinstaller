@@ -152,3 +152,12 @@ of the routing step. The receiving writer still repeats validation under lock.
   action succeeds and disappears, return focus to the switch unless focus has already moved elsewhere.
 - An isolated Node check reproduced the missing action and verified the explicit `false` request after a
   refused repair. The `menusb` regression checks the request count, status announcement and focus for both actions.
+
+## The menu error diagnosed a damaged file on a permissions refusal (2026-12-29)
+
+- The settings error said the file was missing or modified even when the image was intact but the location
+  or a file ACL prevented registration. Reinstalling into the same shared location would not fix that.
+- The verifier uses one refusal code for both conditions. The message describes the failed check, points
+  to write permissions and limits the reinstall advice to a missing or damaged module.
+- The settings harness checks the visible message and its announcement. The verifier tests cover invalid
+  images and unsafe permissions. A shared-root Sandbox fixture also kept registration off with an intact image.
