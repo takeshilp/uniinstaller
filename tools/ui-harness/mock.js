@@ -3731,6 +3731,12 @@
       document.querySelector('#q').blur(); rows()[0].focus(); key(ae(), 'u'); await wait(100);
       ok('a letter goes to the search field and filters', is_('#q') && document.querySelector('#q').value === 'u' && rows().length < 70);
       key(ae(), 'Escape'); await wait(100); ok('Escape clears the search', document.querySelector('#q').value === '' && rows().length > 20);
+      ok('Escape keeps the cleared search field focused', is_('#q'));
+      await type('#q', 'Blue Notes');
+      key(ae(), 'ArrowDown'); const rowId = ae().dataset.id;
+      key(ae(), 'Escape'); await wait(100);
+      ok('clearing from a row keeps that program focused after it moves', is_('#list [data-act="open"]') &&
+        ae().dataset.id === rowId && ae().tabIndex === 0 && !document.querySelector('#q').value);
       const f5 = key(document.body, 'F5'); ok('F5 does not reload the page', f5.defaultPrevented);
       await click('[data-act="sort-menu"]'); await click('[data-act="sort"][data-key="size"]'); await wait(100);
       ok('sort by size puts the biggest first', names()[0] === 'Video Editor');

@@ -5103,7 +5103,16 @@ function escapeKey(e) {
   if (state.popover) return set({ popover: false });
   if (state.view === 'result' && rselOf(state.op).size) return set({ rsel: null });
   const box = searchBox();
-  if (box?.value) return setSearch(box, '');
+  if (box?.value) {
+    const key = focusKey(document.activeElement);
+    setSearch(box, '');
+    // Clearing the filter can detach the active row and move it outside the viewport.
+    if (key && document.activeElement === document.body) {
+      if (refocus(key)) document.activeElement.scrollIntoView({ block: 'nearest' });
+      else searchBox()?.focus();
+    }
+    return;
+  }
   if (inHistory() && historyFiltered()) return actions['history-reset']();
   if (state.view === 'review' && filteringReview()) return actions['review-reset']();
   if (state.view === 'list' && state.pick) return actions['pick-cancel']();
