@@ -4762,12 +4762,22 @@ const actions = {
     set({ modal: 'update-offer', updateReview: state.update, updateNotice: '', popover: false });
   },
   'update-confirm': (el) => installUpdate(el),
-  'pick-start': () => set({ pick: new Set() }),
+  'pick-start': () => {
+    set({ pick: new Set() });
+    ($('#list [data-act="pick"][tabindex="0"]') || $('#q'))?.focus();
+  },
   'more-menu': () => { if (!canNav()) return; set({ menu: state.menu === 'tools' ? false : 'tools' }); (state.menu ? $('#toolsmenu .menuitem:not(:disabled)') : $('#moremenu'))?.focus(); },
   'res-menu': () => { set({ menu: state.menu === 'result' ? false : 'result' }); (state.menu ? $('#resmenu .menuitem') : $('[data-act="res-menu"]'))?.focus(); },
   'source-menu': () => { set({ menu: state.menu === 'source' ? false : 'source' }); (state.menu ? $('#srcmenulist [aria-checked=true]') || $('#srcmenulist .menuitem') : $('#srcmenu'))?.focus(); },
   'sort-menu': () => { set({ menu: state.menu === 'sort' ? false : 'sort' }); (state.menu ? $('#sortmenulist [aria-checked=true]') || $('#sortmenulist .menuitem') : $('#sortmenu'))?.focus(); },
-  'pick-cancel': () => set({ pick: null }),
+  'pick-cancel': () => {
+    const id = document.activeElement?.closest('#list [data-act="pick"]')?.dataset.id;
+    set({ pick: null });
+    if (document.activeElement === document.body) {
+      const row = id && $(`#list [data-act="open"][data-id="${CSS.escape(id)}"]`);
+      (row || $('[data-act="pick-start"]'))?.focus();
+    }
+  },
   pick: (el) => { if (el.checked) state.pick.add(el.dataset.id); else state.pick.delete(el.dataset.id); render(); },
   'batch-prepare': () => batchPrepare([...state.pick]),
   'batch-move': (el) => batchMove(el.dataset.id, +el.dataset.dir),

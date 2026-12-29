@@ -3757,7 +3757,17 @@
       ok('history shows the total of the backups', document.querySelector('#hcount').textContent.includes('МБ'));
       document.querySelector('[data-act="tab"][data-tab="programs"]').click(); await wait(150);
       await click('[data-act="pick-start"]'); await wait(100);
-      key(document.body, 'Escape'); await wait(100); ok('Escape leaves the selection mode', !document.querySelector('[data-act="pick"]'));
+      ok('selection starts at the active checkbox', is_('#list input[data-act="pick"][tabindex="0"]'));
+      await type('#q', 'Blue Notes');
+      const picked = document.querySelector('#list [data-act="pick"][data-id="HKCU64:b"]');
+      picked.focus(); picked.click(); key(ae(), 'Escape'); await wait(100);
+      ok('first Escape clears only the filter and keeps the selected checkbox', !document.querySelector('#q').value &&
+        is_('#list [data-act="pick"][data-id="HKCU64:b"]:checked'));
+      key(ae(), 'Escape'); await wait(100); ok('Escape leaves the selection mode', !document.querySelector('[data-act="pick"]'));
+      ok('second Escape returns to the matching program button', is_('#list [data-act="open"][data-id="HKCU64:b"][tabindex="0"]'));
+      await click('[data-act="pick-start"]');
+      const cancelPick = document.querySelector('[data-act="pick-cancel"]'); cancelPick.focus(); cancelPick.click();
+      ok('the selection cancel button returns to the selection opener', is_('[data-act="pick-start"]'));
       await click('[data-act="more-menu"]'); await wait(80);
       ok('menu: opens with focus on its first item', is_('#toolsmenu .menuitem') && document.querySelector('#moremenu').getAttribute('aria-expanded') === 'true');
       key(ae(), 'ArrowDown'); ok('menu: ArrowDown moves to the next item', ae() === document.querySelectorAll('#toolsmenu .menuitem')[1]);

@@ -21,3 +21,9 @@
 - Restore the same control and scroll it into view if the redraw left focus on the document. Use search
   if that row is no longer available. Leave an already focused field alone.
 - `keyssb` now passes for both the search field and a previously filtered program moving down the list.
+
+## 2026-12-29 — Batch selection lost its keyboard position
+
+- Starting selection removed the opener. Leaving it replaced the active checkbox with a program button. Neither control had a surviving focus key.
+- Start at the current list tab stop or the search field. When the old control disappears on cancel, focus the same program by ID or the selection opener. Keep controls that retained focus.
+- Reproduced three failures in `keyssb`. Covered the first Escape clearing a filter without losing a check, the second returning to that program and the button path returning to the opener.
