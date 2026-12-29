@@ -1282,6 +1282,16 @@
       return { ...op, plan: next, changes, liftable: round < 3 ? ['shared'] : [] };
     };
     handlers.apply = (args) => { fixture.apply.push(args); return never(); };
+    if (is('review16excludesb')) {
+      handlers.scan_leftovers = (args) => {
+        const n = fixture.scans.push(args);
+        const moved = file('new-lib', 'C:\\Other\\Chocolatey\\lib\\blue-notes', pack);
+        const current = n === 1 ? rows : n === 2 ? [shared, meta, disk, far, lib, doc] : [shared, moved, disk, far, meta, doc];
+        const changes = n === 2 ? { beforeMs: plan.createdMs + 1, rootChanged: false, incomplete: false,
+          added: [], gone: [], changed: [], blocked: [], replaced: [] } : null;
+        return { ...op, plan: { ...plan, createdMs: plan.createdMs + n, candidates: current }, changes, liftable: ['shared'] };
+      };
+    }
     if (is('review16empty', 'review16emptysb')) {
       handlers.scan_leftovers = (args) => {
         const n = fixture.scans.push(args), incomplete = n === 3;
@@ -4498,6 +4508,29 @@
           ok('no D2 confirmation, only reviewed IDs reach apply', f.apply.length === 1 && f.apply[0].ids.join() === 'disk,docs' && !JSON.stringify(f.apply[0]).includes('private-volume'));
           finish(); return;
         }
+        if (is('review16excludesb')) {
+          const openGroups = () => { if (!box('docs')) expand('data'); if (!box('disk')) expand('programFiles'); };
+          await type('#rq', '.chocolatey'); group('data').click(); clickBtn('review-reset'); openGroups();
+          clickBtn('toggle', 'docs'); clickBtn('toggle', 'far'); clickBtn('toggle', 'shared');
+          ok('the fixture excludes one row and a whole record, adds a weak trace and lifts a block',
+            !box('docs').checked && !box('lib').checked && box('disk').checked && box('far').checked && box('shared').checked);
+          filter('lifted'); keydown('F5'); await wait(180); openGroups();
+          ok('F5 keeps hidden exclusions by target after a reorder, including the other record member',
+            !box('docs').checked && !box('meta').checked && box('disk').checked && text('h1.big').includes('1 из 5'));
+          ok('F5 forgets manual additions, lifted blocks and the old filter',
+            !box('far').checked && !box('shared').checked && q('#rfilter').value === 'all');
+          clickBtn('toggle', 'docs'); clickBtn('toggle', 'disk');
+          await click('[data-act="scan-op"]'); openGroups();
+          ok('a button rescan respects rechecking and unchecking, even without the old comparison',
+            box('docs').checked && !box('disk').checked && /Сравнить результаты/.test(text('#main')));
+          ok('a matching excluded member keeps a changed record entirely out of the selection',
+            !box('new-lib').checked && text('h1.big').includes('1 из 5') && fits());
+          clickBtn('apply'); await wait(120);
+          const a = f.apply[0];
+          ok('only the current eligible choice reaches apply with the fresh plan and no lift',
+            f.apply.length === 1 && a.planMs === plan.createdMs + 3 && a.ids.join() === 'docs' && !a.unblock.length);
+          return finish();
+        }
         if (is('review16empty', 'review16emptysb')) {
           if (is('review16empty')) return;
           ok('empty review has one visible rescan and no apply', el('scan-op')?.offsetHeight > 0 && all('[data-act=scan-op]').length === 1 && !el('apply') && !q('#rq'));
@@ -4619,7 +4652,7 @@
           f.hold = true; keydown('F5'); await wait(70); keydown('F5'); await wait(80);
           ok('only one rescan can own the busy screen, bound to the displayed plan', f.scans.length === 2 && f.scans[1].previousMs === plan.createdMs + 1 && !q('#revlist'));
           f.hold = false; f.release(); await wait(160);
-          ok('all old choices, lifts and filters are discarded', q('#rfilter').value === 'all' && !q('.review-reasons') && !q('[data-act=toggle]'));
+          ok('old manual additions, lifts and filters are discarded', q('#rfilter').value === 'all' && !q('.review-reasons') && !q('[data-act=toggle]'));
           clickBtn('review-changes');
           ok('new, gone, changed, blocked, replaced, root removed, never selectable', all('#review-delta li').length === 7 && /Другой объект/.test(text('#review-delta')) && /Games/.test(text('#review-delta')) && /папка установки/.test(text('.review-diff')) && !q('#review-delta input'));
           filter('blocked');

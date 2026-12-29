@@ -37,7 +37,7 @@ and tasks, then values restored to their prior state. The risk dialog lists affe
 | Почему, Right and Left | Show or hide evidence, rule weights, conflicting ownership, restrictions and recovery for each part. Weights are not percentages. |
 | Ctrl+A in a group | Add eligible visible choices only. Search input retains normal text selection. |
 | Escape | Close a dialog, clear the query, clear the filter, then follow the existing back action. |
-| F5 or Сканировать снова | Rescan the operation, including an empty result. Start over from the new defaults. Manual selections and overrides expire. |
+| F5 or Сканировать снова | Rescan the operation, including an empty result. Use fresh defaults except for explicit exclusions in this review. Manual additions and overrides expire. |
 
 ## Plan and command boundaries
 
@@ -51,8 +51,13 @@ and tasks, then values restored to their prior state. The risk dialog lists affe
 - An explicit rescan supplies `previousMs`. The host reads the stored plan for that operation only if its time matches.
   Rust compares rows by stable target ID, then by full candidate equality. File identity comparisons use the original 64-bit indices.
   Added, gone, changed and newly blocked targets are separate sets. A replacement at the same path annotates a changed or newly
-  blocked target. Changes count targets, so parts of a grouped choice can appear separately. The UI retains only the old labels
-  needed for disappeared targets. No extra snapshot file or change to the helper protocol is required.
+  blocked target. Changes count targets, so parts of a grouped choice can appear separately. The UI retains old labels only for
+  disappeared targets. No extra snapshot file or change to the helper protocol is required.
+- Within the active review, clearing a row or group excludes its target IDs from later defaults. Checking the choice again removes
+  those exclusions. One excluded member keeps a whole grouped choice off, including when a different member now appears first.
+  This can only narrow the fresh selection. A stable target ID suppresses that location even when a file was replaced or the old
+  comparison is missing. No old approval, block override or positive selection travels to a new scan. Exclusions stay in memory
+  for this review only, including across filters and repeated scans.
 - A missing comparison is explicit. A stale scan cannot supply a new selection. An older history refresh cannot install its plan
   over a newer review of the same operation. A missing inventory or partial registry search qualifies the comparison.
   An absent target means the new scan did not find it. This does not establish that it was deleted.
@@ -66,7 +71,7 @@ node --test tools/ui-harness/review.test.mjs
 cargo test -p uni-core --lib review::
 cargo test -p uni-core --test unblock
 python -B tools/ui-harness/selftest.py review16selfsb review16applysb review16resetsb review16rightsself
-python -B tools/ui-harness/selftest.py review16emptysb review16largesb review16latesb
+python -B tools/ui-harness/selftest.py review16emptysb review16largesb review16latesb review16excludesb
 python -B tools/ui-harness/selftest.py icons16sb sort16sb smallkeyssb keyssb panelnarrowsb mentrowsself unblocksb
 ```
 

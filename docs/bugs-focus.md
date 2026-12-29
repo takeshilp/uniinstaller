@@ -39,3 +39,9 @@
 - Windows exposed the reason on a parent group. Keyboard users skipped the disabled checkbox and could miss the explanation entirely.
 - Keep the native checkbox disabled. Link its name and reason to the visible text. The explanation is a note that participates in the same roving list, so arrows reach it without another Tab stop.
 - `keyssb` checks the linked name, visible reason, arrow navigation, refusal to toggle and return to the same program. Actual Narrator speech still needs a listening check.
+
+## 2026-12-29 — Rescan reselected objects the user excluded
+
+- F5 restored three defaults after one of them was explicitly unchecked. Entering the loading view released the selection and its intent together.
+- Track only explicit exclusions by stable target ID during one review. Rechecking clears the exclusion. Apply fresh defaults, current permissions and whole-record eligibility before accepting a choice. See [cleanup review](review.md#plan-and-command-boundaries).
+- `review16excludesb` reproduced four failures. It checks hidden exclusions, reordered records, a changed first member, a missing comparison, expired overrides and the exact IDs passed to mock apply.

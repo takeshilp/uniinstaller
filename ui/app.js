@@ -390,22 +390,22 @@ function matchesReview(choice, checked) {
 const reviewNow = () => reviewSelection(state.review.index, state.selected, reviewFlags, matchesReview);
 const selectedCands = () => reviewNow().rows;
 const filteringReview = () => state.review.filter !== 'all' || !!state.review.query.trim();
-function newReview(plan, op, previous = null) {
+function newReview(plan, op, previous = null, excluded = new Set()) {
   const index = reviewChoices(plan.candidates);
   const selected = new Set();
   if (op && !plan.packagesUnread && !plan.managersUnread) {
     for (const choice of index.choices) {
-      if (choice.every((c) => c.selected && !isBlocked(c) && !noRightsRow(c, op))) {
+      if (choice.every((c) => c.selected && !excluded.has(c.id) && !isBlocked(c) && !noRightsRow(c, op))) {
         for (const c of choice) selected.add(c.id);
       }
     }
   }
   const changes = previous && op?.changes?.beforeMs === previous.createdMs ? op.changes : null;
-  // Keep only the labels needed for disappeared targets, never the old selection or registry backups.
+  // Only exclusions and labels for disappeared targets survive. Never carry approvals or registry backups.
   const gone = new Set(changes?.gone);
   const removed = previous?.candidates.filter((c) => gone.has(c.id)).map(candWhere) || [];
   const review = {
-    index, liftable: new Set(op?.liftable), query: '', filter: 'all', reasons: new Set(), collapsed: new Set(),
+    index, excluded, liftable: new Set(op?.liftable), query: '', filter: 'all', reasons: new Set(), collapsed: new Set(),
     compared: !!previous, changes, removed, changesOpen: false, summaryOpen: false,
   };
   return { review, selected, expanded: new Set(), busage: [] };
@@ -2421,7 +2421,7 @@ function reviewSummary({ counts, size, chosen }) {
 function reviewChanges() {
   const { compared, changes: d, changesOpen: open, removed, index } = state.review;
   if (!compared) return '';
-  if (!d) return strip('info', S.reviewCompareLost);
+  if (!d) return strip('info', `${S.reviewCompareLost} ${S.reviewResetNote}`);
   const kinds = Object.keys(S.reviewDiffKinds).filter((k) => d[k].length);
   const summary = kinds.map((k) => S.reviewRiskCount(S.reviewDiffKinds[k], d[k].length)).join('  ·  ');
   const replaced = new Set(d.replaced);
@@ -4121,12 +4121,14 @@ function pkgOutcome(op) {
 
 async function scanOp(opId, stay = false, previous = null) {
   const seq = ++reviewRequest;
+  // Loading releases the old review. Preserve only explicit vetoes by stable target ID within this review.
+  const excluded = state.view === 'review' && state.op?.id === opId && previous === state.plan ? state.review.excluded : undefined;
   set({ view: 'loading', loading: S.scanLoading(state.op?.app.displayName || ''), busy: true });
   try {
     const op = await invoke('scan_leftovers', { opId, ...(previous ? { previousMs: previous.createdMs } : {}) });
     if (seq !== reviewRequest || state.view !== 'loading') return;
     if (op.id !== opId || !op.plan || (previous && (op.plan.appId !== previous.appId || op.plan.createdMs <= previous.createdMs))) throw S.reviewStale;
-    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, ...newReview(op.plan, op, previous) });
+    set({ view: 'review', op, plan: op.plan, preview: false, busy: false, loading: null, ...newReview(op.plan, op, previous, excluded) });
     loadBrowserUsage(op.plan);
     startMentions(op);
   } catch (e) {
@@ -4381,9 +4383,14 @@ async function exportJson() {
 }
 
 function reviewTick(choice, yes) {
-  for (const c of choice) {
-    if (yes) state.selected.add(c.id);
-    else state.selected.delete(c.id);
+  for (const { id } of choice) {
+    if (yes) {
+      state.review.excluded.delete(id);
+      state.selected.add(id);
+    } else {
+      state.review.excluded.add(id);
+      state.selected.delete(id);
+    }
   }
 }
 function redrawChoice() {
