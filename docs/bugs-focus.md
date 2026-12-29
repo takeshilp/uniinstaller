@@ -8,3 +8,9 @@
   if the user has not moved to another control or screen.
 - `startupkeyssb` and `browserkeyssb` reproduced four failures. They now pass for two fast refreshes with a
   selection in the search field, one refresh of a group and moving to the sidebar during a read.
+
+## Down did nothing in extension search
+
+- The search-to-list map skipped the Extensions field and looked for the history list.
+- Route Down from `#bq` to the current tab stop in `#blist`.
+- `browserkeyssb` failed on Down before the fix. It now checks entry and return to search with Up.

@@ -5164,7 +5164,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'whopath' && state.who && !state.who.busy) { e.preventDefault(); whoFind(); return; }
   const box = searchBox();
   if (box && e.target === box && e.key === 'ArrowDown') {
-    const list = $({ q: '#list', sq: '#slist', rq: '#revlist' }[box.id] || '#hlist');
+    const list = $({ q: '#list', sq: '#slist', bq: '#blist', rq: '#revlist' }[box.id] || '#hlist');
     const first = list && (roveItems(list).find((el) => el.tabIndex === 0) || roveItems(list)[0]);
     if (first) { e.preventDefault(); first.focus(); }
     return;

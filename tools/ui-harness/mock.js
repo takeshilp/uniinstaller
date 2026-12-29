@@ -5093,6 +5093,10 @@
       ok('the blocked policy row has no button and says why', !q('.brow.ro button') && /Эту запись здесь менять нельзя/.test(txt('.brow.ro')));
       ok('the rights strip is shown for machine entries', /только с правами администратора/.test(txt('#main')));
       // the keyboard
+      q('#bq').focus(); kd(q('#bq'), 'ArrowDown');
+      ok('Down enters the extension list from its search field', document.activeElement === q('#blist [tabindex="0"]'));
+      kd(document.activeElement, 'ArrowUp');
+      ok('Up from the first extension group returns to search', document.activeElement === q('#bq'));
       const first = q('.group-toggle'); first.focus(); kd(first, 'ArrowLeft'); await wait(120);
       ok('Left closes a group', q('.group-toggle').getAttribute('aria-expanded') === 'false');
       kd(q('.group-toggle'), 'ArrowRight'); await wait(120);
