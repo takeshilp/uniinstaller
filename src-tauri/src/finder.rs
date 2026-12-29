@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tauri::{AppHandle, Emitter, Manager, State, Webview, WebviewEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, Window, WindowEvent};
 use uni_core::env::Env;
 use uni_core::finder::{self, Source};
 use uni_core::model::*;
@@ -323,9 +323,18 @@ pub(crate) fn on_open(app: &AppHandle, path: PathBuf) {
 
 // shortcut: drag-and-drop does not reach a window started as administrator (UIPI blocks OLE drops from Explorer), upgrade: none, the hint is hidden there.
 /// A drop on the window: the paths wait in the slot (replacing older ones) and the page is told; while a mapping or the picker runs nothing is stored.
-pub(crate) fn on_drop(webview: &Webview, event: &WebviewEvent) {
-    let WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return };
-    accept(webview.app_handle(), paths.clone(), "finder-drop");
+pub(crate) fn on_drop(window: &Window, event: &WindowEvent) {
+    if let Some(paths) = dropped_paths(window.label(), event) {
+        accept(window.app_handle(), paths.to_vec(), "finder-drop");
+    }
+}
+
+// Wry delivers the top-level WebviewWindow's drop as a window event. Child webviews have a separate stream.
+fn dropped_paths<'a>(label: &str, event: &'a WindowEvent) -> Option<&'a [PathBuf]> {
+    match (label, event) {
+        ("main", WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. })) => Some(paths),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -427,6 +436,18 @@ mod tests {
         assert_eq!(gate.paths, None);
         let mut malformed = Opening { paths: Some(Vec::new()), live: None };
         assert_eq!(malformed.ready(1), Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_main_window_only_accepts_a_completed_drop_and_keeps_all_paths() {
+        let paths = vec![PathBuf::from("first.exe"), PathBuf::from("second.lnk")];
+        let position = tauri::PhysicalPosition::new(1.0, 2.0);
+        let enter = WindowEvent::DragDrop(DragDropEvent::Enter { paths: paths.clone(), position });
+        let drop = WindowEvent::DragDrop(DragDropEvent::Drop { paths: paths.clone(), position });
+        assert_eq!(dropped_paths("main", &enter), None);
+        assert_eq!(dropped_paths("main", &WindowEvent::DragDrop(DragDropEvent::Leave)), None);
+        assert_eq!(dropped_paths("other", &drop), None);
+        assert_eq!(dropped_paths("main", &drop), Some(paths.as_slice()));
     }
 
     #[test]

@@ -2362,7 +2362,7 @@ fn main() {
         .manage(read_job::Reads::default())
         .manage(Backdrop(AtomicBool::new(false)))
         // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
-        .on_webview_event(finder::on_drop)
+        .on_window_event(finder::on_drop)
         .setup(move |app| {
             // Pin the actual Tauri state used by the updater, including dev starts with Explorer arguments.
             debug_assert_eq!(app.env().args_os.len(), 1);

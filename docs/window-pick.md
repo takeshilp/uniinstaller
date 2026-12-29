@@ -74,7 +74,7 @@ outside the inventory stays on a read-only result until the user asks for a sepa
   exactly that path, and only then writes `ForceSlot`. Otherwise `FINDER_STALE` and `ForceSlot` is untouched. The confirmation shows what `ForceSlot` holds now, with the
   strips "Программы нет в списке установленных" and, for a window, "Программа сейчас запущена", and a bar button "Выбрать другой путь".
 - The page drops a reply whose `seq` is not newer than the last one it applied (`finderSeen`).
-- Drop: `Builder::on_webview_event` stores the paths (replacing older ones) and emits `finder-drop`; while the finder is busy it stores nothing and emits
+- A completed drop on the main window reaches `Builder::on_window_event`, which stores the paths and emits `finder-drop`. A busy finder stores nothing and emits
   `finder-drop-busy`. The page asks for the answer (`finder_dropped`) only on the programs list or an answer screen; elsewhere it calls `finder_forget` and shows a toast.
 
 ## Tests

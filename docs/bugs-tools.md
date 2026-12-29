@@ -98,3 +98,10 @@ of the routing step. The receiving writer still repeats validation under lock.
 - The program list's single-line name rule also clipped the distinguishing suffix in the separate chooser.
 - Wrap names in the chooser, including long unbroken words. Keep the existing IDs, focus order and explicit choice.
 - The new overflow assertion in `findersb` failed while the text-only check passed. Both checks and the second choice passed at 1280 × 860 and 912 × 630 after the fix.
+
+## A drop left the finder overlay visible (2026-12-29)
+
+- Explorer released a test file over Programs. The overlay remained after eight seconds and no card appeared. Opening the same path directly worked.
+- Wry routes a top-level webview's drag events through the window. The page received the enter notification, but the Rust handler listened for child webview events.
+- Handle completed drops on the main window, keeping the complete path vector in Rust and preserving the busy and wrong-tab refusals.
+- The window event test covers enter, leave, another window and a multi-file drop. The existing slot and UI tests cover busy, cancellation and tab routing.
