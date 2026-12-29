@@ -584,7 +584,7 @@ const helperRow = () => {
   const text = h.state === 'unavailable' && h.why === 'debug' ? S.helperDebug : h.state === 'unavailable' && h.why === 'location' ? locationText() : S.helperState[h.state] || h.state;
   const btn = h.state === 'on' ? `<button class="btn secondary" data-act="drop" ${dis()}>${S.dropAdmin}</button>`
     : ['off', 'refused', 'lost', 'failed', 'otherAccount'].includes(h.state) ? grantBtn() : '';
-  return `<dt>${S.helperRow}</dt><dd><span>${esc(text)}</span>${btn}</dd>`;
+  return `<dt id="helper-label">${S.helperRow}</dt><dd id="helper-control" tabindex="-1" aria-labelledby="helper-label helper-state"><span id="helper-state">${esc(text)}</span>${btn}</dd>`;
 };
 // The uninstaller left files for Windows to delete at the next restart (`native.restartFinishes`, docs/locked.md); not shown when the exit code already asked for a restart.
 const restartStrip = (op) => ((op.native?.restartFinishes || 0) > 0 && !op.native.rebootRequired && op.status !== 'pendingReboot' ? strip('info', S.rebootFinishes(op.native.restartFinishes)) : '');
@@ -2871,6 +2871,7 @@ function renderPopover() {
   p.hidden = false;
   p.className = `at-${kind}`;
   const fk = hadFocus ? focusKey(document.activeElement) : null;
+  const onHelper = hadFocus && kind === 'settings' && document.activeElement.closest('#helper-control');
   let html;
   if (kind === 'look') html = lookHtml();
   else {
@@ -2893,6 +2894,10 @@ function renderPopover() {
   const rewritten = setHtml(p, html);
   if (rewritten && kind === 'settings') state.bkDraft = null; // the markup is the stored state again
   if (!popoverShown) { popoverShown = kind; p.tabIndex = -1; (p.querySelector('input:checked:not(:disabled), button:not(:disabled), input:not(:disabled)') || p).focus(); } // a running step disables some controls: the first usable one takes the focus
+  else if (rewritten && onHelper) {
+    // The rights button disappears while starting and changes its action when the helper answers.
+    (p.querySelector('#helper-control button:not(:disabled)') || p.querySelector('#helper-control'))?.focus({ preventScroll: true });
+  }
   else if (rewritten && hadFocus && !refocus(fk)) { if (kind === 'settings') bkFocusFallback(); else (p.querySelector('input:checked') || p).focus(); }
   if (kind === 'settings') {
     fillBkSlots();

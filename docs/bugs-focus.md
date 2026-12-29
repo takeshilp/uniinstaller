@@ -27,3 +27,9 @@
 - Starting selection removed the opener. Leaving it replaced the active checkbox with a program button. Neither control had a surviving focus key.
 - Start at the current list tab stop or the search field. When the old control disappears on cancel, focus the same program by ID or the selection opener. Keep controls that retained focus.
 - Reproduced three failures in `keyssb`. Covered the first Escape clearing a filter without losing a check, the second returning to that program and the button path returning to the opener.
+
+## 2026-12-29 — Rights changes focused the backup retention setting
+
+- Grant temporarily removed the focused button. Grant completion and revocation also replaced it with a different action. The settings fallback then focused the backup policy.
+- Keep the focused rights row available during startup and transfer focus to its enabled action as the state changes. Respect focus moved elsewhere before an answer.
+- The mock helper reproduced all three jumps in `focussb`. Grant, revoke and a delayed answer now leave focus on the intended control. No system rights are requested by this check.

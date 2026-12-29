@@ -448,6 +448,7 @@
     purge_backup: () => op,
     lock_holders: () => [{ candidateId: '1', files: 1, folders: 0, reasons: 0, truncated: false, error: null, holders: [{ pid: 4242, name: 'Blue Notes', image: 'bluenotes.exe', kind: 'mainWindow', block: null }] }],
     helper_start: () => ({ state: 'on', version: '0.3.0' }),
+    helper_stop: () => ({ state: 'off' }),
     batch_prepare: (args) => {
       const all = {
         'HKCU64:b': { appId: 'HKCU64:b', app: apps[1], launch: { exe, args: '' }, excluded: null },
@@ -3011,6 +3012,17 @@
       ok('theme: Light is applied live and stored', document.documentElement.dataset.theme === 'light' && localStorage.getItem('uni-theme') === 'light');
       key(document, 'Escape'); await wait(100); document.querySelector('[data-act="settings"]').click(); await wait(100);
       ok('rights: one row only', document.querySelectorAll('#popover dt').length && [...document.querySelectorAll('#popover dt')].filter((d) => /Права/.test(d.textContent)).length <= 1);
+      const grantFocus = () => document.querySelector('#popover [data-act="grant"]');
+      const dropFocus = () => document.querySelector('#popover [data-act="drop"]');
+      grantFocus().focus(); grantFocus().click();
+      ok('settings keeps the rights status focused while the helper starts', is_('#popover dd') && !grantFocus() && !dropFocus());
+      await wait(100);
+      ok('settings transfers focus to revoke after a grant', ae() === dropFocus() && !!dropFocus());
+      dropFocus().focus(); dropFocus().click(); await wait(100);
+      ok('settings transfers focus back to grant after revocation', ae() === grantFocus() && !!grantFocus());
+      grantFocus().click(); document.querySelector('#popover [data-act="look-from-settings"]').focus(); await wait(100);
+      ok('a late rights update respects another focused control', is_('#popover [data-act="look-from-settings"]'));
+      dropFocus().click(); await wait(100);
       key(document, 'Escape'); await wait(100);
       ok('Escape closes the popover and returns to the settings button', is_('[data-act="settings"]'));
       // tabs and the search field
