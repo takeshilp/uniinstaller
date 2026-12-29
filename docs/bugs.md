@@ -10,3 +10,4 @@ New entries go into the file of their area.
 - `docs/bugs-lab.md`: the Windows Sandbox lab, scenario files, PowerShell 5.1 traps, the guest's tokens.
 - `docs/bugs-lab-scenarios.md`: the findings of single lab scenarios (helper and restore point, browser and menu probes, quiet MSI, managers, signatures, portable, look-alike, guard-junction, volume quarantine).
 - `docs/bugs-ui.md`: the GUI: the black window from an agent shell, a frozen window, layout.
+- [Window placement and appearance](bugs-window.md) covers the restored window, title bar and startup colors.

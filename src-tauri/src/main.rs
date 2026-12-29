@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_window_state::StateFlags;
+use tauri_plugin_window_state::{StateFlags, WindowExt};
 use uni_core::env::Env;
 use uni_core::model::*;
 use uni_core::mentions::ReviewReport;
@@ -2323,7 +2323,13 @@ fn main() {
         // The window keeps its size, place and maximized state between runs (written at close to the app config folder). Decorations stay as the config says.
         // A portable copy does not register it: the plugin creates `%APPDATA%\<identifier>` even for an absolute name.
         // shortcut: the custom maximize button has no Snap Layouts flyout (the system draws it only for the native maximize button), upgrade: when Tauri exposes HTMAXBUTTON hit-testing for undecorated windows.
-        builder = builder.plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).build());
+        // Restore the normal rectangle in setup, before asking Windows to maximize it.
+        builder = builder.plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .skip_initial_state("main")
+                .build(),
+        );
     }
     let data_dir = plan.data_dir.clone();
     // A portable copy keeps the window place in `portable-data\window.json` itself (the window-state plugin is not registered): written when the window closes.
@@ -2368,21 +2374,13 @@ fn main() {
             debug_assert_eq!(app.env().args_os.len(), 1);
             // The installed window is built before setup. A portable window still needs the watchdog during the build below.
             lab_log("setup entered");
+            let place = data_dir.as_deref().and_then(portable::read_place);
             if let Some(dir) = &data_dir {
                 // A saved place is applied while the window is hidden, so it never shows at the default place first.
-                let place = portable::read_place(dir);
                 let built = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0]).map(|b| b.data_directory(dir.join("webview")).visible(place.is_none()).build());
-                match built.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
-                    Ok(w) => {
-                        if let Some(p) = place {
-                            apply_place(&w, &p);
-                            let _ = w.show();
-                        }
-                    }
-                    Err(e) => {
-                        lab_log(&format!("portable refused: window {e}"));
-                        startup.portable_failed(&e);
-                    }
+                if let Err(e) = built.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+                    lab_log(&format!("portable refused: window {e}"));
+                    startup.portable_failed(&e);
                 }
             }
             startup.ready();
@@ -2390,7 +2388,21 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 let ok = apply_backdrop(w.hwnd().ok().map(|h| h.0 as isize));
                 app.state::<Backdrop>().0.store(ok, Ordering::Relaxed);
+                if let Some(p) = &place {
+                    apply_place(&w, p);
+                } else if data_dir.is_none() {
+                    let _ = w.restore_state(StateFlags::POSITION | StateFlags::SIZE);
+                }
+                // On Windows tao implements set_min_size with a resize, which also clears MAXIMIZED.
                 clamp_to_work_area(&w);
+                if let Some(p) = place {
+                    if p.maximized {
+                        let _ = w.maximize();
+                    }
+                    let _ = w.show();
+                } else if data_dir.is_none() {
+                    let _ = w.restore_state(StateFlags::MAXIMIZED);
+                }
             }
             Ok(())
         })
@@ -2521,8 +2533,7 @@ fn main() {
         .expect("error while running the application");
 }
 
-/// Applies a saved place of a portable copy: the corner only when it lies on a monitor that exists now (a removed monitor must not hide the window), the size,
-/// the maximized state; then the usual clamp to the work area.
+/// The normal rectangle of a portable copy. A removed monitor must not hide the window.
 fn apply_place(w: &tauri::WebviewWindow, p: &portable::WindowPlace) {
     let on_screen = w.available_monitors().unwrap_or_default().iter().any(|m| {
         let (pos, size) = (m.position(), m.size());
@@ -2534,10 +2545,6 @@ fn apply_place(w: &tauri::WebviewWindow, p: &portable::WindowPlace) {
     } else {
         let _ = w.center();
     }
-    if p.maximized {
-        let _ = w.maximize();
-    }
-    clamp_to_work_area(w);
 }
 
 /// Writes the place at close. A maximized window keeps the last normal place and only sets the flag. Best effort: a failure only loses the place.
