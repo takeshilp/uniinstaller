@@ -3333,7 +3333,7 @@ const pickRow = (a, order) => {
   const reason = pickOff(a), id = reason && encodeURIComponent(a.id);
   // A disabled input stays out of the tab order. Its visible explanation takes the row's place for arrow navigation.
   const blocked = reason ? `disabled aria-labelledby="pick-name-${id}" aria-describedby="pick-why-${id}"` : '';
-  const note = reason ? `role="note" data-id="${esc(a.id)}" aria-labelledby="pick-name-${id} pick-why-${id}"` : '';
+  const note = reason ? `role="note" tabindex="-1" data-id="${esc(a.id)}" aria-labelledby="pick-name-${id} pick-why-${id}"` : '';
   return `
   <label class="prow" ${reason ? `title="${esc(reason)}"` : ''}>
     <input type="checkbox" data-act="pick" data-id="${esc(a.id)}" ${order ? 'checked' : ''} ${blocked}>

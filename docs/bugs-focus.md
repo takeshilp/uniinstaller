@@ -45,3 +45,9 @@
 - F5 restored three defaults after one of them was explicitly unchecked. Entering the loading view released the selection and its intent together.
 - Track only explicit exclusions by stable target ID during one review. Rechecking clears the exclusion. Apply fresh defaults, current permissions and whole-record eligibility before accepting a choice. See [cleanup review](review.md#plan-and-command-boundaries).
 - `review16excludesb` reproduced four failures. It checks hidden exclusions, reordered records, a changed first member, a missing comparison, expired overrides and the exact IDs passed to mock apply.
+
+## 2026-12-29 — Arrows stopped before a noninitial explanation
+
+- With the full list present, a blocked row after an enabled row could not receive focus. A filtered list containing only the blocked row worked.
+- A plain span reports a tab index of minus one before it is focusable. The list skips writing unchanged indices. Give the note an explicit `tabindex="-1"` so it accepts focus before it becomes the list tab stop.
+- `keyssb` reproduced the two failed transitions. Down now moves from a checkbox to the explanation and on to the next enabled checkbox.

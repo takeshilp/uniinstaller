@@ -3807,6 +3807,12 @@
       const cancelPick = document.querySelector('[data-act="pick-cancel"]'); cancelPick.focus(); cancelPick.click();
       ok('the selection cancel button returns to the selection opener', is_('[data-act="pick-start"]'));
       await click('[data-act="pick-start"]');
+      const picks = [...document.querySelectorAll('#list [data-act="pick"]')];
+      const off = picks.findIndex((el) => el.dataset.id === 'HKCU64:no command');
+      picks[off - 1].focus(); key(ae(), 'ArrowDown');
+      ok('arrows reach an initially inactive explanation in the full list', is_('#list [role="note"][tabindex="0"]'));
+      key(ae(), 'ArrowDown');
+      ok('arrows leave the explanation for the next enabled row', ae() === picks[off + 1]);
       document.querySelector('#q').focus(); await type('#q', 'Offline Tool'); key(ae(), 'ArrowDown');
       const unavailable = document.querySelector('#list [data-act="pick"][data-id="HKCU64:no command"]');
       const reason = document.getElementById(unavailable.getAttribute('aria-describedby'));
