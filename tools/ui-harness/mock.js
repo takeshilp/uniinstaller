@@ -5238,9 +5238,16 @@
       fx.windowGone = true;
       await click('[data-act="finder-row"][data-id="1"]'); await wait(300);
       ok('list: a window that closed gives the list with the gone strip', calls('finder_window').length === 1 && calls('finder_window')[0].args.index === 1 && /Окно или процесс уже закрыты/.test(txt('#main .strip.warn')));
-      fx.windowGone = false; fx.noFocus = false; fx.nextSeq = 12; fx.answer = fx.answers.finderseveralsb;
+      fx.windowGone = false; fx.noFocus = false; fx.nextSeq = 12;
+      const several = fx.answers.finderseveralsb;
+      const common = 'Комплект ' + 'Приложение'.repeat(19) + ' вариант ';
+      fx.answer = { ...several, apps: several.apps.map((app, i) => ({ ...app, name: common + (i ? 'B' : 'A') + ' ' + app.name, publisher: 'Один издатель' })) };
       await click('[data-act="finder-row"][data-id="0"]'); await wait(350);
       ok('several: the choice list names both programs', /Blue Notes/.test(txt('#wlist')) && /Audio Studio/.test(txt('#wlist')));
+      const names = [...document.querySelectorAll('#wlist .finder-candidate .name')];
+      ok('several: both distinguishing suffixes fit before choosing', names.length === 2 && names.every((el, i) =>
+        el.textContent === fx.answer.apps[i].name && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+        el.getBoundingClientRect().bottom <= el.closest('button').getBoundingClientRect().bottom));
       await click('[data-act="finder-app"][data-id="' + fx.answers.finderseveralsb.apps[1].id + '"]'); await wait(300);
       ok('several: a choice opens that program in the panel', /Audio Studio/.test(txt('#ptitle')));
       // drops

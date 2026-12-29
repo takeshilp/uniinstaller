@@ -713,6 +713,7 @@ input[type=radio]:checked { border: 6px solid var(--accent); }
 
 .card.row.finder-candidate { padding-block: 9px; overflow-wrap: anywhere; }
 .finder-candidate .name, .finder-candidate .muted { display: block; }
+.finder-candidate .name { white-space: normal; }
 .finder-candidate .muted { margin-top: 3px; font-size: var(--fs-meta); }
 .finder-reason { max-width: 42%; color: var(--muted); font-size: var(--fs-meta); }
 .srow .sowner { width: 160px; flex: none; font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

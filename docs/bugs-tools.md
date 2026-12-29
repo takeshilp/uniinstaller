@@ -91,3 +91,10 @@ of the routing step. The receiving writer still repeats validation under lock.
 - Check the requested theme and its exact radio, then explicitly switch to dark for the existing solid-theme checks.
   Compare the shell callback with the resolved system theme.
 - The failing light case and the complete 94-scene light and dark suites passed afterward.
+
+## Finder choices with the same visible prefix (2026-12-29)
+
+- Two programs with the same publisher and shared file looked identical before selection, even at full width.
+- The program list's single-line name rule also clipped the distinguishing suffix in the separate chooser.
+- Wrap names in the chooser, including long unbroken words. Keep the existing IDs, focus order and explicit choice.
+- The new overflow assertion in `findersb` failed while the text-only check passed. Both checks and the second choice passed at 1280 × 860 and 912 × 630 after the fix.
