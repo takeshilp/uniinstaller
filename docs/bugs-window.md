@@ -7,3 +7,10 @@
 - Keep the plugin's normal save flags. Restore the normal rectangle first, fit it to the monitor once, then apply the saved maximize flag. The portable copy still uses only `portable-data/window.json`.
 - A disposable Rust fixture ran the startup branches with a resize that clears zoom. Both maximized cases failed on the original code. Fresh, normal and maximized starts passed for both copies after the fix. The Tauri unit tests also passed.
 - In Windows Sandbox, resize, maximize, close, restart and restore each copy. Verify the native zoom state, the close button and the restored rectangle. Include a second close while still maximized.
+
+## The close button extended past the work area on narrow displays
+
+- At a simulated work width of 683, 911 or 1093 pixels the right edge was eight pixels outside the work area at 96 DPI.
+- The previous calculation allowed the client to occupy the entire work area. The native resize frame added 16 pixels horizontally and 9 vertically. Restored positions could also leave a partially off-screen window.
+- Compute the available client area from the measured inner and outer sizes. Clamp the scaled minimum, size and position against the active monitor's work area before maximizing.
+- `fit_includes_the_undecorated_window_frame` checks all four measured work areas. `fit_moves_only_as_far_as_needed_on_the_restored_monitor` covers an unchanged normal window, a negative monitor origin, a taskbar offset and a high-DPI minimum.

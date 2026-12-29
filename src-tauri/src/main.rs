@@ -82,20 +82,28 @@ fn window_theme(app: AppHandle, theme: String) {
     let _ = w.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
 }
 
-/// The smallest and the current window size never exceed the monitor's work area (a 1366x768 screen at 125 % has about 1093x582 logical pixels): the
-/// minimum shrinks to fit, so the whole window stays reachable. Done once at start for the monitor the window opens on.
+/// Fit the outer origin, client length and minimum in physical pixels. Even undecorated windows have a resize frame.
+fn fit_axis(start: i32, available: u32, origin: i32, outer: u32, client: u32, minimum: u32) -> (i32, u32, u32) {
+    let room = available.saturating_sub(outer.saturating_sub(client)).max(1);
+    let min = minimum.min(room);
+    let size = client.clamp(min, room);
+    (origin.clamp(start, start.saturating_add_unsigned(room - size)), size, min)
+}
+
 // shortcut: clamped once at start, not again when the window moves to another monitor, upgrade: re-clamp on a ScaleFactorChanged or move event.
 fn clamp_to_work_area(w: &tauri::WebviewWindow) {
     let Ok(Some(m)) = w.current_monitor() else { return };
-    let (area, scale) = (m.work_area().size, m.scale_factor());
-    let (aw, ah) = (f64::from(area.width) / scale, f64::from(area.height) / scale);
-    let (min_w, min_h) = (900f64.min(aw), 620f64.min(ah));
-    let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
-    if let Ok(size) = w.inner_size() {
-        let (cw, ch) = (f64::from(size.width) / scale, f64::from(size.height) / scale);
-        if cw > aw || ch > ah {
-            let _ = w.set_size(tauri::LogicalSize::new(cw.min(aw), ch.min(ah)));
-        }
+    let (Ok(pos), Ok(outer), Ok(inner)) = (w.outer_position(), w.outer_size(), w.inner_size()) else { return };
+    let (area, scale) = (m.work_area(), m.scale_factor());
+    let min = tauri::LogicalSize::new(900.0, 620.0).to_physical::<u32>(scale);
+    let (x, width, min_w) = fit_axis(area.position.x, area.size.width, pos.x, outer.width, inner.width, min.width);
+    let (y, height, min_h) = fit_axis(area.position.y, area.size.height, pos.y, outer.height, inner.height, min.height);
+    let _ = w.set_min_size(Some(tauri::PhysicalSize::new(min_w, min_h).to_logical::<f64>(scale)));
+    if (width, height) != (inner.width, inner.height) {
+        let _ = w.set_size(tauri::PhysicalSize::new(width, height));
+    }
+    if (x, y) != (pos.x, pos.y) {
+        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
 }
 
@@ -2591,6 +2599,27 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    #[test]
+    fn fit_includes_the_undecorated_window_frame() {
+        // Work areas and frame offsets measured in Windows Sandbox at 96 DPI.
+        for (width, height) in [(1366, 728), (1093, 582), (911, 486), (683, 364)] {
+            let (x, w, min_w) = fit_axis(0, width, 0, 1196, 1180, 900);
+            let (y, h, min_h) = fit_axis(0, height, 0, 809, 800, 620);
+            assert_eq!(w, 1180.min(width - 16));
+            assert_eq!(h, 800.min(height - 9));
+            assert!(x >= 0 && x as u32 + w + 16 <= width && w >= min_w);
+            assert!(y >= 0 && y as u32 + h + 9 <= height && h >= min_h);
+        }
+    }
+
+    #[test]
+    fn fit_moves_only_as_far_as_needed_on_the_restored_monitor() {
+        assert_eq!(fit_axis(0, 2032, 70, 1026, 1010, 900), (70, 1010, 900));
+        assert_eq!(fit_axis(-1920, 1920, -900, 1196, 1180, 900), (-1196, 1180, 900));
+        assert_eq!(fit_axis(40, 1000, -200, 866, 850, 900), (40, 900, 900));
+        assert_eq!(fit_axis(0, 728, 140, 1011, 1000, 775), (0, 717, 717));
+    }
 
     #[test]
     fn a_stale_batch_or_another_route_cannot_consume_the_live_approval() {
