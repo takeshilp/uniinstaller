@@ -578,6 +578,7 @@ fn real_system_msi_counts() {
         }
         let mut found: Vec<PathBuf> = Vec::new(); // path candidates without Windows Installer evidence
         let mut ruled = 0;
+        selection::check(&plan).unwrap();
         for c in &plan.candidates {
             let has_msi = c.evidence.iter().any(|e| e.code == EvidenceCode::MsiComponent);
             let rest: Vec<_> = c.blocks.iter().filter(|b| b.code != BlockCode::AppStillInstalled).collect();
@@ -588,7 +589,7 @@ fn real_system_msi_counts() {
                 ruled += usize::from(rest.iter().any(|b| b.detail.contains("Windows Installer") || b.detail.contains("SharedDLLs")));
                 continue;
             }
-            assert!(c.tier != Tier::Safe && !c.selected, "Windows Installer evidence made a candidate Safe or selected");
+            assert!(c.tier != Tier::Safe, "Windows Installer evidence made a candidate Safe");
             if c.evidence.iter().any(|e| e.points > 0 && e.code != EvidenceCode::MsiComponent) {
                 continue;
             }

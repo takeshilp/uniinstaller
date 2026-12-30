@@ -63,8 +63,8 @@ ProgramFiles, else Data.
 
 Weight (`EvidenceCode::MsiComponent`): the initial points are a cap, `W_MSI` = 50 for a registered file or a component folder named like
 the program, `W_MSI_FOLDER` = 35 for any other component folder. After all evidence is merged the points become
-`max(0, cap - the other positive points)`. Invariant (`msi_tops_up_only`): the evidence never makes a candidate Safe, so it never creates
-a preselection. A file or a program-named folder found only this way is Review (50). Any other component folder is Weak (35): the group
+`max(0, cap - the other positive points)`. Invariant (`msi_tops_up_only`): the manifest alone cannot make a row Safe.
+D1 still selects eligible rows in both lower tiers. A file or a program-named folder found only this way is Review (50). Any other component folder is Weak (35): the group
 checkbox does not tick it, only an individual tick does. A candidate found otherwise is lifted at most to the cap. With a trace,
 TraceCreated is other positive evidence, so the trace rules work as before.
 

@@ -141,3 +141,10 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause. The diagnostic equated a default tick with consent to apply a system change.
 - Fix. Check the initial plan against rule 47. Count successful previews separately and reject an empty scan. Keep the system confirmation and the apply-time checks unchanged.
 - Verified. The fixture checks both services and tasks with a complete and an unread inventory. The guest probe enumerates their plans without applying them.
+
+## Windows Installer probe contradicted the manifest fixtures
+
+- Symptom. The live counter rejected ticks that the manifest fixtures require for unblocked Review and Weak rows.
+- Cause. Its selection assertion still used the policy from before D1.
+- Fix. Check the whole initial selection and retain the independent Safe-tier prohibition for Windows Installer evidence.
+- Verified. The manifest fixtures exercise 35-point and 50-point selections and the Safe ceiling. The guest counter can have no matching products.
