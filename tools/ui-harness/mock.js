@@ -8,6 +8,7 @@
   const backdropOn = q0.get('backdrop') === '1' || ['themebackdropsb', 'themeforcedsb'].includes(q0.get('shot'));
   if (backdropOn) { const d = document.createElement('div'); d.id = 'micastandin'; d.style.cssText = 'position:fixed;inset:0;z-index:-3;background:' + (q0.get('standin') || '#CBCBCB'); document.addEventListener('DOMContentLoaded', () => document.body.prepend(d)); }
   window.__themeCalls = [];
+  let themeOnAppInfo;
   const shotName = new URLSearchParams(location.search).get('shot') || 'list';
   const mentRows = shotName.startsWith('mentrows');
   const msiRun = ['msirun', 'msirunself'].includes(shotName);
@@ -397,7 +398,10 @@
   const handlers = {
     export_list: (a) => { (window.__exports = window.__exports || []).push(a); return P + BSL + 'Local' + BSL + 'uniinstaller-data' + BSL + 'reports' + BSL + 'programs-1.' + a.format; },
     window_theme: (a) => { window.__themeCalls.push(a.theme); return null; },
-    app_info: () => ({ readPage: 1, version: '0.3.0', sandbox: mentRows || /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) }),
+    app_info: () => {
+      themeOnAppInfo = window.__themeCalls.at(-1);
+      return { readPage: 1, version: '0.3.0', sandbox: mentRows || /sb$/.test(shotName), elevated: false, storeError: null, protected: false, dataDir: P + '\\Local\\uniinstaller-data', bootMs: 0, backdrop: backdropOn, menu: JSON.parse(JSON.stringify(mn.menu)), ...(isPortable ? { portable: 'D:\\Tools\\Uni\\portable-data', location: portableLocation } : {}) };
+    },
     finder_ready: () => is('finderopensb'),
     // MENU-MOCK: the Explorer menu switch (docs/explorer-menu.md). window.__mn lets the self-test choose what the core answers (test data only).
     explorer_menu: () => { mn.calls.push({ name: 'explorer_menu' }); return JSON.parse(JSON.stringify(mn.menu)); },
@@ -3083,6 +3087,7 @@
       const sec = (t) => q('nav [data-act="tab"][data-tab="' + t + '"]');
       const visRow = () => { const lr = q('#list').getBoundingClientRect(); return qa('#list [data-act="open"]').find((r) => { const b = r.getBoundingClientRect(); return b.top > lr.top + 4 && b.bottom < lr.bottom - 4; }); };
       if (s === 'themesb') {
+        ok('the shell receives the saved palette before it enables Mica', themeOnAppInfo === root.dataset.theme);
         await pickTheme('glass');
         ok('glass: data-theme is applied at once and stored', root.dataset.theme === 'glass' && localStorage.getItem('uni-theme') === 'glass');
         ok('window_theme was called with the applied theme', all.filter((c) => c.name === 'window_theme').at(-1)?.args?.theme === 'glass');

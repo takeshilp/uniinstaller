@@ -33,4 +33,11 @@
 - One Windows Sandbox cold start sampled 255, 253 and 31 at the window center. In a separate headless fixture with the entry module withheld, the first computed background was light (`#FFFDFB`) even with dark stored.
 - CSS used the default light palette until the entry module and all of its imports loaded. Load the small local `theme.js` script before the stylesheet and use its selection in the application. This keeps first-run Windows detection and introduces no timer, host call or additional storage key.
 - The same fixture now reports `#211E1D` for dark, `#FFFDFB` for light and `#FFF3EA` for glass before the module runs. `theme.test.mjs` checks saved, missing, invalid and unavailable preferences. The headless theme, backdrop and forced-colors checks pass.
-- Repeat cold launches in Windows Sandbox to check the native surface before the page paints. The headless fixture only verifies the page.
+- The headless fixture only verifies the page. A separate native timing issue remained on Windows 11.
+
+## The native surface could flash white before a dark page appeared
+
+- With a light Windows theme and a saved dark palette, the center of the foreground window sampled pure white three times in 128 observations across two launches, even after the page fix above.
+- The shell enabled Mica during Tauri setup. DWM could paint the system palette before the page sent the saved theme to the native window.
+- Send `window_theme` first. Enable the backdrop in `app_info` and return its actual result. Keep an opaque fallback on unsupported builds.
+- The `themesb` fixture checks the call order. It failed before the change and passed afterward. In a separate Windows Sandbox build with only that startup change, four dark launches on light Windows produced no white centers in 260 observations. Sampling cannot exclude a frame between observations.

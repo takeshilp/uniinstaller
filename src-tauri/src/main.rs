@@ -32,10 +32,6 @@ use uni_core::{batch, browser, elevation, force, icon, installed_with, inventory
 
 struct StopFlag(Arc<AtomicBool>);
 
-/// Whether the Mica backdrop was applied to the main window (Windows 11 22H2, build 22621 or later, and `DwmSetWindowAttribute` said yes; the UI stays
-/// solid when it was not).
-struct Backdrop(AtomicBool);
-
 /// The Windows build number; `RtlGetVersion` tells the truth where `GetVersionEx` lies. 0 when it cannot be read.
 fn windows_build() -> u32 {
     use windows::Wdk::System::SystemServices::RtlGetVersion;
@@ -680,7 +676,7 @@ fn s<T>(r: uni_core::Result<T>) -> Res<T> {
 }
 
 #[tauri::command]
-fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>, err: State<StoreError>, backdrop: State<Backdrop>, portable: State<Portable>) -> AppInfo {
+fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>, err: State<StoreError>, window: tauri::WebviewWindow, portable: State<Portable>) -> AppInfo {
     lab_log("frontend requested app_info");
     let protected_dir = if env.protected { Some(env.data_dir.clone()) } else { other.env.as_ref().filter(|_| other.protected).map(|e| e.data_dir.clone()) };
     AppInfo {
@@ -693,7 +689,8 @@ fn app_info(reads: State<read_job::Reads>, env: State<Env>, other: State<Other>,
         protected: env.protected,
         protected_dir,
         store_error: err.0.clone(),
-        backdrop: backdrop.0.load(Ordering::Relaxed),
+        // The page has already applied its palette to DWM. Earlier activation can show the Windows theme for a frame.
+        backdrop: apply_backdrop(window.hwnd().ok().map(|h| h.0 as isize)),
         menu: menu_info(&env, &portable).unwrap_or(MenuInfo {
             state: open::MenuState::Other,
             can: false,
@@ -2395,7 +2392,6 @@ fn main() {
         .manage(HolderSlot(Mutex::new(None)))
         .manage(IconSlot::default())
         .manage(read_job::Reads::default())
-        .manage(Backdrop(AtomicBool::new(false)))
         // A file or folder dropped on the window is mapped to its program by the finder (docs/window-pick.md); the paths stay in Rust.
         .on_window_event(finder::on_drop)
         .setup(move |app| {
@@ -2417,10 +2413,7 @@ fn main() {
                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.data_directory(profile).build()?;
             }
             startup.ready();
-            // The Mica backdrop of Прозрачная; the page makes its window colour transparent only when this reports success (`appInfo.backdrop`).
             if let Some(w) = app.get_webview_window("main") {
-                let ok = apply_backdrop(w.hwnd().ok().map(|h| h.0 as isize));
-                app.state::<Backdrop>().0.store(ok, Ordering::Relaxed);
                 if let Some(p) = &place {
                     apply_place(&w, p);
                 } else if data_dir.is_none() {

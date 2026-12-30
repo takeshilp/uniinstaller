@@ -5331,9 +5331,11 @@ async function syncMaximizeButton() {
 appWindow.onResized?.(syncMaximizeButton).then(syncMaximizeButton, syncMaximizeButton);
 
 (async function init() {
+  // Set the native palette before app_info enables the system backdrop.
+  await invoke('window_theme', { theme: themePreference.get() }).catch(() => {});
   state.info = await invoke('app_info');
   backdropOn = !!state.info.backdrop;
-  applyTheme();
+  applyTheme(false);
   state.helper = await invoke('helper_state').catch(() => state.helper);
   state.bk = await invoke('backup_settings').catch(() => null);
   state.wingetAuto = await invoke('winget_auto').catch(() => false);
