@@ -26,6 +26,26 @@ function Lab([string]$file, [string[]]$argv) {
     Step "uni-lab $($argv -join ' ') -> $code"
     return $code
 }
+# A fast check can exit before Start-Process -PassThru opens a handle in Windows PowerShell.
+# Start the child directly so its original process handle and both output streams stay ours.
+function Invoke-LabCheck {
+    $info = [Diagnostics.ProcessStartInfo]::new("$bin\uni-lab.exe", 'check')
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $proc = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $code = Wait-Exit $proc 15 'uni-lab check'
+        [IO.File]::WriteAllText("$out\check.json", $stdout.GetAwaiter().GetResult())
+        [IO.File]::WriteAllText("$out\check.json.err", $stderr.GetAwaiter().GetResult())
+    } finally { $proc.Dispose() }
+    $done.exitCodes['check.json'] = $code
+    Step "uni-lab check -> $code"
+    if ($code -isnot [int] -or $code -ne 0) { throw "uni-lab check refused: $(Get-Content "$out\check.json" -Raw)" }
+}
 # One scenario action (before_install and after_install share them): file, delete, plant, aumid, delkey or regval.
 function Invoke-Action($act) {
     if ($act.file) { $path = X $act.file; New-Item (Split-Path $path) -ItemType Directory -Force | Out-Null; Set-Content -LiteralPath $path 'lab' }
@@ -131,7 +151,7 @@ try {
     $T = Get-LabTokens
     function X([string]$text) { foreach ($key in $T.Keys) { $text = $text.Replace("{$key}", $T[$key]) }; $text }
 
-    if ((Lab 'check.json' @('check')) -ne 0) { throw "uni-lab check refused: $(Get-Content "$out\check.json" -Raw)" }
+    Invoke-LabCheck
     $check = Read-Json 'check.json'
     $uac = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

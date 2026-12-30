@@ -26,6 +26,14 @@ foreach ($phase in 'seed','offline','swap','return') {
                     admin = $row + @{ protected = $true }; user = $row + @{ protected = $false } }
 }
 Assert-Evidence $true
+$done.exitCodes.Remove('check.json')
+Assert-Evidence $false
+foreach ($bad in $null, $false, '0', 2) {
+    $done.exitCodes['check.json'] = $bad
+    Assert-Evidence $false
+}
+$done.exitCodes['check.json'] = 0
+Assert-Evidence $true
 foreach ($phase in 'seed','offline','swap','return') {
     foreach ($store in 'admin','user') {
         $row = $p[$phase][$store]

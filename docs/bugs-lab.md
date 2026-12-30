@@ -155,3 +155,10 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause. The listed-game registration block had been conflated with a blanket selection rule.
 - Fix. Check rule 47 for the whole plan and retain the explicit AppStillInstalled assertion on the listed game's key.
 - Verified. A seeded library checks the listed game's key without running a launcher. An empty Windows Sandbox library provides no real game coverage.
+
+## A fast guest check could lose its exit code in Windows PowerShell
+
+- Symptom. The guest wrote a valid check report, but the missing exit code stopped a volume scenario before the first test volume was created.
+- Cause. With redirected output, a short process started with `Start-Process -PassThru` could exit before its handle was retained. A later `WaitForExit` could then leave `ExitCode` null.
+- Fix. Start just the initial check with `Process.Start`, drain both redirected streams asynchronously, keep the original handle through the wait and require an integer zero. Keep the identity, token, marker and report checks.
+- Verified. In Windows Sandbox with PowerShell 5.1 the previous launch lost the code in all 45 delayed reads, including 15 refusals. The revised launch preserved all 90 immediate and delayed results. The volume scenario passed all five stages. Fixtures reject missing, null, boolean, string and nonzero codes.
