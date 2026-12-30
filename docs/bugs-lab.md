@@ -127,3 +127,10 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause. Its assertion predated [D1 and the exceptions](safety.md). The regular scan fixtures and lab rule 47 already required the newer policy.
 - Fix. Check the initial selection in both directions, independently of the production selector. Require consistent blocks and tiers, clear linked blocked records and incomplete plans, and exempt distant trace-only rows from preselection.
 - Verified. A fixture detects both wrong tick states and inconsistent blocks. The read-only probe checks the guest list without applying the plan.
+
+## Forced scan probe rejected an eligible row
+
+- Symptom. A disposable folder with an inert file stopped the read-only forced scan probe at its first tick.
+- Cause. Its assertion and the rule 16 summary still assumed an empty default selection.
+- Fix. Check rule 47 and require an uncorroborated plan. Keep the independent ban on Safe candidates.
+- Verified. The guest probe uses an inert directory and never starts an uninstaller. The forced scan fixtures cover blocked, Review and Weak rows.
