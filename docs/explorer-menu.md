@@ -40,6 +40,13 @@ The S0 table is the historical static baseline. Z2-04 found that a selection beg
 also receive the target's single-item verbs. The current build keeps the shortcut's own verb and uses one
 classic x64 handler for executables and directories. No top-level Windows 11 command is installed.
 
+Test visibility in an ordinary Explorer process with UAC enabled. [Windows ignores per-user COM
+registration for an administrator process with UAC disabled](https://learn.microsoft.com/en-us/windows/win32/sysinfo/hkey-classes-root-key).
+In a stock elevated Sandbox shell only the static shortcut verb appeared. After a guest-only reboot
+with UAC enabled, the ordinary shell showed one entry for each single executable, folder and shortcut
+and none for the four tested groups. A complete registration describes the stored keys. It cannot
+guarantee that a given shell loads the handler. Keep UAC changes confined to a disposable guest.
+
 All registrations are per user in the 64-bit view of `HKCU\Software\Classes`. The CLSID is
 `{b45f0d37-76ef-40ca-8cc8-d800e79d48e4}`.
 
