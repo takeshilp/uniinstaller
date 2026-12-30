@@ -55,7 +55,8 @@ outside the inventory stays on a read-only result until the user asks for a sepa
   of outer minus inner) and a click-through label ("file - title"). The label is kept inside the work area of the cursor's monitor.
 - Input comes from screen coordinates (`GetCursorPos`), never from `lParam`. Button up (the capture is released after the pick is recorded) and Enter pick; Esc and a
   right click cancel; Tab ends with the list. A loss of the foreground, `WM_CANCELMODE`, a display change, a session lock (`WTSRegisterSessionNotification`) and
-  120 s without input cancel.
+  120 s without input cancel. Repeated mouse messages at the same screen coordinates do not reset the idle clock. Even with input the picker ends at 128 s,
+  leaving two seconds for restoration before the watchdog intervenes. Input and timer messages both check the deadlines.
 - Focus protocol: the overlay requests the foreground and checks it. If it does not hold it, nothing else happens and the command answers `FINDER_NO_FOCUS`.
   Only after `Ready` the main window is minimized with `SW_SHOWMINNOACTIVE`; the overlay checks the foreground again 300 ms later. On a pick, Esc, a right click, Tab or idle
   while the overlay still holds the foreground, the main window is restored and activated on its own thread (`run_on_main_thread`; the overlay thread keeps delivering sent
@@ -79,7 +80,7 @@ outside the inventory stays on a read-only result until the user asks for a sepa
 
 ## Tests
 - Unit: `classify`, `nt_to_dos`, `split_aumid`, `url_steam_id`, `steam_common`, `host_of`, `mark_invisible`, `top_at`, `listable`, the finder state (bind, stale seq, newer
-  request, no unlisted answer, busy) and the picker's pure helpers (`thickness`, `place_label`, `label_text`, `PickEnd` JSON).
+  request, no unlisted answer, busy) and the picker's pure helpers (`thickness`, `place_label`, `label_text`, `expired`, `record_motion`, `PickEnd` JSON).
 - Live and harmless: `process_of_self`, `nt_image_of_self`, a hidden window of our own thread is not read, a DPI-unaware test process still gets physical bounds.
 - Sandbox: `crates/core/tests/finder.rs` (folder, inside, link, unlisted with nothing written, several, Steam in and outside a library, `.url`, package by path and by
   window, a sparse package, a process through its image, Windows, temp, outside the sandbox, bad path, not a program, gone, own, many). `snapshot` equal before and after.

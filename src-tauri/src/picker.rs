@@ -119,6 +119,7 @@ struct St {
     releasing: bool,
     recheck: Option<Instant>,
     last_input: Instant,
+    last_cursor: (i32, i32),
     started: Instant,
     app: AppHandle,
     main: isize,
@@ -241,6 +242,7 @@ fn overlay_main(tx: Sender<Msg>, app: AppHandle, main: isize, strings: PickStrin
             releasing: false,
             recheck: None,
             last_input: now,
+            last_cursor: cursor(),
             started: now,
             app,
             main,
@@ -464,17 +466,43 @@ fn pick_now() {
     }
 }
 
+fn expired(age: Duration, idle: Duration) -> bool {
+    // Leave time for the one-second restore handshake before the watchdog hides the overlay.
+    idle >= IDLE_LIMIT || age >= HARD_LIMIT - Duration::from_secs(2)
+}
+
+// Moving the highlight or label can generate WM_MOUSEMOVE even when the pointer stayed put.
+fn record_motion(previous: &mut (i32, i32), last_input: &mut Instant, point: (i32, i32), now: Instant) -> bool {
+    if point == *previous {
+        return false;
+    }
+    *previous = point;
+    *last_input = now;
+    true
+}
+
 fn touch() {
     with(|st| st.last_input = Instant::now());
 }
 
 unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let live = with(|st| st.ending.is_none()).unwrap_or(false);
+    // A busy input queue can delay WM_TIMER, so check the same deadlines on input too.
+    let timed_out = || {
+        let now = Instant::now();
+        with(|st| expired(now.duration_since(st.started), now.duration_since(st.last_input))).unwrap_or(false)
+    };
     match msg {
         _ if !live && msg != WM_DESTROY => {}
+        WM_TIMER | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_KEYDOWN if timed_out() => {
+            end(Ending::Cancel);
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => {
-            touch();
-            update(cursor(), false);
+            let pt = cursor();
+            if with(|st| record_motion(&mut st.last_cursor, &mut st.last_input, pt, Instant::now())).unwrap_or(false) {
+                update(pt, false);
+            }
             return LRESULT(0);
         }
         WM_LBUTTONDOWN => {
@@ -514,23 +542,11 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_CANCELMODE | WM_DISPLAYCHANGE | WM_CAPTURECHANGED => end(Ending::Cancel),
         WM_WTSSESSION_CHANGE if wp.0 as u32 == 7 => end(Ending::Cancel), // WTS_SESSION_LOCK
         WM_TIMER => {
-            let due = with(|st| {
-                let now = Instant::now();
-                if now.duration_since(st.last_input) > IDLE_LIMIT || now.duration_since(st.started) > HARD_LIMIT {
-                    return Some(true);
-                }
-                st.recheck.filter(|t| now >= *t).map(|_| {
-                    st.recheck = None;
-                    false
-                })
-            })
-            .flatten();
-            match due {
-                Some(true) => end(Ending::Cancel),
-                // the main window was minimized after Ready; if that took the foreground from the overlay, the pick is over
-                // SAFETY: plain read of the foreground window.
-                Some(false) if unsafe { GetForegroundWindow() } != h => end(Ending::Cancel),
-                _ => {}
+            let recheck = with(|st| st.recheck.take_if(|t| Instant::now() >= *t)).flatten();
+            // The main window was minimized after Ready. If that took the foreground from the overlay, the pick is over.
+            // SAFETY: plain read of the foreground window.
+            if recheck.is_some() && unsafe { GetForegroundWindow() } != h {
+                end(Ending::Cancel);
             }
             if with(|st| st.ending.is_none()).unwrap_or(false) {
                 update(cursor(), false); // refreshes the snapshot when it is stale, so a window that opened or moved is followed
@@ -648,6 +664,30 @@ pub(crate) async fn finder_pick(app: AppHandle, slot: State<'_, FinderSlot>, bus
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_or_active_pick_expires_before_the_watchdog() {
+        let sec = Duration::from_secs;
+        assert!(!expired(sec(119), sec(119)));
+        assert!(!expired(sec(127), sec(2)));
+        assert!(expired(sec(128), Duration::ZERO));
+        assert!(expired(sec(120), sec(120)));
+        assert_eq!(HARD_LIMIT, sec(130));
+    }
+
+    #[test]
+    fn only_a_new_pointer_position_resets_idle_time() {
+        let start = Instant::now();
+        let mut last_input = start;
+        let mut pos = (-50, 75);
+        let later = start + Duration::from_secs(20);
+        assert!(!record_motion(&mut pos, &mut last_input, (-50, 75), later));
+        assert_eq!(last_input, start);
+        assert!(record_motion(&mut pos, &mut last_input, (-49, 75), later));
+        assert_eq!(last_input, later);
+        assert!(!record_motion(&mut pos, &mut last_input, (-49, 75), later + IDLE_LIMIT));
+        assert_eq!(last_input, later);
+    }
 
     #[test]
     fn frame_thickness_scales_with_dpi() {

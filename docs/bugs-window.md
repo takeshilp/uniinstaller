@@ -41,3 +41,10 @@
 - The shell enabled Mica during Tauri setup. DWM could paint the system palette before the page sent the saved theme to the native window.
 - Send `window_theme` first. Enable the backdrop in `app_info` and return its actual result. Keep an opaque fallback on unsupported builds.
 - The `themesb` fixture checks the call order. It failed before the change and passed afterward. In a separate Windows Sandbox build with only that startup change, four dark launches on light Windows produced no white centers in 260 observations. Sampling cannot exclude a frame between observations.
+
+## The window picker could leave the main window minimized on timeout
+
+- Symptom. A two-minute idle pick once ended at 130.3 seconds without restoring the maximized main window. A separate attempt returned normally after 121.1 seconds.
+- Cause. Mouse messages could reset the idle clock at an unchanged screen position. The timer then raced a watchdog with the same absolute deadline. Queued input could also delay the timer.
+- Fix. Count actual pointer movement, check elapsed time on input and timer messages, and start normal cancellation at 120 seconds idle or 128 seconds total. Keep the 130-second watchdog.
+- Verified. Rust tests cover both limits and identical positions. In accelerated Sandbox probes with 4- and 7-second limits, the watchdog fired on all 13 mouse trials before the fix. With both picker fixes it did not fire in 14 trials, including continuous input, repeated coordinates and an idle control.
