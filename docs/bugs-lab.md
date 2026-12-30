@@ -120,3 +120,10 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Verified. A silent uninstall left both journals intact. A second install followed by optional data
   removal cleared both markers. Both original objects were restored after the portable startup and
   disk reconnection.
+
+## Live preview probes still assumed Safe-only selection
+
+- Symptom. The read-only list and preview test rejected a valid guest plan at the first selected Review or Weak row.
+- Cause. Its assertion predated [D1 and the exceptions](safety.md). The regular scan fixtures and lab rule 47 already required the newer policy.
+- Fix. Check the initial selection in both directions, independently of the production selector. Require consistent blocks and tiers, clear linked blocked records and incomplete plans, and exempt distant trace-only rows from preselection.
+- Verified. A fixture detects both wrong tick states and inconsistent blocks. The read-only probe checks the guest list without applying the plan.

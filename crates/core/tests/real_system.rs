@@ -21,7 +21,7 @@ fn real_system_list_and_preview() {
     for a in apps.iter().take(5) {
         let plan = ops::preview(&env, &a.id).unwrap();
         let selected = plan.candidates.iter().filter(|c| c.selected).count();
-        assert!(plan.candidates.iter().all(|c| !(c.selected && c.tier != Tier::Safe)));
+        selection::check(&plan).unwrap();
         println!("{}: {} candidates, {} selected", a.display_name, plan.candidates.len(), selected);
     }
 }
@@ -352,6 +352,8 @@ fn real_system_profiles() {
 mod common;
 #[path = "real_system/reference_rows.rs"]
 mod reference_rows;
+#[path = "real_system/selection.rs"]
+mod selection;
 
 /// Read-only: references into program folders (docs/references.md). Counts only (no names, paths or keys): sections, records, programs, distinct
 /// files and missing records per kind, keys not checked, dropped records and keys, failed reads, and the milliseconds of `references::find` per
