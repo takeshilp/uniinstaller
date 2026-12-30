@@ -2340,6 +2340,8 @@ fn main() {
     // Only the GUI needs WebView2. The helper and the hand-off client have already returned.
     let startup = watchdog::start(plan.build_in_setup, lab_log);
     let mut context = tauri::generate_context!();
+    // The parent HWND can paint before WebView2 has a surface. Show it after native setup and placement.
+    context.config_mut().app.windows[0].visible = false;
     if plan.build_in_setup || elevated {
         // Absolute profile paths require a builder in setup. The first configured window is main.
         context.config_mut().app.windows[0].create = false;
@@ -2401,9 +2403,8 @@ fn main() {
             lab_log("setup entered");
             let place = data_dir.as_deref().and_then(portable::read_place);
             if let Some(dir) = &data_dir {
-                // A saved place is applied while the window is hidden, so it never shows at the default place first.
                 let profile = webview_profile(dir.join("webview"), elevated);
-                let built = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0]).map(|b| b.data_directory(profile).visible(place.is_none()).build());
+                let built = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0]).map(|b| b.data_directory(profile).build());
                 if let Err(e) = built.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
                     lab_log(&format!("portable refused: window {e}"));
                     startup.portable_failed(&e);
@@ -2412,24 +2413,23 @@ fn main() {
                 let profile = webview_profile(app.path().app_local_data_dir()?, elevated);
                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.data_directory(profile).build()?;
             }
-            startup.ready();
-            if let Some(w) = app.get_webview_window("main") {
-                if let Some(p) = &place {
-                    apply_place(&w, p);
-                } else if data_dir.is_none() {
-                    let _ = w.restore_state(StateFlags::POSITION | StateFlags::SIZE);
-                }
-                // On Windows tao implements set_min_size with a resize, which also clears MAXIMIZED.
-                clamp_to_work_area(&w);
-                if let Some(p) = place {
-                    if p.maximized {
-                        let _ = w.maximize();
-                    }
-                    let _ = w.show();
-                } else if data_dir.is_none() {
-                    let _ = w.restore_state(StateFlags::MAXIMIZED);
-                }
+            let w = app.get_webview_window("main").ok_or(tauri::Error::WindowNotFound)?;
+            if let Some(p) = &place {
+                apply_place(&w, p);
+            } else if data_dir.is_none() {
+                let _ = w.restore_state(StateFlags::POSITION | StateFlags::SIZE);
             }
+            // On Windows tao implements set_min_size with a resize, which also clears MAXIMIZED.
+            clamp_to_work_area(&w);
+            if let Some(p) = place {
+                if p.maximized {
+                    let _ = w.maximize();
+                }
+            } else if data_dir.is_none() {
+                let _ = w.restore_state(StateFlags::MAXIMIZED);
+            }
+            w.show()?;
+            startup.ready();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

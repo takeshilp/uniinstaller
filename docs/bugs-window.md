@@ -55,3 +55,10 @@
 - Cause. A check on the picker thread could be stale by the time the main thread handled the callback. A timed-out request remained in the queue.
 - Fix. Give the callback the same one-second deadline as its caller. Check the foreground overlay before restoring and recheck before requesting activation. Cancel without restoration on deactivation or session lock.
 - Verified. Unit tests cover a different foreground, expiry and picker-thread failure. A Sandbox probe held the callback for 1.65 seconds while transferring focus to a fixture. The original stole focus in three of three attempts. The corrected build left the fixture active and the main window minimized in all three.
+
+## The native frame appeared before the webview was ready
+
+- Symptom. A light, empty area could remain visible for most of startup with a saved dark palette. One 53 ms white sample was inconclusive. The first screen capture can still contain the window underneath.
+- Cause. The configured window could become visible before its webview existed. The portable builder also showed a window immediately when no saved placement existed.
+- Fix. Create the window hidden in both paths. Show it after native setup, size, position and maximized state have been applied. Report readiness only after showing it succeeds.
+- Verified. On a patterned background in Windows Sandbox, the webview was absent from the first observation on 16 of 16 retained-theme launches before the change and present on all 16 afterward. The median interval from the first sample free of the background pattern to a dark center fell from 379 to 41 ms. Median launch-to-dark time was 467 and 475 ms respectively. This sampled comparison cannot rule out individual frames.
