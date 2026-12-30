@@ -743,7 +743,7 @@ fn real_system_deferred_reads() {
 /// Read-only: the real machine's services and scheduled tasks as the leftover scan sees them. Prints the elevation, the service type
 /// counts, the milliseconds of `services()` and `tasks()`, the third-party services whose key cannot be captured (an unreadable
 /// `Security` subkey without admin), the task counts, and every service or task candidate in the dry run of every listed program
-/// (hidden ones too) with its tier, score and blocks. Asserts that none of them is preselected.
+/// (hidden ones too) with its tier, score and blocks. Checks the selection of complete and unread plans.
 /// `cargo test -p uni-core --test real_system real_system_services_tasks -- --ignored --nocapture`.
 #[test]
 #[ignore = "reads the real registry, the service manager and the task scheduler"]
@@ -778,18 +778,20 @@ fn real_system_services_tasks() {
 
     let t = Instant::now();
     let apps = list_apps(&env, true).unwrap();
-    let mut found = 0;
+    let (mut scanned, mut found) = (0, 0);
     for a in &apps {
         let Ok(plan) = ops::preview(&env, &a.id) else { continue };
+        scanned += 1;
+        selection::check(&plan).unwrap();
         for c in plan.candidates.iter().filter(|c| matches!(c.target, Target::Service { .. } | Target::Task { .. })) {
             found += 1;
             let mut b: Vec<String> = c.blocks.iter().map(|b| format!("{:?}: {}", b.code, b.detail)).collect();
             b.sort();
             println!("candidate\t{}\t{}\t{:?}\t{}\t{}\t{}", a.display_name, c.id, c.tier, c.score, c.selected, b.join(" | "));
-            assert!(!c.selected, "a service or task is preselected: {}", c.id);
         }
     }
-    println!("{} programs scanned, {found} service or task candidates, {} ms", apps.len(), t.elapsed().as_millis());
+    println!("{scanned} programs scanned, {} unread, {found} service or task candidates, {} ms", apps.len() - scanned, t.elapsed().as_millis());
+    assert!(scanned > 0, "no program could be previewed");
 }
 
 /// Read-only: the Restart Manager's answer for files this machine holds open. `NTUSER.DAT` is always held by system processes; paths

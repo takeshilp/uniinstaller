@@ -134,3 +134,10 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause. Its assertion and the rule 16 summary still assumed an empty default selection.
 - Fix. Check rule 47 and require an uncorroborated plan. Keep the independent ban on Safe candidates.
 - Verified. The guest probe uses an inert directory and never starts an uninstaller. The forced scan fixtures cover blocked, Review and Weak rows.
+
+## Service and task probe rejected preselection
+
+- Symptom. A real guest preview failed when an eligible service or task appeared. The printed total included programs whose previews had failed.
+- Cause. The diagnostic equated a default tick with consent to apply a system change.
+- Fix. Check the initial plan against rule 47. Count successful previews separately and reject an empty scan. Keep the system confirmation and the apply-time checks unchanged.
+- Verified. The fixture checks both services and tasks with a complete and an unread inventory. The guest probe enumerates their plans without applying them.

@@ -90,7 +90,7 @@ fn reg_tree(f: &Fixture) -> RegNode {
 }
 
 #[test]
-fn notes_service_and_task_offered_not_preselected() {
+fn notes_service_and_task_follow_default_selection() {
     let f = Fixture::new();
     let nd = notes_dir(&f.env);
     // The program file is still there: the references are corroborated (65, Review), nothing is missing.
@@ -103,7 +103,13 @@ fn notes_service_and_task_offered_not_preselected() {
     }
     assert!(matches!(&must(&p, NOTES_SVC).ident, Ident::Service { running: Some(false), .. }));
     assert!(matches!(&must(&p, NOTES_TASK).ident, Ident::Task { enabled: true, actions, .. } if actions.len() == 1));
-    // After the uninstaller removed the program file the references are stale: Safe (80), and still never preselected.
+    let unread = uni_core::env::Env { packages: None, ..f.env.clone() };
+    let incomplete = ops::preview(&unread, NOTES).unwrap();
+    assert!(incomplete.packages_unread.is_some());
+    for id in [NOTES_SVC, NOTES_TASK] {
+        assert!(!must(&incomplete, id).selected, "{id} selected with unread packages");
+    }
+    // A missing program file changes the score to Safe (80). System changes still require confirmation.
     fs::remove_file(nd.join("Sandbox Notes.exe")).unwrap();
     let p = ops::preview(&f.env, NOTES).unwrap();
     for id in [NOTES_SVC, NOTES_TASK] {
