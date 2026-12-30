@@ -1199,9 +1199,9 @@ fn real_system_steam() {
                 }
                 let launch = d.launch.as_ref().unwrap();
                 assert_eq!(uni_core::launcher::game_state(launch), Some(uni_core::launcher::GameState::Listed), "{}", a.display_name);
-                // the preview of a listed game: its key is blocked, nothing is selected, and every place is blocked as well
+                // The listed game's key stays blocked. Other rows follow the same initial selection as the rest of the library.
                 let plan = ops::preview(&env, &a.id).unwrap();
-                assert!(plan.candidates.iter().all(|c| !c.selected || c.tier == Tier::Safe), "{}", a.display_name);
+                selection::check(&plan).unwrap();
                 assert!(
                     plan.candidates.iter().filter(|c| matches!(&c.target, uni_core::model::Target::RegKey { key } if key.path.ends_with(&a.key_name))).all(|c| c.blocks.iter().any(|b| b.code == uni_core::model::BlockCode::AppStillInstalled)),
                     "{}: the key of a listed game is blocked",

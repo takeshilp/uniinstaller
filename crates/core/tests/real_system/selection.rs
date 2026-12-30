@@ -74,3 +74,15 @@ fn rejects_both_selection_errors_and_honors_the_exceptions() {
     p.candidates[1].tier = Tier::Review;
     assert_eq!(check(&p), Err((1, "tier disagrees with blocks")));
 }
+
+#[test]
+fn listed_game_key_stays_blocked_in_the_default_selection() {
+    use uni_core::model::{BlockCode, Target};
+    let f = crate::common::Fixture::new();
+    uni_core::sandbox::seed_steam(&f.env).unwrap();
+    let plan = uni_core::ops::preview(&f.env, "HKCU64:Steam App 4242").unwrap();
+    check(&plan).unwrap();
+    let game = plan.candidates.iter().find(|c| matches!(&c.target, Target::RegKey { key } if key.path.ends_with("Steam App 4242"))).unwrap();
+    assert!(game.blocks.iter().any(|b| b.code == BlockCode::AppStillInstalled));
+    assert!(!game.selected);
+}

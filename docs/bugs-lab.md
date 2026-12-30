@@ -148,3 +148,10 @@ The Windows Sandbox lab, its scenarios and the PowerShell 5.1 scripts. Entry tem
 - Cause. Its selection assertion still used the policy from before D1.
 - Fix. Check the whole initial selection and retain the independent Safe-tier prohibition for Windows Installer evidence.
 - Verified. The manifest fixtures exercise 35-point and 50-point selections and the Safe ceiling. The guest counter can have no matching products.
+
+## Listed game preview used the old selection policy
+
+- Symptom. The Steam reader accepted only Safe ticks and could miss an unticked eligible row.
+- Cause. The listed-game registration block had been conflated with a blanket selection rule.
+- Fix. Check rule 47 for the whole plan and retain the explicit AppStillInstalled assertion on the listed game's key.
+- Verified. A seeded library checks the listed game's key without running a launcher. An empty Windows Sandbox library provides no real game coverage.
