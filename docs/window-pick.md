@@ -60,7 +60,8 @@ outside the inventory stays on a read-only result until the user asks for a sepa
 - Focus protocol: the overlay requests the foreground and checks it. If it does not hold it, nothing else happens and the command answers `FINDER_NO_FOCUS`.
   Only after `Ready` the main window is minimized with `SW_SHOWMINNOACTIVE`; the overlay checks the foreground again 300 ms later. On a pick, Esc, a right click, Tab or idle
   while the overlay still holds the foreground, the main window is restored and activated on its own thread (`run_on_main_thread`; the overlay thread keeps delivering sent
-  messages meanwhile). After a cancel by deactivation nothing is activated and the main window stays minimized.
+  messages meanwhile). Before restoring or requesting activation, the main thread checks that the same overlay still owns the foreground and the one-second request
+  has not expired. Deactivation and session lock cancel without restoring, so another program keeps its focus.
 - Safety: a guard destroys the windows and clears the busy mark on any exit of the thread (a panic included). A watchdog thread sends `WM_NULL` with a timeout every
   500 ms; if the loop stops answering, or after 130 s, it makes the windows click-through and hides them. No input is ever sent to any window (no `SendInput`, no
   tao `set_focus`), no message is posted to another process, and nothing is elevated.

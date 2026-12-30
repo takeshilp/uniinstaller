@@ -54,6 +54,7 @@ pub(crate) struct PickStrings {
 enum Ending {
     Pick(isize, u32, FinderVia),
     Cancel,
+    LostFocus,
     List,
 }
 
@@ -327,22 +328,32 @@ fn spawn_watchdog(hwnds: [isize; 3], done: Arc<AtomicBool>) {
     });
 }
 
+fn restore_allowed(overlay: Option<isize>, foreground: isize, now: Instant, deadline: Instant) -> bool {
+    now < deadline && overlay.is_none_or(|h| h == foreground)
+}
+
 /// Brings the main window back (restore, then activate) on its own thread, while the overlay still holds the foreground. The overlay thread keeps pumping
 /// sent messages while it waits, because activating the main window sends the overlay a deactivation.
-fn restore_main(app: &AppHandle, main: isize) -> bool {
+fn restore_main(app: &AppHandle, main: isize, overlay: Option<isize>) -> bool {
     let (tx, rx) = channel();
+    let deadline = Instant::now() + Duration::from_secs(1);
     let queued = app.run_on_main_thread(move || {
         // SAFETY: runs on the thread that owns the main window, so its own state follows.
         let ok = unsafe {
-            let _ = ShowWindow(hwnd(main), SW_RESTORE);
-            SetForegroundWindow(hwnd(main)).as_bool()
+            // The request may have expired in the queue. Restoring can also dispatch messages and change the foreground.
+            let allowed = || restore_allowed(overlay, GetForegroundWindow().0 as isize, Instant::now(), deadline);
+            if allowed() {
+                let _ = ShowWindow(hwnd(main), SW_RESTORE);
+                GetForegroundWindow() == hwnd(main) || (allowed() && SetForegroundWindow(hwnd(main)).as_bool())
+            } else {
+                false
+            }
         };
         let _ = tx.send(ok);
     });
     if queued.is_err() {
         return false;
     }
-    let deadline = Instant::now() + Duration::from_secs(1);
     let mut msg = MSG::default();
     while Instant::now() < deadline {
         if let Ok(ok) = rx.try_recv() {
@@ -358,6 +369,7 @@ fn restore_main(app: &AppHandle, main: isize) -> bool {
 /// Ends the pick once. The main window is brought back only while the overlay still holds the foreground (a pick, Esc, a right click, Tab, idle);
 /// after a loss of the foreground nothing is activated, so the user's other program keeps its focus.
 fn end(ending: Ending) {
+    let may_restore = !matches!(ending, Ending::LostFocus);
     let Some((app, main, minimized, overlay, frame, label)) = with(|st| {
         if st.ending.is_some() {
             return None;
@@ -371,8 +383,8 @@ fn end(ending: Ending) {
     // SAFETY: plain reads and the thread's own windows.
     unsafe {
         let _ = ReleaseCapture();
-        if GetForegroundWindow() == hwnd(overlay) && minimized.load(Ordering::SeqCst) {
-            let restored = restore_main(&app, main);
+        if may_restore && GetForegroundWindow() == hwnd(overlay) && minimized.load(Ordering::SeqCst) {
+            let restored = restore_main(&app, main, Some(overlay));
             with(|st| st.restored = restored);
         }
         let _ = DestroyWindow(hwnd(frame));
@@ -536,17 +548,17 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             return LRESULT(0);
         }
-        // a loss of the foreground, another capture owner, a display change or a session lock: the pick is over and nothing is activated
-        WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE && with(|st| st.armed).unwrap_or(false) => end(Ending::Cancel),
+        // Deactivation and session lock must never restore the main window.
+        WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE && with(|st| st.armed).unwrap_or(false) => end(Ending::LostFocus),
         WM_CAPTURECHANGED if with(|st| st.releasing).unwrap_or(false) => {}
         WM_CANCELMODE | WM_DISPLAYCHANGE | WM_CAPTURECHANGED => end(Ending::Cancel),
-        WM_WTSSESSION_CHANGE if wp.0 as u32 == 7 => end(Ending::Cancel), // WTS_SESSION_LOCK
+        WM_WTSSESSION_CHANGE if wp.0 as u32 == 7 => end(Ending::LostFocus), // WTS_SESSION_LOCK
         WM_TIMER => {
             let recheck = with(|st| st.recheck.take_if(|t| Instant::now() >= *t)).flatten();
             // The main window was minimized after Ready. If that took the foreground from the overlay, the pick is over.
             // SAFETY: plain read of the foreground window.
             if recheck.is_some() && unsafe { GetForegroundWindow() } != h {
-                end(Ending::Cancel);
+                end(Ending::LostFocus);
             }
             if with(|st| st.ending.is_none()).unwrap_or(false) {
                 update(cursor(), false); // refreshes the snapshot when it is stale, so a window that opened or moved is followed
@@ -643,13 +655,13 @@ pub(crate) async fn finder_pick(app: AppHandle, slot: State<'_, FinderSlot>, bus
         Err(e) => {
             // a failed or dead picker: the main window comes back if the picker had minimized it
             if minimized.load(Ordering::SeqCst) {
-                let _ = blocking(move || Ok(restore_main(&app, main))).await;
+                let _ = blocking(move || Ok(restore_main(&app, main, None))).await;
             }
             return Err(e);
         }
     };
     Ok(match ending {
-        Ending::Cancel => PickEnd::Cancelled { restored },
+        Ending::Cancel | Ending::LostFocus => PickEnd::Cancelled { restored },
         Ending::List => PickEnd::List,
         Ending::Pick(h, pid, via) => {
             slot.get().target = Some((h, pid, via));
@@ -687,6 +699,18 @@ mod tests {
         assert_eq!(last_input, later);
         assert!(!record_motion(&mut pos, &mut last_input, (-49, 75), later + IDLE_LIMIT));
         assert_eq!(last_input, later);
+    }
+
+    #[test]
+    fn queued_restore_requires_a_live_request_and_the_same_foreground() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        assert!(restore_allowed(Some(11), 11, now, deadline));
+        assert!(!restore_allowed(Some(11), 12, now, deadline));
+        assert!(!restore_allowed(Some(11), 0, now, deadline));
+        assert!(!restore_allowed(Some(11), 11, deadline, deadline));
+        assert!(restore_allowed(None, 0, now, deadline)); // picker thread failed
+        assert!(!restore_allowed(None, 0, deadline, deadline));
     }
 
     #[test]

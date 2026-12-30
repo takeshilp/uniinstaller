@@ -48,3 +48,10 @@
 - Cause. Mouse messages could reset the idle clock at an unchanged screen position. The timer then raced a watchdog with the same absolute deadline. Queued input could also delay the timer.
 - Fix. Count actual pointer movement, check elapsed time on input and timer messages, and start normal cancellation at 120 seconds idle or 128 seconds total. Keep the 130-second watchdog.
 - Verified. Rust tests cover both limits and identical positions. In accelerated Sandbox probes with 4- and 7-second limits, the watchdog fired on all 13 mouse trials before the fix. With both picker fixes it did not fire in 14 trials, including continuous input, repeated coordinates and an idle control.
+
+## A queued picker restore could take focus back from another application
+
+- Symptom. The user had already switched to a different window when the main window restored and became active.
+- Cause. A check on the picker thread could be stale by the time the main thread handled the callback. A timed-out request remained in the queue.
+- Fix. Give the callback the same one-second deadline as its caller. Check the foreground overlay before restoring and recheck before requesting activation. Cancel without restoration on deactivation or session lock.
+- Verified. Unit tests cover a different foreground, expiry and picker-thread failure. A Sandbox probe held the callback for 1.65 seconds while transferring focus to a fixture. The original stole focus in three of three attempts. The corrected build left the fixture active and the main window minimized in all three.
