@@ -147,6 +147,8 @@ result with an independent inventory (recall, false deletions, restore, resume a
 
 Check the [Windows identity](windows-identity.md) before updating the Tauri CLI or changing the package name.
 The original installed paths, updater repository, executable and identifier must survive the rename.
+Keep the tag in `vX.Y.Z` form. The release title is `Uninstaller X.Y.Z`. The Tauri action expands
+`__VERSION__` from the app version after the tag check. Keep all other text in the release notes.
 
 1. Bump `version` in `src-tauri/Cargo.toml`, `crates/cli/Cargo.toml` (a literal: `uni.exe` is shipped with the app and the test `version_is_the_windows` fails when they differ), `tauri.conf.json`, `package.json` and `package-lock.json`; write the Russian release text into
    `.github/release-notes.md` for the release page and update offer, then commit. After the release build, check that neither shipped exe names `vcruntime140.dll` (the CLI gets it through `crates/cli/build.rs`).
